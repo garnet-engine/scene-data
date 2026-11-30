@@ -4,36 +4,51 @@ crystal: ">= 1.19.1"
 license: MIT
 dependencies:
   garnet-ecs:
-    path: ../ecs
+    github: garnet-engine/ecs
+    branch: main
   garnet-content:
-    path: ../content
+    github: garnet-engine/content
+    branch: main
   garnet-math:
-    path: ../math
+    github: garnet-engine/math
+    branch: main
   garnet-color:
-    path: ../color
+    github: garnet-engine/color
+    branch: main
   garnet-scene:
-    path: ../scene
+    github: garnet-engine/scene
+    branch: main
   garnet-input:
-    path: ../input
+    github: garnet-engine/input
+    branch: main
   # Required by the optional garnet-scene-data/editor entry points.
   garnet-ui:
-    path: ../ui
+    github: garnet-engine/ui
+    branch: main
   garnet-code-editor:
-    path: ../code-editor
+    github: garnet-engine/code-editor
+    branch: main
   # Editor workspace diagnostics.
   garnet-runtime:
-    path: ../runtime
+    github: garnet-engine/runtime
+    branch: main
   # garnet.project.json parsing shared with the garnet CLI (editor/project).
   garnet-cli:
-    path: ../cli
+    github: garnet-engine/cli
+    branch: main
 development_dependencies:
   garnet-ui-glfw:
-    path: ../ui-glfw
+    github: garnet-engine/ui-glfw
+    branch: main
   garnet-platform-glfw:
-    path: ../platform-glfw
+    github: garnet-engine/platform-glfw
+    branch: main
   garnet-renderer-gl:
-    path: ../renderer-gl
+    github: garnet-engine/renderer-gl
+    branch: main
   garnet-text-harfbuzz:
-    path: ../text-harfbuzz
+    github: garnet-engine/text-harfbuzz
+    branch: main
   harfbuzz:
-    path: ../harfbuzz.cr
+    github: garnet-engine/harfbuzz.cr
+    branch: main
