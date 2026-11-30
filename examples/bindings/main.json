@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "root": {
+    "id": "root",
+    "factory": "example.board",
+    "children": [
+      {
+        "id": "west",
+        "instance": "example.gate_scene",
+        "overrides": [{"node": "gate", "component": "example.gate", "version": 1, "values": {"extent": 48}}]
+      },
+      {
+        "id": "east",
+        "instance": "example.gate_scene",
+        "overrides": [{"node": "gate", "component": "example.gate", "version": 2, "values": {"width": 108}}]
+      }
+    ]
+  }
+}

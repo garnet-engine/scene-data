@@ -1,0 +1,2295 @@
+require "./workspace_viewport"
+require "./session"
+require "./build"
+require "garnet-runtime/diagnostics"
+require "garnet-code-editor"
+
+# Top-level application modes switched from the center of the top bar.
+# Additional pipeline modes (Props, Sounds, Textures, Models) plug in here.
+enum Garnet::Editor::WorkspaceMode
+  Scenes
+  Code
+end
+
+# Native editor workspace that projects can host with their own registry,
+# node templates, asset importers, and extensions.
+module Garnet::Editor
+  # Auto-discovers `.glb` / `.gltf` models inside a project's `assets/models/`
+  # directory as palette placeables so any project with 3D model assets gets
+  # drag-and-drop placement automatically in `garnet edit`.
+  def self.discover_model_placeables(project : Project) : Array(Placeable)
+    items = [] of Placeable
+    models_dir = File.join(project.root, "assets", "models")
+    return items unless Dir.exists?(models_dir)
+    Dir.glob(File.join(models_dir, "*.{glb,gltf}")).sort.each do |file|
+      base = File.basename(file)
+      stem = File.basename(base, File.extname(base))
+      rel = "models/#{base}"
+      category, label, accent = if stem.starts_with?("arch_")
+                                  {"Architecture", humanize_model_stem(stem.lchop("arch_")), Garnet::Color.new(0.86_f32, 0.72_f32, 0.48_f32, 1_f32)}
+                                elsif stem.starts_with?("tree_")
+                                  {"Foliage", humanize_model_stem(stem.lchop("tree_")), Garnet::Color.new(0.36_f32, 0.78_f32, 0.44_f32, 1_f32)}
+                                elsif stem.starts_with?("prop_")
+                                  {"Props", humanize_model_stem(stem.lchop("prop_")), Garnet::Color.new(0.54_f32, 0.76_f32, 0.92_f32, 1_f32)}
+                                else
+                                  {"Models", humanize_model_stem(stem), Garnet::Color.new(0.68_f32, 0.72_f32, 0.84_f32, 1_f32)}
+                                end
+      items << Placeable.new("model:#{stem}", label, category,
+        ->(draft : SceneData::Draft, id : String, pos : Garnet::Math::Vec3, yaw : Float32, scale : Float32) {
+          draft.append(draft.nodes.first.id, id)
+          draft.rename(id, label)
+          draft.add_component(id, Transform::BINDING, Transform.new(
+            position: pos,
+            rotation: Garnet::Math::Vec3.new(0_f32, yaw, 0_f32),
+            scale: Garnet::Math::Vec3.new(scale, scale, scale),
+          ))
+          draft.add_component(id, "garnet.model3d", {"asset" => JSON::Any.new(rel)})
+        }, accent: accent)
+    end
+    items
+  end
+
+  private def self.humanize_model_stem(stem : String) : String
+    stem.split('_').reject(&.empty?).map(&.capitalize).join(' ')
+  end
+end
+
+class Garnet::Editor::Workspace
+  alias E = Garnet::Editor
+  alias D = Garnet::SceneData
+  alias U = Garnet::UI
+  alias L = Garnet::Layout
+  alias V = Garnet::Math::Vec3
+  alias S = Garnet::Scene::Components
+  alias Entity = Garnet::Entity
+
+  private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :diagnostics]
+  private THEME            = U::Theme.palette(0x262a30, 0x3e444e, 0xfbf8f2, 0xd8d0c3, 0xf6b47c, 0x795c4d, 0x646b76, 0xf5a18e)
+  private DISCLOSURE_WIDTH = L::Length.points(19_f32)
+  private DISCLOSURE_RIGHT = Garnet::Vector::Path.build do |path|
+    path.move_to(0, 0)
+    path.line_to(8, 4)
+    path.line_to(0, 8)
+    path.close
+  end
+  private DISCLOSURE_DOWN = Garnet::Vector::Path.build do |path|
+    path.move_to(0, 0)
+    path.line_to(8, 0)
+    path.line_to(4, 8)
+    path.close
+  end
+  private record Message, text : String, entity : String? = nil, error : Bool = false
+
+  getter document : D::Document, viewport : WorkshopViewport, view : U::Root, docks : U::DockLayout
+  getter code_pane : Garnet::CodeEditor::CodePane
+  getter file_navigator : Garnet::CodeEditor::FileNavigator
+  getter mode : WorkspaceMode = WorkspaceMode::Scenes
+  getter selection = Garnet::Signals::State(String?).new(nil)
+  property selection_modifiers : Proc(Tuple(Bool, Bool)) = -> { {false, false} }
+  getter saved : String
+  getter diagnostics = Garnet::Diagnostics.new
+  @world = Garnet::World.new
+  @registry : D::Registry
+  @extensions : E::Extensions
+  @plugin_views = {} of Symbol => Entity
+  @code_workspace : Entity
+  @code_split_ratio = Garnet::Signals::State(Float32).new(0.19_f32)
+  @files_collapsed = Garnet::Signals::State(Bool).new(false)
+  @seen_code_revision : UInt64?
+  @hierarchy : Entity
+  @inspector : Entity
+  @palette : Entity
+  @palette_entries : Entity
+  @project : Entity
+  @project_entries : Entity
+  @console : Entity
+  @diagnostics_panel : Entity
+  @toolbar : Entity
+  @scene_tools : Entity
+  @game_tools : Entity
+  @game_start : Entity
+  @toolbar_menus = [] of Entity
+  @inspector_menus = [] of Entity
+  @hierarchy_menus = [] of Entity
+  @filter : U::TextField
+  @filtered = ""
+  @collapsed = Set(String).new
+  @collapsed_components = Set(Tuple(String, String)).new
+  @selected = Garnet::Signals::State(Array(String)).new([] of String)
+  @visible_ids = [] of String
+  @rows = {} of String => U::Bounds
+  @hierarchy_dirty = true
+  @inspector_dirty = true
+  @palette_dirty = true
+  @messages = [] of Message
+  @console_dirty = true
+  @errors_only = false
+  @seen_revision : UInt64?
+  @seen_selection : String?
+  @asset_selected : String?
+  @show_import = false
+  @editing_name : String?
+  @asset_filter : U::TextField
+  @filtered_assets = ""
+  @palette_filter : U::TextField
+  @filtered_palette = ""
+  @palette_category = "All"
+  @active_placeable : E::Placeable?
+  @place_random_yaw = false
+  @place_scale_jitter = false
+  @place_rng = Random.new(42)
+  @placeables : Array(E::Placeable)
+  @component_picker : String?
+  @batch_component_picker = false
+  @component_search : U::TextField
+  @filtered_components = ""
+  @component_clipboard : Tuple(String, D::Draft::Values)?
+  @open_color_picker : String?
+  @open_entity_picker : String?
+  @open_asset_picker : String?
+  @action_form : Tuple(String, String, String, String)?
+  @new_schema : D::Schema?
+  @recent_component : Tuple(String, String)?
+  @sequence = 0
+  @build : E::BuildJob?
+  @play_request : Tuple(String, String, JSON::Any?)?
+  @player_started = false
+  # Reports whether a running player's inspector is connected for live edits.
+  getter? player_connected = false
+  @synced_revision : UInt64?
+  @player_scene : String?
+  @profile : String?
+
+  def initialize(source : String, @font : Garnet::Text::FontFamily, @output : String, @layout_path : String? = nil,
+                 *, @extensions = E::Extensions.new, registry : D::Registry? = nil, @project_session : E::ProjectSession? = nil,
+                 selected : String? = nil, @sample_asset : Tuple(String, String)? = nil,
+                 @node_template : Proc(D::Draft, String, Nil)? = nil, @component_labels = {} of String => String,
+                 placeables : Enumerable(E::Placeable) = [] of E::Placeable,
+                 code_font : Garnet::Text::FontFamily? = nil,
+                 workspace_root : String? = nil,
+                 camera_id = "camera", hud_id = "hud")
+    @registry = @project_session.try(&.registry) || registry || D::Registry.new.tap { |value| E::Transform.register(value) }
+    @document = @project_session.try(&.active.document) || D::Document.new(@registry, source)
+    @placeables = Array(E::Placeable).new
+    placeables.each { |item| @placeables << item }
+    @extensions.placeables.each { |item| @placeables << item }
+    if selected && @document.preview[selected]?
+      @selection.set(selected)
+      @selected.set([selected])
+    end
+    @profile = @project_session.try(&.project.profiles.first?).try(&.id)
+    @saved = @document.to_json
+    @viewport = WorkshopViewport.new(@document, @selection, @world,
+      ->(error : Exception) { report(error) }, ->(id : String?) { select_node(id) },
+      camera_id: camera_id, hud_id: hud_id)
+    @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
+    @filter = U::TextField.new("", @font, 13_f32)
+    @asset_filter = U::TextField.new("", @font, 13_f32)
+    @palette_filter = U::TextField.new("", @font, 13_f32)
+    @component_search = U::TextField.new("", @font, 13_f32)
+    code_root = workspace_root || @project_session.try(&.project.root) || File.dirname(File.expand_path(@output))
+    @code_pane = Garnet::CodeEditor::CodePane.new(code_font || @font, @font,
+      workspace_root: code_root, sidebar_collapsed: @files_collapsed)
+    @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font,
+      sidebar_collapsed: @files_collapsed)
+    @code_workspace = U::Widgets.split_pane(
+      @file_navigator.entity, @code_pane.entity, @code_split_ratio,
+      divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
+      collapsed_first: @files_collapsed, collapsed_extent: 0_f32,
+      layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
+    @code_workspace << @code_workspace[U::Style].with_display(false)
+    @hierarchy = list
+    @hierarchy << label("Search scene", muted: true)
+    @hierarchy << field(@filter, "Search scene", grow: 0_f32)
+    @inspector = list
+    @palette = list
+    @palette_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
+    @project = list
+    @project_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 5_f32, shrink: 0_f32)))
+    @console = list
+    @diagnostics_panel = list
+    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: THEME.color(:background)))
+    @scene_tools = toolbar("Scene tools")
+    @game_tools = toolbar("Preview controls")
+    scene_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
+    scene_dock << @scene_tools
+    scene_dock << viewport.scene_panel
+    game_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
+    game_dock << @game_tools
+    @game_start = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, padding: 16_f32, gap: 8_f32, align: :center, justify: :center)))
+    game_dock << @game_start
+    game_dock << viewport.game_panel
+    panels = [
+      dock(:hierarchy, "Hierarchy", @hierarchy),
+      dock(:scene, "Scene", scene_dock),
+      dock(:game, "Game", game_dock),
+      dock(:inspector, "Inspector", @inspector),
+      dock(:palette, "Palette", @palette),
+      dock(:project, "Project", @project),
+      dock(:console, "Console", @console),
+      dock(:diagnostics, "Diagnostics", @diagnostics_panel),
+    ]
+    @extensions.dock_panels.each do |extension|
+      panel = list
+      @plugin_views[extension.id] = panel
+      panels << dock(extension.id, extension.title, panel)
+    end
+    @docks = U::DockLayout.new(panels, underlined_tabs: true,
+      collapsible_panels: [:hierarchy, :inspector, :palette, :project, :console, :diagnostics] + @plugin_views.keys,
+      hide_collapsed_sidebars: true)
+    @docks.restore(default_layout)
+    stage = U::Widgets.panel(U::Style.new(background: THEME.color(:background)))
+    stage << @toolbar
+    stage << @docks.entity
+    stage << @code_workspace
+    @code_pane.attach_overlay_root(stage)
+    @world.adopt(stage)
+    @view = U::Root.new(stage, THEME)
+    @game_start << label("Preview the open scene", size: 16_f32)
+    @game_start << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
+    @file_navigator.on_open_file = ->(path : String) do
+      open_code_file(path)
+      nil
+    end
+    @code_pane.on_active_change = ->(path : String?) do
+      @file_navigator.active_path = path
+      build_toolbar if @mode.code?
+      nil
+    end
+    @code_pane.on_save = ->(buf : Garnet::CodeEditor::CodeBuffer) do
+      log("Saved #{buf.display_name}")
+      nil
+    end
+    restore_layout
+    build_toolbar
+    if session = @project_session
+      controls = inline
+      controls << label("Search", muted: true, size: 12_f32)
+      controls << field(@asset_filter, "Search assets", test_id: "asset-search")
+      controls << button("Refresh", test_id: "asset-refresh") { session.refresh }
+      controls << button("Import File", test_id: "asset-import-open") do
+        select_node(nil)
+        @show_import = true
+        docks.select(:inspector)
+      end
+      @project << controls
+    else
+      @project << label("Reusable scenes", muted: true)
+    end
+    @project << @project_entries
+    build_project
+    build_palette
+    rebuild_plugin_docks
+    build_diagnostics
+    log(@project_session.try { |session| "Opened #{session.project.name}" } || "Opened workshop scene")
+  end
+
+  def frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : U::Frame
+    view = prepare_frame(width, height, pixel_scale, delta)
+    viewport.present(view)
+    view.frame
+  end
+
+  def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
+    command { poll_jobs }
+    diagnostics.measure(:scene_sync) { viewport.sync }
+    viewport.pixel_scale = pixel_scale
+    viewport.advance(delta)
+    view.advance(delta)
+    diagnostics.measure(:panel_update) { refresh }
+    horizontal, vertical = pixel_scale
+    diagnostics.measure(:layout_and_extract) do
+      viewport.prepare { view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32) }
+    end
+  end
+
+  def select_node(id : String?) : Nil
+    select_nodes(id ? [id] : [] of String)
+  end
+
+  # Selects entities in document order chosen by the caller. The last ID is
+  # the active entity for single-target viewport tools.
+  def select_nodes(ids : Enumerable(String)) : Nil
+    selected = ids.uniq.select { |id| document.preview[id]? }
+    if selected.size > 0
+      parents = document.nodes.to_h { |node| {node.id, node.parent} }
+      selected.each do |id|
+        parent = parents[id]?
+        while parent
+          @hierarchy_dirty = true if @collapsed.delete(parent)
+          parent = parents[parent]?
+        end
+      end
+    end
+    @asset_selected = nil
+    @show_import = false
+    @editing_name = nil
+    @action_form = nil
+    @selected.set(selected)
+    @selection.set(selected.last?)
+    @inspector_dirty = true
+  end
+
+  private def select_hierarchy(id : String) : Nil
+    range, toggle = selection_modifiers.call
+    if range && (anchor = selection.get) && (start = @visible_ids.index(anchor)) && (stop = @visible_ids.index(id))
+      first, last = start <= stop ? {start, stop} : {stop, start}
+      select_nodes(@visible_ids[first..last].reject { |item| item == id } + [id])
+    elsif toggle
+      ids = @selected.get
+      select_nodes(ids.includes?(id) ? ids.reject { |item| item == id } : ids + [id])
+    else
+      select_node(id)
+    end
+  end
+
+  private def reveal(id : String?) : Nil
+    if id
+      parents = document.nodes.to_h { |node| {node.id, node.parent} }
+      parent = parents[id]?
+      while parent
+        @hierarchy_dirty = true if @collapsed.delete(parent)
+        parent = parents[parent]?
+      end
+    end
+  end
+
+  def set_mode(next_mode : WorkspaceMode) : Nil
+    return if @mode == next_mode
+    viewport.cancel
+    @mode = next_mode
+    in_code = @mode.code?
+    @docks.entity << @docks.entity[U::Style].with_display(!in_code)
+    @code_workspace << @code_workspace[U::Style].with_display(in_code)
+    build_toolbar
+  end
+
+  def collapse_files(collapsed : Bool) : Nil
+    @files_collapsed.set(collapsed)
+  end
+
+  def open_code_file(path : String) : Bool
+    opened = @code_pane.open_file(path)
+    return false unless opened
+    @file_navigator.active_path = opened.path
+    set_mode(WorkspaceMode::Code)
+    log("Opened #{opened.display_name}")
+    true
+  end
+
+  def save : Nil
+    if @mode.code? && @code_pane.active_buffer
+      @code_pane.save_active
+      return
+    end
+    if session = @project_session
+      session.active.save
+      @saved = document.to_json
+      log("Saved #{session.active_id}")
+      build_toolbar
+      return
+    end
+    path = @output
+    E.write_atomic(File.expand_path(path)) { |file| file.puts(JSON.parse(document.to_json).to_pretty_json) }
+    @saved = document.to_json
+    log("Saved #{File.basename(path)}")
+  end
+
+  def close : Nil
+    @build.try &.close
+    @project_session.try &.close
+    if path = @layout_path
+      path = File.expand_path(path)
+      Dir.mkdir_p(File.dirname(path))
+      E.write_atomic(path) { |file| file.puts(dock_json(docks.snapshot).to_pretty_json) }
+    end
+  ensure
+    viewport.close
+    view.close
+  end
+
+  def set_tool(tool : E::TransformTool) : Nil
+    viewport.cancel
+    viewport.tool = tool
+    build_toolbar
+  end
+
+  def history(undo : Bool) : Nil
+    if @mode.code?
+      if buf = @code_pane.active_buffer
+        undo ? buf.undo : buf.redo
+        build_toolbar
+      end
+      return
+    end
+    viewport.cancel
+    changed = undo ? document.undo : document.redo
+    log(undo ? "Undid scene edit" : "Redid scene edit") if changed
+  end
+
+  def play : Nil
+    set_mode(WorkspaceMode::Scenes)
+    viewport.cancel
+    viewport.play(@registry)
+    docks.select(:game)
+    log("Started play session")
+    build_toolbar
+  end
+
+  def stop : Nil
+    viewport.stop
+    docks.select(:scene)
+    log("Stopped play session")
+    build_toolbar
+  end
+
+  # Returns the running build or player job, if any.
+  def build_job : E::BuildJob?
+    @build
+  end
+
+  def jobs_pending? : Bool
+    !@build.nil? || (@project_session.try(&.refreshing?) || false)
+  end
+
+  # Returns a snapshot of the current console for headless or native test drivers.
+  def console_messages : Array(String)
+    @messages.map(&.text)
+  end
+
+  # Opens and activates another scene registered in the current project session.
+  def open_scene(id : String) : Nil
+    session = @project_session.not_nil!
+    load_scene(session.activate(id))
+    docks.select(:scene)
+  end
+
+  private def load_scene(scene : E::SceneFile) : Nil
+    session = @project_session.not_nil!
+    selected = selection.get
+    @seen_revision = nil
+    @document, @registry, @saved = scene.document, session.registry, scene.document.to_json
+    @collapsed.clear
+    @collapsed_components.clear
+    close_component_picker
+    viewport.open(document)
+    select_node(selected && document.preview[selected]? ? selected : nil)
+    build_toolbar
+    build_project
+    rebuild_plugin_docks
+  end
+
+  # Builds the selected profile. With *play*, starts the player on the open
+  # scene, unsaved edits included. Playing again while a player runs rebuilds
+  # it and restores the running player's state into the new one.
+  private def start_build(play : Bool) : Nil
+    session = @project_session.not_nil!
+    state = nil.as(JSON::Any?)
+    if job = @build
+      return unless play && @player_started
+      state = player_state(job)
+      stop_build
+    end
+    profile = session.project.profile(@profile.not_nil!)
+    session.save_all unless play
+    @build = E::BuildJob.new(session.project, profile)
+    @play_request = {session.active_id, document.to_json, state} if play
+    @player_scene = session.active_id if play
+    @player_started = false
+    log(state ? "Rebuilding #{profile.label} and restoring the player state" : "Building #{profile.label}")
+    build_toolbar
+  end
+
+  # Captures the running player's runtime state over the inspector protocol.
+  private def player_state(job : E::BuildJob) : JSON::Any?
+    job.inspector.try(&.call("snapshot"))
+  rescue error : IO::Error | Garnet::Error | JSON::ParseException
+    log("Could not capture the player state: #{error.message}")
+    nil
+  end
+
+  private def stop_build : Nil
+    @build.try &.close
+    @build = nil
+    @play_request = nil
+    @player_started = false
+    @player_connected = false
+    @synced_revision = nil
+    build_toolbar
+  end
+
+  # Sends the open document to the connected player when it has changed, so
+  # authored edits show in the running game without a rebuild.
+  private def sync_player : Nil
+    return unless @player_connected && (job = @build) && (client = job.inspector)
+    return unless @project_session.try(&.active_id) == @player_scene
+    return if @synced_revision == document.revision
+    @synced_revision = document.revision
+    operation = D::Operation.replace_document(document.tree)
+    client.call("apply", {"operations" => JSON::Any.new([JSON.parse(operation.to_json)])})
+  rescue error : IO::Error | Garnet::Error | JSON::ParseException
+    @build.try &.disconnect
+    @player_connected = false
+    log("Player live edit failed: #{error.message}")
+  end
+
+  private def poll_jobs : Nil
+    if (session = @project_session) && session.poll
+      @profile = session.project.profiles.first?.try(&.id) unless session.project.profiles.any? { |profile| profile.id == @profile }
+      load_scene(session.active)
+      log("Refreshed project assets")
+    end
+    return unless job = @build
+    if @player_started
+      if status = job.player_status
+        finish_build(job, status.success?, "Player exited")
+      elsif !@player_connected && (client = job.inspector)
+        hello = client.call("hello")
+        @player_connected = true
+        # The player started from the same document snapshot.
+        @synced_revision = document.revision
+        log("Connected to the player inspector (protocol #{hello["protocol"]})")
+        build_toolbar
+      end
+    elsif !(status = job.poll).nil?
+      if status && (request = @play_request)
+        job.launch(*request)
+        @play_request = nil
+        @player_started = true
+        log("Started #{File.basename(job.output)} in its own window")
+        build_toolbar
+      else
+        finish_build(job, status, "Built #{job.output}")
+      end
+    end
+  rescue error : IO::Error | Garnet::Error | JSON::ParseException | ArgumentError | KeyError | TypeCastError
+    stop_build if @build
+    build_toolbar
+    raise error
+  end
+
+  private def finish_build(job : E::BuildJob, success : Bool, message : String) : Nil
+    job.log.lines.each { |line| log(line) unless line.empty? }
+    if success
+      log(message)
+    else
+      report(IO::Error.new("The project job failed. Review the compiler or player output above."), nil)
+      docks.select(:console)
+    end
+    stop_build
+  end
+
+  def report(error : Exception, entity = selection.get) : Nil
+    @messages << Message.new(error.message || "Edit failed", entity, error: true)
+    @messages.shift if @messages.size > 200
+    @console_dirty = true
+    docks.request_attention(:console)
+  end
+
+  def command(&) : Nil
+    yield
+  rescue error : Garnet::Error | ArgumentError | KeyError | IO::Error | JSON::ParseException | TypeCastError
+    report(error)
+  end
+
+  private def dock(id : Symbol, title : String, content : Entity) : U::DockPanel
+    U::DockPanel.new(id, U::Label.new(title, @font, 14_f32), content)
+  end
+
+  private def default_layout : U::DockState
+    tree = U::DockStackState.new([:hierarchy], :hierarchy)
+    inspector = U::DockStackState.new([:inspector], :inspector)
+    views = U::DockStackState.new([:scene, :game], :scene)
+    default_bottom = @placeables.empty? ? :project : :palette
+    bottom = U::DockStackState.new([:palette, :project, :console, :diagnostics] + @plugin_views.keys, default_bottom)
+    middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
+    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
+  end
+
+  private def build_diagnostics : Nil
+    @diagnostics_panel.children.to_a.each &.kill!
+    actions = inline
+    actions << button("Sample") { build_diagnostics }
+    actions << button("Export Trace") do
+      path = @project_session.try { |session| session.project.local_path(".garnet/editor-trace.json") } ||
+             File.join(Dir.tempdir, "garnet-editor-trace.json")
+      E.write_atomic(path) { |file| diagnostics.write_trace(file) }
+      log("Exported #{path}")
+    end
+    @diagnostics_panel << actions
+    diagnostics.samples.group_by(&.name).each do |name, samples|
+      times = samples.map(&.duration.total_milliseconds).sort
+      p95 = times[(times.size * 0.95).ceil.to_i - 1]
+      @diagnostics_panel << label("#{name.to_s.gsub('_', ' ')}  #{p95.round(2)} ms p95 · #{times.size} samples")
+    end
+  end
+
+  private def rebuild_plugin_docks : Nil
+    @extensions.dock_panels.each do |extension|
+      panel = @plugin_views[extension.id]
+      content = extension.build.call(document)
+      panel.children.to_a.each &.kill!
+      panel << content
+    end
+  end
+
+  private def list : Entity
+    U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 4_f32))
+  end
+
+  private def bar : Entity
+    U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 7_f32, gap: 5_f32, shrink: 0_f32, wrap: true)))
+  end
+
+  private def inline : Entity
+    U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32)))
+  end
+
+  private def label(text : String, *, muted = false, size = 13_f32) : Entity
+    color = THEME.color(muted ? :muted : :foreground)
+    U::Widgets.label(U::Label.new(text, @font, size, color),
+      U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
+  end
+
+  private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil, &block : ->) : Entity
+    ink = case variant
+          when :primary then :background
+          when :danger  then :destructive
+          else               enabled ? :foreground : :muted
+          end
+    entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(ink)),
+      U::Style.new(layout: L::Style.new(height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32),
+        clip: true, enabled: enabled, rounded_clip: false))
+    entity << U::Semantics.new(:button, text, test_id: test_id)
+    entity << U::CursorHint.new(:hand)
+    state = entity[U::Interactive].state
+    scope = U::Scope.new
+    entity << U::Retained.new(scope)
+    appearance = Garnet::Signals::Computed(Tuple(Bool, Bool, Bool)).new { {state.hovered.get, state.pressed.get, state.focused.get} }
+    scope.bind(appearance) do |flags|
+      hover, pressed, focused = flags
+      fill = if variant == :primary
+               pressed ? :muted : :primary
+             elsif marked
+               :accent
+             elsif enabled && (hover || pressed)
+               :border
+             elsif variant == :command && enabled
+               :background
+             end
+      border = if focused || marked
+                 U::Border.new(1_f32, :primary)
+               elsif variant == :command && enabled
+                 U::Border.new(1_f32, :border)
+               end
+      entity << U::BoxStyle.new(fill: fill, radius: 4_f32, border: border) unless entity.dead?
+    end
+    state.on(:click) { |event| event.defer { command { block.call } } }
+    entity
+  end
+
+  private def field(input : U::TextField, name : String, *, grow = 1_f32, test_id : String? = nil) : Entity
+    entity = U::Widgets.text_field(input, U::Style.new(
+      layout: L::Style.new(height: L::Length.points(27_f32), min_height: L::Length.points(27_f32),
+        padding: 4_f32, grow: grow, shrink: grow == 0_f32 ? 0_f32 : 1_f32),
+      background: THEME.color(:background), rounded_clip: false))
+    entity << U::Semantics.new(:text_field, name, test_id: test_id)
+    scope = U::Scope.new
+    entity << U::Retained.new(scope)
+    scope.bind(entity[U::Interactive].state.focused) do |focused|
+      entity << U::BoxStyle.new(fill: :background, radius: 4_f32,
+        border: U::Border.new(1_f32, focused ? :primary : :border)) unless entity.dead?
+    end
+    entity
+  end
+
+  private def toolbar(name : String) : Entity
+    row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center, padding: 6_f32, gap: 8_f32, shrink: 0_f32, wrap: true)))
+    row << U::BoxStyle.new(fill: :surface, bottom: U::Border.new(1_f32, :border))
+    row << U::Semantics.new(:toolbar, name)
+    row
+  end
+
+  private def tool_group : Entity
+    group = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center, padding: 2_f32, gap: 2_f32, shrink: 0_f32)))
+    group << U::BoxStyle.new(fill: :background, radius: 5_f32, border: U::Border.new(1_f32, :border))
+    group
+  end
+
+  private def spacer : Entity
+    U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32))))
+  end
+
+  private def button_icon(control : Entity, caption : String, icon : Garnet::Vector::Path, *, trailing = false) : Nil
+    control.delete(U::Caption)
+    control << control[U::Style].with_layout(L::Style.new(direction: :row, align: :center,
+      height: L::Length.points(26_f32), padding: 5_f32, gap: 4_f32, shrink: 0_f32))
+    symbol = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32),
+      height: L::Length.points(5_f32), shrink: 0_f32)))
+    symbol << U::Icon.new(icon, :muted)
+    text = label(caption, size: 12_f32)
+    if trailing
+      control << text
+      control << symbol
+    else
+      control << symbol
+      control << text
+    end
+  end
+
+  private def refresh : Nil
+    if @seen_revision != document.revision
+      @seen_revision = document.revision
+      @hierarchy_dirty = @inspector_dirty = true
+      valid = @selected.get.select { |id| document.preview[id]? }
+      if valid != @selected.get
+        select_nodes(valid)
+      end
+      @project_session.try &.active.checkpoint
+      sync_player
+      build_toolbar
+    end
+    if @seen_selection != selection.get
+      @seen_selection = selection.get
+      close_component_picker unless @component_picker == selection.get
+      @inspector_dirty = true
+      reveal(selection.get)
+    end
+    if @filtered != @filter.buffer.text
+      @filtered = @filter.buffer.text
+      @hierarchy_dirty = true
+    end
+    if @filtered_assets != @asset_filter.buffer.text
+      @filtered_assets = @asset_filter.buffer.text
+      build_project
+    end
+    if @filtered_palette != @palette_filter.buffer.text
+      @filtered_palette = @palette_filter.buffer.text
+      @palette_dirty = true
+    end
+    if @filtered_components != @component_search.buffer.text
+      @filtered_components = @component_search.buffer.text
+      @inspector_dirty = true if @component_picker || @batch_component_picker
+    end
+    @file_navigator.sync_filter
+    @code_pane.sync_status
+    if @mode.code?
+      code_rev = @code_pane.active_buffer.try(&.revision)
+      if @seen_code_revision != code_rev
+        @seen_code_revision = code_rev
+        build_toolbar
+      end
+    end
+    build_hierarchy if @hierarchy_dirty
+    build_inspector if @inspector_dirty
+    build_palette if @palette_dirty
+    build_console if @console_dirty
+  end
+
+  private def build_toolbar : Nil
+    @toolbar.children.to_a.each &.kill!
+    @toolbar_menus.each &.kill!
+    @toolbar_menus.clear
+    top = toolbar("Project commands")
+    top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
+    top << button("Save", test_id: "save") { save }
+    can_undo = @mode.code? ? (@code_pane.active_buffer.try(&.can_undo?) || false) : document.can_undo?
+    can_redo = @mode.code? ? (@code_pane.active_buffer.try(&.can_redo?) || false) : document.can_redo?
+    history_tools = tool_group
+    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo") { history(true) }
+    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo") { history(false) }
+    top << history_tools
+    top << spacer
+
+    # Centered Workspace Mode Switcher (extensible for Scenes, Code, Props, Sounds, Textures, Models)
+    mode_switch = tool_group
+    mode_switch << button("Scenes", variant: :quiet, marked: @mode.scenes?, test_id: "mode:scenes") { set_mode(WorkspaceMode::Scenes) }
+    mode_switch << button("Code", variant: :quiet, marked: @mode.code?, test_id: "mode:code") { set_mode(WorkspaceMode::Code) }
+    top << mode_switch
+
+    top << spacer
+    if session = @project_session
+      if @build
+        status = if @player_started
+                   @player_connected ? "Player running · live" : "Player running"
+                 else
+                   "Building"
+                 end
+        top << label(status, muted: true, size: 12_f32)
+        if @player_started
+          top << button("Restart Player", test_id: "project-restart") { start_build(true) }
+        end
+        top << button(@player_started ? "Stop Player" : "Cancel Build") { stop_build }
+      elsif profile = @profile
+        top << toolbar_menu(session.project.profile(profile).label, "Build profile", "build-profile", session.project.profiles.map do |candidate|
+          menu_action(candidate.label) do
+            @profile = candidate.id
+            build_toolbar
+          end
+        end)
+        top << button("Build", test_id: "build") { start_build(false) }
+        unless session.project.profile(profile).packaged?
+          top << button("Play", variant: :primary, test_id: "project-play") { start_build(true) }
+        end
+      end
+      actions = [menu_action("Save All") { session.save_all; @code_pane.save_all; build_toolbar }]
+      if session.scene_ids.size > 1
+        actions << menu_action("Close Active Scene") { session.close_scene(session.active_id); load_scene(session.active) }
+      end
+      if session.active.recovery? && !session.active.dirty?
+        actions << menu_action("Restore Draft") { session.active.restore }
+      end
+      top << toolbar_menu("More", "Workspace actions", "workspace-actions", actions)
+    end
+    @toolbar << top
+    build_scene_tools
+    build_game_tools
+  end
+
+  private def menu_action(title : String, &action : ->) : U::MenuAction
+    U::MenuAction.new(U::Label.new(title, @font, 13_f32), -> { command { action.call }; nil })
+  end
+
+  private def toolbar_menu(caption : String, name : String, id : String, actions : Array(U::MenuAction), *, menus = @toolbar_menus) : Entity
+    anchor = button(caption) { }
+    button_icon(anchor, caption, DISCLOSURE_DOWN, trailing: true)
+    anchor << U::Semantics.new(:combo_box, name, test_id: id)
+    menus << U::Widgets.dropdown_menu(view.entity, anchor, actions, width: 174_f32)
+    anchor
+  end
+
+  private def build_scene_tools : Nil
+    @scene_tools.children.to_a.each &.kill!
+    if session = @project_session
+      scene_name = document.nodes.first.name || session.active_id
+      if session.scene_ids.size == 1
+        @scene_tools << label("#{scene_name}#{session.active.dirty? ? " •" : ""}", size: 12_f32)
+      else
+        actions = session.scene_ids.map do |id|
+          menu_action("#{id}#{session[id].dirty? ? " •" : ""}") { open_scene(id) }
+        end
+        @scene_tools << toolbar_menu(scene_name, "Open scenes", "open-scenes", actions)
+      end
+    end
+    transform = tool_group
+    {E::TransformTool::Select, E::TransformTool::Move, E::TransformTool::Rotate, E::TransformTool::Scale}.each do |tool|
+      transform << button(tool.to_s, marked: viewport.tool == tool, variant: :quiet, test_id: "tool:#{tool.to_s.downcase}") { set_tool(tool) }
+    end
+    if !all_placeables.empty?
+      transform << button("Place", marked: viewport.tool.place?, variant: :quiet, test_id: "tool:place") do
+        @active_placeable ||= all_placeables.first?
+        set_tool(:place)
+      end
+    end
+    separator = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(1_f32),
+      height: L::Length.points(16_f32), shrink: 0_f32), background: THEME.color(:border)))
+    transform << separator
+    transform << button("Snap", marked: viewport.snap?, variant: :quiet) do
+      viewport.snap = !viewport.snap?
+      build_toolbar
+    end
+    @scene_tools << transform
+    if viewport.tool.place? && (active = @active_placeable)
+      brush = tool_group
+      brush << label("Brush: #{active.name}", size: 12_f32)
+      brush << button("Rand Yaw", marked: @place_random_yaw, variant: :quiet) do
+        @place_random_yaw = !@place_random_yaw
+        build_toolbar
+      end
+      brush << button("Scale ±", marked: @place_scale_jitter, variant: :quiet) do
+        @place_scale_jitter = !@place_scale_jitter
+        build_toolbar
+      end
+      brush << button("Done", variant: :quiet) { set_tool(:move) }
+      @scene_tools << brush
+    end
+    camera = tool_group
+    camera << button("Pan", marked: viewport.tool.pan?, variant: :quiet) { set_tool(:pan) }
+    camera << button("Orbit", marked: viewport.tool.orbit?, variant: :quiet, enabled: !viewport.planar?) { set_tool(:orbit) }
+    camera << button("Frame", variant: :quiet) { viewport.frame_selection }
+    @scene_tools << camera
+    @scene_tools << spacer
+    view_options = [
+      menu_action(viewport.preview_camera? ? "Editor Free Camera" : "Look Through Camera") do
+        viewport.preview_camera = !viewport.preview_camera?
+        build_toolbar
+      end,
+      menu_action("Perspective") { viewport.preview_camera = false; set_projection(false) },
+      menu_action("Front Orthographic") { viewport.preview_camera = false; set_projection(true) },
+      menu_action(viewport.live_scene? ? "Pause Live Scene" : "Animate Live Scene") do
+        viewport.live_scene = !viewport.live_scene?
+        build_toolbar
+      end,
+      menu_action(viewport.show_guides? ? "Hide Light/Trigger Guides" : "Show Light/Trigger Guides") do
+        viewport.show_guides = !viewport.show_guides?
+        build_toolbar
+      end,
+      menu_action(viewport.show_grid? ? "Hide Ground Grid" : "Show Ground Grid") do
+        viewport.show_grid = !viewport.show_grid?
+        build_toolbar
+      end,
+      menu_action(viewport.show_ui_bounds? ? "Hide UI Bounds" : "Show UI Bounds") do
+        viewport.show_ui_bounds = !viewport.show_ui_bounds?
+        build_toolbar
+      end,
+    ]
+    view_label = viewport.preview_camera? ? "Camera View" : (viewport.planar? ? "Front View" : "3D View")
+    @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
+    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play") do
+      viewport.game ? docks.select(:game) : play
+    end
+  end
+
+  private def set_projection(planar : Bool) : Nil
+    viewport.cancel
+    viewport.planar = planar
+    viewport.tool = E::TransformTool::Move if planar && viewport.tool.orbit?
+    build_toolbar
+  end
+
+  private def build_game_tools : Nil
+    @game_tools.children.to_a.each &.kill!
+    running = !viewport.game.nil?
+    @game_start << @game_start[U::Style].with_display(!running)
+    viewport.game_panel << viewport.game_panel[U::Style].with_display(running)
+    @game_tools << @game_tools[U::Style].with_display(running)
+    return unless running
+    @game_tools << button(viewport.paused? ? "Resume" : "Pause") do
+      viewport.paused = !viewport.paused?
+      build_toolbar
+    end
+    @game_tools << button("Step", enabled: viewport.paused?) { viewport.step }
+    @game_tools << button("Stop") { stop }
+    @game_tools << spacer
+    sizes = {"Fit" => nil, "16:9" => {960, 540}, "4:3" => {640, 480}, "Portrait" => {360, 640}}
+    active = sizes.key_for?(viewport.game_resolution) || "Fit"
+    @game_tools << toolbar_menu(active, "Preview aspect ratio", "preview-aspect", sizes.map do |name, size|
+      menu_action(name) { viewport.game_resolution = size; build_toolbar }
+    end)
+  end
+
+  private def build_hierarchy : Nil
+    @hierarchy_dirty = false
+    @hierarchy.children.to_a.skip(2).each &.kill!
+    @hierarchy_menus.each &.kill!
+    @hierarchy_menus.clear
+    @rows.clear
+    @visible_ids.clear
+    nodes = document.nodes
+    child_ids = nodes.compact_map(&.parent).to_set
+    actions = inline
+    actions << button("+ Add Entity", test_id: "add-entity") { create_node }
+    presets = entity_preset_actions
+    unless presets.empty?
+      actions << toolbar_menu("+ Preset", "Add preset entity", "add-preset", presets, menus: @hierarchy_menus)
+    end
+    actions << spacer
+    @hierarchy << actions
+    hidden_depth = nil.as(Int32?)
+    query = @filtered.downcase
+    matches = tree_matches(nodes, query) unless query.empty?
+    nodes.each do |node|
+      if depth = hidden_depth
+        next if node.depth > depth && query.empty?
+        hidden_depth = nil
+      end
+      name = node.name || node.id
+      next if matches && !matches.includes?(node.id)
+      @visible_ids << node.id
+      row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center, gap: 2_f32, shrink: 0_f32)))
+      indent = L::Length.points({node.depth, 8}.min * 11_f32)
+      if node.depth > 0
+        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: indent, shrink: 0_f32)))
+      end
+      if child_ids.includes?(node.id)
+        expanded = !!matches || !@collapsed.includes?(node.id)
+        row << disclosure_button(node.id, name, expanded)
+        hidden_depth = node.depth unless expanded
+      else
+        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: DISCLOSURE_WIDTH, shrink: 0_f32)))
+      end
+      item = U::Widgets.button(U::Label.new(name, @font, 13_f32, THEME.color(:foreground)),
+        U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
+          height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
+      interaction = item[U::Interactive].state
+      interaction.on(:click) { |event| event.defer { select_hierarchy(node.id) } }
+      scope = U::Scope.new
+      item << U::Retained.new(scope)
+      highlight = Garnet::Signals::Computed(Tuple(Bool, Bool)).new do
+        {@selected.get.includes?(node.id), interaction.hovered.get || interaction.focused.get}
+      end
+      scope.bind(highlight) do |state|
+        selected, hover = state
+        row << U::BoxStyle.new(fill: selected ? :accent : (hover ? :background : nil),
+          left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
+      end
+      item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
+      bounds = U::Bounds.new
+      item << bounds
+      @rows[node.id] = bounds
+      bind_reparent(item, node)
+      row << item
+      @hierarchy << row
+    end
+    @hierarchy << label("No matching entities", muted: true) if @visible_ids.empty?
+  end
+
+  private def tree_matches(nodes : Array(D::DocumentNode), query : String) : Set(String)
+    parents = nodes.to_h { |node| {node.id, node.parent} }
+    matches = Set(String).new
+    nodes.each do |node|
+      next unless node.id.downcase.includes?(query) || node.name.try(&.downcase.includes?(query))
+      id = node.id.as(String?)
+      while id && matches.add?(id)
+        id = parents[id]?
+      end
+    end
+    matches
+  end
+
+  private def disclosure_button(id : String, name : String, expanded : Bool) : Entity
+    layout = L::Style.new(width: DISCLOSURE_WIDTH, height: L::Length.points(24_f32), padding: 6_f32, shrink: 0_f32)
+    control = U::Widgets.button(style: U::Style.new(layout: layout))
+    control << U::Semantics.new(:button, "#{expanded ? "Collapse" : "Expand"} #{name}", test_id: "disclosure:#{id}")
+    control << U::CursorHint.new(:hand)
+    path = expanded ? DISCLOSURE_DOWN : DISCLOSURE_RIGHT
+    interaction = control[U::Interactive].state
+    scope = U::Scope.new
+    control << U::Retained.new(scope)
+    highlighted = Garnet::Signals::Computed(Bool).new { interaction.hovered.get || interaction.focused.get }
+    scope.bind(highlighted) do |active|
+      control << U::Icon.new(path, active ? :foreground : :muted) unless control.dead?
+    end
+    interaction.on(:click) do |event|
+      event.defer do
+        @collapsed.delete(id) unless @collapsed.add?(id)
+        @hierarchy_dirty = true
+      end
+    end
+    control
+  end
+
+  private def bind_reparent(item : Entity, node : D::DocumentNode) : Nil
+    return unless node.parent && !node.id.includes?('/')
+    start = nil.as(Tuple(Float32, Float32)?)
+    state = item[U::Interactive].state
+    state.on(:pointer_down) { |event| start = {event.x, event.y} }
+    state.on(:pointer_cancel) { |_event| start = nil }
+    state.on(:pointer_up) do |event|
+      if (origin = start) && ((event.x - origin[0]).abs + (event.y - origin[1]).abs > 8_f32)
+        target = @rows.find do |id, bounds|
+          rect = bounds.rect.get
+          id != node.id && rect && rect.x <= event.x < rect.x + rect.width && rect.y <= event.y < rect.y + rect.height
+        end
+        if target
+          event.prevent_default
+          event.defer { command { structure { |draft| draft.reparent(node.id, target[0]) } } }
+        end
+      end
+      start = nil
+    end
+  end
+
+  private def create_node : Nil
+    parent = selection.get || document.nodes.first.id
+    id = fresh_id("entity")
+    structure do |draft|
+      draft.append(parent, id)
+      if template = @node_template
+        template.call(draft, id)
+      elsif @registry.schemas.any? { |schema| schema.id == E::Transform::TYPE }
+        draft.add_component(id, E::Transform::BINDING, E::Transform.new)
+      end
+    end
+    select_node(id)
+  end
+
+  def duplicate_node : Nil
+    return unless selected = selection.get
+    id = fresh_id("#{selected}-copy")
+    structure { |draft| draft.duplicate(selected, id) }
+    select_node(id)
+  end
+
+  def delete_node : Nil
+    return unless id = selection.get
+    structure { |draft| draft.remove(id) }
+    select_node(nil)
+  end
+
+  private def reorder(offset : Int32) : Nil
+    if id = selection.get
+      structure { |draft| draft.reorder(id, offset) }
+    end
+  end
+
+  private def structure(*, expected_revision = document.revision, & : D::Draft ->) : Nil
+    viewport.cancel
+    document.edit(record_undo: true, expected_revision: expected_revision) { |draft| yield draft }
+  end
+
+  private def fresh_id(base : String) : String
+    ids = document.nodes.map(&.id).to_set
+    loop do
+      @sequence += 1
+      id = "#{base}-#{@sequence}"
+      return id unless ids.includes?(id)
+    end
+  end
+
+  private def build_inspector : Nil
+    @inspector_dirty = false
+    @inspector.children.to_a.each &.kill!
+    @inspector_menus.each &.kill!
+    @inspector_menus.clear
+    if @show_import && (session = @project_session)
+      show_import_form(session)
+      return
+    end
+    if asset_id = @asset_selected
+      if session = @project_session
+        database = session.database
+        asset = database.entry(asset_id)
+        @inspector << label(asset.reference)
+        @inspector << label(asset.path, muted: true)
+        @inspector << label(asset.kind, muted: true)
+        @inspector << label("GUID #{asset.guid}", muted: true, size: 12_f32)
+        @inspector << label("Revision #{session.artifact(asset.reference).revision[0, 12]}", muted: true, size: 12_f32)
+        unless asset.dependencies.empty?
+          @inspector << label("Uses", muted: true)
+          asset.dependencies.each do |guid|
+            reference = database.entry(guid).reference
+            @inspector << button(reference) { inspect_asset(reference) }
+          end
+        end
+        users = database.dependents(asset.reference)
+        unless users.empty?
+          @inspector << label("Used by", muted: true)
+          users.each { |reference| @inspector << button(reference) { inspect_asset(reference) } }
+        end
+        if asset.kind == "scene"
+          @inspector << button("Open Scene", test_id: "asset-open") { open_scene(asset.reference) }
+          @inspector << button("Place Instance", test_id: "asset-place") { place_asset(asset.reference, V.new) }
+        end
+        move = inline
+        destination = U::TextField.new(asset.path, @font, 13_f32)
+        move << field(destination, "Asset path", test_id: "asset-move-path")
+        move << button("Move", test_id: "asset-move") do
+          session.move_asset(asset.reference, destination.buffer.text.strip)
+          log("Moving #{asset.reference}; references keep its ID")
+        end
+        @inspector << move
+      elsif sample = @sample_asset
+        @inspector << label(sample[1])
+        @inspector << label(sample[0], muted: true)
+        @inspector << button("Place instance") { place_asset(asset_id, V.new) }
+      end
+      return
+    end
+    unless id = selection.get
+      @inspector << label("No selection", size: 16_f32)
+      @inspector << label("Select an entity in the scene or hierarchy to edit it.", muted: true)
+      return
+    end
+    if @selected.get.size > 1
+      build_batch_inspector(@selected.get)
+      return
+    end
+    node = document.nodes.find { |item| item.id == id }
+    inherited = !document.override_origin(id).nil?
+    @inspector << label(node.try(&.name) || id, size: 17_f32)
+    header = inline
+    header << label(node.try(&.parent) ? "Entity" : "Scene root", muted: true, size: 12_f32)
+    header << spacer
+    actions = [] of U::MenuAction
+    unless inherited
+      actions << menu_action("Rename") { begin_rename }
+    end
+    if node.try(&.parent) && !id.includes?('/')
+      actions << menu_action("Duplicate") { duplicate_node }
+      actions << menu_action("Move Up") { reorder(-1) }
+      actions << menu_action("Move Down") { reorder(1) }
+      actions << menu_action("Delete") { delete_node }
+    end
+    unless actions.empty?
+      header << toolbar_menu("Actions", "Entity actions", "entity-actions", actions, menus: @inspector_menus)
+    end
+    @inspector << header
+    types = document.component_types(id)
+    if inherited
+      @inspector << label("Components from reusable scene", muted: true)
+      if @project_session
+        if origin = document.override_origin(id)
+          if source = document.instance_asset(origin[0])
+            @inspector << button("Open Source Scene") { open_scene(source) }
+          end
+        end
+      end
+    else
+      rename_field(id, node.try(&.name) || id) if @editing_name == id
+      component_picker(id, types)
+    end
+    if (recent = @recent_component) && recent[0] == id && types.delete(recent[1])
+      types.unshift(recent[1])
+    end
+    revision = document.revision
+    types.each do |type|
+      schema = @registry.schema(type)
+      section = component_section
+      heading = inline
+      key = {id, type}
+      collapsed = @collapsed_components.includes?(key)
+      component_title = component_name(type)
+      disclosure = button(component_title, variant: :quiet, test_id: "component:#{type}") do
+        @collapsed_components.delete(key) unless @collapsed_components.add?(key)
+        @inspector_dirty = true
+      end
+      button_icon(disclosure, component_title, collapsed ? DISCLOSURE_RIGHT : DISCLOSURE_DOWN)
+      heading << disclosure
+      heading << spacer
+      heading << button("Copy", variant: :quiet, test_id: "copy:#{type}") do
+        copied = D::Draft::Values.new
+        schema.fields.each do |f|
+          if val = E::Property.new(document, id, type, f.key).value
+            copied[f.key] = val unless val.raw.nil?
+          end
+        end
+        @component_clipboard = {type, copied}
+        log("Copied #{component_title}")
+        @inspector_dirty = true
+      end
+      unless inherited
+        if schema.fields.any? { |f| !f.default.nil? }
+          heading << button("Reset", variant: :quiet, test_id: "reset:#{type}") do
+            reset_component_defaults(id, schema, revision)
+          end
+        end
+        heading << button("Remove", variant: :danger, test_id: "remove:#{type}") do
+          structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
+        end
+      end
+      section << heading
+      unless collapsed
+        if desc = schema.description
+          section << label(desc, muted: true, size: 11_f32)
+        end
+        if type == E::Transform::TYPE
+          inspect_transform(section, id, inherited)
+        else
+          schema.fields.each { |schema_field| inspect_field(section, id, schema, schema_field, inherited) }
+        end
+      end
+      @inspector << section
+    end
+    @extensions.panels(document).each { |panel| @inspector << panel }
+    @extensions.commands.each { |id| @inspector << button(id) { @extensions.run(id, document) } }
+  end
+
+  def begin_rename : Nil
+    return unless id = selection.get
+    return if document.override_origin(id)
+    @editing_name = id
+    @inspector_dirty = true
+    docks.select(:inspector)
+  end
+
+  private def rename_field(id : String, current : String) : Nil
+    name = U::TextField.new(current, @font, 13_f32)
+    row = inline
+    revision = document.revision
+    editor = field(name, "Entity name", test_id: "entity-name")
+    rename = -> do
+      structure(expected_revision: revision) { |draft| draft.rename(id, name.buffer.text.strip) }
+      @editing_name = nil
+      @inspector_dirty = true
+    end
+    on_return(editor) { rename.call }
+    row << editor
+    row << button("Rename", test_id: "rename") { rename.call }
+    row << button("Cancel", variant: :quiet) { @editing_name = nil; @inspector_dirty = true }
+    @inspector << row
+  end
+
+  private def on_return(control : Entity, &commit : ->) : Nil
+    control[U::Interactive].state.on(:click) do |event|
+      event.defer { command { commit.call } } unless event.local_position
+    end
+  end
+
+  private def inspect_transform(section : Entity, id : String, inherited : Bool) : Nil
+    groups = {"Position" => E::Transform::POSITION, "Rotation °" => E::Transform::ROTATION, "Scale" => E::Transform::SCALE}
+    groups.each do |title, keys|
+      row = inline
+      name = label(title, muted: true, size: 12_f32)
+      name << name[U::Style].with_layout(L::Style.new(width: L::Length.points(65_f32), shrink: 0_f32, padding: 3_f32))
+      row << name
+      keys.each_with_index do |key, axis|
+        property = E::Property.new(document, id, E::Transform::TYPE, key)
+        value = property.value
+        original = value.try { |v| D::Properties.number(v).try(&.round(5).to_s) } || ""
+        input = U::TextField.new(original, @font, 12_f32)
+        control = field(input, "#{id}.#{key}", test_id: "field:#{E::Transform::TYPE}:#{key}")
+        on_return(control) do
+          next if input.buffer.text == original
+          number = input.buffer.text.to_f64? || raise D::Error.new("Enter a number for #{title} #{%w(X Y Z)[axis]}")
+          submit_property(property, JSON::Any.new(number))
+        end
+        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(0_f32), gap: 2_f32)))
+        axis_label = %w(X Y Z)[axis]
+        if inherited && document.overridden?(id, E::Transform::TYPE, key)
+          column << button("#{axis_label} · Reset", variant: :quiet) { viewport.cancel; property.reset }
+        else
+          column << label(axis_label, muted: true, size: 11_f32)
+        end
+        column << control
+        row << column
+      end
+      section << row
+    end
+    section << label("Return to apply", muted: true, size: 11_f32)
+  end
+
+  private def show_import_form(session : E::ProjectSession) : Nil
+    @inspector << label("Import a project file")
+    source = U::TextField.new("", @font, 13_f32)
+    id = U::TextField.new("", @font, 13_f32)
+    kind = U::TextField.new("scene", @font, 13_f32)
+    @inspector << label("Path in #{File.basename(session.project.asset_root)}", muted: true)
+    @inspector << field(source, "Asset path", test_id: "import-path")
+    @inspector << label("Logical asset ID", muted: true)
+    @inspector << field(id, "Logical asset ID", test_id: "import-id")
+    @inspector << label("Asset kind", muted: true)
+    @inspector << field(kind, "Asset kind", test_id: "import-kind")
+    @inspector << button("Import", test_id: "asset-import") do
+      session.add_asset(id.buffer.text.strip, kind.buffer.text.strip, source.buffer.text.strip)
+      log("Preparing #{id.buffer.text.strip}")
+    end
+  end
+
+  private def reset_component_defaults(id : String, schema : D::Schema, revision : UInt64) : Nil
+    viewport.cancel
+    document.edit_component(schema.id, expected_revision: revision) do |draft|
+      schema.fields.each do |f|
+        prop = E::Property.new(document, id, schema.id, f.key)
+        if def_val = f.default
+          prop.assign(draft, def_val)
+        elsif !f.required?
+          draft.apply(prop.reset_operation)
+        end
+      end
+    end
+  end
+
+  private def build_batch_inspector(ids : Array(String)) : Nil
+    @inspector << label("#{ids.size} entities selected", size: 16_f32)
+    revision = document.revision
+    editable_ids = ids.reject { |id| !document.override_origin(id).nil? }
+    unless editable_ids.empty?
+      batch_component_picker(editable_ids, revision)
+    end
+    shared = ids.map { |id| document.component_types(id) }.reduce { |a, b| a & b }
+    shared.each do |type|
+      section = component_section
+      section << label(component_name(type))
+      @registry.schema(type).fields.each do |info|
+        next if info.kind.action? || info.kind.entity?
+        properties = ids.map { |id| E::Property.new(document, id, type, info.key) }
+        current = properties.map(&.value).uniq
+        row = inline
+        row << label("Mixed", muted: true, size: 11_f32) if current.size > 1
+        read = value_control(row, info, current.size == 1 ? current.first : nil, "batch:#{type}", info.key)
+        row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+          viewport.cancel
+          document.edit_component(type, expected_revision: revision) do |draft|
+            properties.each { |property| property.assign(draft, value) }
+          end
+        end
+        section << row
+      end
+      @inspector << section
+    end
+  end
+
+  private def batch_component_picker(ids : Array(String), revision : UInt64) : Nil
+    unless @batch_component_picker
+      @inspector << button("+ Add Component to All (#{ids.size})", test_id: "batch-add-component") do
+        @batch_component_picker = true
+        @component_search.buffer.replace_all("")
+        @filtered_components = ""
+        @inspector_dirty = true
+      end
+      return
+    end
+    picker = component_section
+    header = inline
+    header << label("Attach to #{ids.size} entities", size: 12_f32)
+    header << spacer
+    header << button("Cancel", variant: :quiet) { @batch_component_picker = false; @inspector_dirty = true }
+    picker << header
+    picker << field(@component_search, "Filter components", test_id: "component-search")
+    query = @filtered_components.downcase
+    candidates = @registry.schemas.select do |schema|
+      schema.fields.none? { |f| f.required? && f.default.nil? } &&
+        ids.any? { |id| !document.component_types(id).includes?(schema.id) } &&
+        schema_matches?(schema, query)
+    end
+    render_grouped_components(picker, candidates) do |candidate|
+      structure(expected_revision: revision) do |draft|
+        ids.each do |id|
+          next if document.component_types(id).includes?(candidate.id)
+          draft.add_component(id, candidate.id, D::Draft::Values.new)
+        end
+      end
+      @batch_component_picker = false
+      @inspector_dirty = true
+    end
+    @inspector << picker
+  end
+
+  private def component_section : Entity
+    panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 6_f32, gap: 4_f32, shrink: 0_f32)))
+    panel << U::BoxStyle.new(fill: :background, radius: 5_f32, border: U::Border.new(1_f32, :border))
+    panel
+  end
+
+  private def component_picker(id : String, types : Array(String)) : Nil
+    revision = document.revision
+    if @component_picker != id
+      bar_row = inline
+      bar_row << button("+ Add Component", variant: :primary, test_id: "add-component") do
+        @component_picker = id
+        @component_search.buffer.replace_all("")
+        @filtered_components = ""
+        @inspector_dirty = true
+      end
+      if clip = @component_clipboard
+        clip_type, clip_values = clip
+        if @registry.schemas.any?(&.id.==(clip_type))
+          action_label = types.includes?(clip_type) ? "Paste Values" : "Paste #{component_name(clip_type)}"
+          bar_row << button(action_label, test_id: "paste-component") do
+            if types.includes?(clip_type)
+              viewport.cancel
+              document.edit_component(clip_type, expected_revision: revision) do |draft|
+                clip_values.each { |k, v| draft.set(id, clip_type, k, v) }
+              end
+            else
+              attach_component(id, clip_type, clip_values.dup, revision)
+            end
+          end
+        end
+      end
+      @inspector << bar_row
+      return
+    end
+
+    picker = component_section
+    top = inline
+    top << label("Add Component", size: 13_f32)
+    top << spacer
+    top << button("Cancel", variant: :quiet, test_id: "cancel-component") { close_component_picker }
+    picker << top
+    if draft_schema = @new_schema
+      picker << label("Configure #{component_name(draft_schema.id)}", muted: true, size: 12_f32)
+      fields = draft_schema.fields.map do |info|
+        row = inline
+        read = value_control(row, info, info.default, "new:#{draft_schema.id}", info.key, creating: true)
+        picker << row
+        {info.key, read}
+      end
+      picker << button("Add #{component_name(draft_schema.id)}", variant: :primary, test_id: "confirm:#{draft_schema.id}") do
+        values = D::Draft::Values.new
+        fields.each { |key, read| read.call.try { |value| values[key] = value } }
+        attach_component(id, draft_schema.id, values, revision)
+      end
+    else
+      picker << field(@component_search, "Filter components", test_id: "component-search")
+      query = @filtered_components.downcase
+      available = @registry.schemas.reject { |schema| types.includes?(schema.id) }.select { |s| schema_matches?(s, query) }
+      if available.empty?
+        picker << label(query.empty? ? "All registered components are attached" : "No matching components", muted: true)
+      else
+        render_grouped_components(picker, available) do |candidate|
+          if candidate.fields.any? { |info| info.required? && info.default.nil? }
+            @new_schema = candidate
+            @inspector_dirty = true
+          else
+            attach_component(id, candidate.id, D::Draft::Values.new, revision)
+          end
+        end
+      end
+    end
+    @inspector << picker
+  end
+
+  private def schema_matches?(schema : D::Schema, query : String) : Bool
+    return true if query.empty?
+    component_name(schema.id).downcase.includes?(query) ||
+      schema.id.downcase.includes?(query) ||
+      schema_category(schema).downcase.includes?(query) ||
+      (schema.description.try(&.downcase.includes?(query)) || false)
+  end
+
+  private def schema_category(schema : D::Schema) : String
+    if cat = schema.category
+      return cat
+    end
+    prefix = schema.id.split('.').first
+    case prefix
+    when "garnet" then "Engine"
+    else               prefix.capitalize
+    end
+  end
+
+  private def render_grouped_components(container : Entity, schemas : Array(D::Schema), &on_pick : D::Schema ->) : Nil
+    groups = schemas.group_by { |s| schema_category(s) }
+    order = ["Core", "Camera", "Lighting", "Effects", "Rendering", "Scripting", "Engine"]
+    sorted_cats = groups.keys.sort_by { |cat| {order.index(cat) || 99, cat.downcase} }
+    sorted_cats.each do |cat|
+      container << label(cat, muted: true, size: 11_f32)
+      groups[cat].sort_by { |s| component_name(s.id).downcase }.each do |candidate|
+        btn = button(component_name(candidate.id), test_id: "attach:#{candidate.id}") { on_pick.call(candidate) }
+        container << btn
+      end
+    end
+  end
+
+  private def attach_component(id : String, type : String, values : D::Draft::Values, revision : UInt64) : Nil
+    structure(expected_revision: revision) { |draft| draft.add_component(id, type, values) }
+    @recent_component = {id, type}
+    close_component_picker
+  end
+
+  private def close_component_picker : Nil
+    @component_picker = nil
+    @batch_component_picker = false
+    @new_schema = nil
+    @inspector_dirty = true
+  end
+
+  private def component_name(type : String) : String
+    if name = @component_labels[type]?
+      return name
+    end
+    if schema = @registry.schemas.find(&.id.==(type))
+      if title = schema.label
+        return title
+      end
+    end
+    case type
+    when E::Transform::TYPE  then "Transform"
+    when "garnet.ui.actions" then "Actions"
+    else                          type
+    end
+  end
+
+  private def field_label(info : D::Field) : String
+    info.label || info.key.gsub('_', ' ').split.map(&.capitalize).join(' ')
+  end
+
+  private def inspect_field(section : Entity, id : String, schema : D::Schema, info : D::Field, inherited : Bool) : Nil
+    type = schema.id
+    property = E::Property.new(document, id, type, info.key)
+    current = property.value
+    row = inline
+    asset_type = info.reference_type if info.kind.asset?
+    extra_rows = [] of Entity
+    if asset_type
+      row << label(field_label(info), muted: true, size: 12_f32)
+      row << spacer
+      row << label(current.try(&.as_s?) || "None", size: 12_f32)
+      assets = @registry.asset_ids(asset_type)
+      picker_key = "#{id}:#{type}:#{info.key}"
+      if assets.size > 6
+        row << button(@open_asset_picker == picker_key ? "Close" : "Choose", variant: :quiet) do
+          @open_asset_picker = @open_asset_picker == picker_key ? nil : picker_key
+          @inspector_dirty = true
+        end
+      end
+    else
+      commit = ->(val : JSON::Any) { submit_property(property, val) }
+      read = value_control(row, info, current, type, "#{id}.#{info.key}", on_commit: commit, extra_rows: extra_rows)
+      row << button("Set", variant: :quiet, test_id: "set:#{type}:#{info.key}") do
+        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+        submit_property(property, value)
+      end
+    end
+    if inherited
+      if document.overridden?(id, type, info.key)
+        row << button("Reset", variant: :quiet) do
+          viewport.cancel
+          property.reset
+        end
+      else
+        row << label("Inherited", muted: true, size: 11_f32)
+      end
+      if info.kind.action? && !info.required? && current && !current.raw.nil?
+        section << button("Clear #{field_label(info)}", variant: :quiet) { submit_property(property, JSON::Any.new(nil)) }
+      end
+    elsif !info.required? && current && !current.raw.nil?
+      row << button(info.default ? "Reset" : "Clear", variant: :quiet) do
+        viewport.cancel
+        property.reset
+      end
+    end
+    section << row
+    extra_rows.each { |extra| section << extra }
+    # Expandable color palette & quick-tint picker
+    if info.kind.color? && @open_color_picker == "#{type}:#{info.key}"
+      presets = [
+        {"Warm Sun", [1.0, 0.94, 0.80, 1.0]},
+        {"Dusk Gold", [1.0, 0.72, 0.42, 1.0]},
+        {"Lantern", [1.0, 0.68, 0.28, 1.0]},
+        {"Cool Sky", [0.48, 0.68, 0.88, 1.0]},
+        {"Lagoon", [0.22, 0.74, 0.78, 1.0]},
+        {"Mist", [0.76, 0.85, 0.90, 1.0]},
+        {"Shadow", [0.24, 0.30, 0.42, 1.0]},
+        {"White", [1.0, 1.0, 1.0, 1.0]},
+      ]
+      swatch_row = bar
+      presets.each do |(pname, rgba)|
+        btn = button(pname, variant: :quiet) do
+          submit_property(property, JSON::Any.new(rgba.map { |c| JSON::Any.new(c) }))
+        end
+        swatch_row << btn
+      end
+      section << swatch_row
+    end
+    # Scene entity picker for Entity references
+    if info.kind.entity?
+      picker_key = "#{id}:#{type}:#{info.key}"
+      ent_bar = inline
+      if (target_id = current.try(&.as_s?)) && document.preview[target_id]?
+        ent_bar << button("Jump to #{target_id}", variant: :quiet) { select_node(target_id) }
+      end
+      ent_bar << button(@open_entity_picker == picker_key ? "Hide Entities" : "Pick Entity", variant: :quiet) do
+        @open_entity_picker = @open_entity_picker == picker_key ? nil : picker_key
+        @inspector_dirty = true
+      end
+      section << ent_bar
+      if @open_entity_picker == picker_key
+        candidates = bar
+        expected = info.reference_type
+        document.nodes.each do |node|
+          next if expected && !document.component_types(node.id).any? { |t| @registry.component_type(t) == expected }
+          candidates << button(node.name || node.id, marked: current.try(&.as_s?) == node.id, variant: :quiet) do
+            @open_entity_picker = nil
+            submit_property(property, JSON::Any.new(node.id))
+          end
+        end
+        section << candidates
+      end
+    end
+    if asset_type
+      assets = @registry.asset_ids(asset_type)
+      picker_key = "#{id}:#{type}:#{info.key}"
+      if assets.size <= 6 || @open_asset_picker == picker_key
+        options = bar
+        assets.each do |asset|
+          options << button(asset, marked: current.try(&.as_s?) == asset) do
+            @open_asset_picker = nil
+            submit_property(property, JSON::Any.new(asset))
+          end
+        end
+        section << options unless options.children.empty?
+      end
+    end
+    action_choices(section, id, info, property) if info.kind.action?
+    custom = @extensions.control(property) { |value| command { viewport.cancel; property.submit(value) } }
+    section << custom if custom
+  end
+
+  private def value_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
+                            *, creating = false, on_commit : Proc(JSON::Any, Nil)? = nil,
+                            extra_rows : Array(Entity)? = nil) : Proc(JSON::Any?)
+    row << label(field_label(info), muted: true, size: 12_f32)
+    test_id = "field:#{namespace}:#{info.key}"
+    if info.kind.boolean? && (info.required? || !current.nil?)
+      initial = current.try(&.as_bool?) || false
+      state = Garnet::Signals::State(Bool).new(initial)
+      control = U::Widgets.checkbox(state, nil, U::Style.new(layout: L::Style.new(
+        width: L::Length.points(24_f32), height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32)))
+      control << U::Semantics.new(:checkbox, name, test_id: test_id)
+      status = label(initial ? "On" : "Off", muted: !initial, size: 12_f32)
+      control[U::Interactive].state.on(:click) do |event|
+        event.defer do
+          val = state.get
+          status << U::Caption.new(U::Label.new(val ? "On" : "Off", @font, 12_f32, THEME.color(val ? :foreground : :muted)))
+          command { on_commit.call(JSON::Any.new(val)) } if on_commit
+        end
+      end
+      row << spacer
+      row << control
+      row << status
+      return -> { JSON::Any.new(state.get).as(JSON::Any?) }
+    end
+
+    if count = info.kind.components
+      return vector_control(row, info, current, namespace, name, test_id, count, on_commit: on_commit)
+    end
+    if info.kind.enum?
+      return choice_control(row, info, current, test_id, on_commit: on_commit, extra_rows: extra_rows)
+    end
+
+    text = current.try { |value| value.raw.nil? ? "" : (value.as_s? || value.to_json) } || ""
+    input = U::TextField.new(text, @font, 12_f32)
+    bounded_slider = !creating && info.kind.number? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
+    if bounded_slider && (lo = info.minimum) && (hi = info.maximum)
+      cur_f = (current.try { |v| D::Properties.number(v) } || info.default.try { |v| D::Properties.number(v) } || lo).clamp(lo, hi).to_f32
+      slider_state = Garnet::Signals::State(Float32).new(cur_f)
+      slider = U::Widgets.slider(slider_state, minimum: lo.to_f32, maximum: hi.to_f32,
+        style: U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: L::Length.points(64_f32),
+          height: L::Length.points(20_f32), padding: 2_f32)))
+      slider << U::Semantics.new(:slider, name, test_id: "slider:#{namespace}:#{info.key}")
+      slider[U::Interactive].state.on(:pointer_move) do |event|
+        if slider[U::Interactive].state.pressed.get
+          event.defer { input.buffer.replace_all(slider_state.get.to_f64.round(3).to_s) }
+        end
+      end
+      slider[U::Interactive].state.on(:pointer_up) do |event|
+        event.defer do
+          v = slider_state.get.to_f64.round(4)
+          input.buffer.replace_all(v.round(3).to_s)
+          command { on_commit.call(JSON::Any.new(v)) } if on_commit
+        end
+      end
+      row << slider
+      control = field(input, name, test_id: test_id, grow: 0_f32)
+      control << control[U::Style].with_layout(L::Style.new(width: L::Length.points(58_f32),
+        height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32))
+    else
+      control = field(input, name, test_id: test_id)
+    end
+    read = -> do
+      value = input.buffer.text
+      if value.empty? && (!info.kind.text? || (creating && !info.required? && !current))
+        nil
+      elsif info.kind.text? || info.kind.asset? || info.kind.entity?
+        JSON::Any.new(value)
+      else
+        # Numbers, booleans, actions, arrays and records are edited as JSON.
+        JSON.parse(value)
+      end
+    end
+    if on_commit
+      on_return(control) do
+        if parsed = read.call
+          on_commit.call(parsed)
+        end
+      end
+    end
+    row << control
+    read
+  end
+
+  # Edits a vector, color or quaternion as one number field per component.
+  private def vector_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
+                             test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil) : Proc(JSON::Any?)
+    values = current.try(&.as_a?) || [] of JSON::Any
+    if info.kind.color?
+      swatch = values.map { |item| item.as_f? || item.as_i64?.try(&.to_f64) || 0.0 }
+      color = Garnet::Color.new(*{0, 1, 2}.map { |index| swatch[index]?.try(&.to_f32) || 0_f32 }, swatch[3]?.try(&.to_f32) || 1_f32)
+      swatch_box = U::Widgets.button(style: U::Style.new(layout: L::Style.new(width: L::Length.points(20_f32), height: L::Length.points(20_f32),
+        shrink: 0_f32)))
+      swatch_box << U::BoxStyle.new(fill: color, radius: 4_f32, border: U::Border.new(1_f32, :border))
+      swatch_box << U::CursorHint.new(:hand)
+      color_key = "#{namespace}:#{info.key}"
+      swatch_box[U::Interactive].state.on(:click) do |event|
+        event.defer do
+          @open_color_picker = @open_color_picker == color_key ? nil : color_key
+          @inspector_dirty = true
+        end
+      end
+      row << swatch_box
+    end
+    inputs = Array(U::TextField).new
+    controls = Array(Entity).new
+    count.times do |index|
+      raw_v = values[index]?.try { |v| D::Properties.number(v).try(&.round(3).to_s) || v.to_json } || ""
+      input = U::TextField.new(raw_v, @font, 12_f32)
+      control = field(input, "#{name}[#{index}]", test_id: "#{test_id}:#{index}")
+      row << control
+      inputs << input
+      controls << control
+    end
+    read = -> do
+      texts = inputs.map(&.buffer.text.strip)
+      if texts.all?(&.empty?)
+        nil
+      else
+        JSON::Any.new(texts.map_with_index do |text, index|
+          number = text.to_f64? || raise D::Error.new("Enter a number for #{info.key}[#{index}]")
+          JSON::Any.new(number)
+        end)
+      end
+    end
+    if on_commit
+      controls.each do |ctrl|
+        on_return(ctrl) do
+          if parsed = read.call
+            on_commit.call(parsed)
+          end
+        end
+      end
+    end
+    read
+  end
+
+  # Edits an enum field by choosing one of its options (commits immediately when editing live).
+  private def choice_control(row : Entity, info : D::Field, current : JSON::Any?, test_id : String,
+                             *, on_commit : Proc(JSON::Any, Nil)? = nil,
+                             extra_rows : Array(Entity)? = nil) : Proc(JSON::Any?)
+    choice = current.try(&.as_s?)
+    if extra_rows
+      row << spacer
+      pills = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
+      info.options.not_nil!.each do |option|
+        pretty = option.gsub('_', ' ').split.map(&.capitalize).join(' ')
+        pills << button(pretty, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
+          choice = option
+          on_commit.try &.call(JSON::Any.new(option))
+        end
+      end
+      extra_rows << pills
+    else
+      shown = label(current.try(&.as_s?) || "Unset", size: 12_f32)
+      row << shown
+      info.options.not_nil!.each do |option|
+        row << button(option, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
+          choice = option
+          shown << U::Caption.new(U::Label.new(option, @font, 12_f32, THEME.color(:foreground)))
+          on_commit.try &.call(JSON::Any.new(option))
+        end
+      end
+    end
+    -> { choice.try { |value| JSON::Any.new(value) } }
+  end
+
+  private def submit_property(property : E::Property, value : JSON::Any) : Nil
+    viewport.cancel
+    property.submit(value)
+  end
+
+  private def action_choices(section : Entity, id : String, info : D::Field, property : E::Property) : Nil
+    return unless slot = info.event_slot
+    if current_h = property.value.try(&.as_h?)
+      if bound_id = current_h["id"]?.try(&.as_s?)
+        bound_schema = @registry.actions(slot).find(&.id.==(bound_id))
+        bound_name = bound_schema.try(&.label) || bound_id
+        args_h = current_h["values"]?.try(&.as_h?)
+        summary = if args_h && !args_h.empty?
+                    args_h.map { |k, v| "#{k}=#{v.as_s? || v.to_json}" }.join(", ")
+                  else
+                    "no args"
+                  end
+        section << label("Bound: #{bound_name} (#{summary})", size: 11_f32)
+      end
+    end
+    @registry.actions(slot).each do |action|
+      title = action.label || action.id
+      show_action_form(section, id, info, property, action) unless action.fields.empty?
+      required = action.fields.select { |field| field.required? && field.default.nil? }
+      if required.empty?
+        section << button(title) do
+          link = D::ActionLink(U::Event).new(action.id, action.version, D::Draft::Values.new)
+          submit_property(property, link.to_value)
+        end
+      elsif required.size == 1 && (target = required.first).kind.entity?
+        origin = document.override_origin(id)
+        document.nodes.each do |node|
+          reference = if origin
+                        placement = origin[0]
+                        if node.id == placement
+                          document.override_origin(placement).not_nil![1]
+                        elsif node.id.starts_with?("#{placement}/")
+                          node.id[(placement.size + 1)..]
+                        end
+                      else
+                        node.id
+                      end
+          next unless reference
+          if expected = target.reference_type
+            next unless document.component_types(node.id).any? { |type| @registry.component_type(type) == expected }
+          end
+          section << button("#{title} to #{node.name || node.id}") do
+            link = D::ActionLink(U::Event).new(action.id, action.version, {target.key => JSON::Any.new(reference)})
+            submit_property(property, link.to_value)
+          end
+        end
+      end
+    end
+  end
+
+  private def show_action_form(section : Entity, id : String, info : D::Field, property : E::Property, action : D::Schema) : Nil
+    key = {id, property.component, info.key, action.id}
+    suffix = "#{info.key}:#{action.id}"
+    title = action.label || action.id
+    if @action_form != key
+      section << button("Configure #{title}", test_id: "configure-action:#{suffix}") do
+        @action_form = key
+        @inspector_dirty = true
+      end
+      return
+    end
+    current = property.value.try(&.as_h?)
+    current = current.try(&.["values"]?.try(&.as_h?)) if current.try(&.["id"]?.try(&.as_s?)) == action.id
+    readers = action.fields.to_h do |field|
+      row = inline
+      read = value_control(row, field, current.try(&.[field.key]?) || field.default, "action:#{suffix}", field.key, creating: true)
+      section << row
+      {field, read}
+    end
+    section << button("Bind #{title}", variant: :primary, test_id: "bind-action:#{suffix}") do
+      values = D::Draft::Values.new
+      readers.each do |field, read|
+        if value = read.call
+          values[field.key] = value
+        elsif field.required? && field.default.nil?
+          raise D::Error.new("Enter a value for #{field.key}")
+        end
+      end
+      link = D::ActionLink(U::Event).new(action.id, action.version, values)
+      submit_property(property, link.to_value)
+      @action_form = nil
+      @inspector_dirty = true
+    end
+  end
+
+  private def entity_preset_actions : Array(U::MenuAction)
+    actions = [] of U::MenuAction
+    has_xform = @registry.schemas.any?(&.id.==(E::Transform::TYPE))
+    return actions unless has_xform
+    actions << menu_action("Empty Group") do
+      create_preset_entity("group", "Group") { |_draft, _id| }
+    end
+    if @registry.schemas.any?(&.id.==("garnet.light3d"))
+      actions << menu_action("Point Light") do
+        create_preset_entity("light", "Point Light", pos: V.new(0_f32, 2.5_f32, 0_f32)) do |draft, id|
+          draft.add_component(id, "garnet.light3d", {"kind" => JSON::Any.new("point"), "intensity" => JSON::Any.new(1.5), "range" => JSON::Any.new(10.0)})
+        end
+      end
+      actions << menu_action("Directional Sun") do
+        create_preset_entity("sun", "Sun Light", pos: V.new(0_f32, 10.0_f32, 0_f32)) do |draft, id|
+          draft.add_component(id, "garnet.light3d", {"kind" => JSON::Any.new("directional"), "intensity" => JSON::Any.new(1.2)})
+        end
+      end
+    end
+    if @registry.schemas.any?(&.id.==("garnet.camera3d"))
+      actions << menu_action("Camera 3D") do
+        create_preset_entity("camera", "Camera 3D", pos: V.new(0_f32, 6.0_f32, 12.0_f32)) do |draft, id|
+          draft.add_component(id, "garnet.camera3d", D::Draft::Values.new)
+        end
+      end
+    end
+    if @registry.schemas.any?(&.id.==("garnet.trigger_zone"))
+      actions << menu_action("Trigger Zone") do
+        create_preset_entity("trigger", "Trigger Zone", pos: V.new(0_f32, 0.5_f32, 0_f32)) do |draft, id|
+          draft.add_component(id, "garnet.trigger_zone", D::Draft::Values.new)
+        end
+      end
+    end
+    actions
+  end
+
+  private def create_preset_entity(prefix : String, title : String, *, pos = V.new, &configure : D::Draft, String ->) : Nil
+    parent = selection.get || document.nodes.first.id
+    id = fresh_id(prefix)
+    structure do |draft|
+      draft.append(parent, id)
+      draft.rename(id, title)
+      draft.add_component(id, E::Transform::BINDING, E::Transform.new(position: pos))
+      configure.call(draft, id)
+    end
+    select_node(id)
+    log("Added #{title}")
+  end
+
+  private def all_placeables : Array(E::Placeable)
+    items = @placeables.dup
+    if @registry.schemas.any?(&.id.==("garnet.light3d")) && items.none?(&.id.==("builtin.point_light"))
+      items << E::Placeable.new("builtin.point_light", "Point Light", "Lights & FX",
+        ->(draft : D::Draft, id : String, pos : V, _yaw : Float32, _scale : Float32) {
+          draft.append(document.nodes.first.id, id)
+          draft.rename(id, "Point Light")
+          draft.add_component(id, E::Transform::BINDING, E::Transform.new(position: pos + V.new(0_f32, 2.0_f32, 0_f32)))
+          draft.add_component(id, "garnet.light3d", {"kind" => JSON::Any.new("point"), "intensity" => JSON::Any.new(1.5), "range" => JSON::Any.new(10.0)})
+        }, accent: Garnet::Color.new(1.0_f32, 0.78_f32, 0.30_f32, 1_f32))
+    end
+    if @registry.schemas.any?(&.id.==("garnet.trigger_zone")) && items.none?(&.id.==("builtin.trigger_zone"))
+      items << E::Placeable.new("builtin.trigger_zone", "Trigger Zone", "Triggers",
+        ->(draft : D::Draft, id : String, pos : V, _yaw : Float32, _scale : Float32) {
+          draft.append(document.nodes.first.id, id)
+          draft.rename(id, "Trigger Zone")
+          draft.add_component(id, E::Transform::BINDING, E::Transform.new(position: pos))
+          draft.add_component(id, "garnet.trigger_zone", D::Draft::Values.new)
+        }, accent: Garnet::Color.new(0.24_f32, 0.88_f32, 0.62_f32, 1_f32))
+    end
+    if session = @project_session
+      session.database.entries("scene").sort_by(&.reference).each do |asset|
+        next if asset.reference == session.active_id
+        ref = asset.reference
+        items << E::Placeable.new("scene:#{ref}", File.basename(asset.path, ".json"), "Scenes",
+          ->(draft : D::Draft, id : String, pos : V, _yaw : Float32, _scale : Float32) {
+            draft.instantiate(document.nodes.first.id, id, ref)
+            if draft.component_types(id).includes?(E::Transform::TYPE) && (source = draft.override_origin(id))
+              E::Transform::POSITION.each_with_index do |key, index|
+                draft.set_override(id, source[1], E::Transform::TYPE, key, JSON::Any.new(pos[index].to_f64))
+              end
+            end
+          }, accent: Garnet::Color.new(0.45_f32, 0.68_f32, 0.96_f32, 1_f32))
+      end
+    end
+    items
+  end
+
+  private def build_palette : Nil
+    @palette_dirty = false
+    @palette.children.to_a.each &.kill!
+    items = all_placeables
+    if items.empty?
+      @palette << label("No placeable props registered", muted: true)
+      return
+    end
+    top = inline
+    top << label("Search", muted: true, size: 12_f32)
+    top << field(@palette_filter, "Filter palette", test_id: "palette-search")
+    if active = @active_placeable
+      top << label(viewport.tool.place? ? "Stamping: #{active.name}" : "Selected: #{active.name}", size: 12_f32)
+    end
+    @palette << top
+
+    categories = ["All"] + items.map(&.category).uniq
+    @palette_category = "All" unless categories.includes?(@palette_category)
+    cats = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
+    categories.each do |cat|
+      cats << button(cat, marked: @palette_category == cat, variant: :quiet, test_id: "palette-cat:#{cat.downcase}") do
+        @palette_category = cat
+        @palette_dirty = true
+      end
+    end
+    @palette << cats
+
+    @palette_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
+    query = @filtered_palette.downcase
+    items.each do |item|
+      next unless @palette_category == "All" || item.category == @palette_category
+      next unless query.empty? || item.name.downcase.includes?(query) || item.category.downcase.includes?(query) || item.id.downcase.includes?(query)
+      @palette_entries << palette_card(item)
+    end
+    @palette << @palette_entries
+  end
+
+  private def palette_card(item : E::Placeable) : Entity
+    active = @active_placeable.try(&.id) == item.id && viewport.tool.place?
+    card = U::Widgets.button(style: U::Style.new(
+      layout: L::Style.new(width: L::Length.points(92_f32), height: L::Length.points(84_f32),
+        padding: 4_f32, gap: 3_f32, align: :center, shrink: 0_f32), clip: true, rounded_clip: false))
+    card << U::Semantics.new(:button, "Place #{item.name}", test_id: "palette:#{item.id}")
+    card << U::CursorHint.new(:hand)
+    card << U::BoxStyle.new(
+      fill: active ? :accent : :background,
+      radius: 5_f32,
+      border: U::Border.new(active ? 2_f32 : 1_f32, active ? :primary : :border))
+
+    thumb = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(78_f32),
+      height: L::Length.points(50_f32), shrink: 0_f32), clip: true, rounded_clip: false))
+    thumb << U::BoxStyle.new(fill: Garnet::Color.new(0.11_f32, 0.13_f32, 0.16_f32, 1_f32), radius: 3_f32)
+    if tex = item.preview
+      thumb << U::ContentPaint.new do |canvas, tw, th|
+        aspect = tex.width.to_f32 / {tex.height, 1}.max.to_f32
+        dw, dh = if aspect >= tw / th
+                   {tw - 4_f32, (tw - 4_f32) / aspect}
+                 else
+                   {(th - 4_f32) * aspect, th - 4_f32}
+                 end
+        canvas.save do
+          canvas.translate((tw - dw) * 0.5_f32, (th - dh) * 0.5_f32)
+          canvas.draw_image(Garnet::Graphics::TextureRegion.new(tex), dw, dh)
+        end
+      end
+    else
+      swatch = item.accent || Garnet::Color.new(0.45_f32, 0.62_f32, 0.80_f32, 1_f32)
+      thumb << U::ContentPaint.new do |canvas, tw, th|
+        canvas.fill(Garnet::Vector::Path.circle(tw * 0.5_f32, th * 0.5_f32, 14_f32), swatch)
+      end
+    end
+    card << thumb
+    card << U::Widgets.label(U::Label.new(item.name, @font, 11_f32, THEME.color(:foreground)),
+      U::Style.new(layout: L::Style.new(shrink: 0_f32), clip: true, rounded_clip: false))
+
+    state = card[U::Interactive].state
+    state.on(:click) do |event|
+      event.defer do
+        command do
+          @active_placeable = item
+          set_tool(:place)
+          @palette_dirty = true
+          log("Brush ready: #{item.name} — click in Scene to place (or drag onto Scene)")
+        end
+      end
+    end
+    state.on(:pointer_up) do |event|
+      if point = viewport.drop_point(event.x, event.y)
+        event.prevent_default
+        event.defer { command { place_from_palette(item, point) } }
+      end
+    end
+    card
+  end
+
+  private def stamp_active_placeable(point : V) : Nil
+    return unless item = @active_placeable
+    place_from_palette(item, point)
+  end
+
+  private def place_from_palette(item : E::Placeable, point : V) : Nil
+    prefix = item.id.split(/[:.]/).last.gsub(/[^a-zA-Z0-9_-]/, "-")
+    id = fresh_id(prefix)
+    yaw = @place_random_yaw ? (@place_rng.rand * 360.0).to_f32 : 0.0_f32
+    scale = @place_scale_jitter ? (0.85 + @place_rng.rand * 0.30).to_f32 : 1.0_f32
+    structure do |draft|
+      item.place.call(draft, id, point, yaw, scale)
+    end
+    select_node(id)
+    log("Placed #{item.name} at (#{point.x.round(2)}, #{point.y.round(2)}, #{point.z.round(2)})")
+  end
+
+  private def build_project : Nil
+    @project_entries.children.to_a.each &.kill!
+    if session = @project_session
+      query = @filtered_assets.downcase
+      session.database.entries.sort_by(&.reference).each do |asset|
+        next unless query.empty? || asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
+        @project_entries << asset_row(asset.reference, File.basename(asset.path), asset.kind == "scene", kind: asset.kind)
+      end
+    elsif sample = @sample_asset
+      @project_entries << asset_row(sample[0], sample[1], true, test_id: "asset:#{sample[0].split('.').last}")
+    end
+  end
+
+  private def inspect_asset(id : String) : Nil
+    select_node(nil)
+    @asset_selected = id
+    @inspector_dirty = true
+  end
+
+  private def asset_row(id : String, name : String, scene : Bool, *, kind : String? = nil, test_id = "asset:#{id}") : Entity
+    entry = button(name, test_id: test_id) { inspect_asset(id) }
+    if kind
+      entry.delete(U::Caption)
+      entry << entry[U::Style].with_layout(L::Style.new(direction: :row, align: :center, padding: 4_f32,
+        height: L::Length.points(27_f32), shrink: 0_f32))
+      entry << label(name)
+      entry << spacer
+      entry << label(kind.capitalize, muted: true, size: 12_f32)
+    end
+    if scene
+      entry[U::Interactive].state.on(:pointer_up) do |event|
+        if point = viewport.drop_point(event.x, event.y)
+          event.prevent_default
+          event.defer { command { place_asset(id, point) } }
+        end
+      end
+    end
+    entry
+  end
+
+  private def place_asset(asset : String, point : V) : Nil
+    prefix = asset.split('.').last.gsub(/[^a-zA-Z0-9_-]/, "-")
+    id = fresh_id(prefix)
+    structure do |draft|
+      draft.instantiate(document.nodes.first.id, id, asset)
+      if draft.component_types(id).includes?(E::Transform::TYPE) && (source = draft.override_origin(id))
+        E::Transform::POSITION.each_with_index do |key, index|
+          draft.set_override(id, source[1], E::Transform::TYPE, key, JSON::Any.new(point[index].to_f64))
+        end
+      end
+    end
+    select_node(id)
+    log("Placed #{asset}")
+  end
+
+  private def build_console : Nil
+    @console_dirty = false
+    @console.children.to_a.each &.kill!
+    row = bar
+    row << button("All", marked: !@errors_only) { @errors_only = false; @console_dirty = true }
+    row << button("Errors", marked: @errors_only) { @errors_only = true; @console_dirty = true }
+    row << button("Clear") { @messages.clear; @console_dirty = true }
+    @console << row
+    @messages.reverse_each do |entry|
+      next if @errors_only && !entry.error
+      if entry.error && (id = entry.entity) && document.preview[id]?
+        @console << button(entry.text, test_id: "diagnostic") { select_node(id); docks.select(:inspector) }
+      else
+        @console << label(entry.text, muted: !entry.error)
+      end
+    end
+  end
+
+  private def log(text : String) : Nil
+    @messages << Message.new(text)
+    @messages.shift if @messages.size > 200
+    @console_dirty = true
+  end
+
+  private def dock_json(state : U::DockState) : JSON::Any
+    case state
+    when U::DockStackState
+      JSON::Any.new({"panels" => JSON::Any.new(state.panels.map { |id| JSON::Any.new(id.to_s) }),
+                     "active" => JSON::Any.new(state.active.to_s), "collapsed" => JSON::Any.new(state.collapsed?)})
+    when U::DockSplitState
+      JSON::Any.new({"first" => dock_json(state.first), "second" => dock_json(state.second),
+                     "ratio" => JSON::Any.new(state.ratio.to_f64), "vertical" => JSON::Any.new(state.vertical?)})
+    else
+      raise ArgumentError.new("Unknown dock layout")
+    end
+  end
+
+  private def restore_layout : Nil
+    if (path = @layout_path) && File.exists?(path)
+      state = read_dock(JSON.parse(File.read(path)))
+      added = (PANELS + @plugin_views.keys) - layout_panels(state)
+      docks.restore(add_docks(state, added))
+    end
+  rescue error : ArgumentError | JSON::ParseException | KeyError | TypeCastError | IO::Error
+    docks.restore(default_layout)
+    log("Restored the default dock layout")
+  end
+
+  private def layout_panels(state : U::DockState) : Array(Symbol)
+    case state
+    when U::DockStackState then state.panels.to_a
+    when U::DockSplitState then layout_panels(state.first) + layout_panels(state.second)
+    else                        [] of Symbol
+    end
+  end
+
+  private def add_docks(state : U::DockState, added : Array(Symbol)) : U::DockState
+    return state if added.empty?
+    case state
+    when U::DockStackState
+      return state unless state.panels.includes?(:project)
+      U::DockStackState.new(state.panels.to_a + added, state.active, collapsed: state.collapsed?)
+    when U::DockSplitState
+      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio, vertical: state.vertical?)
+    else
+      state
+    end
+  end
+
+  private def read_dock(state : JSON::Any, depth = 0) : U::DockState
+    raise ArgumentError.new("Dock layout too deep") if depth > 12
+    if panels = state["panels"]?
+      U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s) }, panel_id(state["active"].as_s),
+        collapsed: state["collapsed"]?.try(&.as_bool) || false)
+    else
+      U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
+        state["ratio"].as_f.to_f32, vertical: state["vertical"].as_bool)
+    end
+  end
+
+  private def panel_id(name : String) : Symbol
+    (PANELS + @plugin_views.keys).find { |id| id.to_s == name } || raise ArgumentError.new("Unknown panel #{name}")
+  end
+end

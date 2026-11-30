@@ -1,0 +1,440 @@
+# Garnet Scene Data
+
+A code-first loader for editable scene documents. Register component schemas
+against concrete Crystal types, then give each schema a constructor that takes
+validated properties. Register named entity factories for code-owned defaults
+and behavior. The loader needs `garnet-ecs`, `garnet-content`, `garnet-math`
+and `garnet-color`, none of which has native dependencies.
+
+Crystal code owns behavior. A document only configures code-defined types and
+invokes code-registered factories; there is no scripting language. An editor
+edits documents through serializable `Operation`s and inspects a running game
+through the `Garnet::Inspector` socket protocol.
+
+```json
+{
+  "version": 1,
+  "root": {
+    "id": "player",
+    "factory": "actor",
+    "components": [
+      {"type": "position", "version": 1, "values": {"x": 32}}
+    ],
+    "children": []
+  }
+}
+```
+
+Each node can have a factory, versioned component values, and ordered children.
+Schemas expose field kinds, required keys and numeric bounds. Entity references
+use document IDs, with forward references resolved before constructors run.
+Asset IDs are resolved by the registered game code. Version migrations can
+rewrite a component's field map before validation. A document carries neither
+Crystal code nor runtime entity handles.
+
+Build with `registry.build(json)`. The result is an ordinary builder tree that
+can be adopted into a World. Access explicit nodes by source ID on that result.
+Construction validates the document before running entity factories and
+component constructors. Migrations run during validation and should be pure.
+Graphical editing and reload policies can use the same schema metadata.
+
+Projects using `garnet-scene` can require `garnet-scene-data/transform3d` and call `Garnet::SceneData::Transform3D.register(registry)`. This registers the same position, rotation (degrees) and scale properties used by the editor, and constructs native scene Transform3D components at runtime.
+
+## Annotated components
+
+Annotate a component and include `Garnet::SceneData::Authored`. The schema,
+decoder, encoder and live-edit binding are generated from the annotated
+instance variables, so a component needs no hand-written `Schema` or
+read/write lambdas.
+
+```crystal
+@[Data::Component(id: "example.gate", version: 2)]
+struct Gate < Garnet::Component
+  include Data::Authored
+
+  @[Data::Property(min: 24, max: 144, default: 64)]
+  getter width : Float64
+
+  def initialize(@width)
+  end
+end
+
+registry.register_all(GateProject) # every annotated type in the module, collected at compile time
+registry.register(Gate)            # or one type
+registry.register(Gate, Lever, Bridge) # or several, in order (not `{A, B}.each { |t| register(t) }`, which merges the types)
+```
+
+`Property` takes `key:` (defaults to the variable name; pin it before
+renaming the variable), `min:`, `max:`, `default:` (defaults to the variable
+initializer), `asset:` (a typed asset reference on a `String`), `slot:` (an
+action link on an `ActionLink(E)`) and `label:`. Variables without `Property`
+stay runtime-owned: decoding calls `new` with one named argument per authored
+field, so constructor validation still runs, and a live edit replaces only
+the authored fields with `copy_with`. `@[Data::Component(..., live: false)]`
+opts out of live edits.
+
+Types that are not components can include `Authored` too. Annotated with
+`Component`, they are configuration records for another component:
+`registry.register(MeshSetup, S::MeshDrawable3D) { |setup| ... }`. Without
+the annotation they are nested `Record` fields. `registry.action(slot, Args)`
+registers an action whose arguments are an `Authored` type. `Type.scene_binding`
+(or `Data.binding(Type)`) returns the generated `Binding`.
+
+Crystal annotations are inert, and a shard cannot add an inheritance hook to
+`Garnet::Component`, so the one-line `include` is what expands the generated
+methods inside the type. That keeps relative constants in annotation
+arguments and variable initializers resolvable.
+
+### Field kinds
+
+| Crystal type | Field kind | JSON |
+|---|---|---|
+| `Bool` | `Boolean` | `true` |
+| `Int32`, `Float64`, ... | `Number` | `1.5` |
+| `String` | `Text` (or `Asset` with `asset:`) | `"text"` |
+| `Garnet::Math::Vec2` / `Vec3` | `Vector2` / `Vector3` | `[x, y]` / `[x, y, z]` |
+| `Garnet::Color` | `Color` | `[r, g, b, a]` |
+| `Garnet::Math::Quaternion` | `Quaternion` | `[x, y, z, w]` |
+| an `Enum` | `Enum` | `"snake_case_name"` |
+| `Array(T)` | `Array` | `[...]` |
+| an `Authored` struct | `Record` | `{...}` |
+| `EntityReference(C)` | `Entity` | `"node-id"` |
+| `T?` | optional `T` | `null` allowed |
+
+Hand-written schemas use `Field.vector2`, `Field.vector3`, `Field.color`,
+`Field.quaternion`, `Field.choice`, `Field.array` and `Field.record`.
+`Properties` reads them with `vector3`, `color`, `choice`, `array`, `record`
+and `decode(key, Type)`. Validation recurses into arrays and records,
+including entity and asset references. Support another Crystal type by
+adding `Codec.kind`, `Codec.decode` and `Codec.encode` overloads.
+`Schema#to_json` describes fields for tools and the inspector protocol.
+
+## Typed bindings and live edits
+
+`Binding(T)` couples a `Schema` with a decoder and encoder for a Crystal
+configuration value. Register it with `registry.register(binding, Component)`
+and a block that constructs the component. Crystal can add or replace the
+same configuration through `Draft#add_component` and
+`Draft#set_configuration`. Define stable schema IDs and keys, field defaults
+and constraints, and migrations in the project's shared registration code.
+
+Use `Document#edit_live` outside an active World query or update boundary.
+It validates the candidate, prepares changed component values, and commits
+them to the existing preview. An inspector can pass `expected_revision`
+to reject a stale edit. `undo` and `redo` replay authored configurations
+through the same path. Keep simulation state in a separate component or
+pass an `update:` proc that builds a replacement from the old component
+and new configuration. Preparation callbacks must avoid mutating live
+state. Use `live: false` for components that require recreation and
+`Document#edit` for edits to the hierarchy or component set.
+
+Register reusable scene documents with `registry.scene_asset(id, source)`.
+`registry.instantiate(id, node: "west", overrides: [...])` builds a
+registered scene asset, or a node from a registered factory, without writing
+a document by hand. `Override.new(node, binding, value)` encodes a typed
+override; `registry.instance_document` returns the equivalent document.
+`draft.instantiate(parent, node, asset)` writes a reference to that scene.
+Its descendants have qualified IDs such as `west/gate` in the live instance.
+Entity references inside the source scene are local to each instance.
+`set_override` and `reset_override` edit sparse, versioned field overrides.
+Register `migrate_override` for sparse migrations, which can receive a subset
+of the source component fields.
+
+`Field.entity(key, Component)` filters entity references by registered
+component type. `Field.asset(key, kind)` checks logical IDs registered with
+`registry.asset` and leaves asset acquisition to the project. `Field.action`
+checks the declared event slot and argument schema. `registry.action`
+registers a compiled callback and `registry.action_link` constructs the
+serializable link from typed arguments in Crystal. For UI click and hover
+events, require `garnet-scene-data/ui_actions`, declare `garnet-ui` in the
+project, register `UIActions`, and call `UIActions.connect(entity)` once in
+the widget factory. The UI router's subscriptions read the current binding
+on each dispatch, including after undo or a rebind.
+
+## Edit operations and undo
+
+Every document edit is a list of `Operation`s, plain data that serializes to
+one JSON object each. A local inspector, an IPC client and tests submit the
+same edits:
+
+```json
+{"op": "set", "node": "west/gate", "component": "example.gate", "key": "width", "value": 96, "revision": 4}
+```
+
+`document.apply(operations)` applies them as one transaction and returns
+their inverses. `Draft` methods inside `edit`, `edit_live` and
+`edit_component` record the same operations. The available ops are `set`,
+`unset`, `set_override`, `reset_override`, `add_component`, `set_component`,
+`remove_component`, `add_node`, `instantiate`, `insert_node`, `remove_node`,
+`move_node`, `reparent`, `reorder`, `duplicate`, `rename`, `restore_node`
+and `replace_document`. `set` and `unset` on a node inside a placed scene
+write sparse overrides. An operation's `revision`, when set, must match the
+document. `replace_document` swaps in a whole version 1 document (its inverse
+restores the previous one); `document.replace(json)` applies it as one
+undoable edit, which is how an editor restores a recovery draft or pushes
+its document to a running game.
+
+Undo and redo store inverse operations, not document snapshots. Node-local
+edits invert to a `restore_node` of that node's previous data; structural
+edits invert to the matching insert, remove or move. The document keeps the
+parsed tree and caches its resolved nodes, so queries such as `nodes`,
+`property?` and `override_origin` do not reparse JSON. If validation fails,
+the tree, preview and history are rolled back.
+
+### Structural live edits
+
+For a preview attached to a World, published edits are diffed against the
+preview's shape and applied to the live entities at the World boundary.
+Added nodes and components are built and adopted, removed ones are
+destroyed, moved nodes are reparented and sibling order is restored.
+Unchanged entities keep their handles and runtime components. A node whose
+factory or non-live component changed is rebuilt in place, and its kept
+children move to the new entity. Entity references to a rebuilt node are
+re-resolved. A detached preview, an edit outside a World boundary, or a
+replaced root publish a rebuilt `#preview` instead.
+
+### Scene node links and runtime state
+
+Every entity a registry builds carries a `SceneNode` component with its
+document node ID and its `Instance#serial`. `instance.node_id?(entity)` maps
+a live selection to the document, and `instance[id]` maps back.
+
+Runtime state is opt-in and separate from authored data. Annotate a runtime
+component with `@[Data::State(id:, version:)]` (and include `Authored`) or
+call `registry.state(binding, Type)`. `registry.snapshot(world)` or
+`registry.snapshot(instance)` captures those components keyed by node ID.
+After a rebuilt game relaunches and builds the scene from its document,
+`registry.restore(instance, snapshot)` writes them back and returns the
+locations it skipped. `migrate_state` upgrades older snapshots.
+`SceneActivation#request_scene(..., snapshot:)` restores state before
+adopting a scene.
+
+## Asset database
+
+`registry.asset_database = database` makes `Field.asset` validation and
+`asset_ids` consult a `Garnet::Content::AssetDatabase` in addition to IDs
+registered with `registry.asset`. Register `SceneImporter.new(registry)` with
+the database to track scene documents. Its dependency hook lists placed
+scene assets and asset fields, so `database.dependents(id)` finds the scenes
+that use an asset. `registry.scene_assets(database)` registers every scene
+asset by its logical ID. `registry.asset_references(source)` lists the
+resolved `{kind, id}` references of a document, for
+`database.record_references`. See the [content README](../content/README.md#asset-database).
+
+## Inspector protocol
+
+`require "garnet-scene-data/inspector"` and add the plugin to a running world:
+
+```crystal
+inspector = world.add_plugin(Garnet::Inspector.new(registry: registry, document: document))
+puts inspector.address # "127.0.0.1:53817"; pass unix: "/tmp/game.sock" for a Unix socket
+```
+
+The socket speaks JSON lines: `{"id": 1, "method": "entity", "params": {...}}`
+receives `{"id": 1, "result": ...}` or `{"id": 1, "error": "..."}`. Requests
+are read by fibers and applied after the last system of each frame, on the
+world's owner thread at a World boundary. It only listens on loopback.
+
+| Method | Params | Result |
+|---|---|---|
+| `hello` | | protocol version, frame, paused, pending steps, document revision |
+| `schemas` | | component and state schemas, factories, scene assets |
+| `entities` | | each entity's key (`"slot:generation"`), name, node, parent, children, component types |
+| `hierarchy` | | nested tree from the world roots |
+| `entity` | `entity`, `node` or `name` | the summary plus each component: typed `values` for registered components, `text` otherwise |
+| `systems` | | name, phase, order, enabled and last duration |
+| `enable`, `disable` | `name` | the system's new state |
+| `document` | | revision, document JSON, resolved nodes, undo/redo availability |
+| `apply` | `operations`, optional `revision` | new revision |
+| `undo`, `redo` | | whether it applied, revision |
+| `set_component` | entity selector, `component`, `values` | runtime write of a registered component |
+| `snapshot` | | `registry.snapshot(world)` |
+| `restore` | `snapshot` | skipped locations |
+| `pause`, `resume` | | paused state |
+| `step` | `frames` | runs that many frames, then pauses |
+
+While paused, the frame stays open and requests are still answered.
+`Garnet::Inspector::Client` is a small blocking client, and
+`crystal run scene-data/tools/inspect.cr -- ADDRESS hello entities` sends
+requests from a terminal.
+
+## Editor binding example
+
+The example editor and game share a Crystal registration module. The editor
+loads two instances of a gate scene with different width overrides. You can
+edit a width in the stock inspector or through the example plugin, change a
+button's action, undo or redo edits, and save the project scene. Clicking a
+gate's button exercises its runtime state during editing.
+
+```sh
+scripts/check-composition example-editor-bindings --release
+"${TMPDIR:-/tmp}/garnet-editor-bindings" \
+  scene-data/examples/bindings/main.json scene-data/examples/bindings/gate.json \
+  /tmp/garnet-gates.json
+
+scripts/check-composition example-binding-game --release
+"${TMPDIR:-/tmp}/garnet-binding-game" \
+  /tmp/garnet-gates.json scene-data/examples/bindings/gate.json
+```
+
+`project.cr` declares `Gate`, `GateState` and the toggle action's arguments
+with annotations. `GateProject.open` loads the scenes through an asset
+database: `gate.json` and `main.json` have sidecars with stable GUIDs and the
+logical IDs `example.gate_scene` and `example.main`. Gate activations are
+runtime state, so a snapshot can restore them after a relaunch.
+
+Use `--verify` on the game executable to load the assets and exercise the
+two click actions headlessly. The standalone game target also supports
+loading the scene and its dependencies from a Garnet release manifest.
+
+Plugins require `garnet-scene-data/editor` in the project's editor target.
+`Garnet::Editor::Extensions` registers typed inspector controls, panels,
+and commands. An inspector gets a typed value and a submit proc scoped to
+its document revision. It uses the same edit and undo path as the stock UI.
+See the [example plugin](examples/bindings/inspector_plugin.cr).
+
+## Workshop editor workspace
+
+Workshop is the native editor host in `garnet-scene-data/editor/workspace`
+(`Garnet::Editor::Workspace`). The example in
+[examples/workspace](examples/workspace) hosts it with the Signal Workshop
+project: a 3D workshop scene, a reusable beacon and a 2D game overlay.
+
+```sh
+scripts/check-composition example-editor-workspace --release
+"${TMPDIR:-/tmp}/garnet-workshop"
+```
+
+The top bar holds project commands. Scene tools live above the viewport
+and Game shows preview controls. The hierarchy and Scene view share
+selection. Search keeps matching entities and their ancestors visible.
+Use the Scene tools to select, move, rotate, scale, pan, and orbit.
+Scroll to zoom, press F to frame the selection, and press Escape to cancel
+a drag. The Scene view menu switches between perspective and front views
+of the same scene and can outline UI bounds. Drag a transform handle or
+edit the grouped XYZ values in Inspector and press Return. Each finished
+drag records one undo. F2 renames, Command-D duplicates and Delete removes
+the selected entity. Use **Add Component** in the Inspector to attach a
+registered component. The picker opens a form when the component requires
+values. Each component has its own field controls and a **Remove** button.
+Attachments, removals, and field edits can be undone. Reusable-scene
+instances support field overrides and resets, and **Open Source Scene**
+opens the scene they place. Change their component lists in the source
+scene.
+
+The project's mesh, visibility and turn-action types are annotated. The mesh
+has an `emission` color and a `finish` enum, which the Inspector edits with
+per-channel fields and option buttons. Vectors and rotations also get one
+field per component, and lists and records are edited as JSON.
+
+Project code can register its own component schemas and pass the registry to
+`Garnet::Editor::Workspace.new(..., registry: registry)`. The Inspector
+builds its controls from those schemas and uses the registration's live-edit
+support to decide whether to update the component in place or rebuild the
+preview. Entity references use scene IDs. Configure an action in the
+Inspector to edit its typed arguments. Shift-click selects a hierarchy range
+and Command-click or Control-click toggles an entity. The Inspector marks
+mixed values and can set a field on the whole selection in one undoable edit.
+
+Drag a hierarchy item onto another to reparent it, or drag a beacon from
+Project into Scene to place an instance. The Console can reveal the entity
+involved in a validation error. The chevron at the right of each Hierarchy,
+Inspector, and lower panel header collapses that panel to a strip. Use the
+same control to reopen it at its previous size. **Preview** runs the authored
+scene in an independent World inside Workshop, with pause and step, aspect
+presets and the authored Game camera; without one it draws the scene in 2D.
+The overlay button turns the rotor during preview.
+
+Drag a panel's tab onto another tab label to stack them. During the drag,
+an outlined tab shows a stack destination and a shaded pane shows an edge
+split. Edge targets include the dividers between panes and the outer
+workspace edges. Press Escape to cancel the drag. Compiled plugins can use
+`Extensions#dock_panel` to add a dock with a stable ID; Workshop rebuilds
+its content when the active document changes.
+
+Run the executable with optional source, save, and dock-layout paths in
+that order. With no arguments it opens the bundled workshop, saves to
+`garnet-workshop.scene.json` in the system temporary directory, and
+stores the dock arrangement in a sidecar beside the save target. Set
+`GARNET_WORKSPACE_CAPTURE=shot.tga` to save the third presented frame and
+exit. The Diagnostics dock records scene sync, panel updates,
+layout/extraction, render/submission and swap wait; export a trace for
+Perfetto or Chrome.
+
+### Open a project
+
+Workshop opens a [`garnet.project.json`](../docs/project.md), the same file
+the `garnet` CLI builds from:
+
+```sh
+scripts/check-composition run-editor-workspace --release
+```
+
+The [sample project](examples/workspace/garnet.project.json) keeps its
+scenes in `scenes/`, its `assets.roots` entry. That directory is a
+`Content::AssetDatabase`: each asset's `.garnet.json` sidecar holds its GUID,
+kind, logical ID and import settings, and `scenes.start` names the startup
+scene by ID, GUID or path. Set `GARNET_WORKSPACE_PROJECT` to open another
+project directory with the sample registry. Projects with their own schemas
+compile a host with `garnet-scene-data/editor/workspace`, a `ProjectSession`
+and a registry factory shared with the game. Extra `Content::Importer`s can
+be passed to the session; the scene importer checks the document envelope.
+
+Use Project to search assets, track a file under the asset root, move an
+asset, or refresh after external changes. Moving keeps the GUID and ID, so
+scenes that place the asset stay valid. Imports run on a worker and publish
+to open scenes only after rebuilding them; a failed import keeps the
+previous documents and artifacts, and a rejected new asset loses its
+sidecar again. Select an asset to see what it uses and what uses it. Scenes
+open in separate tabs. Save All writes dirty scenes. Save detects external
+file changes and keeps a recovery draft, which **Restore Draft** applies as
+one undoable edit. The artifact cache, recovery drafts, builds and layout
+live under the project's `.garnet` directory.
+
+The profile menu lists each target as a Development and Release build and,
+on desktop, a Bundle. **Build** saves open scenes and runs `garnet build`
+(or `garnet bundle`) on a worker process; a failed build keeps the previous
+player. **Play** builds and starts the actual game in its own window with
+`GARNET_PROJECT` (the project directory), `GARNET_SCENE`,
+`GARNET_SCENE_SOURCE` (a snapshot that can include unsaved edits) and
+`GARNET_INSPECTOR` (a Unix socket path). A player that installs
+`Garnet::Inspector` on that socket, as [the example player](examples/workspace/game.cr)
+does, is connected: Workshop pushes each authored edit to it as a
+`replace_document` operation, so changes appear without a rebuild.
+**Restart Player** takes a runtime `snapshot` over the socket, rebuilds, and
+starts the new player with `GARNET_RESTORE` pointing at it. The build tool
+is `GARNET_CLI`, the checkout's `scripts/garnet`, or `garnet` on PATH.
+
+The same compiled host has headless operations for CI and content tools:
+
+```sh
+editor="${TMPDIR:-/tmp}/garnet-workshop"
+project=scene-data/examples/workspace
+"$editor" --project "$project" --list
+"$editor" --project "$project" --validate
+"$editor" --project "$project" --build desktop-gl-release
+"$editor" --project "$project" --scene workshop.main --apply edits.json --dry-run
+```
+
+`edits.json` is a JSON array of [operations](#edit-operations-and-undo), for
+example `[{"op":"rename","node":"rotor","name":"Main rotor"}]`. Omit
+`--dry-run` to save. One rejected operation rolls back the batch. These
+commands use the same registry and document transactions as Workshop.
+
+## Property editor example
+
+`Document#edit` stages property writes, component additions, node creation,
+removal and reparenting. It validates the whole candidate before publishing
+the document and patching the attached preview (or publishing a rebuilt one).
+Failed validation preserves the previous version.
+
+```sh
+scripts/check-composition example-editor
+"${TMPDIR:-/tmp}/garnet-editor"
+```
+
+The example registers a marker factory and two number fields on the real
+scene transform component. Select a node in the hierarchy, edit its fields,
+and apply the changes to the live World preview. Add, move and delete nodes
+in the same scene document. Pass a scene JSON input path and a separate output
+path as positional arguments to show a Save button.

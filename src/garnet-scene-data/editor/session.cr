@@ -1,0 +1,182 @@
+require "./project"
+
+module Garnet::Editor
+  # Holds the open scenes of a project and publishes asset imports to them together.
+  #
+  # Imports run on a worker thread against a fresh registry and asset
+  # database. `#poll` publishes the result only after every open scene has
+  # been rebuilt against it, so a failed import leaves the current documents,
+  # registry and artifacts in use. Use from the editor owner thread.
+  class ProjectSession
+    alias Artifacts = Hash(String, Artifact)
+    # Builds a registry with the project's components, factories and actions.
+    # Scene assets are registered by the session.
+    alias RegistryFactory = Proc(Project, SceneData::Registry)
+
+    getter project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
+    getter active_id : String
+    @scenes = {} of String => SceneFile
+    @artifacts : Artifacts
+    @worker : Thread?
+    record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
+    private record ImportResult, candidate : Candidate, artifacts : Artifacts
+    @result : ImportResult | Exception | Nil
+    @lock = Thread::Mutex.new
+    @added : String?
+
+    # Opens *project* and its startup scene, or *scene* when given.
+    #
+    # *importers* are registered with each asset database after the scene importer.
+    def initialize(@project : Project, @registry_factory : RegistryFactory, scene : String? = nil, *,
+                   @importers = [] of Content::Importer)
+      candidate = ProjectSession.candidate(@project, @registry_factory, @importers)
+      @registry, @database = candidate.registry, candidate.database
+      @artifacts = @project.prepare(@database, @registry)
+      @project.register_assets(@registry, @database, @artifacts)
+      @active_id = @database.entry(scene || @project.startup(@database)).reference
+      @scenes[@active_id] = open(@active_id)
+    end
+
+    def active : SceneFile
+      @scenes[@active_id]
+    end
+
+    # Lists the references of the open scenes.
+    def scene_ids : Array(String)
+      @scenes.keys
+    end
+
+    def [](id : String) : SceneFile
+      @scenes[id]
+    end
+
+    def artifact(id : String) : Artifact
+      @artifacts[@database.entry(id).reference]
+    end
+
+    # Opens scene *id* (a logical ID, GUID or asset path) if needed and makes it active.
+    def activate(id : String) : SceneFile
+      reference = @database.entry(id).reference
+      scene = @scenes[reference] ||= open(reference)
+      @active_id = reference
+      scene
+    end
+
+    # Closes a saved scene. The last open scene stays open.
+    def close_scene(id : String) : Nil
+      return if @scenes.size == 1
+      raise IO::Error.new("Save #{id} before closing it") if @scenes[id].dirty?
+      @scenes.delete(id)
+      @active_id = @scenes.first_key if @active_id == id
+    end
+
+    def save_all : Nil
+      @scenes.each_value(&.save)
+    end
+
+    def refreshing? : Bool
+      !@worker.nil?
+    end
+
+    # Rescans the project file and assets in the background. See `#poll`.
+    def refresh : Nil
+      return if refreshing?
+      require_saved
+      import(candidate(Project.open(@project.path)))
+    end
+
+    # Tracks the file at asset path *path* with *kind* and logical ID *id*,
+    # then imports in the background. The sidecar is removed again if the
+    # import or any open scene rejects the result.
+    def add_asset(id : String, kind : String, path : String) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      require_saved
+      raise ArgumentError.new("Enter an asset ID, kind and path") if id.empty? || kind.empty? || path.empty?
+      import(candidate(@project), {id, kind, path})
+    end
+
+    # Moves an asset and its sidecar to asset path *path*, keeping its GUID and
+    # logical ID, then refreshes. Scenes refer to assets by ID, so they stay valid.
+    def move_asset(id : String, path : String) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      require_saved
+      @database.move(id, path)
+      refresh
+    end
+
+    # Checks for a completed import and publishes it if every open scene can
+    # be rebuilt against it. Returns whether a new import was published and
+    # raises the import or rebuild failure.
+    def poll : Bool
+      result = @lock.synchronize do
+        value = @result
+        @result = nil
+        value
+      end
+      return false unless result
+      @worker.try &.join
+      @worker = nil
+      raise result if result.is_a?(Exception)
+      candidate, artifacts = result.candidate, result.artifacts
+      begin
+        require_saved
+        candidate.project.register_assets(candidate.registry, candidate.database, artifacts)
+        scenes = @scenes.keys.to_h do |id|
+          {id, candidate.project.open_scene(id, candidate.registry, candidate.database, artifacts)}
+        end
+      rescue error
+        @added.try { |sidecar| File.delete?(sidecar) }
+        raise error
+      ensure
+        @added = nil
+      end
+      @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
+      true
+    end
+
+    # Writes recovery drafts for unsaved scenes.
+    def close : Nil
+      @worker.try &.join
+      @worker = nil
+      @scenes.each_value(&.checkpoint)
+    end
+
+    private def import(candidate : Candidate, add : Tuple(String, String, String)? = nil) : Nil
+      @worker = Thread.new("garnet-editor-import") do
+        result = begin
+          if add
+            id, kind, path = add
+            candidate.database.scan
+            entry = candidate.database.track(path, kind, id: id)
+            @added = File.join(candidate.database.root, entry.path) + Content::AssetDatabase::SIDECAR
+          end
+          ImportResult.new(candidate, candidate.project.prepare(candidate.database, candidate.registry))
+        rescue error
+          @added.try { |sidecar| File.delete?(sidecar) }
+          @added = nil
+          error
+        end
+        @lock.synchronize { @result = result }
+      end
+    end
+
+    private def open(reference : String) : SceneFile
+      @project.open_scene(reference, @registry, @database, @artifacts)
+    end
+
+    private def require_saved : Nil
+      if unsaved = @scenes.find { |_, scene| scene.dirty? }
+        raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
+      end
+    end
+
+    private def candidate(project : Project) : Candidate
+      ProjectSession.candidate(project, @registry_factory, @importers)
+    end
+
+    protected def self.candidate(project : Project, factory : RegistryFactory, importers : Array(Content::Importer)) : Candidate
+      registry = factory.call(project)
+      Candidate.new(project, registry, project.database(registry, importers))
+    end
+  end
+end

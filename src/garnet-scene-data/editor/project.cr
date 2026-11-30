@@ -1,0 +1,309 @@
+require "file_utils"
+require "garnet-cli/project"
+require "garnet-content"
+require "../../garnet-scene-data"
+
+module Garnet::Editor
+  # An imported asset: the cached artifact and the revisions it was made from.
+  record Artifact, path : String, revision : String, source_revision : String
+
+  # A build Workshop offers for one `garnet.project.json` target.
+  #
+  # Each desktop target gives a development build, a release build and a
+  # macOS bundle. iOS targets give a development and a release app. Executable
+  # builds can be launched by Play; bundles and iOS apps cannot.
+  record BuildProfile, id : String, target : String, release : Bool, bundle : Bool, ios : Bool do
+    # Reports whether this profile makes an app bundle rather than an executable Play can start.
+    def packaged? : Bool
+      bundle || ios
+    end
+
+    # Returns a short label for menus, such as `desktop-gl · Release`.
+    def label : String
+      "#{target} · #{bundle ? "Bundle" : (release ? "Release" : "Development")}"
+    end
+  end
+
+  # An editor view of a `garnet.project.json` (see docs/project.md).
+  #
+  # The project file is parsed by the same code as the `garnet` CLI, so the
+  # editor and command-line builds agree on targets, entry points and content
+  # roots. The editable assets live in the first `assets.roots` directory (the
+  # project directory when there are none) and are tracked by a
+  # `Content::AssetDatabase`, whose sidecars hold each asset's GUID, kind,
+  # optional logical ID and import settings. `scenes.start` names the startup
+  # scene by logical ID, GUID or asset path.
+  #
+  # Derived artifacts, recovery drafts, build outputs and workspace layout
+  # live under the project's `.garnet` directory. Construct a fresh `Project`
+  # to pick up edits to the project file itself.
+  class Project
+    # Returns the absolute path of `garnet.project.json`.
+    getter path : String
+    # Returns the absolute project directory.
+    getter root : String
+    # Returns the parsed project file.
+    getter definition : CLI::Project
+    # Returns the absolute directory tracked by the asset database.
+    getter asset_root : String
+    getter profiles : Array(BuildProfile)
+
+    # Opens a project file, or the `garnet.project.json` inside a directory.
+    def self.open(path : String) : self
+      file = Dir.exists?(path) ? File.join(path, CLI::Project::FILENAME) : path
+      file = File.realpath(file)
+      new(file, CLI::Project.parse(File.read(file), File.dirname(file), file))
+    rescue error : File::Error
+      raise IO::Error.new("Cannot read #{path}: #{error.message}", cause: error)
+    end
+
+    protected def initialize(@path : String, @definition : CLI::Project)
+      @root = File.dirname(@path)
+      @asset_root = File.realpath(@definition.asset_roots.first?.try { |relative| local_path(relative) } || @root)
+      @profiles = @definition.targets.values.flat_map do |target|
+        if target.ios?
+          [BuildProfile.new(target.name, target.name, false, false, true),
+           BuildProfile.new("#{target.name}-release", target.name, true, false, true)]
+        else
+          [BuildProfile.new(target.name, target.name, false, false, false),
+           BuildProfile.new("#{target.name}-release", target.name, true, false, false),
+           BuildProfile.new("#{target.name}-bundle", target.name, true, true, false)]
+        end
+      end
+      # Offer the default target first.
+      @profiles.sort_by! { |profile| profile.target == @definition.default_target ? 0 : 1 }
+    end
+
+    def name : String
+      definition.name
+    end
+
+    def profile(id : String) : BuildProfile
+      @profiles.find(&.id.==(id)) || raise ArgumentError.new("Unknown build profile #{id}")
+    end
+
+    # Opens the asset database with the scene importer for *registry* and any extra *importers*.
+    def database(registry : SceneData::Registry, importers : Enumerable(Content::Importer) = [] of Content::Importer) : Content::AssetDatabase
+      database = Content::AssetDatabase.new(asset_root, cache: local_path(".garnet/artifacts"))
+      database.register(SceneData::SceneImporter.new(registry))
+      importers.each { |importer| database.register(importer) }
+      database
+    end
+
+    # Returns the reference of the startup scene.
+    def startup(database : Content::AssetDatabase) : String
+      if start = definition.start_scene
+        entry = database.entry?(start) || database.entry?(start_path(start)) ||
+                raise ArgumentError.new("Startup scene #{start} is not a tracked asset")
+        raise ArgumentError.new("Startup asset #{start} is not a scene") unless entry.kind == "scene"
+        entry.reference
+      else
+        database.entries("scene").first?.try(&.reference) || raise ArgumentError.new("#{name} has no scene assets")
+      end
+    end
+
+    # Scans *database* and imports every tracked asset. Call on a worker when
+    # integrating into a UI. Artifacts are immutable and content-addressed, so
+    # a failure leaves previously returned artifact paths usable.
+    #
+    # Raises `IO::Error` naming the asset for an unreadable or rejected
+    # source, a symlinked path or a missing dependency. References that
+    # *registry* supplies itself (`Registry#asset`, built-in scene assets)
+    # are not missing.
+    def prepare(database : Content::AssetDatabase, registry : SceneData::Registry? = nil) : Hash(String, Artifact)
+      register_project_files(registry) if registry
+      database.scan
+      entries = database.entries
+      entries.each do |entry|
+        local_path(Path.new(asset_root).join(entry.path).relative_to(root).to_posix.to_s)
+        missing = entry.unresolved.find do |reference|
+          next false if registry && (registry.asset_kind?(reference) || registry.scene_assets.includes?(reference))
+          !resolve_asset_file?(reference)
+        end
+        if missing
+          raise IO::Error.new("Missing asset dependency #{missing} of #{entry.reference} (#{entry.path})")
+        end
+      end
+      entries.to_h do |entry|
+        artifact = begin
+          database.artifact(entry.guid)
+        rescue error : Exception
+          raise IO::Error.new("Could not import #{entry.reference} (#{entry.path}): #{error.message}", cause: error)
+        end
+        {entry.reference, Artifact.new(artifact.path, artifact.revision, entry.revision)}
+      end
+    end
+
+    # Registers the prepared scene artifacts with *registry* by reference,
+    # links *registry* to *database*, and registers project media files under
+    # `assets/` (models, LUTs, skyboxes, textures) so typed asset fields and
+    # inspector asset pickers validate and discover them automatically.
+    def register_assets(registry : SceneData::Registry, database : Content::AssetDatabase, artifacts : Hash(String, Artifact)) : Nil
+      database.entries("scene").each do |entry|
+        registry.scene_asset(entry.reference, File.read(artifacts[entry.reference].path))
+      end
+      registry.asset_database = database
+      register_project_files(registry)
+    end
+
+    private def register_project_files(registry : SceneData::Registry) : Nil
+      assets_dir = File.join(root, "assets")
+      return unless Dir.exists?(assets_dir)
+      base_path = Path.new(assets_dir)
+      Dir.glob(File.join(assets_dir, "**", "*")).sort.each do |file|
+        next unless File.file?(file) && !File.symlink?(file)
+        rel = Path.new(file).relative_to(base_path).to_posix.to_s
+        next if registry.asset_kind?(rel)
+        ext = File.extname(rel).downcase
+        kind = case ext
+               when ".glb", ".gltf"
+                 "model"
+               when ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp"
+                 if rel.starts_with?("luts/") || File.basename(rel).downcase.includes?("lut")
+                   "lut"
+                 else
+                   "texture"
+                 end
+               else
+                 nil
+               end
+        registry.asset(rel, kind) if kind
+      end
+    end
+
+    # Opens scene *reference* from its prepared artifact.
+    def open_scene(reference : String, registry : SceneData::Registry, database : Content::AssetDatabase,
+                   artifacts : Hash(String, Artifact)) : SceneFile
+      entry = database.entry(reference)
+      raise ArgumentError.new("Asset #{reference} is not a scene") unless entry.kind == "scene"
+      artifact = artifacts[entry.reference]? || raise ArgumentError.new("Asset #{reference} has not been imported")
+      source = File.join(asset_root, entry.path)
+      if Content::FileSource.new(source).revision != artifact.source_revision
+        raise IO::Error.new("#{entry.path} changed during import")
+      end
+      recovery = local_path(".garnet/recovery/#{Content.sha256(entry.guid)}.json")
+      SceneFile.new(entry.reference, source, recovery, artifact.source_revision,
+        SceneData::Document.new(registry, File.read(artifact.path)))
+    end
+
+    # Opens, prepares and registers assets with a fresh *registry*, then opens scene *reference*.
+    def scene(reference : String, registry : SceneData::Registry) : SceneFile
+      database = database(registry)
+      artifacts = prepare(database, registry)
+      register_assets(registry, database, artifacts)
+      open_scene(reference, registry, database, artifacts)
+    end
+
+    # Resolves a project-relative path. Editor writes do not follow symlinks.
+    def local_path(relative : String) : String
+      parts = Path.posix(relative).normalize.parts
+      if relative.starts_with?('/') || parts.first? == ".."
+        raise ArgumentError.new("Project path must be relative to the project: #{relative}")
+      end
+      path = Path.new(root)
+      parts.each do |part|
+        next if part == "."
+        path = path / part
+        raise IO::Error.new("Project path must not use a symlink: #{relative}") if File.symlink?(path)
+      end
+      path.to_s
+    end
+
+    # Checks whether *reference* resolves to an existing asset file inside the
+    # project's configured asset roots, `assets/`, or project root.
+    def resolve_asset_file?(reference : String) : String?
+      return nil if reference.empty? || reference.starts_with?('/') || reference.includes?("..")
+      candidates = [] of String
+      definition.asset_roots.each do |rel|
+        candidates << File.join(root, rel, reference)
+      end
+      candidates << File.join(root, "assets", reference)
+      candidates << File.join(root, reference)
+      candidates.find { |path| File.file?(path) && !File.symlink?(path) }
+    end
+
+    private def start_path(start : String) : String
+      Path.new(local_path(start)).relative_to(asset_root).to_posix.to_s
+    rescue ArgumentError | IO::Error
+      start
+    end
+  end
+
+  # Tracks a scene's saved revision and offers recovery for unsaved content.
+  class SceneFile
+    # Returns the asset reference, the absolute source path and the open document.
+    getter reference : String, path : String, document : SceneData::Document
+    @saved : JSON::Any
+    @checkpointed = false
+    @checked_revision : UInt64? = nil
+    @dirty = false
+
+    protected def initialize(@reference, @path, @recovery : String, @disk_revision : String, @document)
+      @saved = document.tree
+    end
+
+    # Reports whether the document differs from the saved file. Formatting is ignored.
+    def dirty? : Bool
+      revision = document.revision
+      unless @checked_revision == revision
+        @dirty = document.tree != @saved
+        @checked_revision = revision
+      end
+      @dirty
+    end
+
+    # Reports whether a recovery draft exists for this scene.
+    def recovery? : Bool
+      File.file?(@recovery)
+    end
+
+    # Writes unsaved content to the recovery draft, or removes a stale draft.
+    def checkpoint : Nil
+      unless dirty?
+        File.delete?(@recovery) if @checkpointed
+        @checkpointed = false
+        return
+      end
+      Dir.mkdir_p(File.dirname(@recovery))
+      Garnet::Editor.write_atomic(@recovery) { |io| io << document.to_json }
+      @checkpointed = true
+    end
+
+    # Replaces the document with the recovery draft as one undoable edit.
+    def restore : Nil
+      document.replace(File.read(@recovery))
+      @checkpointed = true
+    end
+
+    # Writes the document if it changed. Raises `IO::Error` and keeps a
+    # recovery draft if the file changed on disk since it was opened.
+    def save : Nil
+      return unless dirty?
+      checkpoint
+      unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
+        raise IO::Error.new("#{path} changed on disk. Unsaved edits are in recovery.")
+      end
+      value = JSON.parse(document.to_json).to_pretty_json + "\n"
+      Garnet::Editor.write_atomic(path) { |file| file << value }
+      @disk_revision = Content.sha256(value)
+      @saved = document.tree
+      @checked_revision = nil
+      File.delete?(@recovery)
+      @checkpointed = false
+    end
+  end
+
+  # Publishes a complete file in one rename on the same filesystem.
+  def self.write_atomic(path : String, & : IO ->) : Nil
+    File.tempfile(".garnet-", dir: File.dirname(path)) do |file|
+      begin
+        yield file
+        file.close
+        File.rename(file.path, path)
+      ensure
+        file.close unless file.closed?
+        File.delete?(file.path)
+      end
+    end
+  end
+end

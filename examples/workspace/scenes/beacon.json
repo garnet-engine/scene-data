@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "root": {
+    "id": "beacon",
+    "name": "Signal beacon",
+    "components": [{"type": "garnet.transform3d", "version": 1, "values": {}}],
+    "children": [
+      {"id": "stand", "name": "Stand", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"y": 0.7, "sx": 0.25, "sy": 1.4, "sz": 0.25}},
+        {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Cylinder", "r": 0.33, "g": 0.39, "b": 0.49}}
+      ]},
+      {"id": "lamp", "name": "Lamp", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"y": 1.58, "sx": 0.65, "sy": 0.35, "sz": 0.65}},
+        {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Cylinder", "r": 0.95, "g": 0.58, "b": 0.22}}
+      ]}
+    ]
+  }
+}

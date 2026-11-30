@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "root": {
+    "id": "room",
+    "factory": "example.room",
+    "children": [
+      {
+        "id": "gate",
+        "factory": "example.gate",
+        "components": [{"type": "example.gate", "version": 1, "values": {"extent": 64}}]
+      },
+      {
+        "id": "button",
+        "factory": "example.button",
+        "components": [{
+          "type": "garnet.ui.actions",
+          "version": 1,
+          "values": {
+            "on_click": {"id": "example.toggle_gate", "version": 1, "values": {"target": "gate"}}
+          }
+        }]
+      }
+    ]
+  }
+}

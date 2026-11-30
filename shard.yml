@@ -1,0 +1,39 @@
+name: garnet-scene-data
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+dependencies:
+  garnet-ecs:
+    path: ../ecs
+  garnet-content:
+    path: ../content
+  garnet-math:
+    path: ../math
+  garnet-color:
+    path: ../color
+  garnet-scene:
+    path: ../scene
+  garnet-input:
+    path: ../input
+  # Required by the optional garnet-scene-data/editor entry points.
+  garnet-ui:
+    path: ../ui
+  garnet-code-editor:
+    path: ../code-editor
+  # Editor workspace diagnostics.
+  garnet-runtime:
+    path: ../runtime
+  # garnet.project.json parsing shared with the garnet CLI (editor/project).
+  garnet-cli:
+    path: ../cli
+development_dependencies:
+  garnet-ui-glfw:
+    path: ../ui-glfw
+  garnet-platform-glfw:
+    path: ../platform-glfw
+  garnet-renderer-gl:
+    path: ../renderer-gl
+  garnet-text-harfbuzz:
+    path: ../text-harfbuzz
+  harfbuzz:
+    path: ../harfbuzz.cr

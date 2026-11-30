@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Signal Workshop",
+  "app_id": "org.garnetengine.workshop",
+  "executable": "SignalWorkshop",
+  "entry": "game.cr",
+  "dependencies": ["garnet-scene-data", "garnet-ui-glfw", "garnet-platform-glfw", "garnet-renderer-gl", "garnet-text-harfbuzz", "harfbuzz"],
+  "assets": {"roots": ["scenes"]},
+  "scenes": {"paths": ["scenes/workshop.json", "scenes/beacon.json"], "start": "workshop.main"},
+  "specs": ["viewport_spec.cr", "project_spec.cr"],
+  "targets": {
+    "desktop-gl": {"platform": "desktop", "backend": "gl"}
+  },
+  "default_target": "desktop-gl"
+}

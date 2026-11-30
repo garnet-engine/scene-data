@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "root": {
+    "id": "workshop",
+    "name": "Workshop",
+    "factory": "workshop.environment",
+    "children": [
+      {"id": "floor", "name": "Foundation", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"y": -0.14, "sx": 11, "sy": 0.23, "sz": 8}},
+        {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Block", "r": 0.12, "g": 0.18, "b": 0.23}}
+      ]},
+      {"id": "assembly", "name": "Pump assembly", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"x": -1.4, "ry": 28, "sx": 1.25, "sz": 1.25}}
+      ], "children": [
+        {"id": "base", "name": "Mount", "components": [
+          {"type": "garnet.transform3d", "version": 1, "values": {"y": 0.24, "sx": 2.7, "sy": 0.48, "sz": 1.9}},
+          {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Block", "r": 0.31, "g": 0.35, "b": 0.43}}
+        ]},
+        {"id": "rotor", "name": "Rotor", "components": [
+          {"type": "garnet.transform3d", "version": 1, "values": {"x": -0.45, "y": 1.04, "sx": 1.35, "sy": 1.14, "sz": 1.35}},
+          {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Cylinder", "r": 0.12, "g": 0.66, "b": 0.58}}
+        ], "children": [
+          {"id": "rotor-index", "name": "Rotor index", "components": [
+            {"type": "garnet.transform3d", "version": 1, "values": {"x": 0.16, "y": 0.56, "sx": 0.64, "sy": 0.18, "sz": 0.32}},
+            {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Block", "r": 1, "g": 0.72, "b": 0.16}}
+          ]}
+        ]},
+        {"id": "housing", "name": "Drive housing", "components": [
+          {"type": "garnet.transform3d", "version": 1, "values": {"x": 0.64, "y": 0.86, "sx": 0.82, "sy": 0.76, "sz": 1.12}},
+          {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Block", "r": 0.19, "g": 0.29, "b": 0.44}}
+        ]}
+      ]},
+      {"id": "signal", "name": "Signal beacon", "instance": "workshop.beacon", "overrides": [
+        {"node": "beacon", "component": "garnet.transform3d", "version": 1, "values": {"x": 2.5, "z": -0.8}}
+      ]},
+      {"id": "crate", "name": "Supply crate", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"x": 1.75, "y": 0.38, "z": 1.75, "ry": -18, "sx": 1.22, "sy": 0.76}},
+        {"type": "workshop.mesh", "version": 1, "values": {"mesh": "Block", "r": 0.67, "g": 0.42, "b": 0.14}}
+      ]},
+      {"id": "camera", "name": "Game camera", "factory": "workshop.camera", "components": [
+        {"type": "garnet.transform3d", "version": 1, "values": {"x": 5.9, "y": 4.7, "z": 8.3, "rx": -23, "ry": 35}}
+      ]},
+      {"id": "hud", "name": "Game overlay", "factory": "workshop.hud", "children": [
+        {"id": "spin", "name": "Turn rotor button", "factory": "workshop.button", "components": [
+          {"type": "garnet.ui.actions", "version": 1, "values": {
+            "on_click": {"id": "workshop.turn", "version": 1, "values": {"target": "rotor"}}
+          }}
+        ]}
+      ]}
+    ]
+  }
+}
