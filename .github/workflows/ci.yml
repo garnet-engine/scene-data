@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -21,9 +21,7 @@ jobs:
           crystal: 1.19.1
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl-dev libfribidi-dev libgl-dev libgl1-mesa-dri libglfw3-dev libharfbuzz-dev libtree-sitter-dev libunibreak-dev xvfb
+        run: brew install fribidi glfw harfbuzz libunibreak tree-sitter
 
       - name: Configure access to private garnet-engine shards
         env:
@@ -37,4 +35,4 @@ jobs:
         run: shards install
 
       - name: Run specs
-        run: xvfb-run -a crystal spec
+        run: CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec
