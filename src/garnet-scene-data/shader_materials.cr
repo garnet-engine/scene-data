@@ -89,7 +89,7 @@ module Garnet::SceneData
       Field.new(field.name, kind, true, minimum, maximum, default: default, label: label)
     end
 
-    private def self.attribute(field : G::ShaderField, name : String, index : Int32) : Float64 | String | Nil
+    private def self.attribute(field : G::ShaderField, name : String, index : Int32) : Float64 | String?
       field.attributes[name]?.try(&.[index]?)
     end
 
