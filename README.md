@@ -7,9 +7,9 @@ and behavior. The loader needs `garnet-ecs`, `garnet-content`, `garnet-math`
 and `garnet-color`, none of which has native dependencies.
 
 Crystal code owns behavior. A document only configures code-defined types and
-invokes code-registered factories; there is no scripting language. An editor
-edits documents through serializable `Operation`s and inspects a running game
-through the `Garnet::Inspector` socket protocol.
+invokes code-registered factories; there is no scripting language. The editor
+edits documents through serializable `Operation`s; games never take edits
+from outside.
 
 ```json
 {
@@ -107,7 +107,7 @@ Hand-written schemas use `Field.vector2`, `Field.vector3`, `Field.color`,
 and `decode(key, Type)`. Validation recurses into arrays and records,
 including entity and asset references. Support another Crystal type by
 adding `Codec.kind`, `Codec.decode` and `Codec.encode` overloads.
-`Schema#to_json` describes fields for tools and the inspector protocol.
+`Schema#to_json` describes fields for tools.
 
 ## Typed bindings and live edits
 
@@ -220,43 +220,6 @@ that use an asset. `registry.scene_assets(database)` registers every scene
 asset by its logical ID. `registry.asset_references(source)` lists the
 resolved `{kind, id}` references of a document, for
 `database.record_references`. See the [content README](../content/README.md#asset-database).
-
-## Inspector protocol
-
-`require "garnet-scene-data/inspector"` and add the plugin to a running world:
-
-```crystal
-inspector = world.add_plugin(Garnet::Inspector.new(registry: registry, document: document))
-puts inspector.address # "127.0.0.1:53817"; pass unix: "/tmp/game.sock" for a Unix socket
-```
-
-The socket speaks JSON lines: `{"id": 1, "method": "entity", "params": {...}}`
-receives `{"id": 1, "result": ...}` or `{"id": 1, "error": "..."}`. Requests
-are read by fibers and applied after the last system of each frame, on the
-world's owner thread at a World boundary. It only listens on loopback.
-
-| Method | Params | Result |
-|---|---|---|
-| `hello` | | protocol version, frame, paused, pending steps, document revision |
-| `schemas` | | component and state schemas, factories, scene assets |
-| `entities` | | each entity's key (`"slot:generation"`), name, node, parent, children, component types |
-| `hierarchy` | | nested tree from the world roots |
-| `entity` | `entity`, `node` or `name` | the summary plus each component: typed `values` for registered components, `text` otherwise |
-| `systems` | | name, phase, order, enabled and last duration |
-| `enable`, `disable` | `name` | the system's new state |
-| `document` | | revision, document JSON, resolved nodes, undo/redo availability |
-| `apply` | `operations`, optional `revision` | new revision |
-| `undo`, `redo` | | whether it applied, revision |
-| `set_component` | entity selector, `component`, `values` | runtime write of a registered component |
-| `snapshot` | | `registry.snapshot(world)` |
-| `restore` | `snapshot` | skipped locations |
-| `pause`, `resume` | | paused state |
-| `step` | `frames` | runs that many frames, then pauses |
-
-While paused, the frame stays open and requests are still answered.
-`Garnet::Inspector::Client` is a small blocking client, and
-`crystal run scene-data/tools/inspect.cr -- ADDRESS hello entities` sends
-requests from a terminal.
 
 ## Editor binding example
 
@@ -467,15 +430,13 @@ The profile menu lists each target as a Development and Release build and,
 on desktop, a Bundle. **Build** saves open scenes and runs `garnet build`
 (or `garnet bundle`) on a worker process; a failed build keeps the previous
 player. **Play** builds and starts the actual game in its own window with
-`GARNET_PROJECT` (the project directory), `GARNET_SCENE`,
-`GARNET_SCENE_SOURCE` (a snapshot that can include unsaved edits) and
-`GARNET_INSPECTOR` (a Unix socket path). A player that installs
-`Garnet::Inspector` on that socket, as [the example player](examples/workspace/game.cr)
-does, is connected: Workshop pushes each authored edit to it as a
-`replace_document` operation, so changes appear without a rebuild.
-**Restart Player** takes a runtime `snapshot` over the socket, rebuilds, and
-starts the new player with `GARNET_RESTORE` pointing at it. The build tool
-is `GARNET_CLI`, the checkout's `scripts/garnet`, or `garnet` on PATH.
+`GARNET_PROJECT` (the project directory), `GARNET_SCENE` and
+`GARNET_SCENE_SOURCE` (a snapshot that can include unsaved edits). The player
+is an independent process: nothing flows back to the editor but its log and
+exit status, and it has no channel through which the editor or anything else
+can change it. To see edits live, use **Preview**, which runs the scene inside
+the editor. **Restart Player** rebuilds and starts a fresh player. The build
+tool is `GARNET_CLI`, the checkout's `scripts/garnet`, or `garnet` on PATH.
 
 Any project's editor build runs the same scene commands without a window,
 with the project's own component types. `garnet scene` builds the editor

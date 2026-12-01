@@ -2,10 +2,6 @@ require "../garnet-scene-data"
 require "./standard_3d"
 require "./world_3d"
 require "./ui_actions"
-# The inspector serves a local socket, which WebAssembly builds lack.
-{% unless flag?(:wasm32) %}
-  require "./inspector"
-{% end %}
 require "./editor/project"
 
 module Garnet::SceneData
@@ -119,7 +115,7 @@ module Garnet::SceneData
 
   # Manages the active authored `SceneData::Document` and `Instance` inside a
   # `Garnet::World`, handling clean scene transitions, automatic 3D root and
-  # screen camera mounting, snapshot restoration, and live `Inspector` sync.
+  # screen camera mounting and snapshot restoration.
   class SceneManager
     alias LoadCallback = Proc(Instance, Document, String, Nil)
 
@@ -208,9 +204,6 @@ module Garnet::SceneData
       active.document = doc
 
       @world.resource?(TriggerRuntime).try &.reset
-      {% unless flag?(:wasm32) %}
-        @world.plugin?(Garnet::Inspector).try { |insp| insp.document = doc }
-      {% end %}
 
       @on_load.each &.call(inst, doc, id)
       inst
@@ -295,7 +288,6 @@ module Garnet::SceneData
   #
   # Reads `garnet.project.json`, prepares its `Content::AssetDatabase`,
   # registers scene assets into `SceneData::Registry`, installs `SceneManager`,
-  # optionally starts a live `Garnet::Inspector` when `GARNET_INSPECTOR` is set,
   # and mounts the startup scene during `Phase::Startup` (after all plugins have
   # registered their custom components and actions).
   class LoaderPlugin
@@ -304,15 +296,12 @@ module Garnet::SceneData
     getter project_dir : String?
     getter scene : String?
     getter scene_source : String?
-    getter inspector_spec : String?
-    getter restore_spec : String?
     getter? auto_scene3d_root : Bool
     getter? auto_screen_camera : Bool
     @manager : SceneManager? = nil
 
     def initialize(*, @project_dir : String? = nil, @scene : String? = nil,
-                   @scene_source : String? = nil, @inspector_spec : String? = nil,
-                   @restore_spec : String? = nil,
+                   @scene_source : String? = nil,
                    @auto_scene3d_root : Bool = true, @auto_screen_camera : Bool = true)
     end
 
@@ -348,24 +337,15 @@ module Garnet::SceneData
       world.add_resource(manager)
       @manager = manager
 
-      {% unless flag?(:wasm32) %}
-        if spec = (@inspector_spec || ENV["GARNET_INSPECTOR"]?)
-          unless spec.empty? || world.plugin?(Garnet::Inspector)
-            install_inspector(world, registry, spec)
-          end
-        end
-      {% end %}
-
       world.schedule.add(:startup, order: -100, name: "garnet.scene_loader.startup") do |w, _|
         next if manager.instance
         manager.prepare_project
-        snapshot = load_snapshot(@restore_spec || ENV["GARNET_RESTORE"]?)
         source_override = @scene_source || ENV["GARNET_SCENE_SOURCE"]?
         if source_override && !source_override.empty?
           if File.file?(source_override)
-            manager.load_source(File.read(source_override), id: source_override, snapshot: snapshot)
+            manager.load_source(File.read(source_override), id: source_override)
           else
-            manager.load_source(source_override, id: "<env>", snapshot: snapshot)
+            manager.load_source(source_override, id: "<env>")
           end
           next
         end
@@ -382,7 +362,7 @@ module Garnet::SceneData
           end
         end
         if target_scene && !target_scene.empty?
-          manager.load(target_scene, snapshot: snapshot)
+          manager.load(target_scene)
         end
       end
     end
@@ -394,33 +374,5 @@ module Garnet::SceneData
         @manager = nil
       end
     end
-
-    private def load_snapshot(spec : String?) : JSON::Any?
-      return nil if spec.nil? || spec.empty?
-      raw = File.file?(spec) ? File.read(spec) : spec
-      JSON.parse(raw)
-    rescue JSON::ParseException | File::Error
-      nil
-    end
-
-    {% unless flag?(:wasm32) %}
-      private def install_inspector(world : Garnet::World, registry : Registry, spec : String) : Nil
-        inspector = if spec.starts_with?("unix:")
-                      Garnet::Inspector.new(registry: registry, unix: spec.lchop("unix:"))
-                    elsif spec.starts_with?("/")
-                      Garnet::Inspector.new(registry: registry, unix: spec)
-                    elsif spec == "auto" || spec == "1" || spec == "true"
-                      Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
-                    elsif colon = spec.rindex(':')
-                      host = spec[0, colon]
-                      port = spec[colon + 1..].to_i? || 0
-                      Garnet::Inspector.new(registry: registry, host: host.empty? ? "127.0.0.1" : host, port: port)
-                    else
-                      Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
-                    end
-        world.add_plugin(inspector)
-        STDOUT.puts "GARNET_INSPECTOR=#{inspector.address}" if spec == "auto"
-      end
-    {% end %}
   end
 end

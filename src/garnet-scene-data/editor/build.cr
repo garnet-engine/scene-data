@@ -1,5 +1,4 @@
 require "./project"
-require "../inspector"
 
 module Garnet::Editor
   # Builds a project profile with the `garnet` CLI and runs the player it makes.
@@ -16,11 +15,10 @@ module Garnet::Editor
   # | `GARNET_PROJECT`      | The project directory, as the CLI uses it.          |
   # | `GARNET_SCENE`        | The scene asset reference to open.                  |
   # | `GARNET_SCENE_SOURCE` | A snapshot of the authored scene, unsaved edits included. |
-  # | `GARNET_INSPECTOR`    | A Unix socket path for a `Garnet::Inspector`.       |
-  # | `GARNET_RESTORE`      | Optional runtime state from `Registry#snapshot` to restore. |
   #
-  # A player that installs the inspector on that socket can be inspected,
-  # edited live and snapshotted from the editor through `#inspector`.
+  # The player is an independent process: nothing flows back to the editor
+  # but its log and exit status. Live editing happens in the editor's own
+  # Preview.
   class BuildJob
     getter output : String
     getter profile : BuildProfile
@@ -28,8 +26,6 @@ module Garnet::Editor
     @process : Process?
     @player : Process?
     @success : Bool?
-    @socket : String?
-    @inspector : Inspector::Client?
 
     # Returns the `garnet` command used for builds: `GARNET_CLI`, the
     # `scripts/garnet` of the checkout holding the project (or named by its
@@ -99,27 +95,18 @@ module Garnet::Editor
     end
 
     # Starts the built player on scene *scene_id* with the authored JSON
-    # *authored_scene*, which may include unsaved edits, and optional runtime
-    # *state* to restore.
-    def launch(scene_id : String, authored_scene : String, state : JSON::Any? = nil) : Nil
+    # *authored_scene*, which may include unsaved edits.
+    def launch(scene_id : String, authored_scene : String) : Nil
       raise IO::Error.new("A successful build is required before Play") unless @success
       raise IO::Error.new("Play requires a development or release executable profile") if @profile.packaged?
       raise IO::Error.new("This player has already started") if @player
       snapshot = File.join(@directory, "play.scene.json")
       File.write(snapshot, authored_scene)
-      socket = BuildJob.socket_path
       env = {
         "GARNET_PROJECT"      => @project.root,
         "GARNET_SCENE"        => scene_id,
         "GARNET_SCENE_SOURCE" => snapshot,
-        "GARNET_INSPECTOR"    => socket,
       }
-      if state
-        restore = File.join(@directory, "restore.json")
-        File.write(restore, state.to_json)
-        env["GARNET_RESTORE"] = restore
-      end
-      @socket = socket
       @player = run(output, [] of String, env: env)
     end
 
@@ -131,24 +118,8 @@ module Garnet::Editor
     def player_status : Process::Status?
       if (player = @player) && player.terminated?
         @player = nil
-        disconnect
         player.wait
       end
-    end
-
-    # Returns a client for the running player's inspector once it is listening.
-    def inspector : Inspector::Client?
-      return @inspector if @inspector
-      return unless player_running? && (socket = @socket) && File.exists?(socket)
-      @inspector = Inspector::Client.new(socket, timeout: 2.seconds)
-    rescue Socket::ConnectError
-      nil
-    end
-
-    # Drops the inspector connection, for example after a protocol error.
-    def disconnect : Nil
-      @inspector.try { |client| client.close rescue nil }
-      @inspector = nil
     end
 
     # Returns the tail of the build and player output.
@@ -162,7 +133,6 @@ module Garnet::Editor
 
     # Stops the build and player and removes the staging directory.
     def close : Nil
-      disconnect
       [@process, @player].compact.each do |process|
         begin
           process.terminate(graceful: false) unless process.terminated?
@@ -174,15 +144,7 @@ module Garnet::Editor
       end
       @process = @player = nil
     ensure
-      @socket.try { |path| File.delete?(path) }
       FileUtils.rm_rf(@directory)
-    end
-
-    # Returns a fresh socket path short enough for `sockaddr_un`.
-    protected def self.socket_path : String
-      name = "garnet-player-#{Random::Secure.hex(6)}.sock"
-      path = File.join(Dir.tempdir, name)
-      path.bytesize < 100 ? path : File.join("/tmp", name)
     end
 
     private def staged_output : String

@@ -154,12 +154,8 @@ class Garnet::Editor::Workspace
   @recent_component : Tuple(String, String)?
   @sequence = 0
   @build : E::BuildJob?
-  @play_request : Tuple(String, String, JSON::Any?)?
+  @play_request : Tuple(String, String)?
   @player_started = false
-  # Reports whether a running player's inspector is connected for live edits.
-  getter? player_connected = false
-  @synced_revision : UInt64?
-  @player_scene : String?
   @profile : String?
 
   def initialize(source : String, @font : Garnet::Text::FontFamily, @output : String, @layout_path : String? = nil,
@@ -617,28 +613,17 @@ class Garnet::Editor::Workspace
   # it and restores the running player's state into the new one.
   private def start_build(play : Bool) : Nil
     session = @project_session.not_nil!
-    state = nil.as(JSON::Any?)
-    if job = @build
+    if @build
       return unless play && @player_started
-      state = player_state(job)
       stop_build
     end
     profile = session.project.profile(@profile.not_nil!)
     session.save_all unless play
     @build = E::BuildJob.new(session.project, profile)
-    @play_request = {session.active_id, document.to_json, state} if play
-    @player_scene = session.active_id if play
+    @play_request = {session.active_id, document.to_json} if play
     @player_started = false
-    log(state ? "Rebuilding #{profile.label} and restoring the player state" : "Building #{profile.label}")
+    log("Building #{profile.label}")
     build_toolbar
-  end
-
-  # Captures the running player's runtime state over the inspector protocol.
-  private def player_state(job : E::BuildJob) : JSON::Any?
-    job.inspector.try(&.call("snapshot"))
-  rescue error : IO::Error | Garnet::Error | JSON::ParseException
-    log("Could not capture the player state: #{error.message}")
-    nil
   end
 
   private def stop_build : Nil
@@ -646,24 +631,7 @@ class Garnet::Editor::Workspace
     @build = nil
     @play_request = nil
     @player_started = false
-    @player_connected = false
-    @synced_revision = nil
     build_toolbar
-  end
-
-  # Sends the open document to the connected player when it has changed, so
-  # authored edits show in the running game without a rebuild.
-  private def sync_player : Nil
-    return unless @player_connected && (job = @build) && (client = job.inspector)
-    return unless @project_session.try(&.active_id) == @player_scene
-    return if @synced_revision == document.revision
-    @synced_revision = document.revision
-    operation = D::Operation.replace_document(document.tree)
-    client.call("apply", {"operations" => JSON::Any.new([JSON.parse(operation.to_json)])})
-  rescue error : IO::Error | Garnet::Error | JSON::ParseException
-    @build.try &.disconnect
-    @player_connected = false
-    log("Player live edit failed: #{error.message}")
   end
 
   private def poll_jobs : Nil
@@ -676,13 +644,6 @@ class Garnet::Editor::Workspace
     if @player_started
       if status = job.player_status
         finish_build(job, status.success?, "Player exited")
-      elsif !@player_connected && (client = job.inspector)
-        hello = client.call("hello")
-        @player_connected = true
-        # The player started from the same document snapshot.
-        @synced_revision = document.revision
-        log("Connected to the player inspector (protocol #{hello["protocol"]})")
-        build_toolbar
       end
     elsif !(status = job.poll).nil?
       if status && (request = @play_request)
@@ -879,7 +840,6 @@ class Garnet::Editor::Workspace
         select_nodes(valid)
       end
       @project_session.try &.active.checkpoint
-      sync_player
       build_toolbar
     end
     if @seen_selection != selection.get
@@ -937,11 +897,7 @@ class Garnet::Editor::Workspace
     top << spacer
     if session = @project_session
       if @build
-        status = if @player_started
-                   @player_connected ? "Player running · live" : "Player running"
-                 else
-                   "Building"
-                 end
+        status = @player_started ? "Player running" : "Building"
         top << label(status, muted: true, size: 12_f32)
         if @player_started
           top << button("Restart Player", test_id: "project-restart") { start_build(true) }

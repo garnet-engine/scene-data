@@ -122,7 +122,7 @@ describe Editor::BuildJob do
         sleep 5.milliseconds
       end
       status.success?.should be_true
-      job.log.should contain("level 35 true")
+      job.log.should contain("level 35 false")
       original = File.read(player)
       job.close
       File.write(File.join(root, "game.cr"), %(invalid! missing_helper))

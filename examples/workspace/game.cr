@@ -2,7 +2,6 @@ require "garnet-ui-glfw"
 require "garnet-platform-glfw"
 require "garnet-renderer-gl"
 require "garnet-text-harfbuzz"
-require "garnet-scene-data/inspector"
 require "harfbuzz/testing"
 require "./project"
 
@@ -25,13 +24,6 @@ begin
   world = Garnet::World.new
   root = document.preview.root
   world.adopt(root)
-  if socket = ENV["GARNET_INSPECTOR"]?
-    world.add_plugin(Garnet::Inspector.new(registry: registry, document: document, unix: socket))
-  end
-  if restore = ENV["GARNET_RESTORE"]?
-    skipped = registry.restore(world, JSON.parse(File.read(restore)))
-    STDERR.puts "Restored player state (skipped #{skipped.join(", ")})" unless skipped.empty?
-  end
   hud = nil.as(U::Root?)
   hud_node = nil.as(Garnet::Entity?)
   fallback = Garnet::Entity.new.tap do |entity|
@@ -55,15 +47,8 @@ begin
         width, height = host.framebuffer_size
         next if w <= 0 || h <= 0 || width <= 0 || height <= 0
         now = Time.instant
-        # The inspector applies editor edits at the end of this frame.
         world.frame((now - clock).total_seconds.to_f32.clamp(0_f32, 0.05_f32))
         clock = now
-        # A structural edit to a detached preview replaces its root.
-        unless document.preview.root.same?(root)
-          root.kill! if root.world
-          root = document.preview.root
-          world.adopt(root) unless root.world
-        end
         instance = document.preview
         if (node = instance["hud"]?) != hud_node
           hud.try &.close
