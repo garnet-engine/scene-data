@@ -259,7 +259,7 @@ module Garnet
           data["schema"] = JSON::Any.new(encoded[0])
           data["values"] = JSON::Any.new(encoded[1])
         else
-          data["schema"] = JSON::Any.new(@registry.try(&.schema_id?(name)))
+          data["schema"] = JSON::Any.new(@registry.try(&.schema_id?(component)))
           data["text"] = JSON::Any.new(component.inspect)
         end
         components << JSON::Any.new(data)

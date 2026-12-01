@@ -108,6 +108,9 @@ module Garnet::SceneData
     @components = {} of String => Registration
     @types = Set(String).new
     @schema_ids = {} of String => String
+    # Schemas sharing one component type (see `#register_variant`), by type
+    # name, with the test that picks the schema of a live component.
+    @variants = {} of String => Array(Tuple(String, Proc(Garnet::Component, Bool)))
     @factories = {} of String => Proc(Garnet::Entity, Nil)
     @assets = {} of String => String
 
@@ -144,6 +147,26 @@ module Garnet::SceneData
         encode = ->(component : Garnet::Component) { binding.write(component.as(T)) }
       {% end %}
       register_component(binding.schema, type, load, replacement, encode)
+    end
+
+    # Registers *binding* as one of several schemas that build the same
+    # component *type*, such as one schema per shader program for
+    # `Scene::Components::ShaderMaterial3D`. *owns* tells which schema a live
+    # component belongs to, so `#encode?` picks the right one. A type
+    # registered this way cannot also be registered with `#register`.
+    def register_variant(binding : Binding(T), type : T.class, *, owns : Proc(T, Bool)) : Nil forall T
+      name = type.name
+      if @types.includes?(name) && !@variants.has_key?(name)
+        raise ArgumentError.new("#{type} is already registered as a single scene component")
+      end
+      raise ArgumentError.new("Already registered scene component #{binding.schema.id}") if @components.has_key?(binding.schema.id)
+      load = ->(properties : Properties) { binding.read(properties) }
+      replacement = ->(_entity : Garnet::Entity, properties : Properties) { binding.read(properties) }
+      encode = ->(component : Garnet::Component) { binding.write(component.as(T)) }
+      @types.delete(name)
+      register_component(binding.schema, type, load, replacement, encode)
+      @schema_ids.delete(name)
+      (@variants[name] ||= [] of Tuple(String, Proc(Garnet::Component, Bool))) << {binding.schema.id, ->(component : Garnet::Component) { owns.call(component.as(T)) }}
     end
 
     # Registers an `Authored` component that is its own configuration.
@@ -368,15 +391,25 @@ module Garnet::SceneData
       @components[id].type_name
     end
 
-    # Returns the schema ID registered for the Crystal type named *type_name*, or `nil`.
+    # Returns the schema ID registered for the Crystal type named *type_name*,
+    # or `nil` (also for types with several `#register_variant` schemas).
     def schema_id?(type_name : String) : String?
       @schema_ids[type_name]?
+    end
+
+    # The schema ID of a live *component*, resolving `#register_variant` schemas.
+    def schema_id?(component : Garnet::Component) : String?
+      if variants = @variants[component.class.name]?
+        variants.find(&.[1].call(component)).try(&.[0])
+      else
+        @schema_ids[component.class.name]?
+      end
     end
 
     # Encodes a live *component* as `{schema ID, values}` when its registered
     # configuration is the component itself (for example an `Authored` component).
     def encode?(component : Garnet::Component) : Tuple(String, Values)?
-      return unless id = @schema_ids[component.class.name]?
+      return unless id = schema_id?(component)
       return unless encode = @components[id].encode
       {id, encode.call(component)}
     end

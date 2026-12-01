@@ -2,7 +2,10 @@ require "../garnet-scene-data"
 require "./standard_3d"
 require "./world_3d"
 require "./ui_actions"
-require "./inspector"
+# The inspector serves a local socket, which WebAssembly builds lack.
+{% unless flag?(:wasm32) %}
+  require "./inspector"
+{% end %}
 require "./editor/project"
 
 module Garnet::SceneData
@@ -205,7 +208,9 @@ module Garnet::SceneData
       active.document = doc
 
       @world.resource?(TriggerRuntime).try &.reset
-      @world.plugin?(Garnet::Inspector).try { |insp| insp.document = doc }
+      {% unless flag?(:wasm32) %}
+        @world.plugin?(Garnet::Inspector).try { |insp| insp.document = doc }
+      {% end %}
 
       @on_load.each &.call(inst, doc, id)
       inst
@@ -343,11 +348,13 @@ module Garnet::SceneData
       world.add_resource(manager)
       @manager = manager
 
-      if spec = (@inspector_spec || ENV["GARNET_INSPECTOR"]?)
-        unless spec.empty? || world.plugin?(Garnet::Inspector)
-          install_inspector(world, registry, spec)
+      {% unless flag?(:wasm32) %}
+        if spec = (@inspector_spec || ENV["GARNET_INSPECTOR"]?)
+          unless spec.empty? || world.plugin?(Garnet::Inspector)
+            install_inspector(world, registry, spec)
+          end
         end
-      end
+      {% end %}
 
       world.schedule.add(:startup, order: -100, name: "garnet.scene_loader.startup") do |w, _|
         next if manager.instance
@@ -396,22 +403,24 @@ module Garnet::SceneData
       nil
     end
 
-    private def install_inspector(world : Garnet::World, registry : Registry, spec : String) : Nil
-      inspector = if spec.starts_with?("unix:")
-                    Garnet::Inspector.new(registry: registry, unix: spec.lchop("unix:"))
-                  elsif spec.starts_with?("/")
-                    Garnet::Inspector.new(registry: registry, unix: spec)
-                  elsif spec == "auto" || spec == "1" || spec == "true"
-                    Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
-                  elsif colon = spec.rindex(':')
-                    host = spec[0, colon]
-                    port = spec[colon + 1..].to_i? || 0
-                    Garnet::Inspector.new(registry: registry, host: host.empty? ? "127.0.0.1" : host, port: port)
-                  else
-                    Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
-                  end
-      world.add_plugin(inspector)
-      STDOUT.puts "GARNET_INSPECTOR=#{inspector.address}" if spec == "auto"
-    end
+    {% unless flag?(:wasm32) %}
+      private def install_inspector(world : Garnet::World, registry : Registry, spec : String) : Nil
+        inspector = if spec.starts_with?("unix:")
+                      Garnet::Inspector.new(registry: registry, unix: spec.lchop("unix:"))
+                    elsif spec.starts_with?("/")
+                      Garnet::Inspector.new(registry: registry, unix: spec)
+                    elsif spec == "auto" || spec == "1" || spec == "true"
+                      Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
+                    elsif colon = spec.rindex(':')
+                      host = spec[0, colon]
+                      port = spec[colon + 1..].to_i? || 0
+                      Garnet::Inspector.new(registry: registry, host: host.empty? ? "127.0.0.1" : host, port: port)
+                    else
+                      Garnet::Inspector.new(registry: registry, host: "127.0.0.1", port: 0)
+                    end
+        world.add_plugin(inspector)
+        STDOUT.puts "GARNET_INSPECTOR=#{inspector.address}" if spec == "auto"
+      end
+    {% end %}
   end
 end
