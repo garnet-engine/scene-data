@@ -41,6 +41,7 @@ module Garnet::Editor
     getter capacity : Int32
     @entries = Deque(Entry).new
     @sequence = 0_u64
+    @error_sequence = 0_u64
     @lock = Thread::Mutex.new
 
     def initialize(@capacity : Int32 = 1000)
@@ -55,6 +56,7 @@ module Garnet::Editor
       message = entry.exception.try(&.message) || message if message.empty?
       @lock.synchronize do
         @sequence += 1
+        @error_sequence = @sequence if entry.severity >= ::Log::Severity::Error
         @entries << Entry.new(@sequence, entry.timestamp, entry.severity, entry.source, message, entity, error)
         @entries.shift if @entries.size > @capacity
       end
@@ -63,6 +65,11 @@ module Garnet::Editor
     # The sequence number of the newest entry (0 when nothing was logged).
     def sequence : UInt64
       @lock.synchronize { @sequence }
+    end
+
+    # The sequence number of the newest error (0 when none was logged).
+    def error_sequence : UInt64
+      @lock.synchronize { @error_sequence }
     end
 
     # Entries newer than sequence *after*, at *minimum* severity or above,

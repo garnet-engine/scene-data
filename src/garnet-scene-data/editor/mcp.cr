@@ -81,7 +81,7 @@ module Garnet::Editor
         server = HTTP::Server.new { |context| handle(context) }
         @address = server.bind_tcp("127.0.0.1", port)
         @server = server
-        spawn(name: "garnet.editor.mcp") { server.listen }
+        spawn(name: "garnet.editor.mcp") { server.listen unless server.closed? }
         url
       end
 

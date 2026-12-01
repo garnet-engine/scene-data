@@ -38,7 +38,28 @@ module Garnet::SceneData
     )
 
     def self.register(registry : SceneData::Registry) : Nil
-      registry.register(BINDING, SceneComponents::Transform3D) { |value| value.component }
+      registry.register(BINDING, SceneComponents::Transform3D, read_back: ->(live : SceneComponents::Transform3D) { from(live) }) do |value|
+        value.component
+      end
+    end
+
+    # The authored form of a live transform: the inverse of `#component`,
+    # with Euler angles in degrees (applied Y, then X, then Z). Values are
+    # rounded to 1e-4 so a transform read back shows as it was written.
+    def self.from(live : SceneComponents::Transform3D) : self
+      matrix, scale = live.matrix, live.scale
+      at = ->(row : Int32, column : Int32) { (matrix[row, column] / scale[column]).to_f64 }
+      x = ::Math.asin((-at.call(1, 2)).clamp(-1.0, 1.0))
+      if ::Math.cos(x).abs > 1e-6
+        y = ::Math.atan2(at.call(0, 2), at.call(2, 2))
+        z = ::Math.atan2(at.call(1, 0), at.call(1, 1))
+      else
+        y = ::Math.atan2(-at.call(2, 0), at.call(0, 0))
+        z = 0.0
+      end
+      degrees = ->(radians : Float64) { (radians / DEGREES).round(4).to_f32 }
+      rounded = ->(vector : Vector) { Vector.new(vector.x.round(4), vector.y.round(4), vector.z.round(4)) }
+      new(rounded.call(live.position), Vector.new(degrees.call(x), degrees.call(y), degrees.call(z)), rounded.call(scale))
     end
 
     def component : SceneComponents::Transform3D
@@ -48,5 +69,4 @@ module Garnet::SceneData
       SceneComponents::Transform3D.new(matrix)
     end
   end
-
 end

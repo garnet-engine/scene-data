@@ -11,8 +11,9 @@ class Garnet::Editor::Workspace
     apply_operations read and edit the open scene with the same undoable
     operations as the editor UI (see get_schema for their JSON Schemas);
     get_logs reads the console; get_ui and screenshot show what is on screen.
-    Your changes appear in the editor immediately, highlighted for the user,
-    and can be undone with the workspace.undo command.
+    Your changes appear in the editor immediately (values that changed glow
+    when the user next sees them) and can be undone with the workspace.undo
+    command.
     TEXT
 
   @mcp : MCP::Server?
@@ -102,9 +103,7 @@ class Garnet::Editor::Workspace
         if expected = args["revision"]?.try(&.as_i64?)
           operations = operations.map(&.at(expected.to_u64))
         end
-        parents = document.nodes.to_h { |node| {node.id, node.parent} }
         document.apply(operations)
-        attend(operations, parents)
         log("An agent applied #{operations.size} scene operation#{operations.size == 1 ? "" : "s"}")
         reply.call(MCP::Reply.json(JSON::Any.new({"scene" => JSON::Any.new(active_scene_id), "revision" => JSON::Any.new(document.revision.to_i64)})))
       end,
@@ -116,7 +115,6 @@ class Garnet::Editor::Workspace
           next reply.call(MCP::Reply.failure("Unknown nodes #{missing.join(", ")}", JSON::Any.new({"code" => JSON::Any.new("unknown_entity"), "path" => JSON::Any.new(missing.first)})))
         end
         select_nodes(ids)
-        attend(ids.map { |id| Workspace.node_element(id) }, mode: "scenes", panels: [:hierarchy])
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@selected.get.to_json)})))
       end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene) or of scene operations (operations).",

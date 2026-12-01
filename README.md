@@ -396,6 +396,21 @@ The keymap is `$GARNET_KEYMAP`, else `garnet/keymap.json` under
 elsewhere, and an empty list unbinds a command. Captures ignore the
 keymap.
 
+### Live values in Preview
+
+Inspector fields are bound to their values (`UI::ValueBinding`) and kept in
+step by looking rather than being told. While Preview runs, a field shows
+the running scene's value. The registry reads it back from the live
+component, and its World revision (`Garnet::ComponentRef`) tells each frame
+whether to read again. When game code moves something, the field follows
+and glows. Otherwise the field shows the authored value. Editing a field
+during Preview writes both the running entity, through the component's live
+update so runtime state survives, and the authored scene, as an undoable
+edit. Fields wait while you are typing in them. `Registry#live_values`,
+`#live_revision` and `#write_live` are the API underneath, and a binding
+registered with `read_back:` lets a component's values be read back when the
+component isn't its own configuration, as for `garnet.transform3d`.
+
 ### Open a project
 
 Workshop opens a [`garnet.project.json`](../docs/project.md), the same file
@@ -492,13 +507,15 @@ and a workspace-wide one acts in the `mode` argument if given (so
 would make becomes a dot on that mode's tab instead. Only the
 `workspace.mode.*` commands switch on purpose.
 
-What an agent changes is highlighted with the UI's
-[attention](../ui/README.md#attention). Edits are marked on the hierarchy
-row, the inspector heading, the component and the field; commands are marked
-on their buttons. Each glows the first time it is visible, which may be
-later, for example when the user selects the entity. Until then, the tabs of
-the panel and mode it is in show a dot. The ids follow
-`Workspace.node_element`, `field_element` and the other `*_element` methods.
+What changed is highlighted by the UI's
+[attention](../ui/README.md#attention-and-value-bindings), and it doesn't
+matter who changed it: an agent, game code in Preview, undo, or another
+panel. Hierarchy rows, inspector headings, components, fields and tool
+buttons carry element ids and fingerprints. Any of them that changed since
+the user last saw it glows when it is next shown, for example when the
+edited entity is selected. Until then, the tabs of its panel and mode show
+a dot. The ids follow `Workspace.node_element`, `field_element` and the
+other `*_element` methods.
 
 The server speaks Streamable HTTP (JSON responses) at `POST /mcp` on
 `127.0.0.1`, port 7341 or a free one if that's taken
