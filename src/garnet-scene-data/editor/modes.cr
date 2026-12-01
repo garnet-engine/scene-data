@@ -241,7 +241,7 @@ module Garnet::Editor
         {% unless type.abstract? %}
           {% info = type.annotation(Mode) %}
           {% raise "#{type} must be annotated with @[Garnet::Editor::Mode(id: ..., title: ...)]" unless info && info[:id] && info[:title] %}
-          set.add_mode({{info[:id]}}, {{info[:title]}}, {{info[:order] || 100}}, {{type}}.new)
+          set.add_mode({{ info[:id] }}, {{ info[:title] }}, {{ info[:order] || 100 }}, {{ type }}.new)
         {% end %}
       {% end %}
       {% for type in EditorPlugin.all_subclasses %}
@@ -250,7 +250,7 @@ module Garnet::Editor
           {% raise "#{type} must be annotated with @[Garnet::Editor::Plugin(id: ...)]" unless info && info[:id] %}
           {% kind = type.ancestors.find(&.annotation(PluginKind)) %}
           {% raise "#{type} has no plugin kind: one of its superclasses must be annotated with @[Garnet::Editor::PluginKind]" unless kind %}
-          set.add_plugin({{info[:id]}}, {{kind.name.stringify}}, {{kind.annotation(PluginKind)[:mode]}}, {{type}}.new)
+          set.add_plugin({{ info[:id] }}, {{ kind.name.stringify }}, {{ kind.annotation(PluginKind)[:mode] }}, {{ type }}.new)
         {% end %}
       {% end %}
       set.finish

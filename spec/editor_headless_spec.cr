@@ -62,7 +62,7 @@ describe Garnet::Editor::Headless do
 
       status, result, _ = headless(["apply", edits, "--dry-run"], root)
       status.should eq(0)
-      json(result)["dry_run"].should eq(true)
+      json(result)["dry_run"].should be_true
       json(result)["document"].to_json.should contain("Front Door")
       File.read(level).should eq(before)
 
