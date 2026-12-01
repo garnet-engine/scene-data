@@ -465,6 +465,35 @@ example `[{"op":"rename","node":"rotor","name":"Main rotor"}]`. Omit
 `--dry-run` to save. One rejected operation rolls back the batch. These
 commands use the same registry and document transactions as Workshop.
 
+### Agents (MCP)
+
+A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so coding agents work through the editor the way a user does. Its
+tools:
+
+| Tool | What it does |
+| --- | --- |
+| `list_commands`, `run_command` | The command palette: switch modes, save, build, play, toggle tools |
+| `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
+| `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
+| `select` | Select nodes by id |
+| `get_schema` | JSON Schema of the project's scenes or of operations |
+| `get_logs` | Console entries after a sequence number |
+| `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
+
+Failures carry the structured scene error (`code`, `path`, `expected`,
+`actual`). Agent edits land in the same history as the user's, so
+`workspace.undo` reverts them.
+
+The server speaks Streamable HTTP (JSON responses) at `POST /mcp` on
+`127.0.0.1`, port 7341 or a free one if that's taken
+(`GARNET_EDITOR_MCP_PORT` picks another). Every request needs
+`Authorization: Bearer TOKEN`; browser requests from non-local origins are
+refused. The token lives in the project's `.garnet/mcp-token`, and while the
+editor runs `.garnet/mcp.json` holds `{"url", "token", "pid"}` (both files
+are readable only by you). `GARNET_EDITOR_MCP=0` turns the server off.
+Requests are queued and run on the editor thread between frames.
+
 ## Property editor example
 
 `Document#edit` stages property writes, component additions, node creation,

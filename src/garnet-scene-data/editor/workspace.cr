@@ -430,6 +430,7 @@ class Garnet::Editor::Workspace
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
+    process_mcp
     diagnostics.measure(:scene_sync) { viewport.sync }
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
@@ -437,7 +438,11 @@ class Garnet::Editor::Workspace
     diagnostics.measure(:panel_update) { refresh }
     horizontal, vertical = pixel_scale
     diagnostics.measure(:layout_and_extract) do
-      viewport.prepare { view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32) }
+      viewport.prepare do
+        laid_out = view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32)
+        remember_frame(laid_out)
+        laid_out
+      end
     end
   end
 
@@ -534,6 +539,7 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    stop_mcp
     @build.try &.close
     @project_session.try &.close
     if path = @layout_path
@@ -2384,3 +2390,5 @@ class Garnet::Editor::Workspace
     (PANELS + @plugin_views.keys).find { |id| id.to_s == name } || raise ArgumentError.new("Unknown panel #{name}")
   end
 end
+
+require "./mcp_tools"
