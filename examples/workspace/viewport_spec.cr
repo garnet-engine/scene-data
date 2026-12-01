@@ -257,7 +257,7 @@ it "switches between Scenes and dedicated Code workspace mode from the top bar" 
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
   router = Garnet::UI::Router.new
   frame = editor.frame(1260_f32, 820_f32)
-  editor.mode.should eq(Garnet::Editor::WorkspaceMode::Scenes)
+  editor.mode.should eq("scenes")
   frame.find(test_id: "mode:scenes").size.should eq(1)
   frame.find(test_id: "mode:code").size.should eq(1)
   frame.find(role: :tab, label: "Hierarchy").size.should eq(1)
@@ -267,7 +267,7 @@ it "switches between Scenes and dedicated Code workspace mode from the top bar" 
   # Switch to Code mode via the top-bar switcher
   router.present(frame)
   router.activate(frame.find(test_id: "mode:code").first).should be_true
-  editor.mode.should eq(Garnet::Editor::WorkspaceMode::Code)
+  editor.mode.should eq("code")
 
   # Dedicated Code UI: FileNavigator + CodePane only (no Inspector, no bottom Palette, no Scene dock)
   frame = editor.frame(1260_f32, 820_f32)
@@ -301,7 +301,7 @@ it "switches between Scenes and dedicated Code workspace mode from the top bar" 
   # Switch back to Scenes mode
   router.present(frame)
   router.activate(frame.find(test_id: "mode:scenes").first).should be_true
-  editor.mode.should eq(Garnet::Editor::WorkspaceMode::Scenes)
+  editor.mode.should eq("scenes")
   frame = editor.frame(1260_f32, 820_f32)
   frame.find(role: :tab, label: "Hierarchy").size.should eq(1)
   frame.find(role: :tab, label: "Inspector").size.should eq(1)

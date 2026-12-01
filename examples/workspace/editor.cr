@@ -4,6 +4,7 @@ require "garnet-renderer-gl"
 require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "option_parser"
+require "garnet-scene-data/editor/headless"
 require "./workspace"
 
 alias U = Garnet::UI
@@ -192,64 +193,32 @@ end
 family = Garnet::Text::FontFamily.new([font.as(Garnet::Text::Font)])
 session = nil.as(E::ProjectSession?)
 if ARGV.first? == "--project"
-  begin
-    project_path = ARGV[1]? || raise ArgumentError.new("Pass the path to garnet.project.json after --project")
-    scene_id = nil.as(String?)
-    operation = nil.as(Symbol?)
-    argument = nil.as(String?)
-    dry_run = false
-    OptionParser.parse(ARGV[2..]) do |parser|
-      parser.banner = "garnet-workshop --project PROJECT [--scene ID] [--list | --validate | --build PROFILE | --apply FILE [--dry-run]]"
-      parser.on("--scene ID", "Open this scene by asset ID") { |id| scene_id = id }
-      parser.on("--list", "Print the project assets and profiles") { operation = :list }
-      parser.on("--validate", "Import assets and validate every scene") { operation = :validate }
-      parser.on("--build PROFILE", "Compile a player using the given profile") { |id| operation = :build; argument = id }
-      parser.on("--apply FILE", "Apply a JSON array of scene operations") { |path| operation = :apply; argument = path }
-      parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
-      parser.on("--help", "Show help") { puts parser; exit }
-      parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}") }
-      parser.unknown_args { |before, after| raise ArgumentError.new("Unexpected arguments #{(before + after).join(" ")}") if before.size + after.size > 0 }
-    end
-    raise ArgumentError.new("--dry-run requires --apply") if dry_run && operation != :apply
-    project = E::Project.open(project_path)
-    factory = ->(_project : E::Project) { WorkshopProject.registry(family, embedded_assets: false) }
-    session = E::ProjectSession.new(project, factory, scene_id)
-    case operation
-    when :list
-      assets = session.database.entries.map do |entry|
-        {id: entry.reference, guid: entry.guid, kind: entry.kind, path: entry.path,
-         dependencies: entry.dependencies.map { |guid| session.database.entry(guid).reference }}
-      end
-      profiles = project.profiles.map { |profile| {id: profile.id, target: profile.target, release: profile.release, bundle: profile.bundle} }
-      puts({project: project.name, startup: project.startup(session.database), assets: assets, profiles: profiles}.to_json)
-      exit
-    when :validate
-      scenes = session.database.entries("scene").map(&.reference)
-      scenes.each { |id| session.activate(id) }
-      puts({project: project.name, scenes: scenes, status: "valid"}.to_json)
-      exit
-    when :apply
-      scene = session.active
-      operations = JSON.parse(File.read(argument.not_nil!)).as_a.map { |item| Garnet::SceneData::Operation.parse(item) }
-      scene.document.apply(operations)
-      scene.save unless dry_run
-      puts({scene: session.active_id, revision: scene.document.revision, dry_run: dry_run, document: JSON.parse(scene.document.to_json)}.to_json)
-      exit
-    when :build
-      job = E::BuildJob.new(project, project.profile(argument.not_nil!))
-      begin
-        success = job.wait
-        STDERR.print(job.log)
-        puts({project: project.name, success: success, output: job.output}.to_json)
-      ensure
-        job.close
-      end
-      exit(success ? 0 : 1)
-    end
-  rescue error : Exception
-    STDERR.puts({project: ARGV[1]?, scene: scene_id, message: error.message}.to_json)
-    exit 1
+  project_path = ARGV[1]? || abort("Pass the path to garnet.project.json after --project")
+  options = ARGV[2..]
+  # The headless flags of this example map onto `Garnet::Editor::Headless` commands.
+  command = [] of String
+  scene_id = nil.as(String?)
+  dry_run = false
+  OptionParser.parse(options.dup) do |parser|
+    parser.banner = "garnet-workshop --project PROJECT [--scene ID] [--list | --validate | --build PROFILE | --apply FILE [--dry-run]]"
+    parser.on("--scene ID", "Open this scene by asset ID") { |id| scene_id = id }
+    parser.on("--list", "Print the project assets and profiles") { command = ["list"] }
+    parser.on("--validate", "Import assets and validate every scene") { command = ["validate"] }
+    parser.on("--build PROFILE", "Compile a player using the given profile") { |id| command = ["build", id] }
+    parser.on("--apply FILE", "Apply a JSON array of scene operations") { |path| command = ["apply", path] }
+    parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
+    parser.on("--help", "Show help") { puts parser; exit }
+    parser.invalid_option { |flag| abort("Unknown option #{flag}") }
   end
+  factory = ->(_project : E::Project) { WorkshopProject.registry(family, embedded_assets: false) }
+  command << "--dry-run" if dry_run
+  unless command.empty?
+    if id = scene_id
+      command.concat(["--scene", id])
+    end
+    exit E::Headless.run(command, project_path, factory)
+  end
+  session = E::ProjectSession.new(E::Project.open(project_path), factory, scene_id)
 end
 source = session ? WorkshopProject::DEFAULT_SCENE : (ARGV[0]?.try { |path| File.read(path) } || WorkshopProject::DEFAULT_SCENE)
 output = session.try(&.active.path) || ARGV[1]? || File.join(Dir.tempdir, "garnet-workshop.scene.json")

@@ -11,6 +11,7 @@ require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "garnet-jobs/rw_lock"
 require "./workspace"
+require "./headless"
 require "../standard_3d"
 require "../world_3d"
 require "../ui_actions"
@@ -340,35 +341,21 @@ module Garnet::Editor
       end
     end
 
-    # Handles standard Garnet Editor keyboard shortcuts.
-    def self.handle_shortcut(editor : Workspace, key : GLFW::Key, mods : GLFW::Modifiers) : Nil
-      shortcut = mods.includes?(GLFW::Modifiers::Super) || mods.includes?(GLFW::Modifiers::Control)
-      editor.command do
-        if shortcut
-          editor.save if key.s?
-          editor.history(!mods.includes?(GLFW::Modifiers::Shift)) if key.z?
-          editor.duplicate_node if key.d?
-        else
-          case key
-          when .escape?              then editor.set_tool(:move)
-          when .f?                   then editor.viewport.frame_selection
-          when .q?                   then editor.set_tool(:select)
-          when .w?                   then editor.set_tool(:move)
-          when .e?                   then editor.set_tool(:rotate)
-          when .r?                   then editor.set_tool(:scale)
-          when .p?                   then editor.set_tool(:place)
-          when .g?                   then editor.viewport.show_grid = !editor.viewport.show_grid?
-          when .l?                   then editor.viewport.live_scene = !editor.viewport.live_scene?
-          when .up?                  then editor.viewport.pan_camera(0_f32, 1_f32)
-          when .down?                then editor.viewport.pan_camera(0_f32, -1_f32)
-          when .left?                then editor.viewport.pan_camera(-1_f32, 0_f32)
-          when .right?               then editor.viewport.pan_camera(1_f32, 0_f32)
-          when .f2?                  then editor.begin_rename
-          when .delete?, .backspace? then editor.delete_node
-          else
-          end
-        end
-      end
+    # The first argument that makes an editor build run `Headless` commands.
+    HEADLESS_FLAG = "--headless"
+
+    # The keymap chord (see `Chord`) for a GLFW key press. ⌘ and Ctrl are
+    # both the command modifier.
+    def self.chord(key : GLFW::Key, mods : GLFW::Modifiers) : String
+      Chord.from(key.to_s.downcase,
+        mod: mods.includes?(GLFW::Modifiers::Super) || mods.includes?(GLFW::Modifiers::Control),
+        alt: mods.includes?(GLFW::Modifiers::Alt),
+        shift: mods.includes?(GLFW::Modifiers::Shift))
+    end
+
+    # Runs the command a key press is bound to in the active mode.
+    def self.handle_shortcut(editor : Workspace, key : GLFW::Key, mods : GLFW::Modifiers) : Bool
+      editor.dispatch_shortcut(chord(key, mods))
     end
 
     # Convenience entry point: opens the Garnet Editor for *project_dir*
@@ -382,6 +369,7 @@ module Garnet::Editor
                  capture_dir : String? = ENV["GARNET_EDITOR_CAPTURE"]?,
                  placeables : Array(Placeable) = [] of Placeable,
                  texture_resolver : Proc(String, G::Texture?)? = nil,
+                 extensions : Extensions = Extensions.new,
                  &configure_registry : SceneData::Registry ->) : Nil
       run_host(
         project_dir: project_dir,
@@ -392,6 +380,7 @@ module Garnet::Editor
         capture_dir: capture_dir,
         placeables: placeables,
         texture_resolver: texture_resolver,
+        extensions: extensions,
         configure_registry: ->(r : SceneData::Registry) { configure_registry.call(r); nil },
       )
     end
@@ -405,7 +394,8 @@ module Garnet::Editor
                  height : Int32 = 880,
                  capture_dir : String? = ENV["GARNET_EDITOR_CAPTURE"]?,
                  placeables : Array(Placeable) = [] of Placeable,
-                 texture_resolver : Proc(String, G::Texture?)? = nil) : Nil
+                 texture_resolver : Proc(String, G::Texture?)? = nil,
+                 extensions : Extensions = Extensions.new) : Nil
       run_host(
         project_dir: project_dir,
         scene: scene,
@@ -415,6 +405,7 @@ module Garnet::Editor
         capture_dir: capture_dir,
         placeables: placeables,
         texture_resolver: texture_resolver,
+        extensions: extensions,
         configure_registry: nil,
       )
     end
@@ -428,11 +419,11 @@ module Garnet::Editor
                               capture_dir : String?,
                               placeables : Array(Placeable),
                               texture_resolver : Proc(String, G::Texture?)?,
+                              extensions : Extensions,
                               configure_registry : Proc(SceneData::Registry, Nil)?) : Nil
       resolved_dir = project_dir || ENV["GARNET_PROJECT"]? || CLI::Project.find(Dir.current) ||
                      raise Error.new("No #{CLI::Project::FILENAME} found")
       project = Project.open(resolved_dir)
-      ui_family, code_family = load_fonts
       resolved_tex = texture_resolver || default_texture_resolver(project)
       resolved_model = default_model_loader(project)
 
@@ -445,6 +436,14 @@ module Garnet::Editor
         configure_registry.try &.call(reg)
         reg
       end
+
+      # `garnet scene ...` runs the scene commands in this build, which has
+      # the project's component types, without opening a window.
+      if ARGV.first? == HEADLESS_FLAG
+        exit Headless.run(ARGV[1..], resolved_dir, registry_factory)
+      end
+
+      ui_family, code_family = load_fonts
 
       session = ProjectSession.new(project, registry_factory, scene)
       layout_path = capture_dir ? nil : project.local_path(".garnet/workspace.json")
@@ -464,6 +463,9 @@ module Garnet::Editor
         node_template: template,
         placeables: merged_placeables,
         code_font: code_family,
+        extensions: extensions,
+        # Captures use the default bindings, so they look the same on every machine.
+        keymap_path: capture_dir ? nil : Keymap.user_path,
       )
 
       {% if Garnet::Graphics.has_constant?(:STBDecoder) %}
@@ -636,7 +638,7 @@ module Garnet::Editor
         end
 
         preview_active = -> do
-          editor.mode.scenes? && editor.docks.active?(:game) && !editor.viewport.game.nil? && !editor.viewport.paused?
+          editor.mode == "scenes" && editor.docks.active?(:game) && !editor.viewport.game.nil? && !editor.viewport.paused?
         end
 
         input = U::GLFWInput.new(host.window, router, escape_closes: false,
@@ -644,9 +646,6 @@ module Garnet::Editor
             if action.press?
               if preview_active.call
                 editor.viewport.paused = true if key.escape?
-              elsif editor.mode.code?
-                shortcut = mods.includes?(GLFW::Modifiers::Super) || mods.includes?(GLFW::Modifiers::Control)
-                editor.command { editor.save } if shortcut && key.s?
               else
                 handle_shortcut(editor, key, mods)
               end
