@@ -869,7 +869,7 @@ module Garnet::Editor
                 end
               end
             {% end %}
-            active = editor.viewport.live_scene? || editor.jobs_pending? || settling || !screenshots.empty?
+            active = editor.viewport.live_scene? || editor.jobs_pending? || settling || !screenshots.empty? || editor.view.needs_frame?
             immediate = !screenshots.empty?
           end
         ensure

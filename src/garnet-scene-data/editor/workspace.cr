@@ -85,6 +85,8 @@ class Garnet::Editor::Workspace
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
+  # The mode a remote command acts in (see `#run_remote_command`).
+  @acting_mode : String?
   @palette_shown = Garnet::Signals::State(Bool).new(false)
   @command_palette : Entity?
   getter selection = Garnet::Signals::State(String?).new(nil)
@@ -322,6 +324,7 @@ class Garnet::Editor::Workspace
         mode_view = host
       end
       mode_view << mode_view[U::Style].with_display(info.id == @mode_id)
+      mode_view << U::ElementId.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
@@ -341,7 +344,13 @@ class Garnet::Editor::Workspace
     @mode_id
   end
 
+  # The mode commands act in: the visible one, or a remote command's.
   private def active_mode : E::EditorMode
+    @plugins.mode(@acting_mode || @mode_id).mode
+  end
+
+  # The mode the user sees.
+  private def visible_mode : E::EditorMode
     @plugins.mode(@mode_id).mode
   end
 
@@ -350,6 +359,30 @@ class Garnet::Editor::Workspace
     ran = false
     command { ran = @commands.run(id, @mode_id) }
     ran
+  end
+
+  # Runs command *id* for an outside caller, such as an agent, in whatever
+  # mode the user is in, without changing what they see. A command scoped
+  # to a mode acts in that mode; any other acts in *mode* if given, so
+  # `workspace.undo` with `"code"` undoes in the open file. A mode switch
+  # the command asks for becomes a dot on that mode's tab, except for the
+  # `workspace.mode.*` commands, which switch. The command's controls glow
+  # when next seen. Raises if it is disabled; errors propagate.
+  def run_remote_command(id : String, mode context : String? = nil) : Nil
+    entry = @commands[id]
+    raise ArgumentError.new("#{id} can't run right now") unless entry.enabled?
+    acting = entry.mode || context || @mode_id
+    raise ArgumentError.new("No editor mode #{acting}") unless @plugins.mode?(acting)
+    previous = @acting_mode
+    @acting_mode = acting
+    begin
+      entry.call
+    ensure
+      @acting_mode = previous
+    end
+    # Flag a mode the command explicitly acted in, unless the user is in it.
+    flagged = entry.mode || context
+    attend([Workspace.command_element(id)], mode: flagged == @mode_id ? nil : flagged)
   end
 
   # Runs the command bound to *chord* (see `Chord`) in the active mode.
@@ -390,7 +423,7 @@ class Garnet::Editor::Workspace
     c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
     c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
     @plugins.modes.each do |info|
-      c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id) }
+      c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id, switch: true) }
     end
     if session = @project_session
       c.register("workspace.save_all", "Save All", category: "File", keys: ["mod+alt+s"]) do
@@ -498,11 +531,17 @@ class Garnet::Editor::Workspace
   end
 
   # Makes the mode with *id* active. Raises `ArgumentError` for an unknown mode.
-  def set_mode(id : String) : Nil
+  # Switches the editor to mode *id*. While a remote command runs, a switch
+  # it asks for only puts a dot on the mode's tab, unless *switch* is set.
+  def set_mode(id : String, *, switch = false) : Nil
     return if @mode_id == id
     target = @plugins.mode?(id) || raise ArgumentError.new("No editor mode #{id}")
+    if @acting_mode && !switch
+      attend([] of String, mode: id)
+      return
+    end
     viewport.cancel
-    active_mode.deactivated
+    visible_mode.deactivated
     @mode_views[@mode_id]?.try { |previous| previous << previous[U::Style].with_display(false) }
     @mode_id = id
     @mode_views[id]?.try { |current| current << current[U::Style].with_display(true) }
@@ -688,7 +727,7 @@ class Garnet::Editor::Workspace
   def report(error : Exception, entity = selection.get) : Nil
     @log.error(exception: error, &.emit(error.message || "Edit failed", entity: entity || ""))
     @console_dirty = true
-    docks.request_attention(:console)
+    docks.request_attention(:console, view.attention)
   end
 
   def command(&) : Nil
@@ -756,7 +795,8 @@ class Garnet::Editor::Workspace
       U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
   end
 
-  private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil, &block : ->) : Entity
+  private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
+                     element : String? = nil, &block : ->) : Entity
     ink = case variant
           when :primary then :background
           when :danger  then :destructive
@@ -766,6 +806,7 @@ class Garnet::Editor::Workspace
       U::Style.new(layout: L::Style.new(height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32),
         clip: true, enabled: enabled, rounded_clip: false))
     entity << U::Semantics.new(:button, text, test_id: test_id)
+    entity << U::ElementId.new(element) if element
     entity << U::CursorHint.new(:hand)
     state = entity[U::Interactive].state
     scope = U::Scope.new
@@ -877,7 +918,7 @@ class Garnet::Editor::Workspace
     end
     @file_navigator.sync_filter
     @code_pane.sync_status
-    active_mode.refresh if @mode_context
+    visible_mode.refresh if @mode_context
     build_hierarchy if @hierarchy_dirty
     build_inspector if @inspector_dirty
     build_palette if @palette_dirty
@@ -892,18 +933,19 @@ class Garnet::Editor::Workspace
     @toolbar_menus.clear
     top = toolbar("Project commands")
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
-    top << button("Save", test_id: "save") { save }
-    can_undo, can_redo = (@mode_context && active_mode.history_state) || {document.can_undo?, document.can_redo?}
+    top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
+    can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
     history_tools = tool_group
-    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo") { history(true) }
-    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo") { history(false) }
+    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo", element: Workspace.command_element("workspace.undo")) { history(true) }
+    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo", element: Workspace.command_element("workspace.redo")) { history(false) }
     top << history_tools
     top << spacer
 
     # The mode switcher, centered: one button per mode in this editor build.
     mode_switch = tool_group
     @plugins.modes.each do |info|
-      mode_switch << button(info.title, variant: :quiet, marked: info.id == @mode_id, test_id: "mode:#{info.id}") { set_mode(info.id) }
+      mode_switch << button(info.title, variant: :quiet, marked: info.id == @mode_id, test_id: "mode:#{info.id}",
+        element: Workspace.mode_tab_element(info.id)) { set_mode(info.id) }
     end
     top << mode_switch
 
@@ -923,9 +965,9 @@ class Garnet::Editor::Workspace
             build_toolbar
           end
         end)
-        top << button("Build", test_id: "build") { start_build(false) }
+        top << button("Build", test_id: "build", element: Workspace.command_element("project.build")) { start_build(false) }
         unless session.project.profile(profile).packaged?
-          top << button("Play", variant: :primary, test_id: "project-play") { start_build(true) }
+          top << button("Play", variant: :primary, test_id: "project-play", element: Workspace.command_element("project.play")) { start_build(true) }
         end
       end
       actions = [menu_action("Save All") { session.save_all; @code_pane.save_all; build_toolbar }]
@@ -969,10 +1011,12 @@ class Garnet::Editor::Workspace
     end
     transform = tool_group
     {E::TransformTool::Select, E::TransformTool::Move, E::TransformTool::Rotate, E::TransformTool::Scale}.each do |tool|
-      transform << button(tool.to_s, marked: viewport.tool == tool, variant: :quiet, test_id: "tool:#{tool.to_s.downcase}") { set_tool(tool) }
+      transform << button(tool.to_s, marked: viewport.tool == tool, variant: :quiet, test_id: "tool:#{tool.to_s.downcase}",
+        element: Workspace.command_element("scene.tool.#{tool.to_s.downcase}")) { set_tool(tool) }
     end
     if !all_placeables.empty?
-      transform << button("Place", marked: viewport.tool.place?, variant: :quiet, test_id: "tool:place") do
+      transform << button("Place", marked: viewport.tool.place?, variant: :quiet, test_id: "tool:place",
+        element: Workspace.command_element("scene.tool.place")) do
         @active_placeable ||= all_placeables.first?
         set_tool(:place)
       end
@@ -1031,7 +1075,8 @@ class Garnet::Editor::Workspace
     ]
     view_label = viewport.preview_camera? ? "Camera View" : (viewport.planar? ? "Front View" : "3D View")
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
-    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play") do
+    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
+      element: Workspace.command_element("scene.preview")) do
       viewport.game ? docks.select(:game) : play
     end
   end
@@ -1120,6 +1165,7 @@ class Garnet::Editor::Workspace
           left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
       end
       item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
+      row << U::ElementId.new(Workspace.node_element(node.id))
       bounds = U::Bounds.new
       item << bounds
       @rows[node.id] = bounds
@@ -1293,7 +1339,9 @@ class Garnet::Editor::Workspace
     end
     node = document.nodes.find { |item| item.id == id }
     inherited = !document.override_origin(id).nil?
-    @inspector << label(node.try(&.name) || id, size: 17_f32)
+    title = label(node.try(&.name) || id, size: 17_f32)
+    title << U::ElementId.new(Workspace.entity_element(id))
+    @inspector << title
     header = inline
     header << label(node.try(&.parent) ? "Entity" : "Scene root", muted: true, size: 12_f32)
     header << spacer
@@ -1332,6 +1380,7 @@ class Garnet::Editor::Workspace
     types.each do |type|
       schema = @registry.schema(type)
       section = component_section
+      section << U::ElementId.new(Workspace.component_element(id, type))
       heading = inline
       key = {id, type}
       collapsed = @collapsed_components.includes?(key)
@@ -1438,6 +1487,7 @@ class Garnet::Editor::Workspace
           column << label(axis_label, muted: true, size: 11_f32)
         end
         column << control
+        column << U::ElementId.new(Workspace.field_element(id, E::Transform::TYPE, key))
         row << column
       end
       section << row
@@ -1728,6 +1778,7 @@ class Garnet::Editor::Workspace
         property.reset
       end
     end
+    row << U::ElementId.new(Workspace.field_element(id, type, info.key))
     section << row
     extra_rows.each { |extra| section << extra }
     # Expandable color palette & quick-tint picker
@@ -2392,3 +2443,4 @@ class Garnet::Editor::Workspace
 end
 
 require "./mcp_tools"
+require "./attention"

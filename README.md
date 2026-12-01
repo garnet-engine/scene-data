@@ -473,7 +473,7 @@ tools:
 
 | Tool | What it does |
 | --- | --- |
-| `list_commands`, `run_command` | The command palette: switch modes, save, build, play, toggle tools |
+| `list_commands`, `run_command` | The command palette: save, build, play, toggle tools, in any mode |
 | `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
@@ -484,6 +484,21 @@ tools:
 Failures carry the structured scene error (`code`, `path`, `expected`,
 `actual`). Agent edits land in the same history as the user's, so
 `workspace.undo` reverts them.
+
+Agents don't move the user around. `run_command` runs a command from any
+mode without switching the visible one: a mode's command acts in its mode,
+and a workspace-wide one acts in the `mode` argument if given (so
+`workspace.undo` with `"code"` undoes in the open file). A switch the command
+would make becomes a dot on that mode's tab instead. Only the
+`workspace.mode.*` commands switch on purpose.
+
+What an agent changes is highlighted with the UI's
+[attention](../ui/README.md#attention). Edits are marked on the hierarchy
+row, the inspector heading, the component and the field; commands are marked
+on their buttons. Each glows the first time it is visible, which may be
+later, for example when the user selects the entity. Until then, the tabs of
+the panel and mode it is in show a dot. The ids follow
+`Workspace.node_element`, `field_element` and the other `*_element` methods.
 
 The server speaks Streamable HTTP (JSON responses) at `POST /mcp` on
 `127.0.0.1`, port 7341 or a free one if that's taken

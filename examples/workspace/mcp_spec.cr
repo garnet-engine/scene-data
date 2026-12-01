@@ -76,21 +76,82 @@ describe "the editor's MCP server" do
     end
   end
 
-  it "runs the editor's commands" do
+  it "runs any mode's commands without switching the user's mode" do
     with_mcp_editor do |editor, url|
       listed = MCPFixture.call(editor, url, "list_commands")["structuredContent"]["result"].as_a
       grid = listed.find! { |command| command["id"] == "scene.toggle_grid" }
-      {grid["mode"], grid["keys"].as_a.map(&.as_s)}.should eq({"scenes", ["g"]})
+      {grid["mode"], grid["keys"].as_a.map(&.as_s), grid["enabled"]}.should eq({"scenes", ["g"], true})
+      code_only = MCPFixture.call(editor, url, "list_commands", {"mode" => JSON::Any.new("code")})["structuredContent"]["result"].as_a
+      code_only.map(&.["mode"]).uniq!.should eq([JSON::Any.new(nil)])
+
+      editor.set_mode("code")
       before = editor.viewport.show_grid?
       MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.toggle_grid")})["isError"].as_bool.should be_false
       editor.viewport.show_grid?.should eq(!before)
-
-      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.code")})
       editor.mode.should eq("code")
-      refused = MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.toggle_grid")})
-      refused["isError"].as_bool.should be_true
-      refused["structuredContent"]["code"].should eq("unavailable")
+      attention = editor.view.attention
+      attention.notified?(Garnet::Editor::Workspace.mode_tab_element("scenes")).should be_true
+      attention.pending?(Garnet::Editor::Workspace.command_element("scene.toggle_grid")).should be_true
+
+      # A command that would switch modes leaves the user where they are.
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.preview")})
+      editor.mode.should eq("code")
+
+      # Workspace-wide commands act in the mode asked for.
+      rename = JSON.parse(Garnet::SceneData::Operation.rename("rotor", "Agent rotor").to_json)
+      MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON::Any.new([rename])})
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.undo"), "mode" => JSON::Any.new("scenes")})
+      editor.document.nodes.find! { |node| node.id == "rotor" }.name.should_not eq("Agent rotor")
+      editor.mode.should eq("code")
+
+      # Switching is still possible on purpose.
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.scenes")})
+      editor.mode.should eq("scenes")
+      editor.frame(1260_f32, 820_f32)
+      attention.notified?(Garnet::Editor::Workspace.mode_tab_element("scenes")).should be_false
+      attention.notified?(Garnet::Editor::Workspace.mode_tab_element("code")).should be_false
       MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("no.such")})["isError"].as_bool.should be_true
+    end
+  end
+
+  it "highlights what an agent changed once the user can see it" do
+    with_mcp_editor do |editor, url|
+      attention = editor.view.attention
+      row = Garnet::Editor::Workspace.node_element("rotor")
+      field = Garnet::Editor::Workspace.field_element("rotor", Garnet::Editor::Transform::TYPE, "x")
+      editor.select_node(nil)
+      editor.frame(1260_f32, 820_f32)
+      set = JSON.parse(Garnet::SceneData::Operation.set("rotor", Garnet::Editor::Transform::TYPE, "x", JSON::Any.new(3.0)).to_json)
+      MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON::Any.new([set])})["isError"].as_bool.should be_false
+      attention.pending?(field).should be_true
+      editor.frame(1260_f32, 820_f32)
+      # The hierarchy row is on screen; the inspector field waits for a selection.
+      attention.glowing?(row).should be_true
+      attention.pending?(field).should be_true
+      editor.select_node("rotor")
+      editor.frame(1260_f32, 820_f32)
+      editor.frame(1260_f32, 820_f32)
+      attention.pending?(field).should be_false
+      attention.glowing?(field).should be_true
+      editor.view.needs_frame?.should be_true
+    end
+  end
+
+  it "maps scene operations to the elements they change" do
+    with_mcp_editor do |editor, _url|
+      w = Garnet::Editor::Workspace
+      op = Garnet::SceneData::Operation
+      attention = editor.view.attention
+      editor.attend([op.rename("rotor", "Spinner"), op.remove_node("gone"), op.duplicate("rotor", "rotor_copy"),
+                     op.add_component("rotor", "garnet.light3d", {} of String => JSON::Any),
+                     op.set_override("instance", "door", "garnet.light3d", "intensity", JSON::Any.new(2))],
+        {"gone" => "parent_of_gone"} of String => String?)
+      [w.node_element("rotor"), w.entity_element("rotor"), w.node_element("parent_of_gone"), w.node_element("rotor_copy"),
+       w.component_element("rotor", "garnet.light3d"), w.node_element("instance"),
+       w.field_element("instance/door", "garnet.light3d", "intensity")].each do |element|
+        attention.pending?(element).should be_true
+      end
+      attention.notified?(Garnet::UI::DockLayout.tab_anchor(:inspector)).should be_true
     end
   end
 
