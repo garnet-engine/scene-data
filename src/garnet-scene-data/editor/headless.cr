@@ -16,12 +16,13 @@ module Garnet::Editor
   # validate                 import every asset and open every scene
   # apply FILE [--dry-run]   apply a JSON array of scene operations
   # build PROFILE            compile a player with a build profile
+  # schema scene|operations  JSON Schema of this project's scenes or of edits
   # ```
   #
   # Every command takes `--scene ID` to open a scene other than the startup
   # scene.
   module Headless
-    USAGE = "usage: (list | validate | apply FILE [--dry-run] | build PROFILE) [--scene ID]"
+    USAGE = "usage: (list | validate | apply FILE [--dry-run] | build PROFILE | schema scene|operations) [--scene ID]"
 
     # Runs the command in *args* against the project at *project_dir*,
     # building registries with *registry_factory*, and returns the exit status.
@@ -32,6 +33,9 @@ module Garnet::Editor
       case verb
       when "build"
         build(project, argument || raise(ArgumentError.new(USAGE)), output, error)
+      when "schema"
+        output.puts(schema(argument, project, registry_factory).to_pretty_json)
+        0
       else
         session = ProjectSession.new(project, registry_factory, scene)
         begin
@@ -46,8 +50,29 @@ module Garnet::Editor
         end
       end
     rescue ex : Exception
-      error.puts({command: args.first?, message: ex.message || ex.class.name}.to_json)
+      error.puts(failure(args.first?, ex))
       1
+    end
+
+    # The JSON reporting *ex*: scene data errors carry their `code`, `path`,
+    # `expected` and `actual` (see `SceneData::Error`); anything else is
+    # `{"code": "error"}` (`"usage"` for bad arguments) with its message.
+    def self.failure(command : String?, ex : Exception) : String
+      JSON.build do |json|
+        json.object do
+          json.field "command", command
+          if ex.is_a?(SceneData::Error)
+            json.field "code", ex.code
+            json.field "message", ex.message
+            ex.path.try { |value| json.field "path", value }
+            ex.expected.try { |value| json.field "expected", value }
+            ex.actual.try { |value| json.field "actual", value }
+          else
+            json.field "code", ex.is_a?(ArgumentError) ? "usage" : "error"
+            json.field "message", ex.message || ex.class.name
+          end
+        end
+      end
     end
 
     # {verb, argument, scene, dry_run}. Raises `ArgumentError` for bad usage.
@@ -63,11 +88,21 @@ module Garnet::Editor
         parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{USAGE}") }
         parser.unknown_args { |before, after| positional.concat(before).concat(after) }
       end
-      expected = verb.in?("apply", "build") ? 1 : 0
-      raise ArgumentError.new("Unknown command #{verb}. #{USAGE}") unless verb.in?("list", "validate", "apply", "build")
+      expected = verb.in?("apply", "build", "schema") ? 1 : 0
+      raise ArgumentError.new("Unknown command #{verb}. #{USAGE}") unless verb.in?("list", "validate", "apply", "build", "schema")
       raise ArgumentError.new("#{verb} takes #{expected} argument#{expected == 1 ? "" : "s"}. #{USAGE}") unless positional.size == expected
       raise ArgumentError.new("--dry-run only applies to apply") if dry_run && verb != "apply"
       {verb, positional.first?, scene, dry_run}
+    end
+
+    # The JSON Schema of this project's scene documents (`scene`), built from
+    # its registry, or of scene operations (`operations`).
+    def self.schema(kind : String?, project : Project, registry_factory : ProjectSession::RegistryFactory) : JSON::Any
+      case kind
+      when "scene"      then SceneData::JSONSchema.document(registry_factory.call(project))
+      when "operations" then SceneData::JSONSchema.operations
+      else                   raise ArgumentError.new("schema takes scene or operations. #{USAGE}")
+      end
     end
 
     # The project's assets, with dependencies, build profiles and startup scene.
@@ -92,7 +127,7 @@ module Garnet::Editor
     # one undoable edit, saving it unless *dry_run*.
     def self.apply(session : ProjectSession, json : String, dry_run : Bool)
       operations = JSON.parse(json).as_a?.try(&.map { |item| SceneData::Operation.parse(item) }) ||
-                   raise ArgumentError.new("Scene operations must be a JSON array")
+                   raise SceneData::Error.new("Scene operations must be a JSON array", code: "invalid_json")
       scene = session.active
       scene.document.apply(operations)
       scene.save unless dry_run

@@ -28,7 +28,7 @@ module Garnet::SceneData
       tree = begin
         JSON.parse(source)
       rescue ex : JSON::ParseException
-        raise Error.new("Invalid scene JSON: #{ex.message}")
+        raise Error.new("Invalid scene JSON: #{ex.message}", code: "invalid_json")
       end
       @preview = @registry.build(tree)
       @draft = Draft.new(@registry, tree)
@@ -70,7 +70,7 @@ module Garnet::SceneData
       transact(record_undo, revision) do |draft|
         operations.each do |operation|
           if (expected = operation.revision) && expected != revision
-            raise Error.new("Scene document revision has changed")
+            raise Error.new("Scene document revision has changed", code: "revision_conflict", expected: expected.to_s, actual: revision.to_s)
           end
           draft.apply(operation)
         end
@@ -112,7 +112,7 @@ module Garnet::SceneData
       tree = begin
         JSON.parse(source)
       rescue ex : JSON::ParseException
-        raise Error.new("Invalid scene JSON: #{ex.message}")
+        raise Error.new("Invalid scene JSON: #{ex.message}", code: "invalid_json")
       end
       edit(record_undo: true, expected_revision: expected_revision) do |draft|
         draft.apply(Operation.replace_document(tree)) unless tree == @draft.document
@@ -199,7 +199,9 @@ module Garnet::SceneData
 
     private def transact(record_undo : Bool, expected_revision : UInt64, & : Draft ->) : Nil
       with_edit do
-        raise Error.new("Scene document revision has changed") unless expected_revision == revision
+        unless expected_revision == revision
+          raise Error.new("Scene document revision has changed", code: "revision_conflict", expected: expected_revision.to_s, actual: revision.to_s)
+        end
         @draft.open
         begin
           yield @draft
@@ -593,7 +595,7 @@ module Garnet::SceneData
           raise Error.new("Edit the source scene to change the components on #{id}") if node.has_key?("instance")
           items = (node["components"] ||= JSON::Any.new([] of JSON::Any)).as_a
           if items.any? { |item| item["type"].as_s == type }
-            raise Error.new("Duplicate component #{type} at #{id}")
+            raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}")
           end
           items << component_entry(type, values)
         end
@@ -652,7 +654,7 @@ module Garnet::SceneData
         data = operation.need(operation.value, "value").clone.as_h? || raise Error.new("insert_node requires node data")
         id = data["id"]?.try(&.as_s?) || raise Error.new("insert_node requires a node ID")
         each_id(data) do |item|
-          raise Error.new("Expected a new, nonempty entity ID") if item.empty? || authored.has_key?(item)
+          check_new_id(item)
         end
         insert_node(parent, id, data, operation.index)
       in .remove_node?
@@ -707,10 +709,13 @@ module Garnet::SceneData
       JSON::Any.new(copy)
     end
 
+    private def check_new_id(id : String) : Nil
+      raise Error.new("Expected a nonempty entity ID", code: "invalid_value", path: id, expected: "a nonempty ID", actual: %("")) if id.empty?
+      raise Error.new("Entity ID #{id} already exists", code: "duplicate", path: id, expected: "a new ID", actual: id) if authored.has_key?(id)
+    end
+
     private def insert_node(parent : String, id : String, values : Values, index : Int32?) : Operation
-      if id.empty? || authored.has_key?(id)
-        raise Error.new("Expected a new, nonempty entity ID")
-      end
+      check_new_id(id)
       siblings = children(locate(parent).data)
       position = index.try(&.clamp(0, siblings.size)) || siblings.size
       siblings.insert(position, JSON::Any.new(values))
@@ -740,9 +745,7 @@ module Garnet::SceneData
     private def duplicate_node(id : String, copy_id : String) : Operation
       location = locate(id)
       siblings = location.siblings || raise Error.new("Cannot duplicate the document root")
-      if copy_id.empty? || authored.has_key?(copy_id)
-        raise Error.new("Expected a new, nonempty entity ID")
-      end
+      check_new_id(copy_id)
       copy = location.data.clone
       nodes = [copy]
       mapping = {id => copy_id}
@@ -752,7 +755,7 @@ module Garnet::SceneData
           child_data = child.as_h
           old_id = child_data["id"].as_s
           new_id = "#{copy_id}-#{old_id}"
-          raise Error.new("Duplicate ID #{new_id}") if authored.has_key?(new_id)
+          raise Error.new("Duplicate ID #{new_id}", code: "duplicate", path: new_id) if authored.has_key?(new_id)
           mapping[old_id] = new_id
           nodes << child_data
         end
@@ -838,7 +841,7 @@ module Garnet::SceneData
         end
         nodes
       end
-      index[id]? || raise Error.new("Unknown entity ID #{id}")
+      index[id]? || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
     end
 
     private def authored : Hash(String, Location)
@@ -862,7 +865,7 @@ module Garnet::SceneData
     end
 
     private def locate(id : String) : Location
-      authored[id]? || raise Error.new("Unknown entity ID #{id}")
+      authored[id]? || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
     end
 
     private def find(node : Values, id : String) : Values?

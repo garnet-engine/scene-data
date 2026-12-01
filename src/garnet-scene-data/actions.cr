@@ -134,7 +134,7 @@ module Garnet::SceneData
     private def read_action(value : JSON::Any, slot : String?, type : String?, location : String) : Tuple(ActionRegistration, Values)
       data = object(value, location)
       id = string(data, "id", location)
-      action = @actions[id]? || raise Error.new("Unknown action #{id} at #{location}")
+      action = @actions[id]? || raise Error.new("Unknown action #{id} at #{location}", code: "unknown_action", path: location, actual: id)
       unless action.slot == slot && action.event_type == type
         raise Error.new("Action #{id} is incompatible with event slot #{slot} at #{location}")
       end
