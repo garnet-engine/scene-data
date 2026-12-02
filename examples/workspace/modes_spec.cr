@@ -136,6 +136,10 @@ it "opens a command palette of the commands available in the active mode" do
   editor.dispatch_shortcut("mod+shift+p").should be_true
   editor.command_palette_open?.should be_true
   frame = editor.frame(1260_f32, 820_f32)
+  # The list scrolls, so search for the command as a user would.
+  search = frame.accessibility.find! { |node| node.role.text_field? && node.label == "Search commands" }
+  search.entity[Garnet::UI::Editable].field.buffer.replace_all("grid")
+  frame = editor.frame(1260_f32, 820_f32)
   items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
   items.any?(&.starts_with?("View: Toggle Grid")).should be_true
   items.any?(&.starts_with?("Sprites: Import Sprite")).should be_false
@@ -152,6 +156,10 @@ it "opens a command palette of the commands available in the active mode" do
   frame = editor.frame(1260_f32, 820_f32)
   items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
   items.any?(&.starts_with?("Sprites: Import Sprite")).should be_true
+  search = frame.accessibility.find! { |node| node.role.text_field? && node.label == "Search commands" }
+  search.entity[Garnet::UI::Editable].field.buffer.replace_all("grid")
+  frame = editor.frame(1260_f32, 820_f32)
+  items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
   items.any?(&.starts_with?("View: Toggle Grid")).should be_false
 ensure
   router.try &.close

@@ -45,6 +45,17 @@ class ContribWorkbench < E::WorkbenchPlugin
     contributions.overlay("broken") { |_overlay| raise "boom" if ContribFixture.overlay_fails?; nil }
     contributions.open_with("scene", "Fixture Viewer") { |reference| ContribFixture.opened << reference; nil }
     contributions.settings_page("fixture", "Fixture", ContribFixture::SETTINGS)
+    # A dial above the node: dragging it away sets the mesh's red channel.
+    contributions.gizmo("fixture.dial", "workshop.mesh",
+      draw: ->(gizmo : E::GizmoContext) {
+        gizmo.handle("dial", gizmo.center + Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32) * gizmo.scale, 10_f32)
+        nil
+      },
+      drag: ->(gizmo : E::GizmoContext, _handle : String, _start : Tuple(Float32, Float32)) {
+        E::FieldDrag.new(gizmo.document, gizmo.id, "workshop.mesh", "r") do |point|
+          gizmo.plane_point(point).try { |hit| ((hit - gizmo.center).length / (gizmo.scale * 4)).to_f64 }
+        end.as(E::GizmoDrag?)
+      })
   end
 end
 
@@ -164,6 +175,38 @@ describe Garnet::Editor::Contributions do
     end
   end
 
+  it "edits a field through a plugin gizmo as one undoable edit" do
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ContribFixture.font, "workshop-unused.json")
+    editor.select_node("crate")
+    editor.set_tool(:select)
+    router = Garnet::UI::Router.new
+    presented = editor.prepare_frame(1260_f32, 820_f32)
+    editor.viewport.present(presented)
+    router.present(presented.frame)
+    scene = presented.scene || fail "The scene view was not painted"
+    handle = scene.handles.find { |item| item.id == "dial" } || fail "The plugin gizmo drew no dial handle"
+    handle.gizmo.should eq("fixture.dial")
+    bounds = editor.viewport.scene_bounds || fail "The scene view has no bounds"
+    red = -> { editor.document.property?("crate", "workshop.mesh", "r").try(&.as_f) || fail "No red value" }
+    before = red.call
+    x, y = bounds.x + handle.point[0], bounds.y + handle.point[1]
+    router.move(x, y)
+    router.down
+    router.move(x, y - 20_f32)
+    router.move(x, y - 40_f32)
+    router.up
+    after = red.call
+    after.should_not eq(before)
+    (0.0..1.0).includes?(after).should be_true
+    editor.selection.get.should eq("crate")
+    editor.document.undo.should be_true
+    red.call.should eq(before)
+    editor.document.can_undo?.should be_false
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
   it "rejects unknown menus and duplicates" do
     contributions = E::Contributions.new
     expect_raises(ArgumentError) { contributions.menu_item(:sidebar, "x") }
@@ -171,5 +214,10 @@ describe Garnet::Editor::Contributions do
     expect_raises(ArgumentError) { contributions.status("a") { nil } }
     contributions.overlay("o") { |_overlay| nil }
     expect_raises(ArgumentError) { contributions.overlay("o") { |_overlay| nil } }
+    draw = ->(_gizmo : E::GizmoContext) { nil }
+    drag = ->(_gizmo : E::GizmoContext, _handle : String, _start : Tuple(Float32, Float32)) { nil.as(E::GizmoDrag?) }
+    contributions.gizmo("g", nil, draw: draw, drag: drag)
+    expect_raises(ArgumentError) { contributions.gizmo("g", nil, draw: draw, drag: drag) }
+    expect_raises(ArgumentError) { contributions.gizmo(E::TransformGizmo::ID, nil, draw: draw, drag: drag) }
   end
 end
