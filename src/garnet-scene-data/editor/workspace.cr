@@ -213,12 +213,19 @@ class Garnet::Editor::Workspace
     @palette_filter = U::TextField.new("", @font, 13_f32)
     @component_search = U::TextField.new("", @font, 13_f32)
     code_root = workspace_root || @project_session.try(&.project.root) || File.dirname(File.expand_path(@output))
+    @code_root = code_root
     @code_pane = Garnet::CodeEditor::CodePane.new(code_font || @font, @font,
       workspace_root: code_root, sidebar_collapsed: @files_collapsed)
     @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font,
       sidebar_collapsed: @files_collapsed)
+    # The code pane, with the debug panel under it while a debugger is attached.
+    code_column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, gap: 4_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
+    code_column << @code_pane.entity
+    debug_view = debug_panel.entity
+    debug_view << debug_view[U::Style].with_display(false)
+    code_column << debug_view
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, @code_pane.entity, @code_split_ratio,
+      @file_navigator.entity, code_column, @code_split_ratio,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
       collapsed_first: @files_collapsed, collapsed_extent: 0_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
@@ -438,6 +445,7 @@ class Garnet::Editor::Workspace
   end
 
   private def register_commands : Nil
+    register_code_commands
     c = @commands
     c.register("workspace.save", "Save", category: "File", keys: ["mod+s"]) { save }
     c.register("workspace.undo", "Undo", category: "Edit", keys: ["mod+z"]) { history(true) }
@@ -508,6 +516,7 @@ class Garnet::Editor::Workspace
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
+    poll_code_tools
     process_mcp
     diagnostics.measure(:scene_sync) do
       viewport.sync
@@ -599,6 +608,7 @@ class Garnet::Editor::Workspace
     @mode_id = id
     @mode_views[id]?.try { |current| current << current[U::Style].with_display(true) }
     target.mode.activated
+    code_mode_opened if id == "code"
     build_toolbar
   end
 
@@ -632,6 +642,8 @@ class Garnet::Editor::Workspace
 
   def close : Nil
     stop_mcp
+    detach_debugger
+    stop_language_server
     @build.try &.close
     @project_session.try &.close
     if path = @layout_path
@@ -684,7 +696,7 @@ class Garnet::Editor::Workspace
   end
 
   def jobs_pending? : Bool
-    !@build.nil? || (@project_session.try(&.refreshing?) || false)
+    !@build.nil? || (@project_session.try(&.refreshing?) || false) || code_tools_active?
   end
 
   # Returns a snapshot of the current console for headless or native test drivers.
@@ -763,6 +775,7 @@ class Garnet::Editor::Workspace
         @play_request = nil
         @player_started = true
         log("Started #{File.basename(job.output)} in its own window")
+        player_started
         build_toolbar
       else
         finish_build(job, status, "Built #{job.output}")
@@ -2954,3 +2967,4 @@ require "./data_view"
 require "./preview_runtime"
 require "./prefab_view"
 require "./editor_session"
+require "./code_tools"

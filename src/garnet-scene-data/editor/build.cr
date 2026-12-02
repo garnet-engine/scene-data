@@ -110,6 +110,11 @@ module Garnet::Editor
       @player = run(output, [] of String, env: env)
     end
 
+    # The running player's process id, or `nil`.
+    def player_pid : Int64?
+      @player.try { |player| player.pid.to_i64 unless player.terminated? }
+    end
+
     def player_running? : Bool
       !!@player.try { |player| !player.terminated? }
     end

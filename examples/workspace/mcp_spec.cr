@@ -109,7 +109,8 @@ describe "the editor's MCP server" do
       grid = listed.find! { |command| command["id"] == "scene.toggle_grid" }
       {grid["mode"], grid["keys"].as_a.map(&.as_s), grid["enabled"]}.should eq({"scenes", ["g"], true})
       code_only = MCPFixture.call(editor, url, "list_commands", {"mode" => JSON::Any.new("code")})["structuredContent"]["result"].as_a
-      code_only.map(&.["mode"]).uniq!.should eq([JSON::Any.new(nil)])
+      code_only.map(&.["mode"]).uniq!.sort_by!(&.to_s).should eq([JSON::Any.new(nil), JSON::Any.new("code")].sort_by!(&.to_s))
+      code_only.map(&.["id"].as_s).should contain("code.go_to_definition")
 
       attention = editor.view.attention
       editor.set_mode("code")
