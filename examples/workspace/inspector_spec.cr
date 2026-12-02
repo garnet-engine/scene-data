@@ -138,3 +138,23 @@ describe "the inspector" do
     editor.try &.close
   end
 end
+
+describe "turning entities off" do
+  it "toggles a node from the inspector and by command, greying it in the hierarchy" do
+    editor = InspectorFixture.editor
+    router = Garnet::UI::Router.new
+    rotor = editor.document.preview["rotor"]
+    press(editor, router, "entity-active")
+    editor.document.nodes.find!(&.id.==("rotor")).active.should be_false
+    rotor.enabled?.should be_false
+    frame(editor).find(test_id: "entity-active").first[Garnet::UI::Caption].label.text.should eq("Inactive")
+
+    editor.run_command("scene.toggle_active").should be_true
+    editor.document.nodes.find!(&.id.==("rotor")).active.should be_true
+    editor.run_command("workspace.undo")
+    editor.document.nodes.find!(&.id.==("rotor")).active.should be_false
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+end
