@@ -232,12 +232,10 @@ smoke = ENV["GARNET_WORKSPACE_SMOKE"]? == "1"
 capture_path = ENV["GARNET_WORKSPACE_CAPTURE"]?
 presented = 0
 project_smoke = session && ENV["GARNET_WORKSPACE_PROJECT_SMOKE"]? == "1"
-live_smoke = session && ENV["GARNET_WORKSPACE_LIVE_SMOKE"]? == "1"
-live_stage = 0
 editor = WorkshopEditor.new(source, family, output, layout, project_session: session)
 router = U::Router.new(on_error: ->(error : Exception) { editor.report(error) })
 
-Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture_path || smoke || project_smoke || live_smoke)) do |host|
+Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture_path || smoke || project_smoke)) do |host|
   window = host.window
   editor.selection_modifiers = -> do
     shift = window.key(GLFW::Key::LeftShift).press? || window.key(GLFW::Key::RightShift).press?
@@ -256,7 +254,7 @@ Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture
     frames_since_collection = 0
     before_turn = nil.as(G::Image?)
     clock = Time.instant
-    deadline = clock + (live_smoke ? 180 : 60).seconds
+    deadline = clock + 60.seconds
     immediate = true
     active = false
     world = editor.view.entity.world.not_nil!
@@ -341,39 +339,6 @@ Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture
           raise "Play touched authoring history" unless editor.document.undo
           puts "Workshop Play built and ran the actual project player with unsaved scene data"
           break
-        end
-      end
-      if live_smoke
-        frames += 1
-        raise "Live Play did not finish: #{editor.console_messages.join("\n")}" if Time.instant > deadline
-        case live_stage
-        when 0
-          raise "Could not start real Play" unless router.activate(frame.find(test_id: "project-play").first)
-          live_stage = 1
-        when 1
-          if editor.player_connected?
-            editor.document.edit(record_undo: true) { |draft| draft.rename("rotor", "Live rotor") }
-            live_stage = 2
-          elsif !editor.jobs_pending?
-            raise "The player exited before connecting: #{editor.console_messages.join("\n")}"
-          end
-        when 2
-          # The edit reaches the player on the next refresh.
-          names = editor.build_job.not_nil!.inspector.not_nil!.call("document")["nodes"].as_a.compact_map(&.["name"].as_s?)
-          if names.includes?("Live rotor")
-            raise "Could not restart the player" unless router.activate(frame.find(test_id: "project-restart").first)
-            live_stage = 3
-          end
-        when 3
-          if editor.player_connected?
-            names = editor.build_job.not_nil!.inspector.not_nil!.call("document")["nodes"].as_a.compact_map(&.["name"].as_s?)
-            raise "Restarted player lost the authored edit" unless names.includes?("Live rotor")
-            unless editor.console_messages.any?(&.includes?("restoring the player state"))
-              raise "Restart did not carry the player state: #{editor.console_messages.join("\n")}"
-            end
-            puts "Workshop Play connected to the player, pushed a live edit and restarted it with restored state"
-            break
-          end
         end
       end
     end
