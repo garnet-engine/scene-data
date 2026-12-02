@@ -126,7 +126,7 @@ module Garnet::Editor
 
     # Lists the references of the project's data assets, open or not.
     def data_assets : Array(String)
-      @database.entries("data").map(&.reference)
+      DATA_KINDS.flat_map { |kind| @database.entries(kind).map(&.reference) }
     end
 
     # Closes a saved data asset.
@@ -138,8 +138,11 @@ module Garnet::Editor
 
     # Writes a new, empty data asset of data schema *schema* at asset path
     # *path* (a table, or one record with its defaults), then tracks it as
-    # *id* and imports in the background like `#add_asset`.
+    # *id* and imports in the background like `#add_asset`. A material
+    # schema makes a material asset (one record, kind `"material"`).
     def create_data(id : String, path : String, schema : String, *, table : Bool = true) : Nil
+      material = SceneData::MaterialAssets.material_schema?(schema)
+      table = false if material
       raise IO::Error.new("Project assets are already being imported") if refreshing?
       file = File.join(@database.root, path)
       raise IO::Error.new("#{path} already exists") if File.exists?(file)
@@ -147,10 +150,28 @@ module Garnet::Editor
       Dir.mkdir_p(File.dirname(file))
       Garnet::Editor.write_atomic(file) { |io| io << document.to_json }
       begin
-        add_asset(id, "data", path)
+        add_asset(id, material ? SceneData::MaterialAssets::KIND : "data", path)
       rescue error
         File.delete?(file)
         raise error
+      end
+    end
+
+    # Writes a standard material asset with *values* at asset path *path*
+    # and tracks it as *id*, without importing it: call `#refresh` after the
+    # last one. Raises if the path or ID is taken.
+    def write_material(id : String, path : String, values : SceneData::Registry::Values) : Nil
+      file = File.join(@database.root, path)
+      raise IO::Error.new("#{path} already exists") if File.exists?(file)
+      raise IO::Error.new("Asset #{id} already exists") if @database.entry?(id)
+      envelope = SceneData::DataEnvelope.new(SceneData::MaterialAssets::STANDARD, 1, value: values)
+      Dir.mkdir_p(File.dirname(file))
+      Garnet::Editor.write_atomic(file) { |io| io << envelope.to_json_any.to_pretty_json << "\n" }
+      existing = @database.entry?(path)
+      if existing && existing.id.nil? && existing.kind == SceneData::MaterialAssets::KIND
+        @database.update(path, id: id)
+      else
+        @database.track(path, SceneData::MaterialAssets::KIND, id: id)
       end
     end
 
@@ -241,7 +262,15 @@ module Garnet::Editor
           if add
             id, kind, path = add
             candidate.database.scan
-            entry = candidate.database.track(path, kind, id: id)
+            # An importer that claims the extension may have tracked it,
+            # without an ID, when the scan found it; give it this one.
+            existing = candidate.database.entry?(path)
+            entry = if existing && existing.id.nil? && existing.kind == kind
+                      candidate.database.update(path, id: id)
+                      candidate.database.entry(path)
+                    else
+                      candidate.database.track(path, kind, id: id)
+                    end
             @added = File.join(candidate.database.root, entry.path) + Content::AssetDatabase::SIDECAR
           end
           ImportResult.new(candidate, candidate.project.prepare(candidate.database, candidate.registry))

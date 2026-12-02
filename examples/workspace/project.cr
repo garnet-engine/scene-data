@@ -1,5 +1,6 @@
 require "garnet-scene-data/editor/viewport"
 require "garnet-scene-data/ui_actions"
+require "garnet-scene-data/material_assets"
 
 module WorkshopProject
   alias D = Garnet::SceneData
@@ -137,6 +138,7 @@ module WorkshopProject
     registry = D::Registry.new
     E::Transform.register(registry)
     D::UIActions.register(registry)
+    D::MaterialAssets.register(registry)
     registry.register(VisibilitySetup, S::Visibility) { |setup| S::Visibility.new(setup.visible) }
     GEOMETRY.each_key { |id| registry.asset(id, "mesh") }
     registry.register(MeshSetup, S::MeshDrawable3D) do |setup|

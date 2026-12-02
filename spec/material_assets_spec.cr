@@ -1,0 +1,86 @@
+require "spec"
+require "../src/garnet-scene-data/standard_3d"
+
+module MaterialAssetsSpec
+  alias SD = Garnet::SceneData
+
+  WOOD = <<-JSON
+    {"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
+     "value": {"tint": [0.5, 0.3, 0.1, 1], "double_sided": false, "alpha": "cutout", "cutoff": 0.4}}
+    JSON
+
+  DARK_WOOD = <<-JSON
+    {"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
+     "value": {"base": "wood", "tint": [0.2, 0.1, 0.05, 1]}}
+    JSON
+
+  GLOSSY = <<-JSON
+    {"version": 1, "schema": "garnet.material_asset.stylized_lit", "schema_version": 1, "value": {}}
+    JSON
+
+  def self.registry : SD::Registry
+    registry = SD::Registry.new
+    SD::Standard3D.register(registry)
+    registry
+  end
+end
+
+describe Garnet::SceneData::MaterialAssets do
+  it "resolves materials and instances that override their base" do
+    registry = MaterialAssetsSpec.registry
+    library = Garnet::Scene::MaterialLibrary3D.new
+    sources = {"wood" => MaterialAssetsSpec::WOOD, "dark_wood" => MaterialAssetsSpec::DARK_WOOD, "glossy" => MaterialAssetsSpec::GLOSSY}
+    Garnet::SceneData::MaterialAssets.publish(registry, sources, library).should be_empty
+    wood = library["wood"]? || fail "No wood"
+    wood.tint.should eq(Garnet::Color.new(0.5_f32, 0.3_f32, 0.1_f32, 1_f32))
+    wood.alpha.should eq(Garnet::Graphics::Alpha3D::Cutout)
+    wood.cutoff.should eq(0.4_f32)
+    wood.double_sided?.should be_false
+    dark = library["dark_wood"]? || fail "No dark wood"
+    dark.tint.should eq(Garnet::Color.new(0.2_f32, 0.1_f32, 0.05_f32, 1_f32))
+    dark.alpha.should eq(Garnet::Graphics::Alpha3D::Cutout) # inherited
+    dark.double_sided?.should be_false
+    glossy = library["glossy"]? || fail "No glossy"
+    glossy.program.should eq(Garnet::Graphics::Materials3D::STYLIZED_LIT_PROGRAM)
+    glossy.parameters.should_not be_nil
+
+    edited = MaterialAssetsSpec::WOOD.sub("\"cutout\"", "\"opaque\"")
+    Garnet::SceneData::MaterialAssets.publish(registry, sources.merge({"wood" => edited}), library)
+    library["dark_wood"]?.try(&.alpha).should eq(Garnet::Graphics::Alpha3D::Opaque)
+  end
+
+  it "reports cycles, mixed schemas and unknown bases without publishing them" do
+    registry = MaterialAssetsSpec.registry
+    library = Garnet::Scene::MaterialLibrary3D.new
+    loop_source = MaterialAssetsSpec::DARK_WOOD.sub("\"wood\"", "\"dark_wood\"")
+    mixed = MaterialAssetsSpec::GLOSSY.sub("{}", %({"base": "wood"}))
+    sources = {"wood" => MaterialAssetsSpec::WOOD, "dark_wood" => loop_source, "glossy" => mixed,
+               "orphan" => MaterialAssetsSpec::DARK_WOOD.sub("\"wood\"", "\"missing\"")}
+    failures = Garnet::SceneData::MaterialAssets.publish(registry, sources, library)
+    failures.keys.sort!.should eq(%w[dark_wood glossy orphan])
+    failures["dark_wood"].message.to_s.should contain("its own base")
+    failures["glossy"].message.to_s.should contain("can't be based on")
+    library.ids.should eq(["wood"])
+  end
+
+  it "imports material assets with a thumbnail and builds the material component" do
+    registry = MaterialAssetsSpec.registry
+    importer = Garnet::SceneData::MaterialImporter.new(registry)
+    importer.kind.should eq("material")
+    source = Garnet::Content::MemorySource.new(MaterialAssetsSpec::WOOD.to_slice)
+    output = IO::Memory.new
+    importer.import(source, JSON::Any.new({} of String => JSON::Any), output)
+    output.to_s.should eq(MaterialAssetsSpec::WOOD)
+    bytes = importer.thumbnail(source, JSON::Any.new({} of String => JSON::Any)) || fail "No thumbnail"
+    image = Garnet::Graphics::Thumbnail.decode(bytes) || fail "Bad thumbnail"
+    image.bytes.each_slice(4).any? { |pixel| pixel[3] > 0 }.should be_true
+
+    scene = registry.build(JSON.parse(<<-JSON))
+      {"version": 1, "root": {"id": "crate", "components": [
+        {"type": "garnet.material3d", "version": 1, "values": {"slots": ["", "brass"]}}]}}
+      JSON
+    ref = scene.root[Garnet::Scene::Components::MaterialRef3D]
+    ref.material_for(1).should eq("brass")
+    ref.material_for(0).should be_nil
+  end
+end

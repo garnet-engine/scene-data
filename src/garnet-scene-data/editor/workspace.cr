@@ -516,6 +516,8 @@ class Garnet::Editor::Workspace
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
+    sync_materials
+    apply_pending_material_slots
     poll_code_tools
     poll_game_sources
     process_mcp
@@ -1603,6 +1605,7 @@ class Garnet::Editor::Workspace
     instance_inspector(id) if inherited
     rename_field(id, node.try(&.name) || id) if @editing_name == id
     component_picker(id, types)
+    material_actions(id)
     if (recent = @recent_component) && recent[0] == id && types.delete(recent[1])
       types.unshift(recent[1])
     end
@@ -2977,3 +2980,4 @@ require "./prefab_view"
 require "./editor_session"
 require "./code_tools"
 require "./multi_scene"
+require "./material_view"

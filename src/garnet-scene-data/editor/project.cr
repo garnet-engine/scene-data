@@ -2,8 +2,12 @@ require "file_utils"
 require "garnet-cli/project"
 require "garnet-content"
 require "../../garnet-scene-data"
+require "../material_assets"
 
 module Garnet::Editor
+  # Asset kinds stored as data documents (see `SceneData::DataDocument`).
+  DATA_KINDS = {"data", SceneData::MaterialAssets::KIND}
+
   # An imported asset: the cached artifact and the revisions it was made from.
   record Artifact, path : String, revision : String, source_revision : String
 
@@ -87,6 +91,7 @@ module Garnet::Editor
       database = Content::AssetDatabase.new(asset_root, cache: local_path(".garnet/artifacts"))
       database.register(SceneData::SceneImporter.new(registry))
       database.register(SceneData::DataImporter.new(registry))
+      database.register(SceneData::MaterialImporter.new(registry))
       # Data imports check typed asset fields against this database.
       registry.asset_database = database
       importers.each { |importer| database.register(importer) }
@@ -180,7 +185,7 @@ module Garnet::Editor
     def open_data(reference : String, registry : SceneData::Registry, database : Content::AssetDatabase,
                   artifacts : Hash(String, Artifact)) : DataFile
       entry = database.entry(reference)
-      raise ArgumentError.new("Asset #{reference} is not a data asset") unless entry.kind == "data"
+      raise ArgumentError.new("Asset #{reference} is not a data asset") unless DATA_KINDS.includes?(entry.kind)
       artifact = artifacts[entry.reference]? || raise ArgumentError.new("Asset #{reference} has not been imported")
       source = File.join(asset_root, entry.path)
       if Content::FileSource.new(source).revision != artifact.source_revision

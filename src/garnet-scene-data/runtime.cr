@@ -318,6 +318,23 @@ module Garnet::SceneData
       end
       @registry.asset_database = db
       @artifacts = arts
+      publish_materials
+    end
+
+    # Publishes the project's material assets into the world's
+    # `Scene::MaterialLibrary3D`, which `garnet.material3d` components draw
+    # with. Materials that don't resolve are logged and left out.
+    def publish_materials : Nil
+      db = @database || return
+      sources = db.entries(MaterialAssets::KIND).compact_map do |entry|
+        artifact = @artifacts[entry.reference]? || next
+        {entry.reference, File.read(artifact.path)}
+      end.to_h
+      return if sources.empty?
+      library = @world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
+      MaterialAssets.publish(@registry, sources, library).each do |id, error|
+        Log.error { "Material #{id} was left out: #{error.message}" }
+      end
     end
 
     # Registers a callback invoked immediately after each scene is loaded and adopted.

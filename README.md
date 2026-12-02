@@ -301,6 +301,45 @@ locations it skipped. `migrate_state` upgrades older snapshots.
 `SceneActivation#request_scene(..., snapshot:)` restores state before
 adopting a scene.
 
+## Material assets
+
+Shared 3D materials are assets of kind `material`: a data document (see
+[data assets](#data-assets-and-tables)) of a material schema, edited like
+any data asset (Data mode, `get_data`, `apply_operations`).
+- `garnet.material_asset` is the standard material: tint, texture, alpha
+  (`opaque`, `cutout`, `blend`, `additive`), cutoff, unlit, double sided and
+  casts shadows.
+- `garnet.material_asset.<program>` adds a fragment program's reflected
+  Slang parameters (see `ShaderMaterials`). The built-in programs are
+  registered by `Standard3D`; register your own with
+  `MaterialAssets.register_program`.
+
+```json
+{"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
+ "value": {"base": "props.wood", "tint": [0.2, 0.1, 0.05, 1]}}
+```
+
+A material whose `base` names another is an **instance**: it stores only
+what it overrides and inherits the rest, so editing the base changes every
+instance. Cycles and bases of another schema are errors.
+
+The `garnet.material3d` component (`Scene::Components::MaterialRef3D`)
+draws a node's meshes with materials: `material` for every draw, `slots`
+for one per draw in order. A material without a texture keeps each mesh's
+own texture, and one without a program keeps the mesh's program, so one
+material can be shared by differently textured models.
+`MaterialAssets.publish` resolves every material into a world's
+`Scene::MaterialLibrary3D`. `SceneManager` does that for the project's
+material assets at startup, and the editor does it whenever one changes,
+unsaved edits included, so the scene view and Preview update on the next
+frame. `MaterialImporter` tracks `.material` files and gives each a
+thumbnail of the material on a sphere.
+
+In the editor, **Extract Materials** on a node with loaded meshes (also the
+`extract_materials` MCP tool) writes one material asset per distinct mesh
+material and, once they are imported, gives the node a `garnet.material3d`
+whose slots use them.
+
 ## Loading scenes in a game
 
 `LoaderPlugin` reads `garnet.project.json`, registers its scene assets and

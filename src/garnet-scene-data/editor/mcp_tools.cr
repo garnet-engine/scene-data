@@ -137,6 +137,15 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(JSON::Any.new({"source" => JSON::Any.new(asset), "scene" => JSON::Any.new(active_scene_id),
                                                   "revision" => JSON::Any.new(document.revision.to_i64)})))
       end,
+      tool("extract_materials", "Turns the distinct materials of a node's loaded meshes into material assets (kind material, " \
+                                "edited like data assets) and gives the node a garnet.material3d using them once they are imported. " \
+                                "Saves the open scenes first. Edits to a material show live in every node that uses it.",
+        {"node"   => {"type" => "string", "description" => "A node with loaded meshes, such as a placed model"},
+         "folder" => {"type" => "string", "description" => "Folder under the asset root (default materials)"}}, ["node"]) do |args, reply|
+        created = extract_materials(args["node"].as_s, args["folder"]?.try(&.as_s?) || "materials")
+        reply.call(MCP::Reply.json(JSON::Any.new({"materials" => JSON::Any.new(created.map { |id| JSON::Any.new(id) }),
+                                                  "importing" => JSON::Any.new(true)})))
+      end,
       tool("create_variant", "Creates a scene asset that is a variant of another: its root places the base scene and stores only " \
                              "its differences. With placement, it starts with that placed instance's overrides. Imports in the background.",
         {"id"        => {"type" => "string", "description" => "The variant's logical asset id"},
@@ -227,7 +236,7 @@ class Garnet::Editor::Workspace
   # open scene. Raises for anything else.
   private def data_target(document : String?) : String?
     return if document.nil? || document == active_scene_id
-    return document if @project_session.try(&.database.entry?(document)).try(&.kind) == "data"
+    return document if E::DATA_KINDS.includes?(@project_session.try(&.database.entry?(document)).try(&.kind))
     raise ArgumentError.new("#{document} is neither the open scene nor a data asset; open the scene first")
   end
 
