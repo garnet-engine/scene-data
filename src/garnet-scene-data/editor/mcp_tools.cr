@@ -407,6 +407,7 @@ class Garnet::Editor::Workspace
       "can_redo"  => JSON::Any.new(document.can_redo?),
       "selection" => JSON.parse(@selected.get.to_json),
     }
+    @editor_profile.try { |profile| state["profile"] = JSON::Any.new(profile.name) }
     if session
       state["project"] = JSON::Any.new(session.project.name)
       state["open_scenes"] = JSON.parse(session.scene_ids.to_json)

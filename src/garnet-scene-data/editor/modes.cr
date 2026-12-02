@@ -1,4 +1,5 @@
 require "../../garnet-scene-data"
+require "garnet-cli/project"
 require "../editor"
 require "./commands"
 require "./contributions"
@@ -262,6 +263,10 @@ module Garnet::Editor
     @modes = [] of ModeInfo
     @plugins = [] of PluginInfo
     @skipped = [] of PluginInfo
+    @excluded = [] of String
+
+    # The id of the built-in Scenes mode, which every profile keeps.
+    SCENES_MODE = "scenes"
 
     # The modes, in top-bar order.
     def modes : Array(ModeInfo)
@@ -310,6 +315,26 @@ module Garnet::Editor
       @plugins = usable
       @skipped.concat(missing)
       self
+    end
+
+    # Plugins and modes left out by the editor profile in use (see `#restrict`).
+    def excluded : Array(String)
+      @excluded.dup
+    end
+
+    # Keeps only the modes and plugins that *profile* (from `editor.profiles`
+    # in `garnet.project.json`, chosen with `garnet edit --profile`) lists.
+    # The Scenes mode always stays: it hosts the workspace's scene editing.
+    # Plugins of a removed mode are skipped like those of a mode the build
+    # lacks. An empty list in the profile keeps everything.
+    def restrict(profile : CLI::EditorProfile) : self
+      kept, removed = @modes.partition { |info| info.id == SCENES_MODE || profile.mode?(info.id) }
+      @modes = kept
+      @excluded.concat(removed.map(&.id))
+      allowed, disabled = @plugins.partition { |info| profile.plugin?(info.id) }
+      @plugins = allowed
+      @excluded.concat(disabled.map(&.id))
+      finish
     end
 
     # The plugins of *kind*, a class annotated with `PluginKind`.

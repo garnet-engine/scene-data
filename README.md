@@ -722,6 +722,34 @@ can change it. To see edits live, use **Preview**, which runs the scene inside
 the editor. **Restart Player** rebuilds and starts a fresh player. The build
 tool is `GARNET_CLI`, the checkout's `scripts/garnet`, or `garnet` on PATH.
 
+### Profiles, restarts and the session
+
+`editor.profiles` in `garnet.project.json` names sets of modes and plugins
+for a role, and `garnet edit --profile NAME` (or `editor.profile`) picks one:
+
+```json
+"editor": {"profile": "level", "profiles": {
+  "level": {"label": "Level design", "modes": ["scenes", "data"], "plugins": []},
+  "code": {"label": "Code", "modes": ["scenes", "code"]}}}
+```
+
+The host reads the choice from `GARNET_EDITOR_PROFILE` and builds its
+`PluginSet` with `restrict(profile)`: other modes and their plugins are left
+out (`excluded`), and an empty list keeps everything. The Scenes mode always
+stays. `get_state` reports the profile.
+
+**Rebuild Editor** (`editor.rebuild`) saves everything and exits with
+`CLI::EDITOR_RESTART_EXIT` (75), so `garnet edit` rebuilds the editor with
+the project's plugins and starts it again. When a rebuild fails, or the new
+build crashes at startup, `garnet edit` starts the last good build with
+`GARNET_EDITOR_BUILD_ERRORS` naming the log, and the console shows those
+errors (`show_build_errors`). A broken plugin never takes the editor away.
+
+Closing the editor saves the session with the layout in
+`.garnet/workspace.json`: the open scenes, the active one, the mode, the
+selection and the open code files. The next start reopens them
+(`restore_session`); a scene named on the command line stays active.
+
 Any project's editor build runs the same scene commands without a window,
 with the project's own component types. `garnet scene` builds the editor
 and runs them, printing JSON:
