@@ -1,8 +1,8 @@
 module Garnet::SceneData
   # One serializable scene document edit.
   #
-  # Operations are plain data, so a local inspector, an IPC client and tests
-  # submit the same edits. Apply them with `Document#apply` or inside an edit
+  # Operations are plain data, so the editor, `garnet scene apply`, agents
+  # and tests submit the same edits (see `JSONSchema.operations`). Apply them with `Document#apply` or inside an edit
   # block with `Draft#apply`. Each successful application yields its inverse,
   # which `Document` records for undo.
   #
@@ -99,7 +99,7 @@ module Garnet::SceneData
     def self.parse(source : String | JSON::Any) : self
       from_json(source.is_a?(String) ? source : source.to_json)
     rescue ex : JSON::ParseException | JSON::SerializableError
-      raise Error.new("Invalid scene operation: #{ex.message}")
+      raise Error.new("Invalid scene operation: #{ex.message}", code: "invalid_json")
     end
 
     # Returns a copy that requires `Document#revision` to equal *revision*.

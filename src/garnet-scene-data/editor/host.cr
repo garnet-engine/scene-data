@@ -467,6 +467,12 @@ module Garnet::Editor
         # Captures use the default bindings, so they look the same on every machine.
         keymap_path: capture_dir ? nil : Keymap.user_path,
       )
+      # Engine and plugin code log with the standard `::Log`; their entries go
+      # to the editor console (and its MCP server) as well as standard error.
+      ::Log.setup do |config|
+        config.bind("*", :info, editor.log_buffer)
+        config.bind("*", :warn, ::Log::IOBackend.new(STDERR))
+      end
 
       {% if Garnet::Graphics.has_constant?(:STBDecoder) %}
         image_decoder = G::STBDecoder.new

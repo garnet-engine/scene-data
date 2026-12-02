@@ -220,51 +220,57 @@ module Garnet::SceneData
     protected def validate(value : JSON::Any, location : String) : Nil
       case kind
       when .boolean?
-        raise Error.new("#{location} requires a boolean") if value.as_bool?.nil?
+        raise invalid(location, "a boolean", value) if value.as_bool?.nil?
       when .number?
-        check_number(Properties.number(value), location)
+        number = Properties.number(value)
+        raise invalid(location, "a finite number", value) unless number && number.finite?
+        check_number(number, location)
       when .text?, .asset?, .entity?
         text = value.as_s?
         if text.nil? || (!kind.text? && text.empty?)
-          raise Error.new("#{location} requires #{kind.text? ? "text" : "a nonempty ID"}")
+          raise invalid(location, kind.text? ? "text" : "a nonempty ID", value)
         end
       when .action?
-        raise Error.new("#{location} requires an action link") unless value.as_h?
+        raise invalid(location, "an action link", value) unless value.as_h?
       when .vector2?, .vector3?, .color?, .quaternion?
         items = value.as_a?
         count = kind.components.not_nil!
         unless items && (items.size == count || (kind.color? && items.size == 3))
-          raise Error.new("#{location} requires #{count} numbers")
+          raise invalid(location, "#{count} numbers", value)
         end
         numbers = items.map_with_index do |item, index|
           number = Properties.number(item)
-          raise Error.new("#{location}[#{index}] requires a finite number") unless number && number.finite?
+          raise invalid("#{location}[#{index}]", "a finite number", item) unless number && number.finite?
           check_number(number, "#{location}[#{index}]") unless kind.color? || kind.quaternion?
           number
         end
         if kind.quaternion? && numbers.sum { |number| number * number } <= 0
-          raise Error.new("#{location} requires a nonzero quaternion")
+          raise invalid(location, "a nonzero quaternion", value)
         end
       when .enum?
         text = value.as_s?
         unless text && @options.not_nil!.includes?(text)
-          raise Error.new("#{location} requires one of #{@options.not_nil!.join(", ")}")
+          raise invalid(location, "one of #{@options.not_nil!.join(", ")}", value)
         end
       when .array?
-        raise Error.new("#{location} requires an array") unless value.as_a?
+        raise invalid(location, "an array", value) unless value.as_a?
       when .record?
-        raise Error.new("#{location} requires an object") unless value.as_h?
+        raise invalid(location, "an object", value) unless value.as_h?
       end
     end
 
     private def check_number(number : Float64?, location : String) : Nil
-      raise Error.new("#{location} requires a finite number") unless number && number.finite?
+      raise Error.new("#{location} requires a finite number", code: "invalid_value", path: location, expected: "a finite number", actual: number.to_s) unless number && number.finite?
       if (low = minimum) && number < low
-        raise Error.new("#{location} is below its minimum #{low}")
+        raise Error.new("#{location} is below its minimum #{low}", code: "out_of_range", path: location, expected: ">= #{low}", actual: number.to_s)
       end
       if (high = maximum) && number > high
-        raise Error.new("#{location} is above its maximum #{high}")
+        raise Error.new("#{location} is above its maximum #{high}", code: "out_of_range", path: location, expected: "<= #{high}", actual: number.to_s)
       end
+    end
+
+    private def invalid(location : String, expected : String, value : JSON::Any) : Error
+      Error.new("#{location} requires #{expected}", code: "invalid_value", path: location, expected: expected, actual: Error.describe(value))
     end
   end
 

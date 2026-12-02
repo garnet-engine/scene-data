@@ -93,6 +93,12 @@ describe Garnet::Editor::Headless do
         result.should be_nil
         JSON.parse(error)["message"].as_s.should match(message)
       end
+      edits = File.join(root, "edits.json")
+      File.write(edits, [Garnet::SceneData::Operation.rename("ghost", "Boo")].to_json)
+      _, _, error = headless(["apply", edits], root)
+      failure = JSON.parse(error)
+      {failure["code"], failure["path"], failure["actual"]}.should eq({"unknown_entity", "ghost", "ghost"})
+      JSON.parse(headless(%w[delete], root)[2])["code"].should eq("usage")
       File.write(File.join(root, "edits.json"), %({"op":"rename"}))
       _, _, error = headless(["apply", File.join(root, "edits.json")], root)
       JSON.parse(error)["message"].should eq("Scene operations must be a JSON array")

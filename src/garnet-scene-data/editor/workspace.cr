@@ -4,6 +4,7 @@ require "./build"
 require "garnet-runtime/diagnostics"
 require "garnet-code-editor"
 require "./builtin_modes"
+require "./log_buffer"
 
 # Native editor workspace that projects can host with their own registry,
 # node templates, asset importers, and extensions.
@@ -72,7 +73,6 @@ class Garnet::Editor::Workspace
     path.line_to(4, 8)
     path.close
   end
-  private record Message, text : String, entity : String? = nil, error : Bool = false
 
   getter document : D::Document, viewport : WorkshopViewport, view : U::Root, docks : U::DockLayout
   getter code_pane : Garnet::CodeEditor::CodePane
@@ -123,7 +123,10 @@ class Garnet::Editor::Workspace
   @hierarchy_dirty = true
   @inspector_dirty = true
   @palette_dirty = true
-  @messages = [] of Message
+  # The editor log the console shows and the MCP server serves.
+  getter log_buffer : E::LogBuffer
+  @log : ::Log
+  @console_sequence = 0_u64
   @console_dirty = true
   @errors_only = false
   @seen_revision : UInt64?
@@ -166,7 +169,10 @@ class Garnet::Editor::Workspace
                  code_font : Garnet::Text::FontFamily? = nil,
                  workspace_root : String? = nil,
                  camera_id = "camera", hud_id = "hud",
-                 plugins : E::PluginSet = E::PluginSet.discover, keymap_path : String? = nil)
+                 plugins : E::PluginSet = E::PluginSet.discover, keymap_path : String? = nil,
+                 log_buffer : E::LogBuffer = E::LogBuffer.new)
+    @log_buffer = log_buffer
+    @log = ::Log.new("garnet.editor", @log_buffer, :info)
     @plugins = plugins
     @keymap = E::Keymap.new(@commands)
     # Scenes plugins contribute docks, inspectors, commands and placeables
@@ -583,7 +589,7 @@ class Garnet::Editor::Workspace
 
   # Returns a snapshot of the current console for headless or native test drivers.
   def console_messages : Array(String)
-    @messages.map(&.text)
+    @log_buffer.entries.map(&.message)
   end
 
   # Opens and activates another scene registered in the current project session.
@@ -674,8 +680,7 @@ class Garnet::Editor::Workspace
   end
 
   def report(error : Exception, entity = selection.get) : Nil
-    @messages << Message.new(error.message || "Edit failed", entity, error: true)
-    @messages.shift if @messages.size > 200
+    @log.error(exception: error, &.emit(error.message || "Edit failed", entity: entity || ""))
     @console_dirty = true
     docks.request_attention(:console)
   end
@@ -870,6 +875,8 @@ class Garnet::Editor::Workspace
     build_hierarchy if @hierarchy_dirty
     build_inspector if @inspector_dirty
     build_palette if @palette_dirty
+    # Entries from other sources (plugins, the engine) arrive through the buffer.
+    @console_dirty = true if @log_buffer.sequence != @console_sequence
     build_console if @console_dirty
   end
 
@@ -2298,21 +2305,22 @@ class Garnet::Editor::Workspace
     row = bar
     row << button("All", marked: !@errors_only) { @errors_only = false; @console_dirty = true }
     row << button("Errors", marked: @errors_only) { @errors_only = true; @console_dirty = true }
-    row << button("Clear") { @messages.clear; @console_dirty = true }
+    row << button("Clear") { @log_buffer.clear; @console_dirty = true }
     @console << row
-    @messages.reverse_each do |entry|
-      next if @errors_only && !entry.error
-      if entry.error && (id = entry.entity) && document.preview[id]?
-        @console << button(entry.text, test_id: "diagnostic") { select_node(id); docks.select(:inspector) }
+    @console_sequence = @log_buffer.sequence
+    @log_buffer.entries.last(200).reverse_each do |entry|
+      next if @errors_only && !entry.error?
+      text = entry.source == "garnet.editor" ? entry.message : "#{entry.source}: #{entry.message}"
+      if entry.error? && (id = entry.entity) && document.preview[id]?
+        @console << button(text, test_id: "diagnostic") { select_node(id); docks.select(:inspector) }
       else
-        @console << label(entry.text, muted: !entry.error)
+        @console << label(text, muted: !entry.error?)
       end
     end
   end
 
   private def log(text : String) : Nil
-    @messages << Message.new(text)
-    @messages.shift if @messages.size > 200
+    @log.info { text }
     @console_dirty = true
   end
 

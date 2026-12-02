@@ -426,14 +426,14 @@ module Garnet::SceneData
     #
     # Used for runtime edits of live entities. Entity reference fields are rejected.
     def make(id : String, values : Values) : Garnet::Component
-      registration = @components[id]? || raise Error.new("Unknown component #{id}")
+      registration = @components[id]? || raise Error.new("Unknown component #{id}", code: "unknown_component", path: id, actual: id)
       values = values.dup
       validate_fields(registration.schema.fields, values, id, Hash(String, Set(String)).new, nil, nil)
       registration.make.call(Properties.new(values, Hash(String, Garnet::Entity).new, self, id))
     end
 
     protected def upgrade(type : String, version : Int32, values : Values, location : String, *, override = false) : Values
-      registration = @components[type]? || raise Error.new("Unknown component #{type} at #{location}")
+      registration = @components[type]? || raise Error.new("Unknown component #{type} at #{location}", code: "unknown_component", path: location, actual: type)
       migrations = override ? registration.override_migrations : registration.migrations
       upgrade_values(registration.schema, migrations, version, values, location)
     end
@@ -741,8 +741,8 @@ module Garnet::SceneData
       array(data, "components", id).each do |entry|
         component = object(entry, "Component on #{id}")
         type = string(component, "type", id)
-        raise Error.new("Duplicate component #{type} at #{id}") unless types.add?(type)
-        registration = @components[type]? || raise Error.new("Unknown component #{type} at #{id}")
+        raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}") unless types.add?(type)
+        registration = @components[type]? || raise Error.new("Unknown component #{type} at #{id}", code: "unknown_component", path: "#{id}.#{type}", actual: type)
         location = "#{id}.#{type}"
         version = component["version"]?.try(&.as_i?) || raise Error.new("Expected component version at #{location}")
         input = component["values"]? || raise Error.new("Missing values at #{location}")
@@ -759,7 +759,8 @@ module Garnet::SceneData
                                 component_types : Hash(String, Set(String)), collect : Proc(String, String, Nil)?,
                                 references : Set(String)?) : Nil
       if key = values.keys.find { |name| fields.none? { |field| field.key == name } }
-        raise Error.new("Unknown property #{location}.#{key}")
+        raise Error.new("Unknown property #{location}.#{key}", code: "unknown_property", path: "#{location}.#{key}",
+          expected: "one of #{fields.join(", ", &.key)}", actual: key)
       end
       fields.each do |field|
         path = "#{location}.#{field.key}"
@@ -769,7 +770,7 @@ module Garnet::SceneData
           end
           values[field.key] = value
         elsif field.required?
-          raise Error.new("Missing property #{path}")
+          raise Error.new("Missing property #{path}", code: "missing_property", path: path)
         end
       end
     end
@@ -779,7 +780,7 @@ module Garnet::SceneData
       field.validate(value, path)
       case field.kind
       when .entity?
-        target = component_types[value.as_s]? || raise Error.new("Unknown entity ID #{value.as_s} at #{path}")
+        target = component_types[value.as_s]? || raise Error.new("Unknown entity ID #{value.as_s} at #{path}", code: "unknown_entity", path: path, actual: value.as_s)
         if (type = field.reference_type) && !target.includes?(type)
           raise Error.new("#{path} requires component #{type} on #{value.as_s}")
         end

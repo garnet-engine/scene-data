@@ -173,3 +173,18 @@ ensure
   editor.try &.close
   FileUtils.rm_rf(dir) if dir
 end
+
+it "shows plugin log entries and structured errors in the console" do
+  editor = mode_editor
+  ::Log.new("game.waypoints", editor.log_buffer, :info).info { "Baked 12 waypoints" }
+  editor.report(Garnet::SceneData::Error.new("Rotor too wide", code: "out_of_range", path: "rotor.width"), "rotor")
+  editor.docks.select(:console)
+  frame = editor.frame(1260_f32, 820_f32)
+  frame.find(label: "game.waypoints: Baked 12 waypoints").size.should eq(1)
+  frame.find(test_id: "diagnostic").size.should eq(1)
+  errors = editor.log_buffer.entries(minimum: :error)
+  {errors.last.message, errors.last.entity, errors.last.error.try(&.code)}.should eq({"Rotor too wide", "rotor", "out_of_range"})
+  editor.console_messages.should contain("Rotor too wide")
+ensure
+  editor.try &.close
+end
