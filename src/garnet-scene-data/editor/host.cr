@@ -13,6 +13,7 @@ require "garnet-jobs/rw_lock"
 require "./workspace"
 require "./headless"
 require "../standard_3d"
+require "../standard_2d"
 require "../world_3d"
 require "../ui_actions"
 require "../runtime"
@@ -491,6 +492,7 @@ module Garnet::Editor
       registry_factory = ->(_proj : Project) do
         reg = SceneData::Registry.new
         SceneData::Standard3D.register(reg, texture_resolver: resolved_tex)
+        SceneData::Standard2D.register(reg, texture_resolver: resolved_tex)
         SceneData::World3D.register(reg, texture_resolver: resolved_tex)
         SceneData::UIActions.register(reg)
         SceneData::RuntimeActions.register(reg)
@@ -619,10 +621,7 @@ module Garnet::Editor
           pw.frame(dt > 0_f32 ? dt : 0.001_f32)
         end
 
-        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance,
-                                            camera : Garnet::Entity, target : G::RenderTarget,
-                                            rect : Garnet::Math::Rect, selected : Garnet::Entity?,
-                                            draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
+        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance, camera : Garnet::Entity, target : G::RenderTarget, rect : Garnet::Math::Rect, selected : Garnet::Entity?, draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
           sync_world3d.call(instance, editor.viewport.scene_time)
           live_tick = (editor.viewport.live_scene? || !editor_mode) ? (editor.viewport.scene_time * 30_f32).to_i : 0
           scale_3d = {1.0_f32, 1280_f32 / {rect.width, 1_f32}.max, 800_f32 / {rect.height, 1_f32}.max}.min
@@ -805,26 +804,26 @@ module Garnet::Editor
 
             if sr = sync_renderer
               target_image = {% if flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-                p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
-                pres = p
-                d = G::Drawing.record do |canvas|
-                  canvas.scale(*scale)
-                  canvas.draw(p.frame.drawing)
-                end
-                sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
-              {% else %}
-                sr.with_frame_targets do
-                  p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
-                  pres = p
-                  d = G::Drawing.record do |canvas|
-                    canvas.scale(*scale)
-                    canvas.draw(p.frame.drawing)
-                  end
-                  img = sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
-                  sr.present(img, fb_w, fb_h)
-                  img
-                end
-              {% end %}
+                               p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
+                               pres = p
+                               d = G::Drawing.record do |canvas|
+                                 canvas.scale(*scale)
+                                 canvas.draw(p.frame.drawing)
+                               end
+                               sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
+                             {% else %}
+                               sr.with_frame_targets do
+                                 p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
+                                 pres = p
+                                 d = G::Drawing.record do |canvas|
+                                   canvas.scale(*scale)
+                                   canvas.draw(p.frame.drawing)
+                                 end
+                                 img = sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
+                                 sr.present(img, fb_w, fb_h)
+                                 img
+                               end
+                             {% end %}
             else
               p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
               pres = p
@@ -892,8 +891,8 @@ module Garnet::Editor
           path = project.resolve_asset_file?(id) || return nil
           tex = G::Texture.load(Garnet::Content::FileSource.new(path), decoder)
           cache[id] = tex
-        rescue Exception
-          nil
+rescue Exception
+  nil
         end
       {% else %}
         nil

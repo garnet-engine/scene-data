@@ -1,5 +1,6 @@
 require "./viewport"
 require "./gizmos"
+require "./gizmos_2d"
 require "../triggers"
 
 class Garnet::Editor::WorkshopViewport
@@ -20,7 +21,8 @@ class Garnet::Editor::WorkshopViewport
 
   getter scene_panel : Garnet::Entity, game_panel : Garnet::Entity
   record SceneView, projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)),
-    handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance
+    handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance,
+    shapes : Array(Tuple(String, Array(Point))) = [] of Tuple(String, Array(Point))
 
   # Maps the displayed image to the logical pixels used by the game UI.
   record GameView, rect : Garnet::Math::Rect, width : Float32, height : Float32 do
@@ -78,6 +80,11 @@ class Garnet::Editor::WorkshopViewport
   # Contributed gizmos, read every frame (see `Editor::Contributions#gizmo`).
   property gizmos : Proc(Array(E::Gizmo))?
   property? planar = false
+  # Shows the scene as 2D: nodes with a `garnet.transform2d`, drawn flat
+  # through an editor camera with pan and zoom (see `#set_camera_2d`).
+  property? view2d = false
+  # Selects every node a box drag in the 2D view touches.
+  property on_select_many : Proc(Array(String), Nil)?
   property? paused = false
   property? show_ui_bounds = false
   property? show_guides = true
@@ -102,6 +109,10 @@ class Garnet::Editor::WorkshopViewport
   @motion : Point?
   @cam_drag : Tuple(Point, Bool)?
   @hover_point : V?
+  @center2d = {0_f32, 0_f32}
+  @zoom2d = 32_f32
+  @marquee : Tuple(Point, Point)?
+  @shapes2d = {} of String => Array(Tuple(Float32, Float32))
   @focus = V.new(0_f32, 0.65_f32, 0_f32)
   @yaw = 0.48_f32
   @pitch = 0.51_f32
@@ -115,6 +126,18 @@ class Garnet::Editor::WorkshopViewport
   def snap=(value : Bool) : Bool
     snap_settings.enabled = value
   end
+
+  # The 2D view's world center and zoom (pixels per world unit).
+  getter center2d, zoom2d
+
+  def set_camera_2d(x : Float32, y : Float32, zoom : Float32) : Nil
+    raise ArgumentError.new("2D camera must be finite with a positive zoom") unless x.finite? && y.finite? && zoom.finite? && zoom > 0
+    @center2d = {x, y}
+    @zoom2d = zoom.clamp(ZOOM_2D_MIN, ZOOM_2D_MAX)
+  end
+
+  ZOOM_2D_MIN = 0.05_f32
+  ZOOM_2D_MAX = 4000_f32
 
   def camera_dragging? : Bool
     !@cam_drag.nil?
@@ -135,7 +158,9 @@ class Garnet::Editor::WorkshopViewport
     return false unless (presented = @presented) && (inverse = presented.window_to_scene) && (camera = presented.scene.try(&.projection))
     previous, pan = drag
     current = inverse.transform(x, y)
-    if pan || planar?
+    if view2d?
+      pan_2d(camera, previous, current)
+    elsif pan || planar?
       a = camera.ray(*previous).on_plane(@focus, camera.forward)
       b = camera.ray(*current).on_plane(@focus, camera.forward)
       @focus += a - b if a && b
@@ -256,6 +281,11 @@ class Garnet::Editor::WorkshopViewport
   def frame_selection : Nil
     return unless id = @selection.get
     entity = @document.preview[id]
+    if view2d?
+      matrix = @scene.world_transform(entity)
+      @center2d = {matrix[0, 3], matrix[1, 3]}
+      return
+    end
     matrix = @scene.world_transform_3d(entity)
     @focus = V.new(matrix[0, 3], matrix[1, 3], matrix[2, 3])
   end
@@ -265,7 +295,9 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def scroll(x : Float32, y : Float32, delta : Float32) : Nil
-    if inside_scene?(x, y)
+    if inside_scene?(x, y) && view2d?
+      zoom_2d(x, y, delta)
+    elsif inside_scene?(x, y)
       @distance = (@distance * ::Math.exp((delta * 0.004_f32).clamp(-2_f32, 2_f32))).clamp(1.6_f32, 120_f32)
     end
   end
@@ -295,6 +327,7 @@ class Garnet::Editor::WorkshopViewport
   def cancel : Nil
     @drag.try &.cancel
     @drag = nil
+    @marquee = nil
     @motion = nil
     @hover_point = nil unless tool.place?
   end
@@ -327,6 +360,7 @@ class Garnet::Editor::WorkshopViewport
     end
     interaction.on(:pointer_up) do |event|
       event.defer do
+        guarded { finish_marquee }
         guarded { @drag.try &.commit }
         cancel
       end
@@ -375,6 +409,7 @@ class Garnet::Editor::WorkshopViewport
       start_drag(view, handle.gizmo, handle.id, point)
       return
     end
+    return press_2d(view, point) if view2d?
     id = if marker = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }
            marker[0]
          else
@@ -389,6 +424,211 @@ class Garnet::Editor::WorkshopViewport
     if id && !tool.select? && @document.component_types(id).includes?(E::Transform::TYPE)
       start_drag(view, E::TransformGizmo::ID, "free", point)
     end
+  end
+
+  # A press in the 2D view: picks the topmost node under the pointer,
+  # starts a free drag of it, or starts a box selection over empty space.
+  private def press_2d(view : SceneView, point : Point) : Nil
+    # Cameras are picked by their marker, not anywhere inside their frame.
+    cameras = view.markers.map(&.[0])
+    id = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }.try(&.[0]) ||
+         view.shapes.reverse_each.find { |(owner, polygon)| !cameras.includes?(owner) && inside_polygon?(polygon, point) }.try(&.[0])
+    if handler = @on_select
+      handler.call(id)
+    else
+      @selection.set(id)
+    end
+    if id.nil?
+      @marquee = {point, point}
+    elsif !tool.select? && @document.component_types(id).includes?(E::Transform2D.scene_binding.schema.id)
+      start_drag(view, E::Transform2DGizmo::ID, "free", point)
+    end
+  end
+
+  # Selects the nodes whose shapes touch the box being dragged.
+  private def finish_marquee : Nil
+    marquee = @marquee || return
+    @marquee = nil
+    view = @presented.try(&.scene) || return
+    a, b = marquee
+    left, right = {a[0], b[0]}.min, {a[0], b[0]}.max
+    top, bottom = {a[1], b[1]}.min, {a[1], b[1]}.max
+    return if right - left < 3 && bottom - top < 3
+    ids = view.shapes.compact_map do |(id, polygon)|
+      xs, ys = polygon.map(&.[0]), polygon.map(&.[1])
+      id if xs.max >= left && xs.min <= right && ys.max >= top && ys.min <= bottom
+    end
+    if many = @on_select_many
+      many.call(ids)
+    else
+      @selection.set(ids.last?)
+    end
+  end
+
+  private def pan_2d(camera : G::ViewportProjection, previous : Point, current : Point) : Nil
+    a = plane_point_2d(camera, previous)
+    b = plane_point_2d(camera, current)
+    @center2d = {@center2d[0] + a[0] - b[0], @center2d[1] + a[1] - b[1]} if a && b
+  end
+
+  # Zooms the 2D view, keeping the world point under the pointer in place.
+  private def zoom_2d(x : Float32, y : Float32, delta : Float32) : Nil
+    factor = ::Math.exp(-(delta * 0.004_f32).clamp(-2_f32, 2_f32)).to_f32
+    local = scene_local_point(x, y)
+    bounds = scene_bounds
+    zoom = (@zoom2d * factor).clamp(ZOOM_2D_MIN, ZOOM_2D_MAX)
+    if local && bounds
+      offset = {local[0] - bounds.width / 2, local[1] - bounds.height / 2}
+      world = {@center2d[0] + offset[0] / @zoom2d, @center2d[1] + offset[1] / @zoom2d}
+      @center2d = {world[0] - offset[0] / zoom, world[1] - offset[1] / zoom}
+    end
+    @zoom2d = zoom
+  end
+
+  private def plane_point_2d(camera : G::ViewportProjection, point : Point) : Point?
+    camera.ray(*point).on_plane(V.new, V.new(0_f32, 0_f32, 1_f32)).try { |hit| {hit.x, hit.y} }
+  end
+
+  # Maps 2D world points (y down, z = 0) to the viewport: the editor
+  # camera's center lands mid-viewport, *zoom2d* pixels per unit.
+  private def projection_2d(w : Float32, h : Float32) : G::ViewportProjection
+    a = 2_f32 * @zoom2d / w
+    b = -2_f32 * @zoom2d / h
+    matrix = M.new(StaticArray[a, 0_f32, 0_f32, 0_f32, 0_f32, b, 0_f32, 0_f32, 0_f32, 0_f32, 1_f32, 0_f32,
+      -@center2d[0] * a, -@center2d[1] * b, 0.5_f32, 1_f32])
+    G::ViewportProjection.new(Garnet::Math::Rect.new(0_f32, 0_f32, w, h), target_for(w, h), matrix)
+  end
+
+  private SHAPE_2D       = Garnet::Color.new(0.45_f32, 0.8_f32, 1_f32, 0.9_f32)
+  private GRID_2D        = Garnet::Color.new(0.45_f32, 0.52_f32, 0.62_f32, 0.18_f32)
+  private AXIS_2D        = Garnet::Color.new(0.6_f32, 0.66_f32, 0.75_f32, 0.45_f32)
+  private CAMERA_2D      = Garnet::Color.new(0.4_f32, 0.92_f32, 1_f32, 0.85_f32)
+  private MARQUEE_FILL   = Garnet::Color.new(0.3_f32, 0.6_f32, 1_f32, 0.12_f32)
+  private MARQUEE_STROKE = Garnet::Color.new(0.4_f32, 0.7_f32, 1_f32, 0.9_f32)
+
+  private def draw_scene_2d(canvas : G::Recorder, w : Float32, h : Float32) : Nil
+    canvas.fill(Garnet::Vector::Path.rect(0, 0, w, h), SCENE_CLEAR)
+    projection = projection_2d(w, h)
+    draw_grid_2d(canvas, w, h)
+    instance = @document.preview
+    canvas.save do
+      canvas.translate(w / 2, h / 2)
+      canvas.scale(@zoom2d, @zoom2d)
+      canvas.translate(-@center2d[0], -@center2d[1])
+      canvas.draw(@scene.extract(instance.root))
+    end
+    shapes = [] of Tuple(String, Array(Point))
+    markers = [] of Tuple(String, Point)
+    @shapes2d.clear
+    selected_id = @selection.get
+    @document.nodes.each do |node|
+      entity = instance[node.id]?
+      next unless entity && !entity.dead? && (entity[S::Transform]? || entity[S::Camera2D]?)
+      polygon = world_shape_2d(entity) || next
+      @shapes2d[node.id] = polygon
+      screen = polygon.compact_map { |(x, y)| projection.project(V.new(x, y, 0_f32)) }
+      next unless screen.size == polygon.size
+      shapes << {node.id, screen}
+      if entity[S::Camera2D]?
+        stroke_polygon(canvas, screen, CAMERA_2D, 1.4_f32)
+        markers << {node.id, screen.first}
+      end
+      stroke_polygon(canvas, screen, SHAPE_2D, 2_f32) if node.id == selected_id
+    end
+    @overlay.try &.call(E::OverlayContext.new(canvas, projection, instance, selected_id))
+    if marquee = @marquee
+      a, b = marquee
+      box = Garnet::Vector::Path.rect({a[0], b[0]}.min, {a[1], b[1]}.min, (a[0] - b[0]).abs, (a[1] - b[1]).abs)
+      canvas.fill(box, MARQUEE_FILL)
+      canvas.stroke(box, MARQUEE_STROKE, Garnet::Vector::Stroke.new(width: 1_f32))
+    end
+    handles = [] of E::GizmoHandle
+    selected = selected_id.try { |id| instance[id]? }
+    draw_gizmos(canvas, projection, selected, [] of Tuple(String, G::Draw3D), handles) if selected && !tool.place?
+    @painted_scene = SceneView.new(projection, [] of Tuple(String, G::Draw3D), handles, markers, instance, shapes)
+  end
+
+  # Grid lines at a power-of-ten spacing at least 24 pixels apart, and the
+  # world axes through the origin.
+  private def draw_grid_2d(canvas : G::Recorder, w : Float32, h : Float32) : Nil
+    left = @center2d[0] - w / 2 / @zoom2d
+    top = @center2d[1] - h / 2 / @zoom2d
+    right = @center2d[0] + w / 2 / @zoom2d
+    bottom = @center2d[1] + h / 2 / @zoom2d
+    to_screen = ->(x : Float32, y : Float32) { {(x - @center2d[0]) * @zoom2d + w / 2, (y - @center2d[1]) * @zoom2d + h / 2} }
+    stroke = Garnet::Vector::Stroke.new(width: 1_f32)
+    if show_grid?
+      step = 10_f32 ** ::Math.log10(24_f32 / @zoom2d).ceil.to_f32
+      x = (left / step).floor * step
+      while x <= right
+        line_2d(canvas, to_screen.call(x, top), to_screen.call(x, bottom), GRID_2D, stroke)
+        x += step
+      end
+      y = (top / step).floor * step
+      while y <= bottom
+        line_2d(canvas, to_screen.call(left, y), to_screen.call(right, y), GRID_2D, stroke)
+        y += step
+      end
+    end
+    line_2d(canvas, to_screen.call(0_f32, top), to_screen.call(0_f32, bottom), AXIS_2D, stroke) if left <= 0 <= right
+    line_2d(canvas, to_screen.call(left, 0_f32), to_screen.call(right, 0_f32), AXIS_2D, stroke) if top <= 0 <= bottom
+  end
+
+  private def line_2d(canvas : G::Recorder, a : Point, b : Point, color : Garnet::Color, stroke : Garnet::Vector::Stroke) : Nil
+    path = Garnet::Vector::Path.build do |pen|
+      pen.move_to(*a)
+      pen.line_to(*b)
+    end
+    canvas.stroke(path, color, stroke)
+  end
+
+  private def stroke_polygon(canvas : G::Recorder, points : Array(Point), color : Garnet::Color, width : Float32) : Nil
+    return if points.size < 2
+    path = Garnet::Vector::Path.build do |pen|
+      pen.move_to(*points.first)
+      points.each_with_index { |point, index| pen.line_to(*point) if index > 0 }
+      pen.close
+    end
+    canvas.stroke(path, color, Garnet::Vector::Stroke.new(width: width))
+  end
+
+  # A node's outline in 2D world space: its sprite's rectangle, a fitted
+  # camera's frame, or a small square around its origin.
+  private def world_shape_2d(entity : Garnet::Entity) : Array(Point)?
+    matrix = @scene.world_transform(entity)
+    if (camera = entity[S::Camera2D]?) && (fit = camera.fit)
+      x, y, fw, fh = fit
+      return [{x, y}, {x + fw, y}, {x + fw, y + fh}, {x, y + fh}]
+    end
+    corners = if sprite = entity[G::Components::Sprite]?
+                left, top = -sprite.anchor_x * sprite.width, -sprite.anchor_y * sprite.height
+                [{left, top}, {left + sprite.width, top}, {left + sprite.width, top + sprite.height}, {left, top + sprite.height}]
+              else
+                # Origin markers keep a steady screen size whatever the node's scale.
+                half = 6_f32 / @zoom2d
+                x, y = matrix[0, 3], matrix[1, 3]
+                return [{x - half, y - half}, {x + half, y - half}, {x + half, y + half}, {x - half, y + half}]
+              end
+    corners.map { |(x, y)| matrix.transform(x, y) }
+  end
+
+  private def shape_center(id : String) : V?
+    polygon = @shapes2d[id]? || return
+    xs, ys = polygon.map(&.[0]), polygon.map(&.[1])
+    V.new((xs.min + xs.max) / 2, (ys.min + ys.max) / 2, 0_f32)
+  end
+
+  private def inside_polygon?(polygon : Array(Point), point : Point) : Bool
+    inside = false
+    j = polygon.size - 1
+    polygon.each_with_index do |(xi, yi), i|
+      xj, yj = polygon[j]
+      if (yi > point[1]) != (yj > point[1]) && point[0] < (xj - xi) * (point[1] - yi) / (yj - yi) + xi
+        inside = !inside
+      end
+      j = i
+    end
+    inside
   end
 
   # The handle under *point*: the nearest within its radius, the last drawn
@@ -421,7 +661,7 @@ class Garnet::Editor::WorkshopViewport
   end
 
   private def all_gizmos : Array(E::Gizmo)
-    [E::TransformGizmo.gizmo] + (@gizmos.try(&.call) || [] of E::Gizmo).reject { |gizmo| @failed_gizmos.includes?(gizmo.id) }
+    [E::TransformGizmo.gizmo, E::Transform2DGizmo.gizmo] + (@gizmos.try(&.call) || [] of E::Gizmo).reject { |gizmo| @failed_gizmos.includes?(gizmo.id) }
   end
 
   private def gizmo_failed(id : String, error : Exception) : Nil
@@ -431,6 +671,12 @@ class Garnet::Editor::WorkshopViewport
 
   private def gizmo_context(projection : G::ViewportProjection, id : String, entity : Garnet::Entity,
                             draws : Array(Tuple(String, G::Draw3D)), canvas : G::Recorder?) : E::GizmoContext
+    if view2d?
+      matrix = entity[S::Transform]? ? @scene.world_transform(entity) : M.identity
+      center = pivot.center? ? shape_center(id) : nil
+      return E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
+        snap: snap_settings, matrix: matrix, center: center, scale: 70_f32 / @zoom2d, canvas: canvas, view2d: true)
+    end
     matrix = entity[S::Transform3D]? ? @scene.world_transform_3d(entity) : M.identity
     center = pivot.center? ? bounds_center(draws, id) : nil
     others = draws.reject { |(owner, _)| owner == id }
@@ -515,8 +761,12 @@ class Garnet::Editor::WorkshopViewport
     @hover_point = nil
     if drag = @drag
       drag.move(point)
+    elsif marquee = @marquee
+      @marquee = {marquee[0], point}
     elsif (previous = @motion) && (camera = projection)
-      if tool.orbit? && !planar?
+      if view2d?
+        pan_2d(camera, previous, point)
+      elsif tool.orbit? && !planar?
         @yaw -= (point[0] - previous[0]) * 0.009_f32
         @pitch = (@pitch + (point[1] - previous[1]) * 0.009_f32).clamp(-1.45_f32, 1.45_f32)
       else
@@ -530,6 +780,7 @@ class Garnet::Editor::WorkshopViewport
 
   private def draw_scene(canvas : G::Recorder, w : Float32, h : Float32) : Nil
     return unless w > 1 && h > 1
+    return draw_scene_2d(canvas, w, h) if view2d?
     settings = planar? ? S::Camera3D.orthographic(@distance * 0.7_f32, near: 0.2_f32, far: 240_f32) : S::Camera3D.perspective(0.83_f32, near: 0.2_f32, far: 240_f32)
     matrix = M.identity.translate(@focus.x, @focus.y, @focus.z)
     matrix = matrix.rotate_y(@yaw).rotate_x(-@pitch) unless planar?

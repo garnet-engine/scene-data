@@ -33,12 +33,14 @@ module Garnet::Editor
     # The canvas over the viewport; nil when starting a drag.
     getter canvas : Graphics::Recorder?
     getter handles = [] of GizmoHandle
+    # Whether the viewport shows the 2D view (nodes with a 2D transform).
+    getter? view2d : Bool
     # :nodoc:
     property gizmo = ""
 
     def initialize(@document, @id, @entity, @projection, *, @tool = TransformTool::Move, @space = TransformSpace::World,
                    @pivot = PivotMode::Pivot, @snap = SnapSettings.new, @matrix = Matrix.identity, center : Vector? = nil,
-                   @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil)
+                   @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil, @view2d = false)
       @center = center || origin
     end
 
@@ -221,7 +223,7 @@ module Garnet::Editor
 
     def self.drag(context : GizmoContext, handle : String, start : Tuple(Float32, Float32)) : GizmoDrag?
       tool = context.tool
-      return unless tool.move? || tool.rotate? || tool.scale?
+      return if context.view2d? || !(tool.move? || tool.rotate? || tool.scale?)
       axis = AXES.index(handle)
       return if axis.nil? && handle != "free"
       TransformDrag.new(TransformGesture.new(context.document, context.id, context.projection, start,
@@ -231,7 +233,7 @@ module Garnet::Editor
 
     def self.draw(context : GizmoContext) : Nil
       tool = context.tool
-      return unless tool.select? || tool.move? || tool.rotate? || tool.scale?
+      return if context.view2d? || !(tool.select? || tool.move? || tool.rotate? || tool.scale?)
       center = context.center
       return unless anchor = context.projection.project(center)
       tool.rotate? ? draw_rings(context, center, anchor) : draw_arrows(context, center, anchor)

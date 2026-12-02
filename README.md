@@ -170,6 +170,17 @@ project, register `UIActions`, and call `UIActions.connect(entity)` once in
 the widget factory. The UI router's subscriptions read the current binding
 on each dispatch, including after undo or a rebind.
 
+### Standard 2D components
+
+`SceneData::Standard2D.register(registry)` (also done by `SchemaPlugin` and
+the editor host) adds `garnet.transform2d` (x, y, angle in degrees, scale),
+`garnet.sprite2d` (an optional texture asset, size, anchor, tint and flips;
+a white rectangle without a texture) and `garnet.camera2d` (zoom, rotation,
+clear color, priority and an optional fitted world rectangle). They build
+`Scene::Components::Transform`, `Graphics::Components::Sprite` and
+`Scene::Components::Camera2D`, edit live, and read a running transform
+back. 2D scenes use logical units with y growing downwards.
+
 ### Turning nodes off
 
 A node with `"active": false` is built with `Garnet::Disabled`, so it and its
@@ -326,7 +337,17 @@ scale factors to the steps in the menu beside it; `[` and `]` halve and
 double the active tool's step. Snap to surfaces (Shift-S) drops a free move
 onto the geometry under the pointer, and snap to vertices (V) onto the
 nearest mesh vertex. These settings are saved with the dock layout.
-Rotation follows the pointer around the gizmo's center. Reusable-scene
+Rotation follows the pointer around the gizmo's center.
+
+**2D View** in the Scene view menu shows nodes with a `garnet.transform2d`
+flat, through an editor camera: drag with Pan (or the camera-drag
+gesture) to pan, scroll to zoom about the pointer, press G for a grid and F
+to center on the selection. A click picks the topmost sprite (a camera by
+the marker at its frame's corner), dragging a node moves it, and a drag
+over empty space box-selects every node it touches. Move, Rotate and Scale
+use 2D handles (`Transform2DGizmo`) with the same space, pivot and snap
+settings. A scene with 2D nodes and no 3D ones opens in the 2D view, and
+each scene remembers the view it was last shown in. Reusable-scene
 instances support field overrides and resets, and **Open Source Scene**
 opens the scene they place. Change their component lists in the source
 scene.

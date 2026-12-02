@@ -2,6 +2,7 @@ require "json"
 require "./commands"
 require "./session"
 require "./gizmos"
+require "./gizmos_2d"
 
 module Garnet::Editor
   # The editor state a mode or plugin may read and change through its
@@ -104,7 +105,7 @@ module Garnet::Editor
     # pressed. `FieldDrag` turns a drag into one undoable field edit.
     def gizmo(id : String, component : String?, *, draw : Proc(GizmoContext, Nil),
               drag : Proc(GizmoContext, String, Tuple(Float32, Float32), GizmoDrag?)) : Nil
-      raise ArgumentError.new("Duplicate gizmo #{id}") if id == TransformGizmo::ID || @gizmos.any?(&.id.==(id))
+      raise ArgumentError.new("Duplicate gizmo #{id}") if id.in?(TransformGizmo::ID, Transform2DGizmo::ID) || @gizmos.any?(&.id.==(id))
       @gizmos << Gizmo.new(id, component, draw, drag)
     end
 
