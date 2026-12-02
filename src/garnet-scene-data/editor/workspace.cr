@@ -94,6 +94,10 @@ class Garnet::Editor::Workspace
   getter saved : String
   getter diagnostics = Garnet::Diagnostics.new
   @world = Garnet::World.new
+  # The editor's own UI, in a world of its own: it runs the UI systems
+  # (styles, bindings, attention) every frame, which must not tick the
+  # scene being edited.
+  @ui_world = Garnet::World.new
   @registry : D::Registry
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
@@ -255,8 +259,10 @@ class Garnet::Editor::Workspace
     stage << @docks.entity
     stage << @code_workspace
     @code_pane.attach_overlay_root(stage)
-    @world.adopt(stage)
+    stage << U::Styles.new(U::StyleSheet.standard(THEME) + Workspace.stylesheet)
+    @ui_world.adopt(stage)
     @view = U::Root.new(stage, THEME)
+    @ui_world.add_plugin(U::Systems.new(@view))
     @game_start << label("Preview the open scene", size: 16_f32)
     @game_start << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
     @file_navigator.on_open_file = ->(path : String) do
@@ -467,6 +473,8 @@ class Garnet::Editor::Workspace
     viewport.advance(delta)
     view.advance(delta)
     diagnostics.measure(:panel_update) { refresh }
+    # States, bindings, attention and styles, once the panels are current.
+    @ui_world.frame(delta.total_seconds.to_f32)
     horizontal, vertical = pixel_scale
     diagnostics.measure(:layout_and_extract) do
       viewport.prepare do
@@ -792,12 +800,7 @@ class Garnet::Editor::Workspace
 
   private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
                      element : String? = nil, &block : ->) : Entity
-    ink = case variant
-          when :primary then :background
-          when :danger  then :destructive
-          else               enabled ? :foreground : :muted
-          end
-    entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(ink)),
+    entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(:foreground)),
       U::Style.new(layout: L::Style.new(height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32),
         clip: true, enabled: enabled, rounded_clip: false))
     entity << U::Semantics.new(:button, text, test_id: test_id)
@@ -806,28 +809,15 @@ class Garnet::Editor::Workspace
       entity << U::Fingerprint.of(marked) # glows when switched on or off
     end
     entity << U::CursorHint.new(:hand)
-    state = entity[U::Interactive].state
-    scope = U::Scope.new
-    entity << U::Retained.new(scope)
-    appearance = Garnet::Signals::Computed(Tuple(Bool, Bool, Bool)).new { {state.hovered.get, state.pressed.get, state.focused.get} }
-    scope.bind(appearance) do |flags|
-      hover, pressed, focused = flags
-      fill = if variant == :primary
-               pressed ? :muted : :primary
-             elsif marked
-               :accent
-             elsif enabled && (hover || pressed)
-               :border
-             elsif variant == :command && enabled
-               :background
-             end
-      border = if focused || marked
-                 U::Border.new(1_f32, :primary)
-               elsif variant == :command && enabled
-                 U::Border.new(1_f32, :border)
-               end
-      entity << U::BoxStyle.new(fill: fill, radius: 4_f32, border: border) unless entity.dead?
+    # The stylesheet gives it its look (see `Workspace.stylesheet`).
+    entity << E::Button.new
+    case variant
+    when :primary then entity << E::Primary.new
+    when :quiet   then entity << E::Quiet.new
+    when :danger  then entity << E::Danger.new
     end
+    entity << U::Current.new if marked
+    state = entity[U::Interactive].state
     state.on(:click) { |event| event.defer { command { block.call } } }
     entity
   end
@@ -2515,3 +2505,4 @@ end
 
 require "./mcp_tools"
 require "./attention"
+require "./style"

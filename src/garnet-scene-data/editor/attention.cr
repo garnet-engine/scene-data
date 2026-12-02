@@ -91,6 +91,8 @@ class Garnet::Editor::Workspace
     else
       property.value
     end
+  rescue D::Error
+    nil # the component went; the inspector rebuilds without this field
   end
 
   # Writes a field: to the running scene while Preview runs (keeping its

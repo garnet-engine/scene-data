@@ -396,6 +396,16 @@ The keymap is `$GARNET_KEYMAP`, else `garnet/keymap.json` under
 elsewhere, and an empty list unbinds a command. Captures ignore the
 keymap.
 
+### Editor look
+
+The editor's UI is styled by stylesheets (see the UI README): its stage
+carries `UI::StyleSheet.standard` in the editor palette plus
+`Workspace.stylesheet`, which styles its command buttons by marker
+(`Editor::Button`, `Primary`, `Quiet`, `Danger`) and state (`:hover`,
+`:active`, `:focus`, `:current`, `:disabled`). The editor's UI lives in its
+own World, which runs the UI systems each frame, so the scene being edited
+never ticks.
+
 ### Live values in Preview
 
 Inspector fields are bound to their values (`UI::ValueBinding`) and kept in

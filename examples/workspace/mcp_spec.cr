@@ -137,14 +137,14 @@ describe "the editor's MCP server" do
       MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON.parse(operations.to_json)})["isError"].as_bool.should be_false
       editor.frame(1260_f32, 820_f32)
       # The renamed row is on screen; the field isn't, so it waits.
-      attention.glowing?(row).should be_true
-      attention.glowing?(field).should be_false
+      attention.changed?(row).should be_true
+      attention.changed?(field).should be_false
       editor.select_node("rotor")
       editor.frame(1260_f32, 820_f32)
       editor.frame(1260_f32, 820_f32)
-      attention.glowing?(field).should be_true
-      attention.glowing?(w.entity_element("rotor")).should be_true
-      attention.glowing?(w.component_element("rotor", Garnet::Editor::Transform::TYPE)).should be_true
+      attention.changed?(field).should be_true
+      attention.changed?(w.entity_element("rotor")).should be_true
+      attention.changed?(w.component_element("rotor", Garnet::Editor::Transform::TYPE)).should be_true
       editor.view.needs_frame?.should be_true
 
       # The inspector's tab gets a dot when the selected entity changed while it was hidden.
@@ -178,7 +178,7 @@ describe "the editor's MCP server" do
       frame = editor.frame(1260_f32, 820_f32)
       shown = frame.accessibility.find! { |node| node.test_id == "field:#{type}:x" }
       shown.value.should eq("7.0")
-      attention.glowing?(w.field_element("rotor", type, "x")).should be_true
+      attention.changed?(w.field_element("rotor", type, "x")).should be_true
       editor.document.property?("rotor", type, "y").should eq(authored_y) # the authored scene is untouched
 
       # The inspector writes: the running rotor and the authored scene both take it.
