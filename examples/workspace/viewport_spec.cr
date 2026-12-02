@@ -595,6 +595,153 @@ describe Garnet::Editor::TransformGesture do
   end
 end
 
+describe "transform gizmo settings" do
+  it "snaps a free move to the move step" do
+    doc = ViewportFixture.document
+    viewport = ViewportFixture.projection
+    pivot = ViewportFixture::V.new(0_f32, 0_f32, 2_f32)
+    start = viewport.project(pivot).not_nil!
+    finish = viewport.project(pivot + ViewportFixture::V.new(1.3_f32, 0_f32, 0_f32)).not_nil!
+    snap = Garnet::Editor::SnapSettings.new(enabled: true, move_step: 1_f32)
+    gesture = Garnet::Editor::TransformGesture.new(doc, "front", viewport, start, snap: snap)
+    gesture.move(finish)
+    gesture.value.position.x.should be_close(1_f32, 0.0001)
+    gesture.value.position.z.should be_close(2_f32, 0.0001)
+  end
+
+  it "moves along the node's own axis in local space" do
+    doc = ViewportFixture.document
+    viewport = ViewportFixture.projection
+    origin = ViewportFixture::V.new
+    # "parent" turns 90° about Y, so its own Z axis points along world +X.
+    local_z = ViewportFixture::V.new(1_f32, 0_f32, 0_f32)
+    start = viewport.project(origin + local_z * 0.5_f32).not_nil!
+    finish = viewport.project(origin + local_z * 2.5_f32).not_nil!
+    gesture = Garnet::Editor::TransformGesture.new(doc, "parent", viewport, start, axis: 2, space: :local)
+    gesture.move(finish)
+    gesture.value.position.x.should be_close(2_f32, 0.01)
+    gesture.value.position.z.should be_close(0_f32, 0.01)
+    gesture.cancel
+    # In world space the same handle drags along world Z, which faces the camera.
+    world = Garnet::Editor::TransformGesture.new(doc, "parent", viewport, start, axis: 2)
+    world.move(finish)
+    world.value.position.x.should be_close(0_f32, 0.01)
+  end
+
+  it "snaps rotation to the angle step" do
+    doc = ViewportFixture.document
+    viewport = ViewportFixture.projection
+    center = viewport.project(ViewportFixture::V.new(0_f32, 0_f32, 2_f32)).not_nil!
+    snap = Garnet::Editor::SnapSettings.new(enabled: true, angle_step: 15_f32)
+    gesture = Garnet::Editor::TransformGesture.new(doc, "front", viewport, {center[0] + 60_f32, center[1]},
+      tool: :rotate, axis: 2, snap: snap)
+    gesture.move({center[0] + 42_f32, center[1] - 42_f32})
+    degrees = gesture.value.rotation.z
+    degrees.abs.should be_close(45_f32, 0.01)
+    gesture.value.position.z.should be_close(2_f32, 0.0001)
+  end
+
+  it "rotates and scales about the bounds center when the pivot is the center" do
+    doc = ViewportFixture.document
+    viewport = ViewportFixture.projection
+    center = ViewportFixture::V.new
+    snap = Garnet::Editor::SnapSettings.new(enabled: true, angle_step: 90_f32)
+    screen = viewport.project(center).not_nil!
+    gesture = Garnet::Editor::TransformGesture.new(doc, "front", viewport, {screen[0] + 80_f32, screen[1]},
+      tool: :rotate, axis: 1, center: center, snap: snap)
+    gesture.move({screen[0], screen[1] - 80_f32})
+    turned = gesture.value
+    turned.rotation.y.abs.should be_close(90_f32, 0.01)
+    sine = ::Math.sin(turned.rotation.y * Garnet::Editor::Transform::DEGREES).to_f32
+    turned.position.x.should be_close(2_f32 * sine, 0.01)
+    turned.position.z.should be_close(0_f32, 0.01)
+    gesture.cancel
+
+    scaling = Garnet::Editor::TransformGesture.new(doc, "front", viewport, screen, tool: :scale, center: center)
+    scaling.move({screen[0] + 60_f32, screen[1]})
+    factor = scaling.value.scale.x
+    factor.should be > 1
+    scaling.value.position.z.should be_close(2_f32 * factor, 0.01)
+    scaling.cancel
+  end
+end
+
+describe Garnet::Editor::FieldDrag do
+  it "previews a dragged field and commits it as one undoable edit, clamped to its range" do
+    doc = ViewportFixture.document
+    drag = Garnet::Editor::FieldDrag.new(doc, "front", "garnet.transform3d", "sy") { |point| point[0].to_f64 }
+    drag.move({3_f32, 0_f32})
+    doc.preview["front"][ViewportFixture::S::Transform3D].scale.y.should be_close(3_f32, 0.001)
+    drag.move({5000_f32, 0_f32})
+    drag.commit
+    doc.property?("front", "garnet.transform3d", "sy").should eq(JSON::Any.new(1000.0))
+    doc.undo.should be_true
+    doc.property?("front", "garnet.transform3d", "sy").should eq(JSON::Any.new(1.0))
+    doc.undo.should be_false
+  end
+
+  it "leaves the document untouched when cancelled" do
+    doc = ViewportFixture.document
+    drag = Garnet::Editor::FieldDrag.new(doc, "front", "garnet.transform3d", "sx") { |point| point[0].to_f64 }
+    drag.move({4_f32, 0_f32})
+    drag.cancel
+    doc.property?("front", "garnet.transform3d", "sx").should eq(JSON::Any.new(1.0))
+    doc.undo.should be_false
+  end
+end
+
+it "saves snap, space and pivot settings with the layout" do
+  path = File.join(Dir.tempdir, "garnet-layout-#{Random::Secure.hex(6)}.json")
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json", path)
+  editor.update_snap do |snap|
+    snap.move_step = 0.5_f32
+    snap.angle_step = 45_f32
+    snap.vertex = true
+    snap.enabled = true
+  end
+  editor.run_command("scene.space.toggle").should be_true
+  editor.run_command("scene.pivot.toggle").should be_true
+  editor.close
+  saved = JSON.parse(File.read(path))
+  saved["snap"]["move_step"].should eq(0.5)
+  saved["space"].should eq("local")
+
+  restored = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json", path)
+  settings = restored.viewport.snap_settings
+  settings.move_step.should eq(0.5_f32)
+  settings.angle_step.should eq(45_f32)
+  settings.vertex?.should be_true
+  settings.enabled?.should be_true
+  restored.viewport.space.local?.should be_true
+  restored.viewport.pivot.center?.should be_true
+  restored.close
+
+  # A layout saved before snap settings holds only the docks.
+  File.write(path, saved["docks"].to_json)
+  older = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json", path)
+  older.viewport.snap_settings.enabled?.should be_false
+  older.log_buffer.entries.map(&.message).none?(&.includes?("default dock layout")).should be_true
+  older.close
+ensure
+  path.try { |file| File.delete?(file) }
+end
+
+it "toggles snapping and adjusts the active tool's step from commands" do
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
+  editor.run_command("scene.snap.toggle").should be_true
+  editor.viewport.snap?.should be_true
+  editor.run_command("scene.snap.coarser")
+  editor.viewport.snap_settings.move_step.should eq(0.5_f32)
+  editor.set_tool(:rotate)
+  editor.run_command("scene.snap.finer")
+  editor.viewport.snap_settings.angle_step.should eq(7.5_f32)
+  editor.run_command("scene.snap.surface")
+  editor.viewport.snap_settings.surface?.should be_true
+  expect_raises(ArgumentError) { Garnet::Editor::SnapSettings.new(move_step: 0_f32) }
+ensure
+  editor.try &.close
+end
+
 it "edits enum and color fields of an annotated component through the generic inspector" do
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
   editor.select_node("crate")

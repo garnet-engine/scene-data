@@ -344,6 +344,7 @@ class Garnet::Editor::Workspace
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
     @plugins.plugins(E::WorkbenchPlugin).each(&.contribute(context))
     viewport.overlay = ->(overlay : E::OverlayContext) { draw_overlays(overlay); nil }
+    viewport.gizmos = -> { contributions.try(&.gizmos) || [] of E::Gizmo }
     @extensions.commands.each do |id|
       command_id = "project.#{id.downcase.gsub(/[^a-z0-9_.-]/, '_').strip('.')}"
       next if @commands[command_id]?
@@ -461,6 +462,23 @@ class Garnet::Editor::Workspace
     c.register("scene.tool.rotate", "Rotate Tool", category: "Tools", keys: ["e"], mode: scenes) { set_tool(:rotate) }
     c.register("scene.tool.scale", "Scale Tool", category: "Tools", keys: ["r"], mode: scenes) { set_tool(:scale) }
     c.register("scene.tool.place", "Place Tool", category: "Tools", keys: ["p"], mode: scenes) { set_tool(:place) }
+    c.register("scene.snap.toggle", "Toggle Snapping", category: "Tools", keys: ["s"], mode: scenes) { update_snap(&.enabled = !viewport.snap?) }
+    c.register("scene.snap.surface", "Toggle Surface Snapping", category: "Tools", keys: ["shift+s"], mode: scenes) do
+      update_snap { |snap| snap.surface = !snap.surface?; snap.enabled = true if snap.surface? }
+    end
+    c.register("scene.snap.vertex", "Toggle Vertex Snapping", category: "Tools", keys: ["v"], mode: scenes) do
+      update_snap { |snap| snap.vertex = !snap.vertex?; snap.enabled = true if snap.vertex? }
+    end
+    c.register("scene.snap.finer", "Halve Snap Step", category: "Tools", keys: ["["], mode: scenes) { scale_snap_step(0.5_f32) }
+    c.register("scene.snap.coarser", "Double Snap Step", category: "Tools", keys: ["]"], mode: scenes) { scale_snap_step(2_f32) }
+    c.register("scene.space.toggle", "Toggle Local/World Space", category: "Tools", keys: ["x"], mode: scenes) do
+      viewport.space = viewport.space.world? ? E::TransformSpace::Local : E::TransformSpace::World
+      build_toolbar
+    end
+    c.register("scene.pivot.toggle", "Toggle Pivot/Center", category: "Tools", keys: ["z"], mode: scenes) do
+      viewport.pivot = viewport.pivot.pivot? ? E::PivotMode::Center : E::PivotMode::Pivot
+      build_toolbar
+    end
     c.register("scene.frame_selection", "Frame Selection", category: "View", keys: ["f"], mode: scenes) { viewport.frame_selection }
     c.register("scene.toggle_grid", "Toggle Grid", category: "View", keys: ["g"], mode: scenes) { viewport.show_grid = !viewport.show_grid? }
     c.register("scene.toggle_live", "Toggle Live Scene", category: "View", keys: ["l"], mode: scenes) { viewport.live_scene = !viewport.live_scene? }
@@ -604,7 +622,7 @@ class Garnet::Editor::Workspace
     if path = @layout_path
       path = File.expand_path(path)
       Dir.mkdir_p(File.dirname(path))
-      E.write_atomic(path) { |file| file.puts(dock_json(docks.snapshot).to_pretty_json) }
+      E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
     end
   ensure
     viewport.close
@@ -1064,10 +1082,13 @@ class Garnet::Editor::Workspace
     separator = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(1_f32),
       height: L::Length.points(16_f32), shrink: 0_f32), background: THEME.color(:border)))
     transform << separator
-    transform << button("Snap", marked: viewport.snap?, variant: :quiet) do
-      viewport.snap = !viewport.snap?
-      build_toolbar
-    end
+    transform << button("Snap", marked: viewport.snap?, variant: :quiet, test_id: "snap",
+      element: Workspace.command_element("scene.snap.toggle")) { update_snap(&.enabled = !viewport.snap?) }
+    transform << toolbar_menu(snap_caption, "Snap settings", "snap-settings", snap_actions)
+    transform << button(viewport.space.local? ? "Local" : "World", variant: :quiet, test_id: "transform-space",
+      element: Workspace.command_element("scene.space.toggle")) { @commands["scene.space.toggle"].call }
+    transform << button(viewport.pivot.center? ? "Center" : "Pivot", variant: :quiet, test_id: "transform-pivot",
+      element: Workspace.command_element("scene.pivot.toggle")) { @commands["scene.pivot.toggle"].call }
     @scene_tools << transform
     if viewport.tool.place? && (active = @active_placeable)
       brush = tool_group
@@ -1119,6 +1140,57 @@ class Garnet::Editor::Workspace
       element: Workspace.command_element("scene.preview")) do
       viewport.game ? docks.select(:game) : play
     end
+  end
+
+  # Changes the viewport's snap settings and shows them.
+  def update_snap(& : E::SnapSettings ->) : Nil
+    settings = viewport.snap_settings
+    yield settings
+    viewport.snap_settings = settings
+    build_toolbar
+  end
+
+  # Multiplies the active tool's snap step by *factor*.
+  private def scale_snap_step(factor : Float32) : Nil
+    update_snap do |snap|
+      case viewport.tool
+      when .rotate? then snap.angle_step = (snap.angle_step * factor).clamp(0.5_f32, 180_f32)
+      when .scale?  then snap.scale_step = (snap.scale_step * factor).clamp(0.01_f32, 10_f32)
+      else               snap.move_step = (snap.move_step * factor).clamp(0.001_f32, 1000_f32)
+      end
+      snap.enabled = true
+    end
+  end
+
+  # The snap menu's caption: the active tool's step.
+  private def snap_caption : String
+    snap = viewport.snap_settings
+    case viewport.tool
+    when .rotate? then "#{snap.angle_step.round(2)}°"
+    when .scale?  then "×#{snap.scale_step.round(3)}"
+    else               snap.move_step.round(3).to_s
+    end
+  end
+
+  private SNAP_MOVES  = [0.05_f32, 0.1_f32, 0.25_f32, 0.5_f32, 1_f32, 2_f32]
+  private SNAP_ANGLES = [5_f32, 15_f32, 30_f32, 45_f32, 90_f32]
+  private SNAP_SCALES = [0.1_f32, 0.25_f32, 0.5_f32, 1_f32]
+
+  private def snap_actions : Array(U::MenuAction)
+    snap = viewport.snap_settings
+    mark = ->(on : Bool, text : String) { on ? "✓ #{text}" : text }
+    actions = SNAP_MOVES.map do |step|
+      menu_action(mark.call(snap.move_step == step, "Move step #{step}")) { update_snap { |s| s.move_step = step; s.enabled = true } }
+    end
+    actions += SNAP_ANGLES.map do |step|
+      menu_action(mark.call(snap.angle_step == step, "Rotate step #{step.to_i}°")) { update_snap { |s| s.angle_step = step; s.enabled = true } }
+    end
+    actions += SNAP_SCALES.map do |step|
+      menu_action(mark.call(snap.scale_step == step, "Scale step #{step}")) { update_snap { |s| s.scale_step = step; s.enabled = true } }
+    end
+    actions << menu_action(mark.call(snap.surface?, "Snap to surfaces")) { @commands["scene.snap.surface"].call }
+    actions << menu_action(mark.call(snap.vertex?, "Snap to vertices")) { @commands["scene.snap.vertex"].call }
+    actions
   end
 
   private def set_projection(planar : Bool) : Nil
@@ -2546,6 +2618,17 @@ class Garnet::Editor::Workspace
     @console_dirty = true
   end
 
+  # The saved layout: the docks and the viewport's snap, space and pivot
+  # settings.
+  private def layout_json : JSON::Any
+    JSON::Any.new({
+      "docks" => dock_json(docks.snapshot),
+      "snap"  => JSON.parse(viewport.snap_settings.to_json),
+      "space" => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot" => JSON::Any.new(viewport.pivot.to_s.downcase),
+    })
+  end
+
   private def dock_json(state : U::DockState) : JSON::Any
     case state
     when U::DockStackState
@@ -2561,13 +2644,25 @@ class Garnet::Editor::Workspace
 
   private def restore_layout : Nil
     if (path = @layout_path) && File.exists?(path)
-      state = read_dock(JSON.parse(File.read(path)))
+      layout = JSON.parse(File.read(path))
+      # Layouts written before the snap settings hold just the docks.
+      docks_json = layout["docks"]? || layout
+      restore_tool_settings(layout) if layout["docks"]?
+      state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
     end
   rescue error : ArgumentError | JSON::ParseException | KeyError | TypeCastError | IO::Error
     docks.restore(default_layout)
     log("Restored the default dock layout")
+  end
+
+  private def restore_tool_settings(layout : JSON::Any) : Nil
+    layout["snap"]?.try { |snap| viewport.snap_settings = E::SnapSettings.from_json(snap.to_json) }
+    layout["space"]?.try(&.as_s?).try { |name| E::TransformSpace.parse?(name).try { |value| viewport.space = value } }
+    layout["pivot"]?.try(&.as_s?).try { |name| E::PivotMode.parse?(name).try { |value| viewport.pivot = value } }
+  rescue error : JSON::SerializableError | ArgumentError
+    log("Ignored the saved snap settings: #{error.message}")
   end
 
   private def layout_panels(state : U::DockState) : Array(Symbol)

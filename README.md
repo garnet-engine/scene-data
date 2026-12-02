@@ -211,6 +211,12 @@ parsed tree and caches its resolved nodes, so queries such as `nodes`,
 `property?` and `override_origin` do not reparse JSON. If validation fails,
 the tree, preview and history are rolled back.
 
+`document.begin_gesture` groups live edits, such as the steps of a drag,
+into one undo entry. Each `gesture.edit { |draft| ... }` publishes at once,
+so the preview follows the pointer. `commit` records them all as a single
+undoable edit and `cancel` reverts them, leaving the history as it was.
+Other edits, undo and redo raise while a gesture is open.
+
 ### Structural live edits
 
 For a preview attached to a World, published edits are diffed against the
@@ -310,7 +316,17 @@ drag records one undo. F2 renames, Command-D duplicates and Delete removes
 the selected entity. Use **Add Component** in the Inspector to attach a
 registered component. The picker opens a form when the component requires
 values. Each component has its own field controls and a **Remove** button.
-Attachments, removals, and field edits can be undone. Reusable-scene
+Attachments, removals, and field edits can be undone.
+
+The Move, Rotate and Scale handles drag along the world's axes or, with
+**Local** (X), the node's own; Scale always uses the node's own axes.
+**Pivot** turns and scales around the node's origin and **Center** (Z)
+around the middle of its bounds. **Snap** (S) rounds moves, angles and
+scale factors to the steps in the menu beside it; `[` and `]` halve and
+double the active tool's step. Snap to surfaces (Shift-S) drops a free move
+onto the geometry under the pointer, and snap to vertices (V) onto the
+nearest mesh vertex. These settings are saved with the dock layout.
+Rotation follows the pointer around the gizmo's center. Reusable-scene
 instances support field overrides and resets, and **Open Source Scene**
 opens the scene they place. Change their component lists in the source
 scene.
@@ -472,6 +488,7 @@ Modes and plugins reach the running editor through their
   | `overlay(id) { \|overlay\| ... }` | drawing over the Scenes viewport, with its canvas, projection, scene and selection; one that raises is logged and turned off |
   | `open_with(kind, title) { \|asset\| ... }` | an "Open with" button in the asset inspector for assets of that kind |
   | `settings_page(id, title, schema)` | a page under More → Settings, edited with the inspector's controls |
+  | `gizmo(id, component, draw:, drag:)` | handles drawn over the Scenes viewport for a selected node with that component; dragging one runs a `GizmoDrag` |
 
 - **`setting(page, key)`** reads a settings value, or the field's default.
   Values are kept per project in `.garnet/settings.json`.
@@ -490,6 +507,33 @@ class PathTools < Garnet::Editor::WorkbenchPlugin
   end
 end
 ```
+
+A gizmo's `draw` gets a `GizmoContext` each frame: the node, its world
+`matrix`, the tool's `space`, `pivot`, `center` and `snap` settings, a
+`scale` that keeps handles a steady size on screen, and drawing helpers
+(`line`, `ring`, `dot`). It registers each draggable point with
+`handle(id, point)`. When one is pressed, `drag` returns a `GizmoDrag`
+whose `move`, `commit` and `cancel` the viewport calls. `FieldDrag` turns a
+drag into one undoable edit of a number field, clamped to its range. The
+built-in Move, Rotate and Scale gizmo (`TransformGizmo`) uses the same
+interface. A light's range handle:
+
+```crystal
+context.contributions.gizmo("game.light-range", "garnet.light3d",
+  draw: ->(gizmo : Garnet::Editor::GizmoContext) {
+    range = gizmo.value("garnet.light3d", "range").try(&.as_f.to_f32) || 8_f32
+    gizmo.ring(gizmo.center, range, Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32), Garnet::Color::WHITE)
+    gizmo.handle("range", gizmo.center + Garnet::Math::Vec3.new(range, 0_f32, 0_f32))
+    nil
+  },
+  drag: ->(gizmo : Garnet::Editor::GizmoContext, _handle : String, _start : Tuple(Float32, Float32)) {
+    Garnet::Editor::FieldDrag.new(gizmo.document, gizmo.id, "garnet.light3d", "range") do |point|
+      gizmo.plane_point(point).try { |hit| (hit - gizmo.center).length.to_f64 }
+    end.as(Garnet::Editor::GizmoDrag?)
+  })
+```
+
+A gizmo that raises is logged and turned off.
 
 `ModeContext` remains as an alias of `Context`.
 

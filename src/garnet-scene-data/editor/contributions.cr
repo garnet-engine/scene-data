@@ -1,6 +1,7 @@
 require "json"
 require "./commands"
 require "./session"
+require "./gizmos"
 
 module Garnet::Editor
   # The editor state a mode or plugin may read and change through its
@@ -70,6 +71,7 @@ module Garnet::Editor
     getter overlays = [] of Overlay
     getter open_with = [] of OpenWith
     getter settings_pages = [] of SettingsPage
+    getter gizmos = [] of Gizmo
 
     MENUS = [:workspace, :entity]
 
@@ -94,6 +96,16 @@ module Garnet::Editor
     def overlay(id : String, &draw : OverlayContext -> Nil) : Nil
       raise ArgumentError.new("Duplicate viewport overlay #{id}") if @overlays.any?(&.id.==(id))
       @overlays << Overlay.new(id, draw)
+    end
+
+    # Adds a gizmo for nodes with component *component* (see `Gizmo`).
+    # *draw* runs every frame the node is selected and registers handles
+    # with `GizmoContext#handle`; *drag* starts a `GizmoDrag` when one is
+    # pressed. `FieldDrag` turns a drag into one undoable field edit.
+    def gizmo(id : String, component : String?, *, draw : Proc(GizmoContext, Nil),
+              drag : Proc(GizmoContext, String, Tuple(Float32, Float32), GizmoDrag?)) : Nil
+      raise ArgumentError.new("Duplicate gizmo #{id}") if id == TransformGizmo::ID || @gizmos.any?(&.id.==(id))
+      @gizmos << Gizmo.new(id, component, draw, drag)
     end
 
     # Adds an "Open with" handler for assets of *kind* (see `OpenWith`).

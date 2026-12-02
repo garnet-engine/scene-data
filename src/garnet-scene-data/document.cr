@@ -20,6 +20,8 @@ module Garnet::SceneData
     @undo = [] of Array(Operation)
     @redo = [] of Array(Operation)
     @editing = false
+    @gesture : EditGesture?
+    @in_gesture = false
     @source : String?
     @draft : Draft
 
@@ -60,6 +62,64 @@ module Garnet::SceneData
     # For an attached preview, apply the edit at its owning world's mutation boundary.
     def edit_live(*, expected_revision : UInt64 = revision, & : Draft ->) : Nil
       transact(true, expected_revision) { |draft| yield draft }
+    end
+
+    # Starts grouping live edits, such as the steps of a drag, into one undo
+    # entry (see `EditGesture`). Other edits, undo and redo raise until the
+    # gesture commits or cancels.
+    def begin_gesture : EditGesture
+      raise Error.new("An edit gesture is already open") if @gesture
+      raise Error.new("A scene edit is already in progress") if @editing
+      EditGesture.new(self).tap { |gesture| @gesture = gesture }
+    end
+
+    # Whether an `EditGesture` is open.
+    def gesture? : Bool
+      !@gesture.nil?
+    end
+
+    protected def gesture_edit(gesture : EditGesture, & : Draft ->) : Array(Operation)
+      check_gesture(gesture)
+      inverses = [] of Operation
+      @in_gesture = true
+      begin
+        transact(false, revision, keep_history: true) do |draft|
+          yield draft
+          inverses = draft.journal
+        end
+      ensure
+        @in_gesture = false
+      end
+      inverses
+    end
+
+    protected def finish_gesture(gesture : EditGesture, entries : Array(Array(Operation)), keep : Bool) : Nil
+      check_gesture(gesture)
+      @gesture = nil
+      return if entries.empty?
+      # Each entry holds one edit's inverses, oldest first; undoing applies
+      # them newest edit first, each edit's inverses newest first.
+      inverses = entries.reverse.flat_map(&.reverse)
+      if keep
+        remember(inverses)
+      else
+        with_edit do
+          @draft.open
+          begin
+            inverses.each { |operation| @draft.apply(operation) }
+            publish
+          rescue ex
+            @draft.rollback
+            @draft.close
+            raise ex
+          end
+          @draft.close
+        end
+      end
+    end
+
+    private def check_gesture(gesture : EditGesture) : Nil
+      raise Error.new("This edit gesture is no longer open") unless @gesture.same?(gesture)
     end
 
     # Applies *operations* as one undoable transaction and returns the inverse operations.
@@ -197,7 +257,8 @@ module Garnet::SceneData
       @draft.document.clone
     end
 
-    private def transact(record_undo : Bool, expected_revision : UInt64, & : Draft ->) : Nil
+    private def transact(record_undo : Bool, expected_revision : UInt64, *, keep_history = false, & : Draft ->) : Nil
+      raise Error.new("An edit gesture is open; commit or cancel it first") if @gesture && !@in_gesture
       with_edit do
         unless expected_revision == revision
           raise Error.new("Scene document revision has changed", code: "revision_conflict", expected: expected_revision.to_s, actual: revision.to_s)
@@ -214,7 +275,7 @@ module Garnet::SceneData
         inverses = @draft.close
         if record_undo
           remember(inverses.reverse) unless inverses.empty?
-        else
+        elsif !keep_history
           @undo.clear
           @redo.clear
         end
@@ -238,6 +299,7 @@ module Garnet::SceneData
     end
 
     private def replay(from : Array(Array(Operation)), to : Array(Array(Operation))) : Bool
+      raise Error.new("An edit gesture is open; commit or cancel it first") if @gesture
       with_edit do
         if entry = from.last?
           @draft.open
@@ -273,6 +335,56 @@ module Garnet::SceneData
       end
       @source = nil
       @revision += 1
+    end
+  end
+
+  # Live edits grouped into one undo entry: each `#edit` publishes at once
+  # (so the preview follows a drag), `#commit` records them all as a single
+  # undoable edit and `#cancel` reverts them. Start one with
+  # `Document#begin_gesture`.
+  #
+  # ```
+  # gesture = document.begin_gesture
+  # gesture.edit { |draft| draft.set("lamp", "light", "range", JSON::Any.new(4.0)) }
+  # gesture.edit { |draft| draft.set("lamp", "light", "range", JSON::Any.new(6.0)) }
+  # gesture.commit # one undo entry restores the original range
+  # ```
+  class EditGesture
+    getter document : Document
+    @entries = [] of Array(Operation)
+    @open = true
+
+    protected def initialize(@document : Document)
+    end
+
+    # Whether the gesture still accepts edits.
+    def open? : Bool
+      @open
+    end
+
+    # Applies the edits the block makes to the draft and publishes them.
+    def edit(& : Draft ->) : Nil
+      raise Error.new("This edit gesture is no longer open") unless @open
+      inverses = @document.gesture_edit(self) { |draft| yield draft }
+      @entries << inverses unless inverses.empty?
+    end
+
+    # Records every edit as one undo entry. Returns whether anything changed.
+    def commit : Bool
+      finish(true)
+    end
+
+    # Reverts every edit, leaving the history as it was.
+    def cancel : Nil
+      finish(false)
+    end
+
+    private def finish(keep : Bool) : Bool
+      return false unless @open
+      @open = false
+      changed = !@entries.empty?
+      @document.finish_gesture(self, @entries, keep)
+      changed
     end
   end
 

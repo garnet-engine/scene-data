@@ -1,4 +1,5 @@
 require "./viewport"
+require "./gizmos"
 require "../triggers"
 
 class Garnet::Editor::WorkshopViewport
@@ -16,15 +17,10 @@ class Garnet::Editor::WorkshopViewport
 
   private CLEAR       = Garnet::Color.new(0.045_f32, 0.066_f32, 0.09_f32, 1_f32)
   private SCENE_CLEAR = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 1_f32)
-  private AXIS        = [
-    Garnet::Color.new(0.94_f32, 0.27_f32, 0.22_f32, 1_f32),
-    Garnet::Color.new(0.29_f32, 0.85_f32, 0.45_f32, 1_f32),
-    Garnet::Color.new(0.29_f32, 0.61_f32, 0.99_f32, 1_f32),
-  ]
 
   getter scene_panel : Garnet::Entity, game_panel : Garnet::Entity
   record SceneView, projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)),
-    handles : Hash(Int32, Point), markers : Array(Tuple(String, Point)), instance : D::Instance
+    handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance
 
   # Maps the displayed image to the logical pixels used by the game UI.
   record GameView, rect : Garnet::Math::Rect, width : Float32, height : Float32 do
@@ -74,7 +70,13 @@ class Garnet::Editor::WorkshopViewport
 
   getter game : D::Instance?
   property tool = E::TransformTool::Move
-  property? snap = false
+  # The transform gizmo's axes and pivot.
+  property space = E::TransformSpace::World
+  property pivot = E::PivotMode::Pivot
+  # Snap steps per tool; the editor saves them with its layout.
+  property snap_settings = E::SnapSettings.new
+  # Contributed gizmos, read every frame (see `Editor::Contributions#gizmo`).
+  property gizmos : Proc(Array(E::Gizmo))?
   property? planar = false
   property? paused = false
   property? show_ui_bounds = false
@@ -95,7 +97,8 @@ class Garnet::Editor::WorkshopViewport
   @play_view : U::Root?
   @play_input : U::Router?
   @mounted : D::Instance?
-  @gesture : E::TransformGesture?
+  @drag : E::GizmoDrag?
+  @failed_gizmos = Set(String).new
   @motion : Point?
   @cam_drag : Tuple(Point, Bool)?
   @hover_point : V?
@@ -104,12 +107,21 @@ class Garnet::Editor::WorkshopViewport
   @pitch = 0.51_f32
   @distance = 11_f32
 
+  # Whether snapping is on (see `#snap_settings`).
+  def snap? : Bool
+    snap_settings.enabled?
+  end
+
+  def snap=(value : Bool) : Bool
+    snap_settings.enabled = value
+  end
+
   def camera_dragging? : Bool
     !@cam_drag.nil?
   end
 
   def interacting? : Bool
-    !@gesture.nil? || !@motion.nil? || !@cam_drag.nil?
+    !@drag.nil? || !@motion.nil? || !@cam_drag.nil?
   end
 
   def begin_camera_drag(x : Float32, y : Float32, *, pan : Bool = false) : Bool
@@ -281,8 +293,8 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def cancel : Nil
-    @gesture.try &.cancel
-    @gesture = nil
+    @drag.try &.cancel
+    @drag = nil
     @motion = nil
     @hover_point = nil unless tool.place?
   end
@@ -315,7 +327,7 @@ class Garnet::Editor::WorkshopViewport
     end
     interaction.on(:pointer_up) do |event|
       event.defer do
-        guarded { @gesture.try &.commit }
+        guarded { @drag.try &.commit }
         cancel
       end
     end
@@ -351,10 +363,7 @@ class Garnet::Editor::WorkshopViewport
     return unless camera.inside?(*point)
     if tool.place?
       if (placer = @on_place) && (pos = surface_point(*point))
-        if snap?
-          pos = V.new((pos.x * 4_f32).round / 4_f32, pos.y, (pos.z * 4_f32).round / 4_f32)
-        end
-        placer.call(pos)
+        placer.call(snap_ground(pos))
       end
       return
     end
@@ -362,41 +371,150 @@ class Garnet::Editor::WorkshopViewport
       @motion = point
       return
     end
-    axis = view.handles.keys.find do |index|
-      endpoint = view.handles[index]
-      (point[0] - endpoint[0]) ** 2 + (point[1] - endpoint[1]) ** 2 <= 13_f32 ** 2
+    if handle = handle_at(view, point)
+      start_drag(view, handle.gizmo, handle.id, point)
+      return
     end
-    id = if axis && !tool.select?
-           @selection.get
-         elsif marker = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }
+    id = if marker = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }
            marker[0]
          else
            camera.pick(view.draws, *point)
          end
     if handler = @on_select
-      handler.call(id) unless axis
+      handler.call(id)
     else
       @selection.set(id)
     end
+    # A press on the node itself drags it without an axis.
     if id && !tool.select? && @document.component_types(id).includes?(E::Transform::TYPE)
-      @gesture = E::TransformGesture.new(@document, id, camera, point, tool: tool, axis: axis,
-        snap: snap? ? 0.25_f32 : nil)
+      start_drag(view, E::TransformGizmo::ID, "free", point)
     end
+  end
+
+  # The handle under *point*: the nearest within its radius, the last drawn
+  # winning ties.
+  private def handle_at(view : SceneView, point : Point) : E::GizmoHandle?
+    best = nil
+    best_distance = Float32::INFINITY
+    view.handles.reverse_each do |handle|
+      distance = (point[0] - handle.point[0]) ** 2 + (point[1] - handle.point[1]) ** 2
+      next if distance > handle.radius ** 2 || distance >= best_distance
+      best, best_distance = handle, distance
+    end
+    best
+  end
+
+  private def start_drag(view : SceneView, gizmo_id : String, handle : String, point : Point) : Nil
+    return unless (id = @selection.get) && (entity = view.instance[id]?) && !entity.dead?
+    gizmo = all_gizmos.find(&.id.==(gizmo_id)) || return
+    context = gizmo_context(view.projection, id, entity, view.draws, nil)
+    @drag = gizmo.drag.call(context, handle, point)
+  rescue error
+    raise error if gizmo_id == E::TransformGizmo::ID
+    gizmo_failed(gizmo_id, error)
+  end
+
+  private def snap_ground(position : V) : V
+    settings = snap_settings
+    return position unless settings.enabled?
+    V.new(settings.move(position.x), position.y, settings.move(position.z))
+  end
+
+  private def all_gizmos : Array(E::Gizmo)
+    [E::TransformGizmo.gizmo] + (@gizmos.try(&.call) || [] of E::Gizmo).reject { |gizmo| @failed_gizmos.includes?(gizmo.id) }
+  end
+
+  private def gizmo_failed(id : String, error : Exception) : Nil
+    @failed_gizmos << id
+    @on_error.call(Garnet::Error.new("Viewport gizmo #{id} failed and was turned off: #{error.message}"))
+  end
+
+  private def gizmo_context(projection : G::ViewportProjection, id : String, entity : Garnet::Entity,
+                            draws : Array(Tuple(String, G::Draw3D)), canvas : G::Recorder?) : E::GizmoContext
+    matrix = entity[S::Transform3D]? ? @scene.world_transform_3d(entity) : M.identity
+    center = pivot.center? ? bounds_center(draws, id) : nil
+    others = draws.reject { |(owner, _)| owner == id }
+    surface = ->(point : Point) { projection.pick_hit(others, *point).try(&.point) }
+    vertex = ->(point : Point) { nearest_vertex(projection, others, point) }
+    E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
+      snap: snap_settings, matrix: matrix, center: center, scale: @distance * 0.11_f32,
+      surface: surface, vertex: vertex, canvas: canvas)
+  end
+
+  # The center of the world bounds of node *id*'s draws, or nil without any.
+  private def bounds_center(draws : Array(Tuple(String, G::Draw3D)), id : String) : V?
+    low = V.new(Float32::INFINITY, Float32::INFINITY, Float32::INFINITY)
+    high = V.new(-Float32::INFINITY, -Float32::INFINITY, -Float32::INFINITY)
+    found = false
+    draws.each do |(owner, draw)|
+      next unless owner == id
+      each_vertex(draw) do |point|
+        found = true
+        low = V.new({low.x, point.x}.min, {low.y, point.y}.min, {low.z, point.z}.min)
+        high = V.new({high.x, point.x}.max, {high.y, point.y}.max, {high.z, point.z}.max)
+      end
+    end
+    found ? (low + high) * 0.5_f32 : nil
+  end
+
+  # Vertex snapping looks this far, in viewport pixels.
+  VERTEX_SNAP_PIXELS = 14_f32
+  # Vertex snapping skips scenes larger than this many vertices.
+  VERTEX_SNAP_LIMIT = 250_000
+
+  private def nearest_vertex(projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)), point : Point) : V?
+    return if draws.sum(&.[1].mesh.vertex_count) > VERTEX_SNAP_LIMIT
+    best = nil
+    best_distance = VERTEX_SNAP_PIXELS ** 2
+    draws.each do |(_, draw)|
+      each_vertex(draw) do |vertex|
+        screen = projection.project(vertex) || next
+        distance = (screen[0] - point[0]) ** 2 + (screen[1] - point[1]) ** 2
+        best, best_distance = vertex, distance if distance < best_distance
+      end
+    end
+    best
+  end
+
+  private def each_vertex(draw : G::Draw3D, & : V ->) : Nil
+    positions = draw.mesh.positions
+    matrix = draw.transform
+    (positions.size // 3).times do |index|
+      x, y, z, _ = matrix.transform(positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2])
+      yield V.new(x, y, z)
+    end
+  end
+
+  private def draw_gizmos(canvas : G::Recorder, view : G::ViewportProjection, entity : Garnet::Entity,
+                          draws : Array(Tuple(String, G::Draw3D)), handles : Array(E::GizmoHandle)) : Nil
+    return unless id = @selection.get
+    types = @document.component_types(id)
+    context = gizmo_context(view, id, entity, draws, canvas)
+    all_gizmos.each do |gizmo|
+      next if (component = gizmo.component) && !types.includes?(component)
+      context.gizmo = gizmo.id
+      begin
+        gizmo.draw.call(context)
+      rescue error
+        raise error if gizmo.id == E::TransformGizmo::ID
+        gizmo_failed(gizmo.id, error)
+      end
+    end
+    handles.concat(context.handles)
   end
 
   private def motion(point : Point) : Nil
     if tool.place?
       if pos = surface_point(*point)
-        pos = V.new((pos.x * 4_f32).round / 4_f32, pos.y, (pos.z * 4_f32).round / 4_f32) if snap?
-        @hover_point = pos
+        @hover_point = snap_ground(pos)
       else
         @hover_point = nil
       end
       return
     end
     @hover_point = nil
-    if gesture = @gesture
-      gesture.move(point)
+    if drag = @drag
+      drag.move(point)
     elsif (previous = @motion) && (camera = projection)
       if tool.orbit? && !planar?
         @yaw -= (point[0] - previous[0]) * 0.009_f32
@@ -459,8 +577,8 @@ class Garnet::Editor::WorkshopViewport
       canvas.draw(frame.drawing)
       paint_ui_bounds(canvas, frame)
     end
-    handles = {} of Int32 => Point
-    gizmo(canvas, projection, selected, handles) if selected && !tool.place?
+    handles = [] of E::GizmoHandle
+    draw_gizmos(canvas, projection, selected, draws, handles) if selected && !tool.place?
     @painted_scene = SceneView.new(projection, draws, handles, markers, instance)
   end
 
@@ -521,80 +639,6 @@ class Garnet::Editor::WorkshopViewport
       end
       canvas.stroke(path, color, stroke)
     end
-  end
-
-  private def gizmo(canvas : G::Recorder, view : E::ViewportProjection, entity : Garnet::Entity, handles : Hash(Int32, Point)) : Nil
-    return unless entity[S::Transform3D]?
-    matrix = @scene.world_transform_3d(entity)
-    point = V.new(matrix[0, 3], matrix[1, 3], matrix[2, 3])
-    return unless anchor = view.project(point)
-    handle_size = @distance * 0.11_f32
-    if tool.rotate?
-      # Draw projected 3D rotation rings around X, Y, Z axes plus handle markers.
-      3.times do |axis|
-        ring = project_ring(view, point, handle_size * 0.85_f32, axis, 28)
-        if ring.size >= 3
-          path = Garnet::Vector::Path.build do |pen|
-            pen.move_to(*ring.first)
-            ring.each_with_index { |pt, idx| pen.line_to(*pt) if idx > 0 }
-            pen.close
-          end
-          canvas.stroke(path, AXIS[axis], Garnet::Vector::Stroke.new(width: 1.8_f32))
-        end
-        offset = V.new
-        offset[axis] = handle_size
-        if endpoint = view.project(point + offset)
-          dx, dy = endpoint[0] - anchor[0], endpoint[1] - anchor[1]
-          next if dx * dx + dy * dy < 14_f32
-          handles[axis] = endpoint
-          canvas.fill(Garnet::Vector::Path.circle(endpoint[0], endpoint[1], 4.5_f32), AXIS[axis])
-        end
-      end
-      canvas.fill(Garnet::Vector::Path.circle(anchor[0], anchor[1], 3_f32), Garnet::Color::WHITE)
-      return
-    end
-    3.times do |axis|
-      offset = V.new
-      offset[axis] = handle_size
-      if endpoint = view.project(point + offset)
-        dx, dy = endpoint[0] - anchor[0], endpoint[1] - anchor[1]
-        len = ::Math.sqrt((dx * dx + dy * dy).to_f64).to_f32
-        next if len < 3.8_f32
-        handles[axis] = endpoint
-        path = Garnet::Vector::Path.build do |pen|
-          pen.move_to(*anchor)
-          pen.line_to(*endpoint)
-        end
-        canvas.stroke(path, AXIS[axis], Garnet::Vector::Stroke.new(width: 2.2_f32))
-        if tool.scale?
-          # Square cube cap for Scale tool
-          s = 4.2_f32
-          box = Garnet::Vector::Path.build do |pen|
-            pen.move_to(endpoint[0] - s, endpoint[1] - s)
-            pen.line_to(endpoint[0] + s, endpoint[1] - s)
-            pen.line_to(endpoint[0] + s, endpoint[1] + s)
-            pen.line_to(endpoint[0] - s, endpoint[1] + s)
-            pen.close
-          end
-          canvas.fill(box, AXIS[axis])
-        else
-          # Crisp directional arrowhead for Move/Select
-          ux, uy = dx / len, dy / len
-          px, py = -uy, ux
-          tip = {endpoint[0] + ux * 5_f32, endpoint[1] + uy * 5_f32}
-          left = {endpoint[0] - ux * 4_f32 + px * 3.8_f32, endpoint[1] - uy * 4_f32 + py * 3.8_f32}
-          right = {endpoint[0] - ux * 4_f32 - px * 3.8_f32, endpoint[1] - uy * 4_f32 - py * 3.8_f32}
-          arrow = Garnet::Vector::Path.build do |pen|
-            pen.move_to(*tip)
-            pen.line_to(*left)
-            pen.line_to(*right)
-            pen.close
-          end
-          canvas.fill(arrow, AXIS[axis])
-        end
-      end
-    end
-    canvas.fill(Garnet::Vector::Path.circle(anchor[0], anchor[1], 3.5_f32), Garnet::Color::WHITE)
   end
 
   private def project_ring(view : E::ViewportProjection, center : V, radius : Float32, axis : Int32, segments : Int32) : Array(Point)
