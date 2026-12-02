@@ -330,7 +330,7 @@ class Garnet::Editor::Workspace
         mode_view = host
       end
       mode_view << mode_view[U::Style].with_display(info.id == @mode_id)
-      mode_view << U::ElementId.new(Workspace.mode_element(info.id))
+      mode_view << Garnet::Name.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
@@ -805,7 +805,7 @@ class Garnet::Editor::Workspace
         clip: true, enabled: enabled, rounded_clip: false))
     entity << U::Semantics.new(:button, text, test_id: test_id)
     if element
-      entity << U::ElementId.new(element)
+      entity << Garnet::Name.new(element)
       entity << U::Fingerprint.of(marked) # glows when switched on or off
     end
     entity << U::CursorHint.new(:hand)
@@ -1156,7 +1156,7 @@ class Garnet::Editor::Workspace
           left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
       end
       item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
-      row << U::ElementId.new(Workspace.node_element(node.id))
+      row << Garnet::Name.new(Workspace.node_element(node.id))
       row << U::Fingerprint.of(name)
       bounds = U::Bounds.new
       item << bounds
@@ -1332,7 +1332,7 @@ class Garnet::Editor::Workspace
     node = document.nodes.find { |item| item.id == id }
     inherited = !document.override_origin(id).nil?
     title = label(node.try(&.name) || id, size: 17_f32)
-    title << U::ElementId.new(Workspace.entity_element(id))
+    title << Garnet::Name.new(Workspace.entity_element(id))
     title << U::Fingerprint.of(node.try(&.name) || id)
     @inspector << title
     header = inline
@@ -1373,7 +1373,7 @@ class Garnet::Editor::Workspace
     types.each do |type|
       schema = @registry.schema(type)
       section = component_section
-      section << U::ElementId.new(Workspace.component_element(id, type))
+      section << Garnet::Name.new(Workspace.component_element(id, type))
       section << U::Fingerprint.of(authored_values(id, type))
       heading = inline
       key = {id, type}
@@ -1485,7 +1485,7 @@ class Garnet::Editor::Workspace
           column << label(axis_label, muted: true, size: 11_f32)
         end
         column << control
-        column << U::ElementId.new(Workspace.field_element(id, E::Transform::TYPE, key))
+        column << Garnet::Name.new(Workspace.field_element(id, E::Transform::TYPE, key))
         column << U::Bound.new(binding)
         row << column
       end
@@ -1790,7 +1790,7 @@ class Garnet::Editor::Workspace
         property.reset
       end
     end
-    row << U::ElementId.new(Workspace.field_element(id, type, info.key))
+    row << Garnet::Name.new(Workspace.field_element(id, type, info.key))
     section << row
     extra_rows.each { |extra| section << extra }
     # Expandable color palette & quick-tint picker

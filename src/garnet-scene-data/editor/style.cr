@@ -29,19 +29,19 @@ module Garnet::Editor
       edge, ring = U::Border.new(1_f32, border), U::Border.new(1_f32, primary)
       U.stylesheet do
         rule ".Button" { |style| style.foreground(foreground).box(fill: background, radius: 4_f32, border: edge) }
-        rule(".Button:hover", &.box(fill: border, radius: 4_f32, border: edge))
-        rule(".Button:active", &.box(fill: border, radius: 4_f32, border: edge))
-        rule(".Button:focus", &.box(fill: background, radius: 4_f32, border: ring))
+        rule(".Button:hovered", &.box(fill: border, radius: 4_f32, border: edge))
+        rule(".Button:pressed", &.box(fill: border, radius: 4_f32, border: edge))
+        rule(".Button:focused", &.box(fill: background, radius: 4_f32, border: ring))
         rule(".Button:current", &.box(fill: accent, radius: 4_f32, border: ring))
         rule(".Button.Quiet", &.box(radius: 4_f32))
-        rule(".Button.Quiet:hover", &.box(fill: border, radius: 4_f32))
-        rule(".Button.Quiet:active", &.box(fill: border, radius: 4_f32))
-        rule(".Button.Quiet:focus", &.box(radius: 4_f32, border: ring))
+        rule(".Button.Quiet:hovered", &.box(fill: border, radius: 4_f32))
+        rule(".Button.Quiet:pressed", &.box(fill: border, radius: 4_f32))
+        rule(".Button.Quiet:focused", &.box(radius: 4_f32, border: ring))
         rule(".Button.Quiet:current", &.box(fill: accent, radius: 4_f32, border: ring))
         rule ".Button.Danger" { |style| style.foreground(danger).box(radius: 4_f32) }
-        rule(".Button.Danger:hover", &.box(fill: border, radius: 4_f32))
+        rule(".Button.Danger:hovered", &.box(fill: border, radius: 4_f32))
         rule ".Button.Primary" { |style| style.foreground(background).box(fill: primary, radius: 4_f32) }
-        rule(".Button.Primary:active", &.box(fill: muted, radius: 4_f32))
+        rule(".Button.Primary:pressed", &.box(fill: muted, radius: 4_f32))
         rule ".Button:disabled" { |style| style.foreground(muted).box(radius: 4_f32) }
       end
     end

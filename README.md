@@ -401,8 +401,8 @@ keymap.
 The editor's UI is styled by stylesheets (see the UI README): its stage
 carries `UI::StyleSheet.standard` in the editor palette plus
 `Workspace.stylesheet`, which styles its command buttons by marker
-(`Editor::Button`, `Primary`, `Quiet`, `Danger`) and state (`:hover`,
-`:active`, `:focus`, `:current`, `:disabled`). The editor's UI lives in its
+(`Editor::Button`, `Primary`, `Quiet`, `Danger`) and state (`:hovered`,
+`:pressed`, `:focused`, `:current`, `:disabled`). The editor's UI lives in its
 own World, which runs the UI systems each frame, so the scene being edited
 never ticks.
 
