@@ -24,6 +24,7 @@ module Garnet::SceneData
     @in_gesture = false
     @source : String?
     @draft : Draft
+    @assets_revision : UInt64
 
     # Validates the authored JSON *source* with *registry* and builds the initial preview.
     def initialize(@registry : Registry, source : String)
@@ -32,9 +33,16 @@ module Garnet::SceneData
       rescue ex : JSON::ParseException
         raise Error.new("Invalid scene JSON: #{ex.message}", code: "invalid_json")
       end
+      @assets_revision = @registry.scene_assets_revision
       @preview = @registry.build(tree)
       @draft = Draft.new(@registry, tree)
       @source = source
+    end
+
+    # Whether a scene asset changed (`Registry#replace_scene_asset`) since
+    # this document last expanded its instances. See `#refresh_assets`.
+    def assets_stale? : Bool
+      @assets_revision != @registry.scene_assets_revision
     end
 
     # Returns the registry that validates this document.
@@ -247,6 +255,71 @@ module Garnet::SceneData
       @draft.overridden?(id, type, key)
     end
 
+    # The override keys authored instance node *placement* stores (see `Draft#instance_overrides`).
+    def instance_overrides(placement : String) : JSON::Any?
+      @draft.instance_overrides(placement)
+    end
+
+    # Whether node *id* was added by a placed instance's overrides (see `Draft#added?`).
+    def added?(id : String) : Bool
+      @draft.added?(id)
+    end
+
+    # Whether a placed instance adds component *type* to its source node *id*.
+    def component_added?(id : String, type : String) : Bool
+      @draft.component_added?(id, type)
+    end
+
+    # Whether a placed instance overrides anything about its source node *id*.
+    def modified?(id : String) : Bool
+      @draft.modified?(id)
+    end
+
+    # The component types a placed instance removes from its source node *id*.
+    def removed_components(id : String) : Array(String)
+      @draft.removed_components(id)
+    end
+
+    # The resolved IDs of the source nodes placed instance *placement* removes.
+    def removed_nodes(placement : String) : Array(String)
+      @draft.removed_nodes(placement)
+    end
+
+    # The scene asset and the operations that would apply instance overrides
+    # of *id* to it (see `Draft#source_edits`).
+    def source_edits(id : String, component : String? = nil, key : String? = nil) : Tuple(String, Array(Operation))
+      @draft.source_edits(id, component, key)
+    end
+
+    # Applies instance overrides of *id* (scoped like `Operation.revert`) to
+    # *source*, the open document of the scene asset they override, then
+    # reverts them here so this instance inherits the new source values. Both
+    # are undoable edits of their own document. Returns the asset ID.
+    #
+    # The registry's copy of the asset is replaced with *source*'s, so other
+    # documents pick it up on `#refresh_assets`.
+    def apply_to_source(source : Document, id : String, component : String? = nil, key : String? = nil) : String
+      asset, operations = source_edits(id, component, key)
+      source.apply(operations)
+      @registry.replace_scene_asset(asset, source.to_json)
+      source.registry.replace_scene_asset(asset, source.to_json) unless source.registry.same?(@registry)
+      apply(Operation.revert(id, component, key))
+      @assets_revision = @registry.scene_assets_revision
+      asset
+    end
+
+    # Rebuilds the preview after scene assets this document places changed
+    # (see `Registry#replace_scene_asset`), and advances `#revision`.
+    def refresh_assets : Nil
+      raise Error.new("An edit gesture is open; commit or cancel it first") if @gesture
+      with_edit do
+        @assets_revision = @registry.scene_assets_revision
+        @draft.forget_expansion
+        @preview = @registry.build(@draft.document)
+        @revision += 1
+      end
+    end
+
     # Returns committed authored JSON, including instance placements and sparse overrides.
     def to_json : String
       @source ||= @draft.to_json
@@ -396,7 +469,26 @@ module Garnet::SceneData
   class Draft
     # Maps a component's serialized field names to their JSON values.
     alias Values = Registry::Values
-    private record Location, data : Values, siblings : Array(JSON::Any)?, parent : String?
+    # The keys of an instance node that hold its overrides.
+    INSTANCE_EDIT_KEYS = %w[overrides removed_nodes added_nodes removed_components added_components]
+
+    # Where an authored node lives. *scope* is set for a node a placed
+    # instance added (see `added?`), and *slot* names the source-local parent
+    # it was added under when it is a direct entry of `added_nodes`.
+    private record Location, data : Values, siblings : Array(JSON::Any)?, parent : String?,
+      scope : Scope? = nil, slot : String? = nil
+
+    # The ID namespace of one placed scene instance: its placement ID, the
+    # local ID of its source's root, and its authored instance node.
+    private record Scope, placement : String, root : String, data : Values do
+      def qualify(local : String) : String
+        local == root ? placement : "#{placement}/#{local}"
+      end
+
+      def localize(id : String) : String
+        id == placement ? root : id.lchop("#{placement}/")
+      end
+    end
 
     @journal = [] of Operation
     @open = false
@@ -640,6 +732,112 @@ module Garnet::SceneData
       authored[id]?.try(&.data["instance"]?).try(&.as_s?)
     end
 
+    # Whether node *id* was added by a placed instance's overrides rather
+    # than coming from its source scene.
+    def added?(id : String) : Bool
+      !authored[id]?.try(&.scope).nil?
+    end
+
+    # The override keys (see `INSTANCE_EDIT_KEYS`) that authored instance
+    # node *placement* stores, as one JSON object, or `nil` for another node.
+    def instance_overrides(placement : String) : JSON::Any?
+      return unless (location = authored[placement]?) && location.data.has_key?("instance")
+      edits = {} of String => JSON::Any
+      INSTANCE_EDIT_KEYS.each { |key| location.data[key]?.try { |value| edits[key] = value.clone } }
+      JSON::Any.new(edits)
+    end
+
+    # Whether a placed instance adds component *type* to its source node *id*.
+    def component_added?(id : String, type : String) : Bool
+      return false unless target = instance_target(id, resolve: false)
+      scope, source = target
+      list(scope.data, "added_components").any? { |entry| entry["node"].as_s == source && entry["type"].as_s == type }
+    end
+
+    # Whether a placed instance overrides anything about its source node *id*:
+    # a field, an added or removed component, or children it adds.
+    def modified?(id : String) : Bool
+      return false unless target = instance_target(id, resolve: false)
+      scope, source = target
+      return true if scope.data["added_nodes"]?.try(&.as_h?.try(&.has_key?(source)))
+      {"overrides", "added_components", "removed_components"}.any? do |key|
+        list(scope.data, key).any? { |entry| entry["node"].as_s == source }
+      end
+    end
+
+    # The component types a placed instance removes from its source node *id*.
+    def removed_components(id : String) : Array(String)
+      return [] of String unless target = instance_target(id, resolve: false)
+      scope, source = target
+      list(scope.data, "removed_components").compact_map { |entry| entry["component"].as_s if entry["node"].as_s == source }
+    end
+
+    # The resolved IDs of the source nodes that placed instance *placement* removes.
+    def removed_nodes(placement : String) : Array(String)
+      return [] of String unless (location = authored[placement]?) && location.data.has_key?("instance")
+      scope = instance_scope(placement)
+      list(scope.data, "removed_nodes").map { |entry| scope.qualify(entry.as_s) }
+    end
+
+    # The scene asset that placed-instance overrides of *id* (scoped like
+    # `Operation.revert`) come from, and the operations that make the same
+    # changes to that asset's document, in its node IDs.
+    def source_edits(id : String, type : String? = nil, key : String? = nil) : Tuple(String, Array(Operation))
+      location = authored[id]?
+      if location && (scope = location.scope) && type.nil? && key.nil?
+        slot = location.slot || raise Error.new("#{id} is inside a node the instance added; apply #{location.parent} instead", path: id)
+        asset = scope.data["instance"].as_s
+        return {asset, [Operation.insert_node(@registry.source_node_id(asset, slot), JSON::Any.new(location.data.clone))]}
+      end
+      if location && !location.data.has_key?("instance")
+        raise Error.new("#{id} isn't part of a placed scene instance", path: id)
+      end
+      scope, source = instance_target(id, resolve: false) || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
+      asset = scope.data["instance"].as_s
+      whole = !location.nil? && type.nil? && key.nil?
+      operations = [] of Operation
+      structural_source_edits(scope, asset, source, whole, operations) unless type || key
+      component_source_edits(scope, asset, source, whole, type, operations) unless key
+      list(scope.data, "overrides").each do |entry|
+        node, component = entry["node"].as_s, entry["component"].as_s
+        next unless (whole || node == source) && (type.nil? || component == type)
+        override_values(entry.as_h, scope.placement, node, component).each do |field, value|
+          operations << Operation.set(@registry.source_node_id(asset, node), component, field, value) if key.nil? || field == key
+        end
+      end
+      raise Error.new("#{id} has no overrides to apply", path: id) if operations.empty?
+      {asset, operations}
+    end
+
+    private def structural_source_edits(scope : Scope, asset : String, source : String, whole : Bool, operations : Array(Operation)) : Nil
+      list(scope.data, "removed_nodes").each do |entry|
+        operations << Operation.remove_node(@registry.source_node_id(asset, entry.as_s)) if whole || entry.as_s == source
+      end
+      return unless whole
+      scope.data["added_nodes"]?.try(&.as_h?).try &.each do |parent, children|
+        children.as_a.each { |child| operations << Operation.insert_node(@registry.source_node_id(asset, parent), child.clone) }
+      end
+    end
+
+    private def component_source_edits(scope : Scope, asset : String, source : String, whole : Bool, type : String?, operations : Array(Operation)) : Nil
+      list(scope.data, "removed_components").each do |entry|
+        node, component = entry["node"].as_s, entry["component"].as_s
+        next unless (whole || node == source) && (type.nil? || component == type)
+        operations << Operation.remove_component(@registry.source_node_id(asset, node), component)
+      end
+      list(scope.data, "added_components").each do |entry|
+        node, component = entry["node"].as_s, entry["type"].as_s
+        next unless (whole || node == source) && (type.nil? || component == type)
+        values = @registry.upgrade(component, entry["version"].as_i, entry["values"].as_h, "#{scope.placement}/#{node}.#{component}")
+        operations << Operation.add_component(@registry.source_node_id(asset, node), component, values)
+      end
+    end
+
+    # Forgets the expanded tree, such as after a scene asset it places changed.
+    protected def forget_expansion : Nil
+      changed_values
+    end
+
     # Serializes this draft's authored JSON without applying it to the document.
     def to_json : String
       @document.to_json
@@ -707,9 +905,12 @@ module Garnet::SceneData
         id = operation.need(operation.node, "node")
         type = operation.need(operation.component, "component")
         values = operation.value.try(&.as_h?) || Values.new
+        if target = instance_target(id)
+          scope, source = target
+          return local(scope.placement) { add_instance_component(scope, id, source, type, values) }
+        end
         local(id) do
           node = locate(id).data
-          raise Error.new("Edit the source scene to change the components on #{id}") if node.has_key?("instance")
           items = (node["components"] ||= JSON::Any.new([] of JSON::Any)).as_a
           if items.any? { |item| item["type"].as_s == type }
             raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}")
@@ -728,6 +929,10 @@ module Garnet::SceneData
       in .remove_component?
         id = operation.need(operation.node, "node")
         type = operation.need(operation.component, "component")
+        if target = instance_target(id)
+          scope, source = target
+          return local(scope.placement) { remove_instance_component(scope, id, source, type) }
+        end
         local(id) do
           node = locate(id).data
           items = list(node, "components")
@@ -770,29 +975,30 @@ module Garnet::SceneData
         values = {"id" => JSON::Any.new(id)}
         operation.factory.try { |factory| values["factory"] = JSON::Any.new(factory) }
         operation.name.try { |name| values["name"] = JSON::Any.new(name) }
-        insert_node(parent, id, values, operation.index)
+        insert_node(parent, values, operation.index)
       in .instantiate?
         parent = operation.need(operation.parent, "parent")
         id = operation.need(operation.node, "node")
         values = {"id" => JSON::Any.new(id), "instance" => JSON::Any.new(operation.need(operation.asset, "asset"))}
         operation.name.try { |name| values["name"] = JSON::Any.new(name) }
-        insert_node(parent, id, values, operation.index)
+        insert_node(parent, values, operation.index)
       in .insert_node?
         parent = operation.need(operation.parent, "parent")
         data = operation.need(operation.value, "value").clone.as_h? || raise Error.new("insert_node requires node data")
-        id = data["id"]?.try(&.as_s?) || raise Error.new("insert_node requires a node ID")
-        each_id(data) do |item|
-          check_new_id(item)
-        end
-        insert_node(parent, id, data, operation.index)
+        data["id"]?.try(&.as_s?) || raise Error.new("insert_node requires a node ID")
+        insert_node(parent, data, operation.index)
       in .remove_node?
         id = operation.need(operation.node, "node")
+        if !authored.has_key?(id) && (target = instance_target(id))
+          scope, source = target
+          return local(scope.placement) { remove_instance_node(scope, id, source) }
+        end
         location = locate(id)
         siblings = location.siblings || raise Error.new("Cannot remove the document root")
         index = siblings.index! { |node| node.as_h.same?(location.data) }
         parent = location.parent.not_nil!
         siblings.delete_at(index)
-        prune_children(authored[parent].data)
+        prune_location(location)
         changed_structure
         @authored = nil
         Operation.insert_node(parent, JSON::Any.new(location.data), index)
@@ -818,6 +1024,8 @@ module Garnet::SceneData
         @document = tree.clone
         changed_structure
         Operation.replace_document(previous)
+      in .revert?
+        revert(operation.need(operation.node, "node"), operation.component, operation.key)
       end
     end
 
@@ -828,6 +1036,8 @@ module Garnet::SceneData
       yield
       after = local_data(data)
       changed_values
+      # Restoring a placement replaces its added nodes, which the index points into.
+      @authored = nil if data.has_key?("instance")
       before == after ? nil : Operation.restore_node(id, before)
     end
 
@@ -837,53 +1047,107 @@ module Garnet::SceneData
       JSON::Any.new(copy)
     end
 
-    private def check_new_id(id : String) : Nil
-      raise Error.new("Expected a nonempty entity ID", code: "invalid_value", path: id, expected: "a nonempty ID", actual: %("")) if id.empty?
-      raise Error.new("Entity ID #{id} already exists", code: "duplicate", path: id, expected: "a new ID", actual: id) if authored.has_key?(id)
+    private def check_new_id(id : String, local : String = id, *, scoped = false) : Nil
+      raise Error.new("Expected a nonempty entity ID", code: "invalid_value", path: id, expected: "a nonempty ID", actual: %("")) if local.empty?
+      if scoped && local.includes?('/')
+        raise Error.new("Node IDs inside a placed scene cannot contain '/'", code: "invalid_value", path: id, expected: "an ID without '/'", actual: local)
+      end
+      if authored.has_key?(id) || (scoped && resolved?(id))
+        raise Error.new("Entity ID #{id} already exists", code: "duplicate", path: id, expected: "a new ID", actual: id)
+      end
     end
 
-    private def insert_node(parent : String, id : String, values : Values, index : Int32?) : Operation
-      check_new_id(id)
-      siblings = children(locate(parent).data)
+    # The child list a new child of *parent* goes into, with the instance
+    # scope it belongs to and, for a node inside a placed instance's source,
+    # the source-local key of its `added_nodes` list. Creates nothing.
+    private def child_target(parent : String) : Tuple(Location?, Scope?, String?)
+      owner = authored[parent]?
+      return {owner, owner.scope, nil} if owner && !owner.data.has_key?("instance")
+      target = instance_target(parent)
+      unless target
+        locate(parent)
+        raise Error.new("Unknown entity ID #{parent}", code: "unknown_entity", path: parent, actual: parent)
+      end
+      {nil, target[0], target[1]}
+    end
+
+    private def child_list(owner : Location?, scope : Scope?, source : String?) : Array(JSON::Any)
+      return children(owner.data) if owner
+      added = (scope.not_nil!.data["added_nodes"] ||= JSON::Any.new({} of String => JSON::Any)).as_h
+      (added[source.not_nil!] ||= JSON::Any.new([] of JSON::Any)).as_a
+    end
+
+    private def insert_node(parent : String, values : Values, index : Int32?) : Operation
+      owner, scope, source = child_target(parent)
+      localize_ids(values, scope) if scope
+      each_id(values) { |local| check_new_id(scope ? scope.qualify(local) : local, local, scoped: !scope.nil?) }
+      local_id = values["id"].as_s
+      id = scope ? scope.qualify(local_id) : local_id
+      siblings = child_list(owner, scope, source)
       position = index.try(&.clamp(0, siblings.size)) || siblings.size
       siblings.insert(position, JSON::Any.new(values))
       changed_structure
       Operation.remove_node(id)
     end
 
+    private def localize_ids(node : Values, scope : Scope) : Nil
+      node["id"]?.try(&.as_s?).try { |id| node["id"] = JSON::Any.new(scope.localize(id)) }
+      list(node, "children").each { |child| localize_ids(child.as_h, scope) }
+    end
+
     private def move(id : String, parent : String, index : Int32?) : Operation?
       from = locate(id)
-      to = locate(parent)
-      if find(from.data, parent)
-        raise Error.new("Cannot move an entity into itself or a descendant")
+      owner, scope, source = child_target(parent)
+      ancestor = parent
+      while ancestor
+        raise Error.new("Cannot move an entity into itself or a descendant") if ancestor == id
+        ancestor = authored[ancestor]?.try(&.parent)
       end
       siblings = from.siblings || raise Error.new("Cannot move the document root")
+      unless scope.try(&.placement) == from.scope.try(&.placement)
+        raise Error.new("Cannot move #{id} into or out of a placed scene instance")
+      end
       old_parent = from.parent.not_nil!
       old_index = siblings.index! { |node| node.as_h.same?(from.data) }
       siblings.delete_at(old_index)
-      target = children(to.data)
+      target = child_list(owner, scope, source)
       position = index.try(&.clamp(0, target.size)) || target.size
       target.insert(position, JSON::Any.new(from.data))
-      prune_children(authored[old_parent].data)
+      prune_location(from) unless target.same?(siblings)
       changed_structure
       return nil if old_parent == parent && old_index == position
       Operation.move_node(id, old_parent, old_index)
     end
 
+    # Drops the child list *location* was removed from when it is now empty.
+    private def prune_location(location : Location) : Nil
+      if slot = location.slot
+        data = location.scope.not_nil!.data
+        added = data["added_nodes"].as_h
+        added.delete(slot) if added[slot]?.try(&.as_a?.try(&.empty?))
+        data.delete("added_nodes") if added.empty?
+      elsif parent = location.parent
+        prune_children(authored[parent].data)
+      end
+    end
+
     private def duplicate_node(id : String, copy_id : String) : Operation
       location = locate(id)
       siblings = location.siblings || raise Error.new("Cannot duplicate the document root")
-      check_new_id(copy_id)
+      scope = location.scope
+      qualify = ->(local : String) { scope ? scope.qualify(local) : local }
+      copy_local = scope ? scope.localize(copy_id) : copy_id
+      check_new_id(qualify.call(copy_local), copy_local, scoped: !scope.nil?)
       copy = location.data.clone
       nodes = [copy]
-      mapping = {id => copy_id}
+      mapping = {location.data["id"].as_s => copy_local}
       index = 0
       while index < nodes.size
         list(nodes[index], "children").each do |child|
           child_data = child.as_h
           old_id = child_data["id"].as_s
-          new_id = "#{copy_id}-#{old_id}"
-          raise Error.new("Duplicate ID #{new_id}", code: "duplicate", path: new_id) if authored.has_key?(new_id)
+          new_id = "#{copy_local}-#{old_id}"
+          check_new_id(qualify.call(new_id), new_id, scoped: !scope.nil?)
           mapping[old_id] = new_id
           nodes << child_data
         end
@@ -892,7 +1156,117 @@ module Garnet::SceneData
       nodes.each { |node| @registry.remap_duplicate(node, mapping) }
       siblings << JSON::Any.new(copy)
       changed_structure
-      Operation.remove_node(copy_id)
+      Operation.remove_node(qualify.call(copy_local))
+    end
+
+    # The placed instance scope and source-local ID that edits of resolved
+    # node *id* change: an authored placement (its root) or a node of its
+    # source. `nil` for other authored nodes. With *resolve*, *id* must be in
+    # the resolved tree (a removed node isn't).
+    private def instance_target(id : String, *, resolve = true) : Tuple(Scope, String)?
+      if location = authored[id]?
+        return unless location.data.has_key?("instance")
+        scope = instance_scope(id)
+        return {scope, scope.root}
+      end
+      origin = override_origin(id) || return
+      resolved(id) if resolve
+      {instance_scope(origin[0]), origin[1]}
+    end
+
+    private def instance_scope(placement : String) : Scope
+      data = instance_node(placement)
+      Scope.new(placement, @registry.asset_root_id(data["instance"].as_s), data)
+    end
+
+    private def scope_list(scope : Scope, key : String) : Array(JSON::Any)
+      (scope.data[key] ||= JSON::Any.new([] of JSON::Any)).as_a
+    end
+
+    # Drops instance edit list *key* when it is empty.
+    private def prune_key(data : Values, key : String) : Nil
+      value = data[key]?
+      data.delete(key) if value && (value.as_a?.try(&.empty?) || value.as_h?.try(&.empty?))
+    end
+
+    private def reject_entries(scope : Scope, key : String, & : Values -> Bool) : Nil
+      return unless items = scope.data[key]?.try(&.as_a?)
+      items.reject! { |entry| yield entry.as_h }
+      prune_key(scope.data, key)
+    end
+
+    private def add_instance_component(scope : Scope, id : String, source : String, type : String, values : Values) : Nil
+      if component_types(id).includes?(type)
+        raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}")
+      end
+      removed = scope.data["removed_components"]?.try(&.as_a?)
+      if removed && removed.any? { |entry| entry["node"].as_s == source && entry["component"].as_s == type }
+        reject_entries(scope, "removed_components") { |entry| entry["node"].as_s == source && entry["component"].as_s == type }
+        values.each { |key, value| set_override_values(scope.placement, source, type, key, value) }
+      else
+        scope_list(scope, "added_components") << JSON::Any.new({
+          "node" => JSON::Any.new(source), "type" => JSON::Any.new(type),
+          "version" => JSON::Any.new(@registry.schema(type).version.to_i64), "values" => JSON::Any.new(values.dup),
+        })
+      end
+    end
+
+    private def remove_instance_component(scope : Scope, id : String, source : String, type : String) : Nil
+      raise Error.new("No component #{type} on #{id}") unless component_types(id).includes?(type)
+      added = component_added?(id, type)
+      drop_component_edits(scope, source, type)
+      scope_list(scope, "removed_components") << JSON::Any.new({"node" => JSON::Any.new(source), "component" => JSON::Any.new(type)}) unless added
+    end
+
+    private def remove_instance_node(scope : Scope, id : String, source : String) : Nil
+      raise Error.new("Cannot remove the root of placed scene #{scope.placement}; remove #{scope.placement} itself") if source == scope.root
+      subtree = Set(String).new
+      pending = [resolved(id)]
+      while node = pending.pop?
+        subtree << scope.localize(node["id"].as_s)
+        list(node, "children").each { |child| pending << child.as_h }
+      end
+      {"overrides", "added_components", "removed_components"}.each do |key|
+        reject_entries(scope, key) { |entry| subtree.includes?(entry["node"].as_s) }
+      end
+      if items = scope.data["removed_nodes"]?.try(&.as_a?)
+        items.reject! { |entry| subtree.includes?(entry.as_s) }
+      end
+      scope.data["added_nodes"]?.try(&.as_h?).try { |added| subtree.each { |local| added.delete(local) } }
+      prune_key(scope.data, "added_nodes")
+      scope_list(scope, "removed_nodes") << JSON::Any.new(source)
+    end
+
+    private def drop_component_edits(scope : Scope, source : String, type : String) : Nil
+      reject_entries(scope, "overrides") { |entry| entry["node"].as_s == source && entry["component"].as_s == type }
+      reject_entries(scope, "added_components") { |entry| entry["node"].as_s == source && entry["type"].as_s == type }
+      reject_entries(scope, "removed_components") { |entry| entry["node"].as_s == source && entry["component"].as_s == type }
+    end
+
+    private def revert(id : String, type : String?, key : String?) : Operation?
+      location = authored[id]?
+      return perform(Operation.remove_node(id)) if location && location.scope && type.nil? && key.nil?
+      if location && !location.data.has_key?("instance")
+        raise Error.new("#{id} isn't part of a placed scene instance", path: id)
+      end
+      scope, source = instance_target(id, resolve: false) || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
+      local(scope.placement) do
+        if key
+          reset_override_values(scope.placement, source, type || raise(Error.new("Reverting a field requires its component")), key)
+        elsif type
+          drop_component_edits(scope, source, type)
+        elsif location
+          INSTANCE_EDIT_KEYS.each { |edit| scope.data.delete(edit) }
+        else
+          {"overrides", "added_components", "removed_components"}.each do |edit|
+            reject_entries(scope, edit) { |entry| entry["node"].as_s == source }
+          end
+          if items = scope.data["removed_nodes"]?.try(&.as_a?)
+            items.reject! { |entry| entry.as_s == source }
+            prune_key(scope.data, "removed_nodes")
+          end
+        end
+      end
     end
 
     private def set_override_values(instance : String, node : String, type : String, key : String, value : JSON::Any) : Nil
@@ -972,6 +1346,12 @@ module Garnet::SceneData
       index[id]? || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
     end
 
+    private def resolved?(id : String) : Values?
+      resolved(id)
+    rescue Error
+      nil
+    end
+
     private def authored : Hash(String, Location)
       @authored ||= begin
         index = {} of String => Location
@@ -980,11 +1360,19 @@ module Garnet::SceneData
       end
     end
 
-    private def index_node(node : Values, siblings : Array(JSON::Any)?, parent : String?, index : Hash(String, Location)) : Nil
-      id = node["id"].as_s
-      index[id] = Location.new(node, siblings, parent)
+    private def index_node(node : Values, siblings : Array(JSON::Any)?, parent : String?, index : Hash(String, Location),
+                           scope : Scope? = nil, slot : String? = nil) : Nil
+      local = node["id"].as_s
+      id = scope ? scope.qualify(local) : local
+      index[id] = Location.new(node, siblings, parent, scope, slot)
       items = list(node, "children")
-      items.each { |child| index_node(child.as_h, items, id, index) }
+      items.each { |child| index_node(child.as_h, items, id, index, scope) }
+      return unless (asset = node["instance"]?.try(&.as_s?)) && (root = @registry.asset_root_id?(asset))
+      inner = Scope.new(id, root, node)
+      node["added_nodes"]?.try(&.as_h?).try &.each do |key, value|
+        next unless entries = value.as_a?
+        entries.each { |child| index_node(child.as_h, entries, inner.qualify(key), index, inner, key) }
+      end
     end
 
     private def each_id(node : Values, &block : String ->) : Nil
@@ -993,7 +1381,12 @@ module Garnet::SceneData
     end
 
     private def locate(id : String) : Location
-      authored[id]? || raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
+      authored[id]? || begin
+        if (origin = override_origin(id)) && resolved?(id)
+          raise Error.new("#{id} comes from the scene placed as #{origin[0]}: override its fields, components or children, or edit that scene", path: id)
+        end
+        raise Error.new("Unknown entity ID #{id}", code: "unknown_entity", path: id, actual: id)
+      end
     end
 
     private def find(node : Values, id : String) : Values?

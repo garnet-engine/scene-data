@@ -61,7 +61,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + preview_tools + asset_tools + data_tools + inspection_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)
@@ -115,6 +115,64 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(JSON::Any.new({"kept" => JSON::Any.new(count.to_i64), "revision" => JSON::Any.new(document.revision.to_i64)})))
       end,
     ]
+  end
+
+  # Placed scene instances: their overrides, applying them to the source
+  # scene, and variants. Structural overrides and `revert` are ordinary
+  # scene operations (apply_operations).
+  private def instance_tools : Array(MCP::Tool)
+    scope = {"node"      => {"type" => "string", "description" => "A node of a placed scene, or the placement itself for all of its overrides"},
+             "component" => {"type" => "string", "description" => "Only this component's overrides"},
+             "key"       => {"type" => "string", "description" => "Only this field (needs component)"}}
+    [
+      tool("get_overrides", "How a placed scene instance differs from its source: the placement's stored overrides " \
+                            "(field overrides, removed and added nodes and components), and the scene operations that " \
+                            "apply_to_source would make to the source scene.", scope, ["node"]) do |args, reply|
+        reply.call(MCP::Reply.json(overrides_json(args["node"].as_s, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))))
+      end,
+      tool("apply_to_source", "Applies a placed instance's overrides to its source scene (saving it) and reverts them in the " \
+                              "open scene so the instance inherits them, as one undoable edit of each scene.", scope, ["node"]) do |args, reply|
+        node = args["node"].as_s
+        asset = apply_to_source(node, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))
+        reply.call(MCP::Reply.json(JSON::Any.new({"source" => JSON::Any.new(asset), "scene" => JSON::Any.new(active_scene_id),
+                                                  "revision" => JSON::Any.new(document.revision.to_i64)})))
+      end,
+      tool("create_variant", "Creates a scene asset that is a variant of another: its root places the base scene and stores only " \
+                             "its differences. With placement, it starts with that placed instance's overrides. Imports in the background.",
+        {"id"        => {"type" => "string", "description" => "The variant's logical asset id"},
+         "path"      => {"type" => "string", "description" => "Path under the asset root, such as scenes/props/wide_gate.json"},
+         "base"      => {"type" => "string", "description" => "The base scene asset id"},
+         "placement" => {"type" => "string", "description" => "A placed instance of base in the open scene whose overrides to copy"}}, ["id", "path", "base"]) do |args, reply|
+        id, path, base = args["id"].as_s, args["path"].as_s, args["base"].as_s
+        overrides = args["placement"]?.try(&.as_s?).try { |placement| document.instance_overrides(placement) }
+        asset_session.create_variant(id, path, base, overrides)
+        log("An agent created variant #{id} of #{base} at #{path}")
+        reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(id), "path" => JSON::Any.new(path), "importing" => JSON::Any.new(true)})))
+      end,
+    ]
+  end
+
+  private def overrides_json(node : String, component : String?, key : String?) : JSON::Any
+    origin = document.override_origin(node)
+    unless origin || document.added?(node)
+      raise SceneData::Error.new("#{node} isn't part of a placed scene instance", code: "unknown_entity", path: node)
+    end
+    result = {"node" => JSON::Any.new(node), "added" => JSON::Any.new(document.added?(node))}
+    if origin
+      placement = origin[0]
+      result["placement"] = JSON::Any.new(placement)
+      result["source"] = JSON::Any.new(document.instance_asset(placement))
+      result["overrides"] = document.instance_overrides(placement) || JSON::Any.new({} of String => JSON::Any)
+      result["modified"] = JSON::Any.new(document.modified?(node))
+    end
+    begin
+      asset, operations = document.source_edits(node, component, key)
+      result["source"] = JSON::Any.new(asset)
+      result["apply_operations"] = JSON.parse(operations.to_json)
+    rescue SceneData::Error
+      result["apply_operations"] = JSON::Any.new([] of JSON::Any)
+    end
+    JSON::Any.new(result)
   end
 
   private def data_tools : Array(MCP::Tool)

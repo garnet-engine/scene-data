@@ -9,6 +9,9 @@ module Garnet::SceneData
 
   class Registry
     @scene_assets = {} of String => String
+    @asset_roots = {} of String => String?
+    # Advances each time `#replace_scene_asset` changes a scene asset.
+    getter scene_assets_revision = 0_u64
 
     # Register the source of a reusable scene under its logical asset ID.
     def scene_asset(id : String, source : String) : Nil
@@ -31,6 +34,31 @@ module Garnet::SceneData
     # Lists the registered scene asset IDs.
     def scene_assets : Array(String)
       @scene_assets.keys
+    end
+
+    # Replaces the source of registered scene asset *id*, such as after
+    # editing it, so documents placing it expand the new version.
+    def replace_scene_asset(id : String, source : String) : Nil
+      raise Error.new("Unknown scene asset #{id}") unless @scene_assets.has_key?(id)
+      return if @scene_assets[id] == source
+      @scene_assets[id] = source
+      @asset_roots.delete(id)
+      @scene_assets_revision += 1
+    end
+
+    # Returns the source of registered scene asset *id*, or `nil`.
+    def scene_asset_source?(id : String) : String?
+      @scene_assets[id]?
+    end
+
+    # The ID that source-local node *local* of scene asset *asset* has in that
+    # asset's own document. They differ only for a variant, whose document
+    # qualifies its base's nodes by the variant root's ID.
+    def source_node_id(asset : String, local : String) : String
+      root = JSON.parse(@scene_assets[asset]? || raise Error.new("Unknown scene asset #{asset}"))["root"]
+      return local unless root["instance"]?
+      id = root["id"].as_s
+      local == id ? id : "#{id}/#{local}"
     end
 
     # Returns a version 1 document whose root places scene asset *id*.
@@ -94,8 +122,8 @@ module Garnet::SceneData
     end
 
     protected def expand_instance_standalone(instance_node : Values, existing_ids : Set(String)? = nil) : JSON::Any
-      expanded_root = expand_node(JSON::Any.new(instance_node), Expansion.new, 0, nil, nil)
-      detach_node_tree(expanded_root, existing_ids)
+      expanded_root = local_tree(JSON::Any.new(instance_node), Expansion.new, 0, strict: false)
+      detach_node_tree(JSON::Any.new(expanded_root), existing_ids)
     end
 
     private def detach_node_tree(root_value : JSON::Any, existing_ids : Set(String)? = nil) : JSON::Any
@@ -133,8 +161,18 @@ module Garnet::SceneData
     end
 
     protected def asset_root_id(id : String) : String
-      source = @scene_assets[id]? || raise Error.new("Unknown scene asset #{id}")
-      JSON.parse(source)["root"]["id"].as_s
+      asset_root_id?(id) || raise Error.new("Unknown scene asset #{id}")
+    end
+
+    # The root node ID of scene asset *id*, or `nil` when it isn't registered or has none.
+    def asset_root_id?(id : String) : String?
+      return @asset_roots[id] if @asset_roots.has_key?(id)
+      source = @scene_assets[id]? || return
+      @asset_roots[id] = begin
+        JSON.parse(source)["root"]?.try(&.["id"]?).try(&.as_s?)
+      rescue JSON::ParseException
+        nil
+      end
     end
 
     protected def local_property(type : String, key : String, value : JSON::Any, instance : String, root : String) : JSON::Any
@@ -162,7 +200,7 @@ module Garnet::SceneData
     protected def expanded(document : JSON::Any) : JSON::Any
       data = object(document, "Document").dup
       root = data["root"]? || raise Error.new("Scene requires a root entity")
-      data["root"] = expand_node(root, Expansion.new, 0, nil, nil)
+      data["root"] = JSON::Any.new(local_tree(root, Expansion.new, 0, strict: false))
       JSON::Any.new(data)
     end
 
@@ -171,37 +209,35 @@ module Garnet::SceneData
       property count = 0
     end
 
-    private def expand_node(value : JSON::Any, expansion : Expansion, depth : Int32,
-                            prefix : String?, source_root : String?) : JSON::Any
+    # Expands the node tree *value* in its own ID namespace: plain nodes keep
+    # their IDs and a placed instance becomes its source's tree with IDs
+    # qualified by the placement ID (`"west/gate"`). *strict* rejects `/` in
+    # authored IDs, which only qualified IDs may contain.
+    private def local_tree(value : JSON::Any, expansion : Expansion, depth : Int32, *, strict : Bool) : Values
       expansion.count += 1
       if depth > 64 || expansion.count > 10_000
         raise Error.new("Expanded scene entity limit exceeded")
       end
       data = object(value, "Scene node").dup
-      local_id = string(data, "id", "Scene node")
-      if prefix && local_id.includes?('/')
-        raise Error.new("Reusable scene node IDs cannot contain '/'")
-      end
-      id = qualify(local_id, prefix, source_root)
+      id = string(data, "id", "Scene node")
+      raise Error.new("Reusable scene node IDs cannot contain '/'") if strict && id.includes?('/')
       if data.has_key?("instance")
-        return expand_instance(data, id, expansion, depth)
-      end
-
-      data["id"] = JSON::Any.new(id)
-      if prefix && data.has_key?("components")
-        components = [] of JSON::Any
-        array(data, "components", id).each { |entry| components << qualify_component(entry, id, prefix, source_root) }
-        data["components"] = JSON::Any.new(components)
+        tree = instance_tree(data, id, expansion, depth)
+        root = string(tree, "id", id)
+        return requalify(tree) { |reference| qualify(reference, id, root) }
       end
       if data.has_key?("children")
-        children = [] of JSON::Any
-        array(data, "children", id).each { |child| children << expand_node(child, expansion, depth + 1, prefix, source_root) }
+        children = array(data, "children", id).map { |child| JSON::Any.new(local_tree(child, expansion, depth + 1, strict: strict)) }
         data["children"] = JSON::Any.new(children)
       end
-      JSON::Any.new(data)
+      data
     end
 
-    private def expand_instance(data : Values, id : String, expansion : Expansion, depth : Int32) : JSON::Any
+    # The tree of the scene asset placed by instance node *data*, with IDs
+    # local to that asset (its root keeps the asset's root ID), after the
+    # placement's own edits. A variant (an asset whose root places another
+    # asset) is its base's tree with the variant's edits and root ID.
+    private def instance_tree(data : Values, id : String, expansion : Expansion, depth : Int32) : Values
       asset = string(data, "instance", id)
       if data.has_key?("factory") || data.has_key?("components") || data.has_key?("children")
         raise Error.new("Scene instance #{id} uses its source hierarchy; configure it with overrides")
@@ -213,14 +249,20 @@ module Garnet::SceneData
         unless document["version"]?.try(&.as_i?) == 1
           raise Error.new("Unsupported scene document version for #{asset}")
         end
-        root_node = document["root"]? || raise Error.new("Scene asset #{asset} requires a root")
-        root = object(root_node, asset)
-        source_id = string(root, "id", asset)
-        apply_overrides(root, array(data, "overrides", id), id)
-        if name = data["name"]?
-          root["name"] = name
-        end
-        expand_node(root_node, expansion, depth + 1, id, source_id)
+        root_value = document["root"]? || raise Error.new("Scene asset #{asset} requires a root")
+        root = object(root_value, asset)
+        root_id = string(root, "id", asset)
+        tree = if root.has_key?("instance")
+                 base = instance_tree(root, root_id, expansion, depth + 1)
+                 base_root = string(base, "id", asset)
+                 base_root == root_id ? base : requalify(base) { |reference| reference == base_root ? root_id : reference }
+               else
+                 local_tree(root_value, expansion, depth + 1, strict: true)
+               end
+        apply_instance_edits(tree, data, id, expansion, depth)
+        data["name"]?.try { |name| tree["name"] = name }
+        data["active"]?.try { |active| tree["active"] = active }
+        tree
       rescue ex : JSON::ParseException
         raise Error.new("Invalid scene asset #{asset} at #{id}: #{ex.message}")
       ensure
@@ -228,7 +270,102 @@ module Garnet::SceneData
       end
     end
 
-    private def apply_overrides(root : Values, overrides : Array(JSON::Any), id : String) : Nil
+    # A copy of *tree* with every node ID and entity reference passed through *remap*.
+    private def requalify(tree : Values, &remap : String -> String) : Values
+      copy = tree.dup
+      id = remap.call(string(copy, "id", "Scene node"))
+      copy["id"] = JSON::Any.new(id)
+      if copy.has_key?("components")
+        copy["components"] = JSON::Any.new(array(copy, "components", id).map { |entry| qualify_component(entry, id, &remap) })
+      end
+      if copy.has_key?("children")
+        copy["children"] = JSON::Any.new(array(copy, "children", id).map { |child| JSON::Any.new(requalify(object(child, id), &remap)) })
+      end
+      copy
+    end
+
+    private record TreeNode, data : Values, parent : Values?
+
+    private def index_tree(root : Values) : Hash(String, TreeNode)
+      index = {} of String => TreeNode
+      pending = [{root, nil.as(Values?)}]
+      while entry = pending.pop?
+        node, parent = entry
+        index[string(node, "id", "Scene node")] = TreeNode.new(node, parent)
+        array(node, "children", "Scene node").each { |child| pending << {object(child, "Scene node"), node} }
+      end
+      index
+    end
+
+    # Applies the structural edits and field overrides of instance node
+    # *data* (placed as *id*) to *tree*, in this order: removed nodes, added
+    # nodes, removed components, added components, field overrides.
+    private def apply_instance_edits(tree : Values, data : Values, id : String, expansion : Expansion, depth : Int32) : Nil
+      index = index_tree(tree)
+      root = string(tree, "id", id)
+      unless (removed = array(data, "removed_nodes", id)).empty?
+        removed.each do |entry|
+          target = entry.as_s? || raise Error.new("Expected a node ID in removed_nodes at #{id}")
+          raise Error.new("Cannot remove the root of scene instance #{id}") if target == root
+          node = index[target]? || raise Error.new("Unknown removed node #{id}/#{target}", code: "unknown_entity", path: "#{id}/#{target}")
+          array(node.parent.not_nil!, "children", id).reject!(&.as_h.same?(node.data))
+        end
+        index = index_tree(tree)
+      end
+      if added = data["added_nodes"]?
+        object(added, "#{id}.added_nodes").each do |parent, children|
+          node = index[parent]? || raise Error.new("Unknown parent #{id}/#{parent} for added nodes", code: "unknown_entity", path: "#{id}/#{parent}")
+          target = (node.data["children"] ||= JSON::Any.new([] of JSON::Any)).as_a
+          array_value(children, "#{id}.added_nodes.#{parent}").each do |child|
+            built = local_tree(child, expansion, depth + 1, strict: true)
+            index_tree(built).each_key do |key|
+              raise Error.new("Added node #{id}/#{key} duplicates a node of the source scene", code: "duplicate", path: "#{id}/#{key}") if index.has_key?(key)
+            end
+            target << JSON::Any.new(built)
+          end
+        end
+        index = index_tree(tree)
+      end
+      array(data, "removed_components", id).each do |entry|
+        patch = object(entry, "Removed component at #{id}")
+        target, type = string(patch, "node", id), string(patch, "component", id)
+        items = own_components(instance_node(index, id, target, type), id)
+        unless items.reject! { |item| item["type"]?.try(&.as_s?) == type }
+          raise Error.new("Unknown removed component at #{id}/#{target}.#{type}", path: "#{id}/#{target}.#{type}")
+        end
+      end
+      array(data, "added_components", id).each do |entry|
+        patch = object(entry, "Added component at #{id}")
+        target, type = string(patch, "node", id), string(patch, "type", id)
+        location = "#{id}/#{target}.#{type}"
+        items = own_components(instance_node(index, id, target, type), id)
+        if items.any? { |item| item["type"]?.try(&.as_s?) == type }
+          raise Error.new("Duplicate component at #{location}", code: "duplicate", path: location)
+        end
+        items << JSON::Any.new({"type" => JSON::Any.new(type), "version" => JSON::Any.new(schema(type).version.to_i64),
+                                "values" => JSON::Any.new(component_values(patch, type, location))})
+      end
+      apply_overrides(index, array(data, "overrides", id), id)
+    end
+
+    private def instance_node(index : Hash(String, TreeNode), id : String, target : String, type : String) : Values
+      node = index[target]? || raise Error.new("Unknown override node at #{id}/#{target}.#{type}", code: "unknown_entity", path: "#{id}/#{target}")
+      node.data
+    end
+
+    # Replaces *node*'s component list with copies it can change without
+    # touching the source or authored JSON they came from.
+    private def own_components(node : Values, id : String) : Array(JSON::Any)
+      items = array(node, "components", id).map { |item| JSON::Any.new(object(item, id).dup) }
+      node["components"] = JSON::Any.new(items)
+      items
+    end
+
+    private def array_value(value : JSON::Any, location : String) : Array(JSON::Any)
+      value.as_a? || raise Error.new("Expected an array at #{location}")
+    end
+
+    private def apply_overrides(index : Hash(String, TreeNode), overrides : Array(JSON::Any), id : String) : Nil
       seen = Set(Tuple(String, String)).new
       overrides.each do |entry|
         patch = object(entry, "Override at #{id}")
@@ -237,8 +374,8 @@ module Garnet::SceneData
         location = "#{id}/#{target}.#{type}"
         raise Error.new("Duplicate override at #{location}") unless seen.add?({target, type})
 
-        node = source_node(root, target) || raise Error.new("Unknown override node at #{location}")
-        component = array(node, "components", location).find { |item| item["type"]?.try(&.as_s?) == type }
+        items = own_components(instance_node(index, id, target, type), id)
+        component = items.find { |item| item["type"]?.try(&.as_s?) == type }
         data = component.try(&.as_h?) || raise Error.new("Unknown override component at #{location}")
         base = component_values(data, type, location)
         values = component_values(patch, type, location, override: true)
@@ -247,22 +384,12 @@ module Garnet::SceneData
       end
     end
 
-    private def source_node(root : Values, id : String) : Values?
-      pending = [root]
-      until pending.empty?
-        node = pending.pop
-        return node if node["id"]?.try(&.as_s?) == id
-        array(node, "children", id).reverse_each { |child| pending << object(child, id) }
-      end
-      nil
-    end
-
-    private def qualify_component(value : JSON::Any, id : String, prefix : String, root : String?) : JSON::Any
+    private def qualify_component(value : JSON::Any, id : String, &remap : String -> String) : JSON::Any
       data = object(value, "Component at #{id}").dup
       type = string(data, "type", id)
       location = "#{id}.#{type}"
       values = component_values(data, type, location)
-      qualify_references(schema(type).fields, values, location) { |reference| qualify(reference, prefix, root) }
+      qualify_references(schema(type).fields, values, location, &remap)
       data["version"] = JSON::Any.new(schema(type).version.to_i64)
       data["values"] = JSON::Any.new(values)
       JSON::Any.new(data)

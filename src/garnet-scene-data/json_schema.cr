@@ -35,6 +35,7 @@ module Garnet::SceneData
       "set_active"       => { %w[node value], NONE },
       "restore_node"     => { %w[node value], NONE },
       "replace_document" => { %w[value], NONE },
+      "revert"           => { %w[node], %w[component key] },
     }
 
     # The JSON type of each operation field.
@@ -82,7 +83,16 @@ module Garnet::SceneData
           "instance"   => object({"type" => string("string"), "description" => string("Places another scene asset by ID")}),
           "components" => object({"type" => string("array"), "items" => component_ref}),
           "children"   => object({"type" => string("array"), "items" => object({"$ref" => string("#/$defs/node")})}),
-          "overrides"  => object({"type" => string("array"), "items" => object({"type" => string("object")})}),
+          "overrides"  => object({"type" => string("array"), "items" => object({"type" => string("object")}),
+                                 "description" => string("Field overrides of an instance: node, component, version, values")}),
+          "removed_nodes" => object({"type" => string("array"), "items" => object({"type" => string("string")}),
+                                     "description" => string("Source nodes an instance removes, by source-local ID")}),
+          "added_nodes" => object({"type" => string("object"), "additionalProperties" => object({"type" => string("array"), "items" => object({"$ref" => string("#/$defs/node")})}),
+                                   "description" => string("Nodes an instance adds, keyed by the source-local ID of their parent")}),
+          "removed_components" => object({"type" => string("array"), "items" => object({"type" => string("object")}),
+                                          "description" => string("Source components an instance removes: node, component")}),
+          "added_components" => object({"type" => string("array"), "items" => object({"type" => string("object")}),
+                                        "description" => string("Components an instance adds: node, type, version, values")}),
         }),
         "required"             => strings(["id"]),
         "additionalProperties" => JSON::Any.new(false),

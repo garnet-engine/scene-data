@@ -11,7 +11,10 @@ module Garnet::SceneData
   # ```
   #
   # `set` and `unset` on a node inside a placed scene instance write a sparse
-  # override (`set_override` and `reset_override`) automatically.
+  # override (`set_override` and `reset_override`) automatically. On such a
+  # node, `add_component`, `remove_component`, `add_node`, `insert_node`,
+  # `instantiate` and `remove_node` are stored as the placement's
+  # structural overrides, and `revert` drops them again.
   #
   # | `op`               | Fields                                  |
   # |--------------------|-----------------------------------------|
@@ -33,6 +36,7 @@ module Garnet::SceneData
   # | `rename`           | `node`, optional `name`                 |
   # | `restore_node`     | `node value` (node JSON without children) |
   # | `replace_document` | `value` (a whole version 1 document)    |
+  # | `revert`           | `node`, optional `component key`        |
   #
   # `revision`, when present, must equal `Document#revision` when the batch starts.
   struct Operation
@@ -59,6 +63,7 @@ module Garnet::SceneData
       SetActive
       RestoreNode
       ReplaceDocument
+      Revert
     end
 
     # Returns the edit kind.
@@ -202,6 +207,15 @@ module Garnet::SceneData
     # or a document pushed to a running game. The inverse restores the previous tree.
     def self.replace_document(value : JSON::Any) : self
       new(:replace_document, value: value)
+    end
+
+    # Drops a placed scene instance's overrides of *node*: field *key* of
+    # *component*, everything about *component*, or (with neither) every
+    # override of the node, including its removal. Reverting a node the
+    # instance added removes it; reverting the placement itself drops all of
+    # its overrides.
+    def self.revert(node : String, component : String? = nil, key : String? = nil) : self
+      new(:revert, node: node, component: component, key: key)
     end
 
     # Returns the value of a required field, raising `Error` when it is missing.

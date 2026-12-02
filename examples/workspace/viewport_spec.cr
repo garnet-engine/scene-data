@@ -94,8 +94,9 @@ it "attaches a component, edits its typed field, and removes it with undo" do
 
   editor.select_node("signal/lamp")
   inherited = editor.frame(1260_f32, 820_f32)
-  inherited.find(test_id: "add-component").should be_empty
-  inherited.find(test_id: "remove:workshop.mesh").should be_empty
+  # Components of a placed scene are added and removed as instance overrides.
+  inherited.find(test_id: "add-component").size.should eq(1)
+  inherited.find(test_id: "remove:workshop.mesh").size.should eq(1)
   inherited.find(test_id: "field:workshop.mesh:r").size.should eq(1)
 ensure
   router.try &.close

@@ -462,6 +462,10 @@ class Garnet::Editor::Workspace
     c.register("scene.delete", "Delete", category: "Scene", keys: ["delete", "backspace"], mode: scenes) { delete_node }
     c.register("scene.rename", "Rename", category: "Scene", keys: ["f2"], mode: scenes) { begin_rename }
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
+    c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
+      enabled: -> { !@project_session.nil? && (selection.get.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+    c.register("scene.revert_overrides", "Revert Overrides", category: "Scene", mode: scenes,
+      enabled: -> { selection.get.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false }) { revert_overrides }
     c.register("scene.preview", "Preview Scene", category: "Scene", mode: scenes) { play }
     c.register("scene.stop_preview", "Stop Preview", category: "Scene", mode: scenes) { stop }
     c.register("scene.tool.select", "Select Tool", category: "Tools", keys: ["q"], mode: scenes) { set_tool(:select) }
@@ -703,6 +707,7 @@ class Garnet::Editor::Workspace
     @collapsed_components.clear
     close_component_picker
     viewport.open(document)
+    refresh_scene_assets
     if view = @scene_views[view_key]?
       viewport.view2d, viewport.planar = view
     else
@@ -1320,7 +1325,8 @@ class Garnet::Editor::Workspace
         row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: DISCLOSURE_WIDTH, shrink: 0_f32)))
       end
       off = inactive.includes?(node.id)
-      item = U::Widgets.button(U::Label.new(name, @font, 13_f32, THEME.color(off ? :muted : :foreground)),
+      shown = hierarchy_label(node)
+      item = U::Widgets.button(U::Label.new(shown, @font, 13_f32, THEME.color(off ? :muted : :foreground)),
         U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
           height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
       interaction = item[U::Interactive].state
@@ -1335,9 +1341,9 @@ class Garnet::Editor::Workspace
         row << U::BoxStyle.new(fill: selected ? :accent : (hover ? :background : nil),
           left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
       end
-      item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
+      item << U::Semantics.new(:tree_item, shown, test_id: "node:#{node.id}")
       row << Garnet::Name.new(Workspace.node_element(node.id))
-      row << U::Fingerprint.of({name, off})
+      row << U::Fingerprint.of({shown, off})
       bounds = U::Bounds.new
       item << bounds
       @rows[node.id] = bounds
@@ -1551,13 +1557,16 @@ class Garnet::Editor::Workspace
     end
     header << spacer
     actions = [] of U::MenuAction
-    unless inherited
+    placement = !document.instance_asset(id).nil?
+    unless inherited && !placement
       actions << menu_action("Rename") { begin_rename }
     end
-    if node.try(&.parent) && !id.includes?('/')
+    if node.try(&.parent) && (!inherited || placement)
       actions << menu_action("Duplicate") { duplicate_node }
       actions << menu_action("Move Up") { reorder(-1) }
       actions << menu_action("Move Down") { reorder(1) }
+      actions << menu_action("Delete") { delete_node }
+    elsif inherited
       actions << menu_action("Delete") { delete_node }
     end
     contributions.try &.menu_items.each do |item|
@@ -1569,19 +1578,9 @@ class Garnet::Editor::Workspace
     end
     @inspector << header
     types = document.component_types(id)
-    if inherited
-      @inspector << label("Components from reusable scene", muted: true)
-      if @project_session
-        if origin = document.override_origin(id)
-          if source = document.instance_asset(origin[0])
-            @inspector << button("Open Source Scene") { open_scene(source) }
-          end
-        end
-      end
-    else
-      rename_field(id, node.try(&.name) || id) if @editing_name == id
-      component_picker(id, types)
-    end
+    instance_inspector(id) if inherited
+    rename_field(id, node.try(&.name) || id) if @editing_name == id
+    component_picker(id, types)
     if (recent = @recent_component) && recent[0] == id && types.delete(recent[1])
       types.unshift(recent[1])
     end
@@ -1616,15 +1615,15 @@ class Garnet::Editor::Workspace
         log("Copied #{component_title}")
         @inspector_dirty = true
       end
-      unless inherited
-        if schema.fields.any? { |f| !f.default.nil? }
-          heading << button("Reset", variant: :quiet, test_id: "reset:#{type}") do
-            reset_component_defaults(id, schema, revision)
-          end
+      if inherited
+        component_override_actions(heading, id, type)
+      elsif schema.fields.any? { |f| !f.default.nil? }
+        heading << button("Reset", variant: :quiet, test_id: "reset:#{type}") do
+          reset_component_defaults(id, schema, revision)
         end
-        heading << button("Remove", variant: :danger, test_id: "remove:#{type}") do
-          structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
-        end
+      end
+      heading << button("Remove", variant: :danger, test_id: "remove:#{type}") do
+        structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
       end
       section << heading
       unless collapsed
@@ -1645,7 +1644,7 @@ class Garnet::Editor::Workspace
 
   def begin_rename : Nil
     return unless id = selection.get
-    return if document.override_origin(id)
+    return if document.override_origin(id) && !document.instance_asset(id)
     @editing_name = id
     @inspector_dirty = true
     docks.select(:inspector)
@@ -2951,3 +2950,4 @@ require "./workbench"
 require "./inspector_fields"
 require "./data_view"
 require "./preview_runtime"
+require "./prefab_view"

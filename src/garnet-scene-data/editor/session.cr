@@ -63,6 +63,43 @@ module Garnet::Editor
       scene
     end
 
+    # Opens scene *id* (a logical ID, GUID or asset path) if needed without
+    # making it active, such as the source scene of an instance.
+    def scene(id : String) : SceneFile
+      reference = @database.entry(id).reference
+      @scenes[reference] ||= open(reference)
+    end
+
+    # Writes a new scene asset at asset path *path* that is a variant of
+    # scene asset *base*: its root places *base*, carrying *overrides* (the
+    # override keys of an instance node, such as one placed in a scene), so
+    # it stores only its differences. Then tracks it as *id* and imports in
+    # the background like `#add_asset`.
+    def create_variant(id : String, path : String, base : String, overrides : JSON::Any? = nil) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      root = @registry.asset_root_id?(base) || raise ArgumentError.new("#{base} is not a scene asset")
+      file = File.join(@database.root, path)
+      raise IO::Error.new("#{path} already exists") if File.exists?(file)
+      node = {"id" => JSON::Any.new(root), "instance" => JSON::Any.new(base)}
+      overrides.try &.as_h.each do |key, value|
+        node[key] = value.clone if SceneData::Draft::INSTANCE_EDIT_KEYS.includes?(key)
+      end
+      document = JSON::Any.new({"version" => JSON::Any.new(1_i64), "root" => JSON::Any.new(node)})
+      Dir.mkdir_p(File.dirname(file))
+      Garnet::Editor.write_atomic(file) { |io| io << document.to_pretty_json << "\n" }
+      begin
+        add_asset(id, "scene", path)
+      rescue error
+        File.delete?(file)
+        raise error
+      end
+    end
+
+    # The asset path of asset *id* in the asset database.
+    def asset_path(id : String) : String
+      @database.entry(id).path
+    end
+
     # Closes a saved scene. The last open scene stays open.
     def close_scene(id : String) : Nil
       return if @scenes.size == 1
