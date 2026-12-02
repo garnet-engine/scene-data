@@ -58,4 +58,41 @@ module Garnet::Editor
       context.workspace.refresh_toolbar
     end
   end
+
+  # The Data mode: the project's data assets (typed records and tables,
+  # see `SceneData::DataDocument`) in a grid with a row editor.
+  @[Mode(id: "data", title: "Data", order: 15)]
+  class DataMode < EditorMode
+    def setup : Nil
+      context.commands.register("data.save", "Save Data Assets", category: "Data", mode: "data") { context.workspace.data_save }
+      context.commands.register("data.undo", "Undo Data Edit", category: "Data", mode: "data") { context.workspace.data_history(true) }
+      context.commands.register("data.redo", "Redo Data Edit", category: "Data", mode: "data") { context.workspace.data_history(false) }
+    end
+
+    def view : Garnet::Entity
+      context.workspace.data_workspace
+    end
+
+    def activated : Nil
+      context.workspace.refresh_data_view
+    end
+
+    def refresh : Nil
+      context.workspace.refresh_data_view
+    end
+
+    # Saves the open data assets; with none open, the editor saves the scene.
+    def save : Bool
+      context.workspace.data_save
+    end
+
+    # Undoes in the open data asset; the scene's history is untouched.
+    def history(undo : Bool) : Bool
+      context.workspace.data_history(undo)
+    end
+
+    def history_state : {Bool, Bool}?
+      context.workspace.data_history_state
+    end
+  end
 end

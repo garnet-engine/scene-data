@@ -53,6 +53,21 @@ module Garnet::SceneData
   annotation Action
   end
 
+  # Marks an `Authored` type as the schema of data assets: typed JSON
+  # documents (one record) and tables (rows of records) that the editor
+  # edits and games load with `Registry#load_data` and `Registry#load_table`.
+  #
+  # Arguments:
+  # * `id` (required): stable, namespaced schema ID.
+  # * `version` (default 1): current schema version. Register migrations
+  #   for older versions with `Registry#migrate_data`.
+  # * `label`, `category`, `description`: optional editor metadata.
+  #
+  # Data fields can't be entity references or action links: data assets
+  # live outside any scene. See `DataDocument`.
+  annotation Data
+  end
+
   # Generates the schema, decoder and encoder of an annotated type.
   #
   # ```
@@ -159,9 +174,9 @@ module Garnet::SceneData
       def self.scene_binding : ::Garnet::SceneData::Binding(self)
         @@__scene_binding ||= begin
           \{% begin %}
-          \{% ann = @type.annotation(::Garnet::SceneData::Component) || @type.annotation(::Garnet::SceneData::State) || @type.annotation(::Garnet::SceneData::Action) %}
+          \{% ann = @type.annotation(::Garnet::SceneData::Component) || @type.annotation(::Garnet::SceneData::State) || @type.annotation(::Garnet::SceneData::Action) || @type.annotation(::Garnet::SceneData::Data) %}
           \{% unless ann %}
-            \{% raise "#{@type} needs @[Garnet::SceneData::Component(id: ..., version: ...)] or @[Garnet::SceneData::Action(slot: ..., id: ...)] to have a schema" %}
+            \{% raise "#{@type} needs @[Garnet::SceneData::Component(id: ..., version: ...)], @[Garnet::SceneData::Data(id: ...)] or @[Garnet::SceneData::Action(slot: ..., id: ...)] to have a schema" %}
           \{% end %}
           ::Garnet::SceneData::Binding(self).new(
             ::Garnet::SceneData::Schema.new(\{{ann[:id]}}, \{{ann[:version] || 1}}, scene_fields,

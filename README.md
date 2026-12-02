@@ -268,6 +268,58 @@ asset by its logical ID. `registry.asset_references(source)` lists the
 resolved `{kind, id}` references of a document, for
 `database.record_references`. See the [content README](../content/README.md#asset-database).
 
+## Data assets and tables
+
+Data assets are typed JSON documents outside any scene: one record (game
+settings) or a table of rows (items, enemies, dialogue lines). Their schema
+is an `Authored` type annotated with `Data`, using the same `Property`
+fields as components (entity references and action links aren't allowed):
+
+```crystal
+@[Garnet::SceneData::Data(id: "game.item", version: 1, label: "Item")]
+struct Item
+  include Garnet::SceneData::Authored
+
+  @[Garnet::SceneData::Property(label: "Name")]
+  getter name : String
+
+  @[Garnet::SceneData::Property(min: 0)]
+  getter price : Int32 = 10
+
+  def initialize(@name, @price = 10)
+  end
+end
+
+items = registry.load_table(File.read("data/items.json"), Item) # DataTable(Item)
+items["sword"].price
+items.each_with_id { |item, id| ... }
+settings = registry.load_data(source, Settings) # one record
+```
+
+A table document lists rows by stable ID with sparse values; a record has
+`"value": {...}` instead of `rows`:
+
+```json
+{"version": 1, "schema": "game.item", "schema_version": 1,
+ "rows": [{"id": "sword", "values": {"name": "Sword", "price": 120}}]}
+```
+
+`load_table` and `load_data` register the schema on first use, upgrade
+older `schema_version`s with `registry.migrate_data`, fill defaults and
+report invalid values with their path (`rows.sword.price`). `register_all`
+registers `Data` types with the components, so the editor knows them.
+
+`DataDocument` edits one: `DataOperation`s (`set`, `unset`, `set_row`,
+`add_row`, `remove_row`, `move_row`, `rename_row`, `replace_document`)
+apply as one undoable, validated edit, the same way `Operation`s edit
+scenes. `import_csv` merges a CSV file by its `id` column (field columns
+by key or label, cells converted by field kind; `replace:` makes the
+table exactly the CSV's rows) and `to_csv` exports one.
+`JSONSchema.data(registry, id)` and `JSONSchema.data_operations` describe
+both for tools. Register `DataImporter.new(registry)` with an asset
+database to track data assets as kind `data`; imports reject invalid
+documents and the dependency hook lists their asset fields.
+
 ## Editor binding example
 
 The example editor and game share a Crystal registration module. The editor
@@ -642,6 +694,18 @@ Projects use every importer their editor build links
 `garnet asset list|import|move|reimport|settings` and over MCP as
 `list_assets`, `set_import_settings` and `reimport_asset`.
 
+### Data mode
+
+The **Data** mode lists the project's data assets (kind `data`). Opening a
+table shows its rows in a grid; the selected row's fields are edited on the
+right with the inspector's controls, with buttons to add, rename, move and
+remove rows and to import a CSV file from the project (merging by `id`, or
+replacing every row). A record shows its fields directly. **Create** writes
+an empty table or record of a registered data schema and tracks it
+(`ProjectSession#create_data`). Every edit is validated and undoable;
+**Save** (`data.save`) writes the open data assets. The session opens
+them with `ProjectSession#data` and saves them with the scenes in `save_all`.
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -654,7 +718,10 @@ tools:
 | `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
-| `get_schema` | JSON Schema of the project's scenes or of operations |
+| `get_schema` | JSON Schema of the project's scenes, of operations, of one data schema's assets or of data operations |
+| `data_schemas`, `get_data`, `create_data` | The project's data schemas; read or create a [data asset](#data-assets-and-tables) |
+| `apply_operations` with `document` | Apply data operations to a data asset as one undoable edit |
+| `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 
