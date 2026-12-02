@@ -3,13 +3,7 @@ require "./session"
 require "./build"
 require "garnet-runtime/diagnostics"
 require "garnet-code-editor"
-
-# Top-level application modes switched from the center of the top bar.
-# Additional pipeline modes (Props, Sounds, Textures, Models) plug in here.
-enum Garnet::Editor::WorkspaceMode
-  Scenes
-  Code
-end
+require "./builtin_modes"
 
 # Native editor workspace that projects can host with their own registry,
 # node templates, asset importers, and extensions.
@@ -83,7 +77,16 @@ class Garnet::Editor::Workspace
   getter document : D::Document, viewport : WorkshopViewport, view : U::Root, docks : U::DockLayout
   getter code_pane : Garnet::CodeEditor::CodePane
   getter file_navigator : Garnet::CodeEditor::FileNavigator
-  getter mode : WorkspaceMode = WorkspaceMode::Scenes
+  # The editor command bus, keymap and the modes and plugins of this build.
+  getter commands = E::Commands.new
+  getter keymap : E::Keymap
+  getter plugins : E::PluginSet
+  getter code_workspace : Entity
+  @mode_id = "scenes"
+  @mode_context : E::ModeContext?
+  @mode_views = {} of String => Entity
+  @palette_shown = Garnet::Signals::State(Bool).new(false)
+  @command_palette : Entity?
   getter selection = Garnet::Signals::State(String?).new(nil)
   property selection_modifiers : Proc(Tuple(Bool, Bool)) = -> { {false, false} }
   getter saved : String
@@ -95,7 +98,6 @@ class Garnet::Editor::Workspace
   @code_workspace : Entity
   @code_split_ratio = Garnet::Signals::State(Float32).new(0.19_f32)
   @files_collapsed = Garnet::Signals::State(Bool).new(false)
-  @seen_code_revision : UInt64?
   @hierarchy : Entity
   @inspector : Entity
   @palette : Entity
@@ -167,7 +169,13 @@ class Garnet::Editor::Workspace
                  placeables : Enumerable(E::Placeable) = [] of E::Placeable,
                  code_font : Garnet::Text::FontFamily? = nil,
                  workspace_root : String? = nil,
-                 camera_id = "camera", hud_id = "hud")
+                 camera_id = "camera", hud_id = "hud",
+                 plugins : E::PluginSet = E::PluginSet.discover, keymap_path : String? = nil)
+    @plugins = plugins
+    @keymap = E::Keymap.new(@commands)
+    # Scenes plugins contribute docks, inspectors, commands and placeables
+    # before the docks are built.
+    @plugins.plugins(E::ScenesPlugin).each(&.configure(@extensions))
     @registry = @project_session.try(&.registry) || registry || D::Registry.new.tap { |value| E::Transform.register(value) }
     @document = @project_session.try(&.active.document) || D::Document.new(@registry, source)
     @placeables = Array(E::Placeable).new
@@ -253,7 +261,7 @@ class Garnet::Editor::Workspace
     end
     @code_pane.on_active_change = ->(path : String?) do
       @file_navigator.active_path = path
-      build_toolbar if @mode.code?
+      build_toolbar if @mode_id == "code"
       nil
     end
     @code_pane.on_save = ->(buf : Garnet::CodeEditor::CodeBuffer) do
@@ -282,6 +290,134 @@ class Garnet::Editor::Workspace
     rebuild_plugin_docks
     build_diagnostics
     log(@project_session.try { |session| "Opened #{session.project.name}" } || "Opened workshop scene")
+    start_modes(code_root, keymap_path)
+  end
+
+  # The editor context modes and plugins receive.
+  def mode_context : E::ModeContext
+    @mode_context || raise "The editor modes have not started"
+  end
+
+  # Attaches every mode, mounts its view, registers commands and loads the keymap.
+  private def start_modes(root : String, keymap_path : String?) : Nil
+    context = E::ModeContext.new(@commands, @plugins, @extensions, @font, project_root: root,
+      log: ->(message : String) { log(message); nil },
+      report: ->(error : Exception) { report(error); nil },
+      switch: ->(id : String) { set_mode(id); nil })
+    context.workspace = self
+    @mode_context = context
+    register_commands
+    @mode_id = @plugins.modes.first?.try(&.id) || raise "This editor build has no modes" unless @plugins.mode?(@mode_id)
+    @plugins.modes.each do |info|
+      info.mode.attach(context)
+      mode_view = info.mode.view
+      unless mode_view.parent
+        # A plugin mode's view fills the area below the top bar.
+        host = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
+          basis: L::Length.points(0_f32)), clip: true))
+        host << mode_view
+        view.entity << host
+        mode_view = host
+      end
+      mode_view << mode_view[U::Style].with_display(info.id == @mode_id)
+      @mode_views[info.id] = mode_view
+    end
+    @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
+    @extensions.commands.each do |id|
+      command_id = "project.#{id.downcase.gsub(/[^a-z0-9_.-]/, '_').strip('.')}"
+      next if @commands[command_id]?
+      @commands.register(command_id, id, category: "Project") { @extensions.run(id, document) }
+    end
+    @plugins.skipped.each { |info| log("Skipped editor plugin #{info.id}: this editor has no #{info.mode} mode") }
+    @keymap = E::Keymap.load(@commands, keymap_path)
+    @keymap.unknown.each { |id| log("Keymap binds #{id}, which this editor doesn't have") }
+    build_toolbar
+  end
+
+  # The active mode's id (`"scenes"`, `"code"` or a plugin mode's).
+  def mode : String
+    @mode_id
+  end
+
+  private def active_mode : E::EditorMode
+    @plugins.mode(@mode_id).mode
+  end
+
+  # Runs command *id* if it is available in the active mode.
+  def run_command(id : String) : Bool
+    ran = false
+    command { ran = @commands.run(id, @mode_id) }
+    ran
+  end
+
+  # Runs the command bound to *chord* (see `Chord`) in the active mode.
+  def dispatch_shortcut(chord : String) : Bool
+    ran = false
+    command { ran = @keymap.dispatch(chord, @mode_id) }
+    ran
+  end
+
+  # Opens the command palette with the commands available now.
+  def open_command_palette : Nil
+    if previous = @command_palette
+      previous[U::Retained]?.try &.scope.close
+      previous.kill!
+    end
+    actions = @commands.available(@mode_id).map do |entry|
+      shortcut = @keymap.keys(entry.id).first?.try { |chord| "   #{E::Chord.display(chord)}" } || ""
+      U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil })
+    end
+    @command_palette = U::Widgets.command_palette(view.entity, @palette_shown, actions, @font)
+    @palette_shown.set(true)
+  end
+
+  # Whether the command palette is open.
+  def command_palette_open? : Bool
+    @palette_shown.get
+  end
+
+  # Rebuilds the top bar, after a mode changes what it shows there.
+  def refresh_toolbar : Nil
+    build_toolbar
+  end
+
+  private def register_commands : Nil
+    c = @commands
+    c.register("workspace.save", "Save", category: "File", keys: ["mod+s"]) { save }
+    c.register("workspace.undo", "Undo", category: "Edit", keys: ["mod+z"]) { history(true) }
+    c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
+    c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
+    @plugins.modes.each do |info|
+      c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id) }
+    end
+    if session = @project_session
+      c.register("workspace.save_all", "Save All", category: "File", keys: ["mod+alt+s"]) do
+        session.save_all
+        @code_pane.save_all
+        build_toolbar
+      end
+      c.register("project.play", "Play", category: "Project", keys: ["mod+p"]) { start_build(true) }
+      c.register("project.build", "Build", category: "Project", keys: ["mod+b"]) { start_build(false) }
+      c.register("project.stop_player", "Stop Player", category: "Project", enabled: -> { !@build.nil? }) { stop_build }
+    end
+    scenes = "scenes"
+    c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
+    c.register("scene.delete", "Delete", category: "Scene", keys: ["delete", "backspace"], mode: scenes) { delete_node }
+    c.register("scene.rename", "Rename", category: "Scene", keys: ["f2"], mode: scenes) { begin_rename }
+    c.register("scene.preview", "Preview Scene", category: "Scene", mode: scenes) { play }
+    c.register("scene.stop_preview", "Stop Preview", category: "Scene", mode: scenes) { stop }
+    c.register("scene.tool.select", "Select Tool", category: "Tools", keys: ["q"], mode: scenes) { set_tool(:select) }
+    c.register("scene.tool.move", "Move Tool", category: "Tools", keys: ["w", "escape"], mode: scenes) { set_tool(:move) }
+    c.register("scene.tool.rotate", "Rotate Tool", category: "Tools", keys: ["e"], mode: scenes) { set_tool(:rotate) }
+    c.register("scene.tool.scale", "Scale Tool", category: "Tools", keys: ["r"], mode: scenes) { set_tool(:scale) }
+    c.register("scene.tool.place", "Place Tool", category: "Tools", keys: ["p"], mode: scenes) { set_tool(:place) }
+    c.register("scene.frame_selection", "Frame Selection", category: "View", keys: ["f"], mode: scenes) { viewport.frame_selection }
+    c.register("scene.toggle_grid", "Toggle Grid", category: "View", keys: ["g"], mode: scenes) { viewport.show_grid = !viewport.show_grid? }
+    c.register("scene.toggle_live", "Toggle Live Scene", category: "View", keys: ["l"], mode: scenes) { viewport.live_scene = !viewport.live_scene? }
+    c.register("scene.pan_up", "Pan Up", category: "View", keys: ["up"], mode: scenes) { viewport.pan_camera(0_f32, 1_f32) }
+    c.register("scene.pan_down", "Pan Down", category: "View", keys: ["down"], mode: scenes) { viewport.pan_camera(0_f32, -1_f32) }
+    c.register("scene.pan_left", "Pan Left", category: "View", keys: ["left"], mode: scenes) { viewport.pan_camera(-1_f32, 0_f32) }
+    c.register("scene.pan_right", "Pan Right", category: "View", keys: ["right"], mode: scenes) { viewport.pan_camera(1_f32, 0_f32) }
   end
 
   def frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : U::Frame
@@ -354,13 +490,16 @@ class Garnet::Editor::Workspace
     end
   end
 
-  def set_mode(next_mode : WorkspaceMode) : Nil
-    return if @mode == next_mode
+  # Makes the mode with *id* active. Raises `ArgumentError` for an unknown mode.
+  def set_mode(id : String) : Nil
+    return if @mode_id == id
+    target = @plugins.mode?(id) || raise ArgumentError.new("No editor mode #{id}")
     viewport.cancel
-    @mode = next_mode
-    in_code = @mode.code?
-    @docks.entity << @docks.entity[U::Style].with_display(!in_code)
-    @code_workspace << @code_workspace[U::Style].with_display(in_code)
+    active_mode.deactivated
+    @mode_views[@mode_id]?.try { |previous| previous << previous[U::Style].with_display(false) }
+    @mode_id = id
+    @mode_views[id]?.try { |current| current << current[U::Style].with_display(true) }
+    target.mode.activated
     build_toolbar
   end
 
@@ -372,16 +511,13 @@ class Garnet::Editor::Workspace
     opened = @code_pane.open_file(path)
     return false unless opened
     @file_navigator.active_path = opened.path
-    set_mode(WorkspaceMode::Code)
+    set_mode("code")
     log("Opened #{opened.display_name}")
     true
   end
 
   def save : Nil
-    if @mode.code? && @code_pane.active_buffer
-      @code_pane.save_active
-      return
-    end
+    return if @mode_context && active_mode.save
     if session = @project_session
       session.active.save
       @saved = document.to_json
@@ -415,11 +551,8 @@ class Garnet::Editor::Workspace
   end
 
   def history(undo : Bool) : Nil
-    if @mode.code?
-      if buf = @code_pane.active_buffer
-        undo ? buf.undo : buf.redo
-        build_toolbar
-      end
+    if @mode_context && active_mode.history(undo)
+      build_toolbar
       return
     end
     viewport.cancel
@@ -428,7 +561,7 @@ class Garnet::Editor::Workspace
   end
 
   def play : Nil
-    set_mode(WorkspaceMode::Scenes)
+    set_mode("scenes")
     viewport.cancel
     viewport.play(@registry)
     docks.select(:game)
@@ -773,13 +906,7 @@ class Garnet::Editor::Workspace
     end
     @file_navigator.sync_filter
     @code_pane.sync_status
-    if @mode.code?
-      code_rev = @code_pane.active_buffer.try(&.revision)
-      if @seen_code_revision != code_rev
-        @seen_code_revision = code_rev
-        build_toolbar
-      end
-    end
+    active_mode.refresh if @mode_context
     build_hierarchy if @hierarchy_dirty
     build_inspector if @inspector_dirty
     build_palette if @palette_dirty
@@ -793,18 +920,18 @@ class Garnet::Editor::Workspace
     top = toolbar("Project commands")
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
     top << button("Save", test_id: "save") { save }
-    can_undo = @mode.code? ? (@code_pane.active_buffer.try(&.can_undo?) || false) : document.can_undo?
-    can_redo = @mode.code? ? (@code_pane.active_buffer.try(&.can_redo?) || false) : document.can_redo?
+    can_undo, can_redo = (@mode_context && active_mode.history_state) || {document.can_undo?, document.can_redo?}
     history_tools = tool_group
     history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo") { history(true) }
     history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo") { history(false) }
     top << history_tools
     top << spacer
 
-    # Centered Workspace Mode Switcher (extensible for Scenes, Code, Props, Sounds, Textures, Models)
+    # The mode switcher, centered: one button per mode in this editor build.
     mode_switch = tool_group
-    mode_switch << button("Scenes", variant: :quiet, marked: @mode.scenes?, test_id: "mode:scenes") { set_mode(WorkspaceMode::Scenes) }
-    mode_switch << button("Code", variant: :quiet, marked: @mode.code?, test_id: "mode:code") { set_mode(WorkspaceMode::Code) }
+    @plugins.modes.each do |info|
+      mode_switch << button(info.title, variant: :quiet, marked: info.id == @mode_id, test_id: "mode:#{info.id}") { set_mode(info.id) }
+    end
     top << mode_switch
 
     top << spacer

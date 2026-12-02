@@ -1,0 +1,175 @@
+require "spec"
+require "file_utils"
+require "garnet-text-harfbuzz"
+require "harfbuzz/testing"
+require "./workspace"
+
+# An editor plugin bundle compiled into this editor build: a mode with its
+# own plugin kind, a Scenes plugin and a command plugin.
+module ModesFixture
+  alias E = Garnet::Editor
+  alias U = Garnet::UI
+
+  @[E::Mode(id: "sprites", title: "Sprites", order: 30)]
+  class SpritesMode < E::EditorMode
+    getter activations = 0
+    getter imports = [] of String
+    @view = U::Widgets.panel(U::Style.new(layout: Garnet::Layout::Style.new(grow: 1_f32, padding: 12_f32)))
+
+    def setup : Nil
+      context.commands.register("sprites.import", "Import Sprite", category: "Sprites", keys: ["i"], mode: "sprites") do
+        context.plugins.plugins(SpriteImporter).each { |importer| @imports << importer.format }
+      end
+      heading = U::Widgets.label(U::Label.new("Sprite sheets", context.font, 16_f32))
+      heading << U::Semantics.new(:text, "Sprite sheets", test_id: "sprites-view")
+      @view << heading
+    end
+
+    def view : Garnet::Entity
+      @view
+    end
+
+    def activated : Nil
+      @activations += 1
+    end
+  end
+
+  @[E::PluginKind(mode: "sprites")]
+  abstract class SpriteImporter < E::EditorPlugin
+    abstract def format : String
+  end
+
+  @[E::Plugin(id: "fixture.aseprite")]
+  class AsepriteImporter < SpriteImporter
+    def format : String
+      "aseprite"
+    end
+  end
+
+  @[E::Plugin(id: "fixture.scenes")]
+  class FixtureScenesPlugin < E::ScenesPlugin
+    class_getter pings = 0
+
+    def configure(extensions : E::Extensions) : Nil
+      extensions.dock_panel(:fixture, "Fixture") { |_document| U::Widgets.panel }
+      extensions.command("fixture.ping") { |_document| @@pings += 1 }
+    end
+  end
+
+  @[E::Plugin(id: "fixture.commands")]
+  class FixtureCommands < E::CommandPlugin
+    class_getter greetings = [] of String
+
+    def register(commands : E::Commands, context : E::ModeContext) : Nil
+      commands.register("fixture.greet", "Greet", category: "Fixture", keys: ["mod+shift+g"]) do
+        @@greetings << context.font.class.name
+      end
+    end
+  end
+
+  def self.font : Garnet::Text::FontFamily
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+  end
+end
+
+private def mode_editor(keymap_path : String? = nil) : WorkshopEditor
+  WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ModesFixture.font, "workshop-unused.json", keymap_path: keymap_path)
+end
+
+it "lists every mode of the build in the top bar and switches to a plugin mode's view" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  frame = editor.frame(1260_f32, 820_f32)
+  switcher = frame.accessibility.select { |node| node.test_id.try(&.starts_with?("mode:")) }
+  switcher.map(&.test_id).should eq(["mode:scenes", "mode:code", "mode:sprites"])
+  frame.find(test_id: "sprites-view").should be_empty
+  frame.find(role: :tab, label: "Fixture").size.should eq(1)
+
+  router.present(frame)
+  router.activate(frame.find(test_id: "mode:sprites").first).should be_true
+  editor.mode.should eq("sprites")
+  frame = editor.frame(1260_f32, 820_f32)
+  frame.find(test_id: "sprites-view").size.should eq(1)
+  frame.find(role: :tab, label: "Hierarchy").should be_empty
+  frame.find(test_id: "code-editor-surface").should be_empty
+  editor.plugins.mode("sprites").mode.as(ModesFixture::SpritesMode).activations.should eq(1)
+
+  editor.set_mode("scenes")
+  frame = editor.frame(1260_f32, 820_f32)
+  frame.find(test_id: "sprites-view").should be_empty
+  frame.find(role: :tab, label: "Hierarchy").size.should eq(1)
+  expect_raises(ArgumentError, /No editor mode animation/) { editor.set_mode("animation") }
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
+it "runs shortcuts only in their mode and gives modes their plugins" do
+  editor = mode_editor
+  grid = editor.viewport.show_grid?
+  editor.dispatch_shortcut("g").should be_true
+  editor.viewport.show_grid?.should eq(!grid)
+  editor.dispatch_shortcut("i").should be_false
+
+  editor.set_mode("sprites")
+  editor.dispatch_shortcut("g").should be_false
+  editor.viewport.show_grid?.should eq(!grid)
+  editor.dispatch_shortcut("i").should be_true
+  editor.plugins.mode("sprites").mode.as(ModesFixture::SpritesMode).imports.should eq(["aseprite"])
+
+  # Global commands work in every mode: plugin commands, mode switching and Extensions commands.
+  editor.dispatch_shortcut("mod+shift+g").should be_true
+  ModesFixture::FixtureCommands.greetings.size.should eq(1)
+  editor.run_command("workspace.mode.code").should be_true
+  editor.mode.should eq("code")
+  editor.run_command("project.fixture.ping").should be_true
+  ModesFixture::FixtureScenesPlugin.pings.should eq(1)
+  editor.run_command("scene.toggle_grid").should be_false
+ensure
+  editor.try &.close
+end
+
+it "opens a command palette of the commands available in the active mode" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  editor.dispatch_shortcut("mod+shift+p").should be_true
+  editor.command_palette_open?.should be_true
+  frame = editor.frame(1260_f32, 820_f32)
+  items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
+  items.any?(&.starts_with?("View: Toggle Grid")).should be_true
+  items.any?(&.starts_with?("Sprites: Import Sprite")).should be_false
+  grid = editor.viewport.show_grid?
+  router.present(frame)
+  toggle = frame.accessibility.find! { |node| node.role.menu_item? && node.label.try(&.starts_with?("View: Toggle Grid")) }
+  toggle_label = toggle.label || fail "The palette item has no label"
+  router.activate(frame.find(label: toggle_label).first).should be_true
+  editor.viewport.show_grid?.should eq(!grid)
+  editor.command_palette_open?.should be_false
+
+  editor.set_mode("sprites")
+  editor.open_command_palette
+  frame = editor.frame(1260_f32, 820_f32)
+  items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
+  items.any?(&.starts_with?("Sprites: Import Sprite")).should be_true
+  items.any?(&.starts_with?("View: Toggle Grid")).should be_false
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
+it "applies a user keymap over the default shortcuts" do
+  dir = File.tempname("garnet-modes-keymap")
+  Dir.mkdir_p(dir)
+  path = File.join(dir, "keymap.json")
+  File.write(path, %({"bindings": {"scene.toggle_grid": ["h"], "plugin.missing": ["mod+j"]}}))
+  editor = mode_editor(path)
+  grid = editor.viewport.show_grid?
+  editor.dispatch_shortcut("g").should be_false
+  editor.dispatch_shortcut("h").should be_true
+  editor.viewport.show_grid?.should eq(!grid)
+  editor.keymap.unknown.should eq(["plugin.missing"])
+ensure
+  editor.try &.close
+  FileUtils.rm_rf(dir) if dir
+end

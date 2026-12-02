@@ -237,7 +237,10 @@ module Garnet::SceneData
     # with `Action` whose name is inside *namespace*.
     #
     # Types are collected at compile time. Without *namespace*, all annotated
-    # types in the program register.
+    # types in the program register. Types that are already registered (by an
+    # engine set such as `Standard3D`, or by hand) are skipped, so a project
+    # can call this after the editor or runtime registered its own sets;
+    # registering one type twice with `#register` still raises.
     def register_all(namespace : M.class) : Nil forall M
       {% begin %}
         {% prefix = "#{M}::" %}
@@ -245,14 +248,14 @@ module Garnet::SceneData
           {% if type.name.starts_with?(prefix) && !type.abstract? %}
             {% if type < ::Garnet::Component %}
               {% if type.annotation(::Garnet::SceneData::Component) %}
-                register({{type}})
+                register({{type}}) unless registered?({{type}})
               {% end %}
               {% if type.annotation(::Garnet::SceneData::State) %}
-                state({{type}})
+                state({{type}}) unless state?({{type}})
               {% end %}
             {% end %}
             {% if type.annotation(::Garnet::SceneData::Action) %}
-              register_action({{type}})
+              register_action({{type}}) unless action_schema?({{type}}.scene_binding.schema.id)
             {% end %}
           {% end %}
         {% end %}
@@ -266,18 +269,23 @@ module Garnet::SceneData
           {% if !type.abstract? %}
             {% if type < ::Garnet::Component %}
               {% if type.annotation(::Garnet::SceneData::Component) %}
-                register({{type}})
+                register({{type}}) unless registered?({{type}})
               {% end %}
               {% if type.annotation(::Garnet::SceneData::State) %}
-                state({{type}})
+                state({{type}}) unless state?({{type}})
               {% end %}
             {% end %}
             {% if type.annotation(::Garnet::SceneData::Action) %}
-              register_action({{type}})
+              register_action({{type}}) unless action_schema?({{type}}.scene_binding.schema.id)
             {% end %}
           {% end %}
         {% end %}
       {% end %}
+    end
+
+    # Whether the component *type* is registered (by any schema).
+    def registered?(type : T.class) : Bool forall T
+      @types.includes?(type.name)
     end
 
     private def register_component(schema : Schema, type : T.class, create : Proc(Properties, T),

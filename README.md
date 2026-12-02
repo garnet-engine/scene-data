@@ -361,6 +361,78 @@ exit. The Diagnostics dock records scene sync, panel updates,
 layout/extraction, render/submission and swap wait; export a trace for
 Perfetto or Chrome.
 
+### Modes, plugins and commands
+
+The editor is assembled from **modes**, the workspaces in the top bar, and
+**plugins**, which modes and the editor use. Both are ordinary Crystal
+classes marked with annotations and discovered at compile time
+(`Garnet::Editor::PluginSet.discover`), so enabling one means compiling its
+source into the editor build: a shard in the project's `editor.dependencies`
+or a file in `editor.plugins` (see [garnet.project.json](../docs/project.md)).
+Changing them needs an editor rebuild, which `garnet edit` does.
+
+```crystal
+@[Garnet::Editor::Mode(id: "sprites", title: "Sprites", order: 30)]
+class SpritesMode < Garnet::Editor::EditorMode
+  def setup : Nil
+    context.commands.register("sprites.import", "Import Sprite", category: "Sprites", keys: ["mod+i"], mode: "sprites") do
+      context.plugins.plugins(SpriteImporter).each { |importer| ... }
+    end
+  end
+
+  def view : Garnet::Entity
+    @view ||= Garnet::UI::Widgets.panel
+  end
+end
+
+# A kind of plugin the Sprites mode uses.
+@[Garnet::Editor::PluginKind(mode: "sprites")]
+abstract class SpriteImporter < Garnet::Editor::EditorPlugin
+  abstract def extensions : Array(String)
+end
+
+@[Garnet::Editor::Plugin(id: "aseprite")]
+class AsepriteImporter < SpriteImporter
+  def extensions : Array(String)
+    ["aseprite", "ase"]
+  end
+end
+```
+
+- **Modes.** A mode is a subclass of `EditorMode` annotated with `Mode`. It
+  gets a `ModeContext` (commands, plugins, `Extensions`, fonts, the
+  console) in `#setup`, provides its root `#view`, and can handle Save,
+  Undo and Redo while active. Scenes (order 10) and Code (order 20) are
+  built-in modes defined the same way.
+- **Plugin kinds.** A mode declares the plugins it accepts as abstract
+  subclasses of `EditorPlugin` annotated with `PluginKind(mode: ...)`, and
+  reads them with `context.plugins.plugins(Kind)`. Plugins of a kind whose
+  mode isn't in the build are skipped, and the console lists them.
+- **Plugins.** A plugin is a concrete subclass of a kind, annotated with
+  `Plugin(id: ...)`. The editor itself has two kinds: `ScenesPlugin`, which
+  adds docks, inspectors, commands and placeables to `Extensions` for the
+  Scenes mode, and `CommandPlugin`, which adds editor-wide commands.
+- **Build errors.** A mode or plugin without its annotation, or a plugin
+  whose class has no kind, fails the editor build with a message naming
+  it.
+
+Every editor action is a **command** (`Garnet::Editor::Commands`) with an
+id such as `scene.toggle_grid`. A command can be scoped to one mode. The
+toolbar, keyboard shortcuts and the command palette (⌘⇧P or ⌘K;
+Ctrl elsewhere) all run commands, as do `Workspace#run_command` and
+`Extensions#command` handlers, which appear under Project. Default
+shortcuts come from each command, and a user keymap replaces them per
+command:
+
+```json
+{"bindings": {"workspace.save": ["mod+s", "f12"], "scene.toggle_grid": []}}
+```
+
+The keymap is `$GARNET_KEYMAP`, else `garnet/keymap.json` under
+`$XDG_CONFIG_HOME` (default `~/.config`). `mod` is ⌘ on macOS and Ctrl
+elsewhere, and an empty list unbinds a command. Captures ignore the
+keymap.
+
 ### Open a project
 
 Workshop opens a [`garnet.project.json`](../docs/project.md), the same file
@@ -405,7 +477,18 @@ does, is connected: Workshop pushes each authored edit to it as a
 starts the new player with `GARNET_RESTORE` pointing at it. The build tool
 is `GARNET_CLI`, the checkout's `scripts/garnet`, or `garnet` on PATH.
 
-The same compiled host has headless operations for CI and content tools:
+Any project's editor build runs the same scene commands without a window,
+with the project's own component types. `garnet scene` builds the editor
+and runs them, printing JSON:
+
+```sh
+garnet scene list
+garnet scene validate
+garnet scene apply edits.json --dry-run --scene workshop.main
+garnet scene build desktop-gl-release
+```
+
+The example host takes the same commands as flags:
 
 ```sh
 editor="${TMPDIR:-/tmp}/garnet-workshop"

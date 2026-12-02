@@ -44,6 +44,11 @@ module Garnet::SceneData
       @states[schema.id] = StateRegistration.new(schema, type.name, capture, restore)
     end
 
+    # Whether the runtime component *type* is registered for snapshots.
+    def state?(type : T.class) : Bool forall T
+      @states.values.any?(&.type_name.==(type.name))
+    end
+
     # Registers an `Authored` runtime component annotated with `State`.
     def state(type : T.class) : Nil forall T
       state(T.scene_binding, T)

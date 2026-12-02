@@ -38,6 +38,26 @@ module Phase2Spec
 end
 
 describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlugin" do
+  it "register_all skips annotated types the editor's standard sets already registered" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+    Garnet::SceneData::UIActions.register(registry)
+    Garnet::SceneData::RuntimeActions.register(registry)
+    trigger_schema = registry.schema("garnet.trigger_actor")
+
+    registry.register_all
+
+    registry.schema("garnet.trigger_actor").should be(trigger_schema)
+    registry.schema?("phase2.marker").should_not be_nil
+    registry.action_schema?("phase2.ping").should_not be_nil
+    registry.register_all
+    # Registering one type explicitly still refuses a duplicate.
+    expect_raises(ArgumentError, /Already registered scene component phase2.marker/) do
+      registry.register(Phase2Spec::Marker)
+    end
+  end
+
   it "auto-registers @[Action] handlers via register_all(Namespace)" do
     Phase2Spec::Recorder.events.clear
     registry = Garnet::SceneData::Registry.new
