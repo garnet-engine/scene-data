@@ -102,8 +102,10 @@ describe "placed scenes in the editor" do
 
   it "adds a node to an instance, applies it through MCP and creates a variant" do
     with_prefab_project do |editor, url, root, session|
-      operations = JSON.parse(%([{"op": "add_node", "parent": "signal/stand", "node": "bolt"},
-        {"op": "add_component", "node": "signal/bolt", "component": "garnet.transform3d", "value": {"y": 2}}]))
+      operations = JSON.parse(<<-JSON)
+        [{"op": "add_node", "parent": "signal/stand", "node": "bolt"},
+         {"op": "add_component", "node": "signal/bolt", "component": "garnet.transform3d", "value": {"y": 2}}]
+        JSON
       PrefabFixture.call(editor, url, "apply_operations", {"operations" => operations})["isError"].as_bool.should be_false
       editor.document.added?("signal/bolt").should be_true
       editor.select_node("signal/bolt")
