@@ -301,6 +301,42 @@ locations it skipped. `migrate_state` upgrades older snapshots.
 `SceneActivation#request_scene(..., snapshot:)` restores state before
 adopting a scene.
 
+## Loading scenes in a game
+
+`LoaderPlugin` reads `garnet.project.json`, registers its scene assets and
+installs a `SceneManager` resource, which loads the startup scene. The
+manager holds several scenes at once:
+
+```crystal
+manager = world.resource(SceneData::SceneManager)
+manager.load("tideweave.baloa_cove")             # replaces every loaded scene, now
+manager.load_additive("caves.entrance")          # next to it, now
+load = manager.load_async("tideweave.solis_vela") # next to it, built in the background
+manager.activate("tideweave.solis_vela")         # once load.state.loaded?
+manager.unload("tideweave.baloa_cove")
+```
+
+- `load_async` parses and builds the scene's document and entities on the
+  World's `Jobs` pool, which never touches the World. `LoaderPlugin` then
+  adopts the built tree at a frame boundary, at most one scene per frame.
+  With `additive: false` it replaces the loaded scenes instead.
+- `scenes`, `scene?`, `active`, `pending` and `streaming?` report what's
+  loaded and loading. The active scene is the one `ActiveScene`,
+  `document`, `instance` and `reload` use. Unloading the active scene
+  activates the most recently loaded one left.
+- **Preloading:** once a scene is loaded, `SceneManager` preloads the scenes
+  it can switch to (the `scene` arguments of its `garnet.load_scene` and
+  `garnet.ui.load_scene` actions; see `dependencies`). A later `load`,
+  `load_async` or `request_load` of one of them only adopts the tree that's
+  already built. Call `preload(id)` for any other scene.
+- Unloading asks for a GC collection at the next frame boundary
+  (`World#request_collect`, see `docs/gc.md`).
+
+Background loading needs `-Dpreview_mt -Dexecution_context`. Without them,
+jobs run inline with the same results. The garnet-scene 3D plugins prepare
+models, terrain and foliage on workers too, so adopting a streamed scene
+stays cheap.
+
 ## Asset database
 
 `registry.asset_database = database` makes `Field.asset` validation and

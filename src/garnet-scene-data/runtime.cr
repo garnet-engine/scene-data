@@ -1,3 +1,4 @@
+require "log"
 require "../garnet-scene-data"
 require "./standard_3d"
 require "./standard_2d"
@@ -120,22 +121,135 @@ module Garnet::SceneData
   # Manages the active authored `SceneData::Document` and `Instance` inside a
   # `Garnet::World`, handling clean scene transitions, automatic 3D root and
   # screen camera mounting and snapshot restoration.
+  # A scene loaded into a `SceneManager`'s world, alongside any others.
+  class LoadedScene
+    # The ID it was loaded by: an asset reference, path or `"<inline>"`.
+    getter id : String
+    getter document : Document
+    getter instance : Instance
+    # The spawn point it was loaded with.
+    getter spawn : String
+
+    def initialize(@id : String, @document : Document, @instance : Instance, @spawn : String)
+    end
+  end
+
+  # A scene being built in the background by `SceneManager#load_async` or
+  # `#preload`. Poll `#state`; the manager adopts it on the main thread.
+  class SceneLoad
+    enum State
+      # Its document is being parsed and built on a `Jobs` worker.
+      Building
+      # Built and waiting: a preload, or a load waiting for its frame.
+      Ready
+      # Adopted into the world (see `#scene`).
+      Loaded
+      # The build failed (see `#error`).
+      Failed
+    end
+
+    getter id : String
+    getter spawn : String
+    getter? additive : Bool
+    getter? activate : Bool
+    # Whether the manager adopts it once built (`false` for a preload).
+    getter? mount : Bool
+    getter state = State::Building
+    getter scene : LoadedScene?
+    getter error : Exception?
+    property snapshot : JSON::Any?
+    property? preload_dependencies : Bool
+
+    protected def initialize(@id : String, @future : Jobs::Future(Document), *, @spawn : String = "",
+                             @additive : Bool = true, @activate : Bool = false, @mount : Bool = true,
+                             @snapshot : JSON::Any? = nil, @preload_dependencies : Bool = true)
+    end
+
+    # Turns a preload into a load adopted with these settings.
+    protected def promote(@spawn : String, @additive : Bool, @activate : Bool, @snapshot : JSON::Any?,
+                          @preload_dependencies : Bool) : self
+      @mount = true
+      self
+    end
+
+    # Whether the background build finished, successfully or not.
+    def built? : Bool
+      @future.done?
+    end
+
+    # Whether the build finished and the load reached its final state.
+    def done? : Bool
+      @state.loaded? || @state.failed?
+    end
+
+    # The built document once the job finished, else `nil`. Marks a failed
+    # build as `Failed`.
+    protected def document? : Document?
+      return unless @state.building? || @state.ready?
+      return unless @future.done?
+      document = @future.wait
+      @state = State::Ready
+      document
+    rescue error
+      @error = error
+      @state = State::Failed
+      nil
+    end
+
+    # Waits for the build on this thread (running it here if no worker has).
+    protected def document! : Document
+      @future.wait
+    end
+
+    protected def loaded(scene : LoadedScene) : Nil
+      @scene = scene
+      @state = State::Loaded
+    end
+  end
+
+  # Loads scenes into a `Garnet::World`: one at a time (`#load`), or several
+  # side by side (`#load_additive`, `#load_async`), each unloaded or made the
+  # active one separately.
+  #
+  # Background loads build the scene's document and entities on the world's
+  # `Jobs` pool, which never touches the World, and adopt the built tree on
+  # the main thread at a frame boundary, one scene per frame. Scenes that a
+  # loaded scene can switch to (its `garnet.load_scene` actions) are
+  # preloaded the same way, so switching doesn't stall. Unloading asks for a
+  # GC collection at the next frame boundary (see `docs/gc.md`).
+  #
+  # ```
+  # manager = world.resource(SceneManager)
+  # manager.load("tideweave.baloa_cove")                  # replaces every loaded scene
+  # streamed = manager.load_async("tideweave.solis_vela") # additive, built in the background
+  # # ... later frames: streamed.state.loaded? ...
+  # manager.activate("tideweave.solis_vela")
+  # manager.unload("tideweave.baloa_cove")
+  # ```
   class SceneManager
     alias LoadCallback = Proc(Instance, Document, String, Nil)
+
+    # Background loads that may be adopted in one frame.
+    MOUNTS_PER_FRAME = 1
+
+    Log = ::Log.for("garnet.scene_manager")
+
+    # The `load_scene` actions whose `scene` argument names a scene to preload.
+    LOAD_SCENE_ACTIONS = {"garnet.load_scene", "garnet.ui.load_scene"}
 
     getter world : Garnet::World
     getter registry : Registry
     getter project : Editor::Project?
     getter database : Content::AssetDatabase?
     getter artifacts : Hash(String, Editor::Artifact)
-    getter active_id : String? = nil
-    getter active_spawn : String = ""
-    getter document : Document? = nil
-    getter instance : Instance? = nil
     property? auto_scene3d_root : Bool
     property? auto_screen_camera : Bool
     @prepared = false
     @on_load = [] of LoadCallback
+    @scenes = [] of LoadedScene
+    @active : LoadedScene?
+    @loads = [] of SceneLoad
+    @preloads = {} of String => SceneLoad
 
     def initialize(@world : Garnet::World, @registry : Registry, *,
                    @project : Editor::Project? = nil,
@@ -144,6 +258,48 @@ module Garnet::SceneData
                    @auto_scene3d_root : Bool = true,
                    @auto_screen_camera : Bool = true)
       @prepared = !@database.nil? && !@artifacts.empty?
+    end
+
+    # The loaded scenes, in load order.
+    def scenes : Array(LoadedScene)
+      @scenes.dup
+    end
+
+    # The loaded scene *id*, or `nil`.
+    def scene?(id : String) : LoadedScene?
+      @scenes.find(&.id.==(id))
+    end
+
+    # The active scene: the one `ActiveScene`, `#document` and `#instance`
+    # refer to, and the one `#reload` reloads.
+    def active : LoadedScene?
+      @active
+    end
+
+    def active_id : String?
+      @active.try(&.id)
+    end
+
+    def active_spawn : String
+      @active.try(&.spawn) || ""
+    end
+
+    def document : Document?
+      @active.try(&.document)
+    end
+
+    def instance : Instance?
+      @active.try(&.instance)
+    end
+
+    # Whether background loads are waiting to be adopted (see `#poll`).
+    def streaming? : Bool
+      !@loads.empty?
+    end
+
+    # Loads not yet adopted, and preloads still building.
+    def pending : Array(SceneLoad)
+      @loads + @preloads.values.reject(&.built?)
     end
 
     # Scans and prepares the project's `AssetDatabase` using the current
@@ -169,48 +325,58 @@ module Garnet::SceneData
       @on_load << ->(inst : Instance, doc : Document, id : String) { block.call(inst, doc, id); nil }
     end
 
-    # Loads and mounts scene *scene_id* (an asset alias/GUID, project-relative
-    # path, filesystem path, or registered scene asset ID) at the current World boundary.
+    # Loads scene *scene_id* (an asset alias/GUID, project-relative path,
+    # filesystem path, or registered scene asset ID) in place of every
+    # loaded scene and makes it active, at the current World boundary. A
+    # finished preload of it is used instead of building it again.
     def load(scene_id : String, *, spawn : String = "", snapshot : JSON::Any? = nil) : Instance
-      prepare_project
-      source = resolve_source(scene_id)
-      load_source(source, id: scene_id, spawn: spawn, snapshot: snapshot)
+      document = take_preload(scene_id) || build_document(scene_id)
+      replace(document, scene_id, spawn, snapshot).instance
     end
 
-    # Parses JSON *source*, builds its `Document` and `Instance`, tears down any
-    # previously active scene root, and adopts the new root into `#world`.
+    # Builds JSON *source* and loads it in place of every loaded scene, as the active one.
     def load_source(source : String, *, id : String = "<inline>", spawn : String = "",
                     snapshot : JSON::Any? = nil) : Instance
-      doc = Document.new(@registry, source)
-      inst = doc.preview
+      replace(Document.new(@registry, source), id, spawn, snapshot).instance
+    end
 
-      if @auto_scene3d_root && !inst.root.has_component?(Garnet::Scene::Components::Scene3DRoot)
-        inst.root << Garnet::Scene::Components::Scene3DRoot.new
+    # Loads scene *scene_id* next to the loaded scenes, now. It becomes
+    # active with *activate*, or when no scene is active.
+    def load_additive(scene_id : String, *, spawn : String = "", snapshot : JSON::Any? = nil,
+                      activate : Bool = false) : LoadedScene
+      unload(scene_id) if scene?(scene_id)
+      document = take_preload(scene_id) || build_document(scene_id)
+      mount(document, scene_id, spawn, snapshot, activate || @active.nil?)
+    end
+
+    # Builds scene *scene_id* on the world's `Jobs` pool and adopts it at a
+    # later frame boundary: next to the loaded scenes when *additive*, or in
+    # their place. With *preload_dependencies*, the scenes it can switch to
+    # are preloaded once it is adopted.
+    def load_async(scene_id : String, *, spawn : String = "", additive : Bool = true,
+                   activate : Bool = !additive, snapshot : JSON::Any? = nil,
+                   preload_dependencies : Bool = true) : SceneLoad
+      if (preload = @preloads.delete(scene_id)) && !preload.state.failed?
+        load = preload.promote(spawn, additive, activate, snapshot, preload_dependencies)
+        @loads << load
+        return load
       end
-      if @auto_screen_camera
-        ensure_screen_camera(inst)
-      end
+      load = SceneLoad.new(scene_id, submit(scene_id), spawn: spawn, additive: additive, activate: activate,
+        snapshot: snapshot, preload_dependencies: preload_dependencies)
+      @loads << load
+      load
+    end
 
-      snapshot.try { |state| @registry.restore(inst, state) }
+    # Builds scene *scene_id* in the background without adopting it, so a
+    # later `#load`, `#load_additive`, `#load_async` or `#request_load` of it
+    # only adopts the built tree.
+    def preload(scene_id : String) : SceneLoad
+      @preloads[scene_id] ||= SceneLoad.new(scene_id, submit(scene_id), mount: false)
+    end
 
-      if prev = @instance
-        @world.destroy(prev.root) unless prev.root.dead?
-      end
-
-      @world.adopt(inst.root)
-      @active_id = id
-      @active_spawn = spawn
-      @document = doc
-      @instance = inst
-
-      active = @world.resource(ActiveScene) { ActiveScene.new }
-      active.instance = inst
-      active.document = doc
-
-      @world.resource?(TriggerRuntime).try &.reset
-
-      @on_load.each &.call(inst, doc, id)
-      inst
+    # Whether scene *scene_id* is preloading or preloaded.
+    def preloaded?(scene_id : String) : Bool
+      @preloads.has_key?(scene_id)
     end
 
     # Requests a scene load safely from inside any system or action handler.
@@ -223,24 +389,148 @@ module Garnet::SceneData
       end
     end
 
-    # Reloads the currently active scene from its source.
+    # Reloads the active scene from its source, in place of every loaded scene.
     def reload : Instance?
-      id = @active_id || return nil
-      load(id, spawn: @active_spawn)
+      id = active_id || return nil
+      load(id, spawn: active_spawn)
     end
 
-    # Destroys the active scene root, if any.
+    # Makes loaded scene *scene_id* the active one.
+    def activate(scene_id : String) : LoadedScene
+      scene = scene?(scene_id) || raise Error.new("Scene #{scene_id} isn't loaded")
+      set_active(scene)
+      scene
+    end
+
+    # Destroys every loaded scene and forgets pending background loads.
     def unload : Nil
-      if prev = @instance
-        @world.destroy(prev.root) unless prev.root.dead?
+      @world.request_collect unless @scenes.empty?
+      @scenes.each { |scene| destroy(scene) }
+      @scenes.clear
+      @loads.clear
+      set_active(nil)
+    end
+
+    # Destroys loaded scene *scene_id*. When it was active, the most recently
+    # loaded remaining scene becomes active. Returns whether it was loaded.
+    def unload(scene_id : String) : Bool
+      scene = scene?(scene_id) || return false
+      destroy(scene)
+      @scenes.delete(scene)
+      set_active(@scenes.last?) if @active.same?(scene)
+      @world.request_collect
+      true
+    end
+
+    # The scenes *document* can switch to: the `scene` arguments of its
+    # `garnet.load_scene` and `garnet.ui.load_scene` actions, in tree order.
+    def dependencies(document : Document) : Array(String)
+      found = [] of String
+      collect_dependencies(document.tree, found)
+      found.uniq
+    end
+
+    # Adopts background loads whose build finished, at most
+    # `MOUNTS_PER_FRAME` per call, and drops failed ones after logging.
+    # `LoaderPlugin` runs it each frame; call it at a boundary otherwise.
+    def poll : Nil
+      mounted = 0
+      @loads.reject! do |load|
+        document = load.document?
+        if load.state.failed?
+          Log.error(exception: load.error) { "Scene #{load.id} failed to load" }
+          next true
+        end
+        next false unless document && mounted < MOUNTS_PER_FRAME
+        mounted += 1
+        scene = if load.additive?
+                  unload(load.id) if scene?(load.id)
+                  mount(document, load.id, load.spawn, load.snapshot, load.activate? || @active.nil?)
+                else
+                  replace(document, load.id, load.spawn, load.snapshot)
+                end
+        load.loaded(scene)
+        preload_dependencies(document) if load.preload_dependencies?
+        true
       end
-      @instance = nil
-      @document = nil
-      @active_id = nil
-      @world.resource?(ActiveScene).try do |active|
-        active.instance = nil
-        active.document = nil
+    end
+
+    private def submit(scene_id : String) : Jobs::Future(Document)
+      prepare_project
+      source = resolve_source(scene_id)
+      registry = @registry
+      @world.jobs.submit { Document.new(registry, source) }
+    end
+
+    private def build_document(scene_id : String) : Document
+      prepare_project
+      Document.new(@registry, resolve_source(scene_id))
+    end
+
+    # A finished or running preload of *scene_id*, waited for here.
+    private def take_preload(scene_id : String) : Document?
+      preload = @preloads.delete(scene_id) || return
+      preload.document!
+    rescue error
+      Log.warn(exception: error) { "Preloading #{scene_id} failed; building it again" }
+      nil
+    end
+
+    private def preload_dependencies(document : Document) : Nil
+      dependencies(document).each do |id|
+        next if scene?(id) || @preloads.has_key?(id)
+        preload(id)
+      rescue error : Error | IO::Error
+        Log.warn(exception: error) { "Could not preload scene #{id}" }
       end
+    end
+
+    private def collect_dependencies(value : JSON::Any, found : Array(String)) : Nil
+      if hash = value.as_h?
+        if (id = hash["id"]?.try(&.as_s?)) && LOAD_SCENE_ACTIONS.includes?(id)
+          hash["values"]?.try(&.["scene"]?).try(&.as_s?).try { |scene| found << scene unless scene.empty? }
+        end
+        hash.each_value { |child| collect_dependencies(child, found) }
+      elsif array = value.as_a?
+        array.each { |child| collect_dependencies(child, found) }
+      end
+    end
+
+    private def replace(document : Document, id : String, spawn : String, snapshot : JSON::Any?) : LoadedScene
+      @scenes.each { |scene| destroy(scene) }
+      had_scenes = !@scenes.empty?
+      @scenes.clear
+      @world.resource?(TriggerRuntime).try &.reset
+      scene = mount(document, id, spawn, snapshot, true)
+      @world.request_collect if had_scenes
+      scene
+    end
+
+    private def mount(document : Document, id : String, spawn : String, snapshot : JSON::Any?, activate : Bool) : LoadedScene
+      inst = document.preview
+      if @auto_scene3d_root && !inst.root.has_component?(Garnet::Scene::Components::Scene3DRoot)
+        inst.root << Garnet::Scene::Components::Scene3DRoot.new
+      end
+      ensure_screen_camera(inst) if @auto_screen_camera
+      snapshot.try { |state| @registry.restore(inst, state) }
+      @world.adopt(inst.root)
+      scene = LoadedScene.new(id, document, inst, spawn)
+      @scenes << scene
+      set_active(scene) if activate
+      @on_load.each &.call(inst, document, id)
+      scene
+    end
+
+    private def destroy(scene : LoadedScene) : Nil
+      root = scene.instance.root
+      @world.destroy(root) unless root.dead?
+    end
+
+    private def set_active(scene : LoadedScene?) : Nil
+      @active = scene
+      active = @world.resource(ActiveScene) { ActiveScene.new }
+      active.instance = scene.try(&.instance)
+      active.document = scene.try(&.document)
     end
 
     private def resolve_source(scene_id : String) : String
@@ -340,6 +630,11 @@ module Garnet::SceneData
         auto_screen_camera: @auto_screen_camera)
       world.add_resource(manager)
       @manager = manager
+
+      # Adopts scenes built in the background, at the frame's boundary.
+      world.schedule.add(:update, order: -100, name: "garnet.scene_loader.stream") do |w, _|
+        w.defer { manager.poll } if manager.streaming?
+      end
 
       world.schedule.add(:startup, order: -100, name: "garnet.scene_loader.startup") do |w, _|
         next if manager.instance
