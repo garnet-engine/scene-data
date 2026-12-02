@@ -204,6 +204,8 @@ class Garnet::Editor::Workspace
       ->(error : Exception) { report(error) }, ->(id : String?) { select_node(id) },
       camera_id: camera_id, hud_id: hud_id)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
+    @viewport.on_select_many = ->(ids : Array(String)) { select_nodes(ids); nil }
+    @viewport.view2d = Workspace.two_d_scene?(@document)
     @filter = U::TextField.new("", @font, 13_f32)
     @asset_filter = U::TextField.new("", @font, 13_f32)
     @palette_filter = U::TextField.new("", @font, 13_f32)
@@ -691,6 +693,11 @@ class Garnet::Editor::Workspace
     @collapsed_components.clear
     close_component_picker
     viewport.open(document)
+    if view = @scene_views[view_key]?
+      viewport.view2d, viewport.planar = view
+    else
+      viewport.view2d = Workspace.two_d_scene?(document)
+    end
     select_node(selected && document.preview[selected]? ? selected : nil)
     build_toolbar
     build_project
@@ -1117,6 +1124,7 @@ class Garnet::Editor::Workspace
       end,
       menu_action("Perspective") { viewport.preview_camera = false; set_projection(false) },
       menu_action("Front Orthographic") { viewport.preview_camera = false; set_projection(true) },
+      menu_action("2D") { viewport.preview_camera = false; set_view_2d },
       menu_action(viewport.live_scene? ? "Pause Live Scene" : "Animate Live Scene") do
         viewport.live_scene = !viewport.live_scene?
         build_toolbar
@@ -1134,7 +1142,13 @@ class Garnet::Editor::Workspace
         build_toolbar
       end,
     ]
-    view_label = viewport.preview_camera? ? "Camera View" : (viewport.planar? ? "Front View" : "3D View")
+    view_label = if viewport.preview_camera?
+                   "Camera View"
+                 elsif viewport.view2d?
+                   "2D View"
+                 else
+                   viewport.planar? ? "Front View" : "3D View"
+                 end
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
     @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
       element: Workspace.command_element("scene.preview")) do
@@ -1193,9 +1207,41 @@ class Garnet::Editor::Workspace
     actions
   end
 
+  # Switches the Scenes viewport to the 2D view, remembered per scene.
+  def set_view_2d : Nil
+    viewport.cancel
+    viewport.view2d = true
+    remember_view
+    build_toolbar
+  end
+
+  # Whether *document* holds 2D nodes and no 3D ones, so it opens in the
+  # 2D view.
+  def self.two_d_scene?(document : D::Document) : Bool
+    two_d = three_d = false
+    document.nodes.each do |node|
+      types = document.component_types(node.id)
+      two_d ||= types.includes?(D::Standard2D::Transform2D.scene_binding.schema.id)
+      three_d ||= types.includes?(E::Transform::TYPE)
+    end
+    two_d && !three_d
+  end
+
+  @scene_views = {} of String => Tuple(Bool, Bool)
+
+  private def view_key : String
+    @project_session.try(&.active_id) || @output
+  end
+
+  private def remember_view : Nil
+    @scene_views[view_key] = {viewport.view2d?, viewport.planar?}
+  end
+
   private def set_projection(planar : Bool) : Nil
     viewport.cancel
+    viewport.view2d = false
     viewport.planar = planar
+    remember_view
     viewport.tool = E::TransformTool::Move if planar && viewport.tool.orbit?
     build_toolbar
   end

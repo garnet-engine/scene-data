@@ -83,7 +83,9 @@ end
 describe Garnet::Editor::PluginSet do
   it "discovers annotated modes and plugins at compile time" do
     set = Garnet::Editor::PluginSet.discover
-    set.modes.map { |info| {info.id, info.title, info.order} }.should eq([{"sprites", "Sprites", 30}, {"audio", "Audio", 100}])
+    # A program that also links the workspace discovers its built-in Scenes and Code modes too.
+    fixture_modes = set.modes.reject(&.id.in?("scenes", "code"))
+    fixture_modes.map { |info| {info.id, info.title, info.order} }.should eq([{"sprites", "Sprites", 30}, {"audio", "Audio", 100}])
     set.plugins(PluginFixture::SpriteImporter).map(&.extensions).should eq([["aseprite", "ase"], ["ase1"]])
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"aseprite", "PluginFixture::SpriteImporter", "sprites"})
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"fixture.commands", "Garnet::Editor::CommandPlugin", nil})

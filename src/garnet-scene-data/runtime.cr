@@ -1,5 +1,6 @@
 require "../garnet-scene-data"
 require "./standard_3d"
+require "./standard_2d"
 require "./world_3d"
 require "./ui_actions"
 require "./editor/project"
@@ -98,6 +99,9 @@ module Garnet::SceneData
       reg = world.resource(Registry) { @registry }
       if @register_standard_3d && !reg.schema?(Transform3D::TYPE)
         Standard3D.register(reg, texture_resolver: @texture_resolver)
+      end
+      if @register_standard_3d && !reg.schema?("garnet.transform2d")
+        Standard2D.register(reg, texture_resolver: @texture_resolver)
       end
       if @register_standard_3d && !reg.schema?("garnet.terrain3d")
         World3D.register(reg, texture_resolver: @texture_resolver)

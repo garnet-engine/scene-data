@@ -3,6 +3,7 @@ require "garnet-scene-data/editor/viewport"
 require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "./workspace"
+require "garnet-scene-data/standard_2d"
 
 module ViewportFixture
   alias E = Garnet::Editor
@@ -780,4 +781,167 @@ it "registers workshop scenes from the asset database" do
   registry.asset_ids("mesh").should eq(%w(Block Cylinder))
   beacon = registry.instantiate(WorkshopProject::BEACON_ID, node: "spare")
   beacon["spare/lamp"][ViewportFixture::S::MeshDrawable3D]?.should_not be_nil
+end
+
+module View2DFixture
+  SOURCE = %({"version":1,"root":{"id":"stage","children":[
+    {"id":"board","components":[
+      {"type":"garnet.transform2d","version":1,"values":{}},
+      {"type":"garnet.sprite2d","version":1,"values":{"width":16,"height":22,"anchor_x":0,"anchor_y":0}}],
+     "children":[{"id":"light","components":[
+      {"type":"garnet.transform2d","version":1,"values":{"x":8.5,"y":11.5}},
+      {"type":"garnet.sprite2d","version":1,"values":{"width":0.7,"height":0.7}}]}]},
+    {"id":"camera","components":[{"type":"garnet.camera2d","version":1,"values":{"fit_x":-1,"fit_y":-1,"fit_width":18,"fit_height":24}}]}
+  ]}})
+
+  def self.registry : Garnet::SceneData::Registry
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard2D.register(registry)
+    registry
+  end
+
+  def self.editor : WorkshopEditor
+    WorkshopEditor.new(SOURCE, ViewportFixture.font, "workshop-unused.json", registry: registry)
+  end
+
+  def self.x(editor, id) : Float64
+    editor.document.property?(id, "garnet.transform2d", "x").try(&.as_f) || 0.0
+  end
+end
+
+private def present_2d(editor, router)
+  presented = editor.prepare_frame(1260_f32, 820_f32)
+  editor.viewport.present(presented)
+  router.present(presented.frame)
+  presented
+end
+
+private def screen_2d(editor, x : Float32, y : Float32) : Tuple(Float32, Float32)
+  camera = editor.viewport.projection || fail "No scene projection"
+  bounds = editor.viewport.scene_bounds || fail "No scene bounds"
+  point = camera.project(ViewportFixture::V.new(x, y, 0_f32)) || fail "Point off screen"
+  {bounds.x + point[0], bounds.y + point[1]}
+end
+
+describe "the 2D scene view" do
+  it "opens a 2D scene in the 2D view and remembers a switch to 3D" do
+    editor = View2DFixture.editor
+    Garnet::Editor::Workspace.two_d_scene?(editor.document).should be_true
+    editor.viewport.view2d?.should be_true
+    router = Garnet::UI::Router.new
+    present_2d(editor, router).frame.find(label: "2D View").size.should be >= 1
+    editor.run_command("scene.toggle_grid")
+    present_2d(editor, router)
+    WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json").tap do |workshop|
+      workshop.viewport.view2d?.should be_false
+      workshop.close
+    end
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "picks the topmost node and drags it with the move tool as one undoable edit" do
+    editor = View2DFixture.editor
+    editor.viewport.set_camera_2d(8_f32, 11_f32, 20_f32)
+    editor.set_tool(:move)
+    router = Garnet::UI::Router.new
+    present_2d(editor, router)
+    x, y = screen_2d(editor, 8.5_f32, 11.5_f32)
+    router.move(x, y)
+    router.down
+    router.move(x + 40_f32, y)
+    router.up
+    editor.selection.get.should eq("light")
+    View2DFixture.x(editor, "light").should be_close(10.5, 0.001)
+    editor.document.undo.should be_true
+    View2DFixture.x(editor, "light").should be_close(8.5, 0.001)
+
+    # The board under the light is picked away from it.
+    x, y = screen_2d(editor, 2_f32, 3_f32)
+    router.move(x, y)
+    router.down
+    router.up
+    editor.selection.get.should eq("board")
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "snaps a 2D move along an axis handle and rotates about the node" do
+    editor = View2DFixture.editor
+    editor.viewport.set_camera_2d(8_f32, 11_f32, 20_f32)
+    editor.select_node("light")
+    editor.set_tool(:move)
+    editor.update_snap { |snap| snap.enabled = true; snap.move_step = 1_f32 }
+    router = Garnet::UI::Router.new
+    presented = present_2d(editor, router)
+    scene = presented.scene || fail "No scene view"
+    handle = scene.handles.find { |item| item.gizmo == "transform2d" && item.id == "x" } || fail "No x handle"
+    bounds = editor.viewport.scene_bounds || fail "No bounds"
+    hx, hy = bounds.x + handle.point[0], bounds.y + handle.point[1]
+    router.move(hx, hy)
+    router.down
+    router.move(hx + 33_f32, hy + 15_f32)
+    router.up
+    View2DFixture.x(editor, "light").should be_close(10.5, 0.001)
+    editor.document.property?("light", "garnet.transform2d", "y").try(&.as_f).should eq(11.5)
+
+    editor.set_tool(:rotate)
+    editor.update_snap(&.angle_step=(90_f32))
+    presented = present_2d(editor, router)
+    scene = presented.scene || fail "No scene view"
+    handle = scene.handles.find { |item| item.gizmo == "transform2d" } || fail "No rotate handle"
+    cx, cy = screen_2d(editor, 10.5_f32, 11.5_f32)
+    router.move(bounds.x + handle.point[0], bounds.y + handle.point[1])
+    router.down
+    # A quarter turn clockwise on screen (y grows downwards).
+    router.move(cx, cy + 60_f32)
+    router.up
+    (editor.document.property?("light", "garnet.transform2d", "angle").try(&.as_f) || 0.0).should be_close(90.0, 0.001)
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "selects every node a box drag over empty space touches" do
+    editor = View2DFixture.editor
+    editor.viewport.set_camera_2d(8_f32, 11_f32, 10_f32)
+    editor.set_tool(:move)
+    router = Garnet::UI::Router.new
+    present_2d(editor, router)
+    sx, sy = screen_2d(editor, -4_f32, -4_f32)
+    ex, ey = screen_2d(editor, 9_f32, 12_f32)
+    router.move(sx, sy)
+    router.down
+    router.move(ex, ey)
+    present_2d(editor, router)
+    router.up
+    editor.selected_ids.sort.should eq(["board", "camera", "light"])
+    View2DFixture.x(editor, "light").should eq(8.5)
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "zooms about the pointer and frames the selection" do
+    editor = View2DFixture.editor
+    editor.viewport.set_camera_2d(0_f32, 0_f32, 10_f32)
+    router = Garnet::UI::Router.new
+    present_2d(editor, router)
+    x, y = screen_2d(editor, 5_f32, 5_f32)
+    editor.viewport.scroll(x, y, -200_f32)
+    editor.viewport.zoom2d.should be > 10_f32
+    present_2d(editor, router)
+    after = screen_2d(editor, 5_f32, 5_f32)
+    after[0].should be_close(x, 0.5)
+    after[1].should be_close(y, 0.5)
+    editor.select_node("light")
+    editor.viewport.frame_selection
+    editor.viewport.center2d.should eq({8.5_f32, 11.5_f32})
+    expect_raises(ArgumentError) { editor.viewport.set_camera_2d(0_f32, 0_f32, 0_f32) }
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
 end
