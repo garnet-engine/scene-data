@@ -791,6 +791,16 @@ build crashes at startup, `garnet edit` starts the last good build with
 `GARNET_EDITOR_BUILD_ERRORS` naming the log, and the console shows those
 errors (`show_build_errors`). A broken plugin never takes the editor away.
 
+When the project's game sources change (the editor checks its `.cr`
+files every second, skipping `lib`, `spec` and build output), the toolbar
+offers **Rebuild Editor**, which compiles the new code into the editor so
+Preview runs it. A running Preview survives the restart.
+`Registry#preview_snapshot` saves its runtime state and the live values of
+its components to `.garnet/preview-resume.json`, and `resume_preview` plays
+the same scene again and restores them with `Registry#restore_preview`.
+This is the only place game code reloads: player builds are final and
+never reload or take edits.
+
 Closing the editor saves the session with the layout in
 `.garnet/workspace.json`: the open scenes, the active one, the mode, the
 selection and the open code files. The next start reopens them

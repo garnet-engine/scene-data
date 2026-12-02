@@ -92,4 +92,21 @@ describe "Registry#sync_live" do
     registry.sync_live(game, document).should be_false
     game["cart"].dead?.should be_false
   end
+
+  it "saves a running scene's live values and restores them into a rebuilt one" do
+    registry, _document, game = LiveSyncSpec.running
+    game["cart"] << LiveSyncSpec::Motor.new(2.0, gear: 5, velocity: 9.0)
+    saved = registry.preview_snapshot(game)
+    saved["live"]["cart"]["sync.motor"]["gear"].should eq(5)
+    saved["live"]["sign"]?.should be_nil # live: false components can't be restored, so aren't saved
+
+    rebuilt = registry.build(LiveSyncSpec::SOURCE)
+    Garnet::World.new.adopt(rebuilt.root)
+    registry.restore_preview(rebuilt, saved).should be_empty
+    rebuilt["cart"][LiveSyncSpec::Motor].gear.should eq(5)
+    rebuilt["cart"][LiveSyncSpec::Motor].speed.should eq(2.0)
+
+    gone = JSON.parse(%({"version": 1, "state": {"version": 1, "nodes": {}}, "live": {"lamp": {"sync.motor": {"speed": 1}}}}))
+    registry.restore_preview(rebuilt, gone).should eq(["lamp.sync.motor"])
+  end
 end

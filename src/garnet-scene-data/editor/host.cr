@@ -538,6 +538,8 @@ module Garnet::Editor
       editor.language_server_factory = Workspace.default_language_server unless capture_dir
       # Reopen the last session; a scene named on the command line stays active.
       editor.restore_session(activate: scene.nil?) unless capture_dir
+      # A Preview running when Rebuild Editor restarted the editor resumes.
+      editor.resume_preview unless capture_dir
       ENV[CLI::EDITOR_BUILD_ERRORS_ENV]?.try { |log| editor.show_build_errors(log) unless log.empty? }
       # Engine and plugin code log with the standard `::Log`; their entries go
       # to the editor console (and its MCP server) as well as standard error.
