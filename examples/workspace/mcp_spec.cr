@@ -297,7 +297,7 @@ describe "the editor's MCP server" do
       result = MCPFixture.call(editor, url, "set_import_settings", {"id" => id, "settings" => JSON.parse(%({"upper":true}))})
       result["isError"].as_bool.should be_false
       sidecar = JSON.parse(File.read(File.join(root, "scenes", "todo.memo#{Garnet::Content::AssetDatabase::SIDECAR}")))
-      sidecar["settings"]["upper"].should eq(true)
+      sidecar["settings"]["upper"].as_bool.should be_true
       deadline = Time.instant + 10.seconds
       until editor.log_buffer.entries.any?(&.message.includes?("Refreshed project assets"))
         raise "The reimport did not finish" if Time.instant > deadline

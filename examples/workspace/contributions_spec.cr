@@ -250,10 +250,10 @@ describe Garnet::Editor::Contributions do
         frame(editor)
         sleep 5.milliseconds
       end
-      session.database.settings(note.reference)["loud"].should eq(true)
+      session.database.settings(note.reference)["loud"].as_bool.should be_true
       NoteFixture.imports.should contain("hello")
       sidecar = JSON.parse(File.read(File.join(root, "scenes", "notes", "hello.note#{Garnet::Content::AssetDatabase::SIDECAR}")))
-      sidecar["settings"]["loud"].should eq(true)
+      sidecar["settings"]["loud"].as_bool.should be_true
       router.close
     end
   end

@@ -67,16 +67,7 @@ module Garnet::Editor
 
     # Runs `asset` subcommand *args* against the project's asset database.
     def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory) : JSON::Any
-      kind = nil.as(String?)
-      id = nil.as(String?)
-      positional = [] of String
-      OptionParser.parse(args) do |parser|
-        parser.on("--kind KIND", "Asset kind") { |value| kind = value }
-        parser.on("--id ID", "Logical asset ID") { |value| id = value }
-        parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}. #{ASSET_USAGE}") }
-        parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
-        parser.unknown_args { |before, after| positional.concat(before).concat(after) }
-      end
+      kind, id, positional = parse_asset_args(args)
       verb = positional.shift? || raise ArgumentError.new(ASSET_USAGE)
       database = project.database(registry_factory.call(project))
       database.scan
@@ -105,6 +96,22 @@ module Garnet::Editor
       else
         raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
       end
+    end
+
+    # Splits `asset` *args* into the `--kind` and `--id` options and the
+    # positional arguments.
+    private def self.parse_asset_args(args : Array(String)) : {String?, String?, Array(String)}
+      kind = nil.as(String?)
+      id = nil.as(String?)
+      positional = [] of String
+      OptionParser.parse(args) do |parser|
+        parser.on("--kind KIND", "Asset kind") { |value| kind = value }
+        parser.on("--id ID", "Logical asset ID") { |value| id = value }
+        parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}. #{ASSET_USAGE}") }
+        parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
+        parser.unknown_args { |before, after| positional.concat(before).concat(after) }
+      end
+      {kind, id, positional}
     end
 
     # Merges KEY=VALUE *pairs* into the asset's settings and reimports it.

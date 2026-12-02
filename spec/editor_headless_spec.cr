@@ -131,7 +131,7 @@ describe Garnet::Editor::Headless do
       status.should eq(0)
       json(result)["settings"].should eq(JSON.parse(%({"loud":true,"repeat":2})))
       sidecar = JSON.parse(File.read(File.join(root, "assets", "hello.note#{Garnet::Content::AssetDatabase::SIDECAR}")))
-      sidecar["settings"]["loud"].should eq(true)
+      sidecar["settings"]["loud"].as_bool.should be_true
 
       status, _, error = headless(["asset", "settings", id, "repeat=9"], root)
       status.should eq(1)
