@@ -517,6 +517,7 @@ class Garnet::Editor::Workspace
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
     poll_code_tools
+    poll_game_sources
     process_mcp
     diagnostics.measure(:scene_sync) do
       viewport.sync
@@ -1039,6 +1040,10 @@ class Garnet::Editor::Workspace
       top << button(item.label, test_id: "toolbar:#{item.command}", element: Workspace.command_element(item.command)) { run_command(item.command) }
     end
     actions = [] of U::MenuAction
+    if game_code_changed?
+      top << button("Rebuild Editor", variant: :primary, test_id: "rebuild-editor",
+        element: Workspace.command_element("editor.rebuild")) { request_restart }
+    end
     if session = @project_session
       if @build
         status = @player_started ? "Player running" : "Building"

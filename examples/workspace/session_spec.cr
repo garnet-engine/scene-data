@@ -94,4 +94,40 @@ describe "the editor across restarts" do
       FileUtils.rm_rf(root)
     end
   end
+
+  it "offers Rebuild Editor when game code changes and resumes Preview after the restart" do
+    root = SessionFixture.project
+    font = SessionFixture.font
+    editor = SessionFixture.editor(root, font)
+    begin
+      editor.check_game_sources.should be_false
+      File.touch(File.join(root, "game.cr"), Time.utc + 5.seconds)
+      editor.check_game_sources.should be_true
+      editor.frame(1260_f32, 820_f32).find(test_id: "rebuild-editor").size.should eq(1)
+
+      editor.play
+      editor.frame(1260_f32, 820_f32)
+      game = editor.viewport.game || fail "Preview isn't running"
+      type = Garnet::Editor::Transform::TYPE
+      moved = editor.registry.live_values(game["rotor"], type) || fail "Rotor has no live transform"
+      moved["x"] = JSON::Any.new(6.5)
+      editor.registry.write_live(game, "rotor", type, moved)
+      editor.run_command("editor.rebuild").should be_true
+      File.file?(File.join(root, ".garnet", "preview-resume.json")).should be_true
+    ensure
+      editor.close
+    end
+
+    restarted = SessionFixture.editor(root, font)
+    begin
+      restarted.resume_preview.should be_true
+      game = restarted.viewport.game || fail "Preview didn't resume"
+      restarted.registry.live_values(game["rotor"], Garnet::Editor::Transform::TYPE).try(&.["x"]?).should eq(JSON::Any.new(6.5))
+      File.file?(File.join(root, ".garnet", "preview-resume.json")).should be_false
+      restarted.resume_preview.should be_false
+    ensure
+      restarted.close
+      FileUtils.rm_rf(root)
+    end
+  end
 end

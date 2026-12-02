@@ -107,6 +107,44 @@ module Garnet::SceneData
       restore_nodes(snapshot) { |id| index[id]? }
     end
 
+    # Everything a running scene needs to resume after the editor restarts:
+    # the registered runtime state (`#snapshot`) and the live values of each
+    # authored component that can be read back and edited live
+    # (`#live_values`, `#write_live`), keyed by node ID. Used by the editor's Preview; player builds don't resume.
+    def preview_snapshot(instance : Instance) : JSON::Any
+      live = {} of String => JSON::Any
+      instance.values.each_key do |(node, type)|
+        next unless live_readable?(type) && live_editable?(type) && (entity = instance[node]?) && !entity.dead?
+        values = live_values(entity, type) || next
+        components = (live[node] ||= JSON::Any.new({} of String => JSON::Any)).as_h
+        components[type] = JSON::Any.new(values)
+      end
+      JSON::Any.new({"version" => JSON::Any.new(1_i64), "state" => snapshot(instance), "live" => JSON::Any.new(live)})
+    end
+
+    # Writes a `#preview_snapshot` back onto a newly built, running
+    # *instance*: its runtime state, then the live values of components that
+    # can be edited live. Returns the locations skipped because their node or
+    # component no longer exists or rejects the values.
+    def restore_preview(instance : Instance, snapshot : JSON::Any) : Array(String)
+      skipped = snapshot["state"]?.try { |state| restore(instance, state) } || [] of String
+      snapshot["live"]?.try(&.as_h?).try &.each do |node, components|
+        components.as_h?.try &.each do |type, values|
+          location = "#{node}.#{type}"
+          unless instance[node]? && instance.values.has_key?({node, type}) && live_editable?(type) && (data = values.as_h?)
+            skipped << location
+            next
+          end
+          begin
+            write_live(instance, node, type, data)
+          rescue Error
+            skipped << location
+          end
+        end
+      end
+      skipped
+    end
+
     private def capture_node(entity : Garnet::Entity) : JSON::Any?
       entries = [] of JSON::Any
       @states.each_value do |state|

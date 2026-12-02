@@ -23,14 +23,95 @@ class Garnet::Editor::Workspace
     log("Left out by the profile: #{excluded.join(", ")}") unless excluded.empty?
   end
 
-  # Saves everything and asks `garnet edit` to rebuild the editor (with its
-  # project plugins) and start it again in the same session.
+  # How often the game sources are checked for changes.
+  SOURCE_POLL = 1.second
+  # Directories of a project that hold no game sources.
+  SOURCE_SKIP = %w[lib .garnet .shards bin build build-web spec node_modules]
+  # Where a running Preview is saved across a Rebuild Editor restart.
+  PREVIEW_RESUME = ".garnet/preview-resume.json"
+
+  @source_stamps : Hash(String, Time)?
+  @sources_checked_at = Time.instant
+  # Whether game sources changed since this editor was built.
+  getter? game_code_changed = false
+
+  # Saves everything and asks `garnet edit` to rebuild the editor (with the
+  # project's game code and plugins) and start it again in the same
+  # session. A running Preview is saved and resumes after the restart.
   def request_restart : Nil
     raise ArgumentError.new("Rebuilding the editor needs a project started with garnet edit") unless session = @project_session
     session.save_all
     @code_pane.save_all
+    save_preview_for_restart(session)
     @restart_requested = true
     log("Rebuilding the editor")
+  end
+
+  private def save_preview_for_restart(session : E::ProjectSession) : Nil
+    game = viewport.game || return
+    path = session.project.local_path(PREVIEW_RESUME)
+    Dir.mkdir_p(File.dirname(path))
+    data = {"scene" => JSON::Any.new(session.active_id), "snapshot" => @registry.preview_snapshot(game)}
+    E.write_atomic(path) { |file| file << data.to_json }
+  end
+
+  # Restarts Preview from the state saved by `#request_restart`, if any, when
+  # the same scene is active. The saved file is removed either way.
+  def resume_preview : Bool
+    session = @project_session || return false
+    path = session.project.local_path(PREVIEW_RESUME)
+    return false unless File.file?(path)
+    data = JSON.parse(File.read(path))
+    File.delete?(path)
+    return false unless data["scene"]?.try(&.as_s?) == session.active_id
+    play
+    game = viewport.game || return false
+    skipped = @registry.restore_preview(game, data["snapshot"])
+    log("Preview resumed where it was#{skipped.empty? ? "" : " (#{skipped.size} values no longer apply)"}")
+    true
+  rescue error : JSON::ParseException | IO::Error | D::Error
+    report(error)
+    false
+  end
+
+  # Checks the project's game sources every `SOURCE_POLL` and, when one
+  # changed, says Rebuild Editor runs the new code in Preview.
+  protected def poll_game_sources : Nil
+    return if Time.instant - @sources_checked_at < SOURCE_POLL
+    check_game_sources
+  end
+
+  # Checks the game sources now. Returns whether they changed since this
+  # editor was built (the first check only records them).
+  def check_game_sources : Bool
+    session = @project_session || return false
+    @sources_checked_at = Time.instant
+    stamps = Workspace.source_stamps(session.project.root)
+    previous = @source_stamps
+    @source_stamps = stamps
+    return @game_code_changed if previous.nil? || previous == stamps || @game_code_changed
+    @game_code_changed = true
+    log("Game code changed: run Rebuild Editor to use it in Preview")
+    build_toolbar
+    true
+  end
+
+  # Modification times of the Crystal sources under *root*, skipping
+  # dependencies, build output and specs.
+  def self.source_stamps(root : String) : Hash(String, Time)
+    stamps = {} of String => Time
+    pending = [root]
+    while directory = pending.pop?
+      Dir.each_child(directory) do |name|
+        path = File.join(directory, name)
+        if File.directory?(path)
+          pending << path unless SOURCE_SKIP.includes?(name) || name.starts_with?('.')
+        elsif name.ends_with?(".cr")
+          stamps[path] = File.info(path).modification_time
+        end
+      end
+    end
+    stamps
   end
 
   # Shows the log at *path* that `garnet edit` wrote when it fell back to
