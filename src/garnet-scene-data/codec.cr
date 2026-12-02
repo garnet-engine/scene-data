@@ -23,6 +23,13 @@ module Garnet::SceneData
   # * `asset`: makes a `String` field a typed asset reference of that kind.
   # * `slot`: makes an `ActionLink(E)` field an action link compatible with that `EventSlot(E)`.
   # * `label`: inspector label.
+  # * `doc`: a longer explanation, shown as the field's tooltip.
+  # * `group`: the inspector group the field is shown under.
+  # * `visible_if`: `{"sibling_key", value}`; the field shows only while
+  #   that sibling holds that value.
+  # * `step`: the increment numeric controls move in.
+  # * `read_only`: shows the value without letting it be edited.
+  # * `units`: shown after numeric values, such as `"m"`.
   annotation Property
   end
 
@@ -82,17 +89,20 @@ module Garnet::SceneData
             \{% key = ann[:key] || ivar.name.stringify %}
             \{% nilable = ivar.type.nilable? %}
             \{% if ann[:slot] %}
-              fields << ::Garnet::SceneData::Field.action(\{{key}}, \{{ann[:slot]}}, required: !\{{nilable}}, label: \{{ann[:label]}})
+              field = ::Garnet::SceneData::Field.action(\{{key}}, \{{ann[:slot]}}, required: !\{{nilable}}, label: \{{ann[:label]}})
             \{% else %}
               \{% default = ann[:default] %}
               \{% if default.is_a?(NilLiteral) && ivar.has_default_value? %}
                 \{% default = ivar.default_value %}
               \{% end %}
-              fields << ::Garnet::SceneData::Codec.field(\{{key}}, \{{ivar.type}},
+              field = ::Garnet::SceneData::Codec.field(\{{key}}, \{{ivar.type}},
                 minimum: \{{ann[:min]}}.try(&.to_f64), maximum: \{{ann[:max]}}.try(&.to_f64),
                 default: \{% if default.is_a?(NilLiteral) %}nil\{% else %}::Garnet::SceneData::Codec.default((\{{default}}), \{{ivar.type}})\{% end %},
                 asset: \{{ann[:asset]}}, label: \{{ann[:label]}})
             \{% end %}
+            fields << field.describe(doc: \{{ann[:doc]}}, group: \{{ann[:group]}},
+              visible_if: \{% if ann[:visible_if] %}{ \{{ann[:visible_if][0]}}, JSON.parse((\{{ann[:visible_if][1]}}).to_json) }\{% else %}nil\{% end %},
+              step: \{{ann[:step]}}, read_only: \{{ann[:read_only]}}, units: \{{ann[:units]}})
           \{% end %}
         \{% end %}
         fields

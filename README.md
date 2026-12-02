@@ -67,7 +67,26 @@ registry.register(Gate, Lever, Bridge) # or several, in order (not `{A, B}.each 
 `Property` takes `key:` (defaults to the variable name; pin it before
 renaming the variable), `min:`, `max:`, `default:` (defaults to the variable
 initializer), `asset:` (a typed asset reference on a `String`), `slot:` (an
-action link on an `ActionLink(E)`) and `label:`. Variables without `Property`
+action link on an `ActionLink(E)`) and `label:`.
+
+`Property` also takes inspector metadata:
+- `doc:` is shown as the label's tooltip.
+- `group:` puts fields under a collapsible header.
+- `visible_if: {"motion", "ping_pong"}` shows the field only while that
+  sibling holds that value.
+- `step:` quantises sliders.
+- `read_only: true` shows the value without a control.
+- `units:` is shown after the value, such as `"m/s"`.
+
+The same metadata reaches `Field` (and `Field#describe` for hand-written
+schemas), the field descriptions tools read, and the JSON Schema
+(`description` and `readOnly`). The inspector edits arrays and records with
+nested controls: add, remove and reorder items, and edit record fields.
+Each change is one undoable edit. Forms that collect values before
+submitting (Add Component, batch edits and action arguments) still take
+arrays and records as JSON.
+
+Variables without `Property`
 stay runtime-owned: decoding calls `new` with one named argument per authored
 field, so constructor validation still runs, and a live edit replaces only
 the authored fields with `copy_with`. `@[Data::Component(..., live: false)]`
