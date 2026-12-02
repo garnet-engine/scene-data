@@ -798,7 +798,10 @@ The Code mode edits the project's files with `garnet-code-editor`. The
 first time it opens, the editor host starts crystalline (or
 `GARNET_CRYSTALLINE`) for `.cr` files. It starts from the project directory
 with the `CRYSTAL_PATH` that `garnet env` reports, so it resolves the
-project's shards. Errors show inline and in the gutter, hover shows types,
+project's shards. crystalline needs a `shard.yml` at the project root whose
+`crystalline.main` names the file to type-check (`garnet new` writes one);
+the editor logs a hint when it is missing. It checks saved files, so errors
+show after a save, inline and in the gutter, hover shows types,
 completion merges the server's suggestions, and **Go to Definition**
 (F12, or mod+click) opens the target. The **Start Language Server** and
 **Stop Language Server** commands control it. Hosts can supply another
