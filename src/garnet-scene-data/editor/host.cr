@@ -85,6 +85,8 @@ module Garnet::Editor
         @ready = false
         @init_error : Exception?
         @thread : Thread?
+        @capture_wanted = false
+        @captured : G::Image?
 
         getter frames_rendered : UInt64 = 0_u64
         getter scene_jobs_rendered : UInt64 = 0_u64
@@ -114,6 +116,20 @@ module Garnet::Editor
             merged_game = game_job || @pending.try(&.game_job)
             @pending = FramePacket.new(drawing, width, height, merged_scene, merged_game)
             @cond.signal
+          end
+        end
+
+        # Asks for a readback of the next frame drawn; `#take_capture` returns it.
+        def request_capture : Nil
+          @queue_mutex.synchronize { @capture_wanted = true }
+        end
+
+        # The frame captured since `#request_capture`, once there is one.
+        def take_capture : G::Image?
+          @queue_mutex.synchronize do
+            image = @captured
+            @captured = nil
+            image
           end
         end
 
@@ -209,6 +225,14 @@ module Garnet::Editor
               with_cgl_lock do
                 r.with_frame_targets do
                   img = r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                  if @queue_mutex.synchronize { @capture_wanted }
+                    readback = r.readback(img)
+                    @queue_mutex.synchronize do
+                      @captured = readback
+                      @capture_wanted = false
+                    end
+                    ::GLFW.post_empty_event
+                  end
                   r.present(img, pkt.width, pkt.height)
                 end
                 @window.swap_buffers
@@ -245,8 +269,12 @@ module Garnet::Editor
     # Pure-Crystal PNG writer replacing external `sips` calls for headless
     # editor screenshot captures.
     def self.save_png(renderer, texture : G::Texture, path : String) : Nil
-      image = renderer.readback(texture)
       Dir.mkdir_p(File.dirname(path))
+      File.write(path, png_bytes(renderer.readback(texture)))
+    end
+
+    # *image* encoded as an 8-bit RGB PNG (linear images are converted to sRGB).
+    def self.png_bytes(image : G::Image) : Bytes
       srgb = Array(UInt8).new(256) do |b|
         v = b / 255.0
         ((v <= 0.0031308 ? v * 12.92 : 1.055 * (v ** (1.0 / 2.4)) - 0.055) * 255.0).round.clamp(0, 255).to_u8
@@ -265,7 +293,8 @@ module Garnet::Editor
           end
         end
       end
-      File.open(path, "wb") do |io|
+      io = IO::Memory.new
+      begin
         io.write(Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         ihdr = IO::Memory.new
         ihdr.write_bytes(image.width.to_u32, IO::ByteFormat::BigEndian)
@@ -283,6 +312,7 @@ module Garnet::Editor
         write_png_chunk(io, "IDAT", idat.to_slice)
         write_png_chunk(io, "IEND", Bytes.empty)
       end
+      io.to_slice
     end
 
     private def self.write_png_chunk(io : IO, kind : String, data : Bytes) : Nil
@@ -339,6 +369,37 @@ module Garnet::Editor
         canvas.translate(dx, dy)
         canvas.draw_image(G::TextureRegion.new(texture), dw, dh)
       end
+    end
+
+    # The port the editor's MCP server prefers, so agent configurations
+    # stay valid across launches; `GARNET_EDITOR_MCP_PORT` overrides it.
+    MCP_PORT = 7341
+
+    # Starts the editor's MCP server unless `GARNET_EDITOR_MCP=0`, and writes
+    # `.garnet/mcp.json` (`url`, `token`, `pid`) for agents to find it. The
+    # token persists in `.garnet/mcp-token`; both files are readable only by
+    # the user. Returns the discovery file's path.
+    def self.start_mcp(editor : Workspace, project : Project) : String?
+      return if ENV["GARNET_EDITOR_MCP"]? == "0"
+      token_path = project.local_path(".garnet/mcp-token")
+      Dir.mkdir_p(File.dirname(token_path))
+      token = File.read(token_path).strip if File.file?(token_path)
+      unless token && token.size >= 32
+        token = Random::Secure.hex(24)
+        File.write(token_path, token, perm: 0o600)
+      end
+      port = ENV["GARNET_EDITOR_MCP_PORT"]?.try(&.to_i?) || MCP_PORT
+      url = begin
+        editor.start_mcp(port, token)
+      rescue Socket::BindError
+        editor.start_mcp(0, token)
+      end
+      discovery = project.local_path(".garnet/mcp.json")
+      File.write(discovery, {url: url, token: token, pid: Process.pid}.to_json, perm: 0o600)
+      discovery
+    rescue error : Socket::Error | IO::Error
+      editor.report(error)
+      nil
     end
 
     # The first argument that makes an editor build run `Headless` commands.
@@ -473,6 +534,11 @@ module Garnet::Editor
         config.bind("*", :info, editor.log_buffer)
         config.bind("*", :warn, ::Log::IOBackend.new(STDERR))
       end
+
+      # Agents work through the editor's MCP server (see `MCP`).
+      mcp_file = capture_dir ? nil : start_mcp(editor, project)
+      screenshots = [] of Proc(Bytes, Nil)
+      editor.screenshot_provider = ->(deliver : Proc(Bytes, Nil)) { screenshots << deliver; nil }
 
       {% if Garnet::Graphics.has_constant?(:STBDecoder) %}
         image_decoder = G::STBDecoder.new
@@ -702,7 +768,8 @@ module Garnet::Editor
             else
               GLFW.wait_events(0.05)
             end
-            Fiber.yield if editor.jobs_pending?
+            # Background jobs and the MCP server run on fibers of this thread.
+            Fiber.yield if editor.jobs_pending? || editor.mcp
 
             if host.closed?
               if !allow_quit && capture_dir.nil? && editor.code_pane.dirty?
@@ -777,6 +844,11 @@ module Garnet::Editor
               {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
                 host.swap_buffers
               {% end %}
+              if !screenshots.empty? && (img = target_image)
+                png = png_bytes(sr.readback(img))
+                screenshots.each(&.call(png))
+                screenshots.clear
+              end
               if (cdir = capture_dir) && (img = target_image)
                 capture_frames += 1
                 if capture_frames >= 2
@@ -785,8 +857,20 @@ module Garnet::Editor
                 end
               end
             end
-            active = editor.viewport.live_scene? || editor.jobs_pending? || settling
-            immediate = false
+            {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
+              # The render thread reads back the next frame it draws.
+              if (thread = render_thread) && !screenshots.empty?
+                if image = thread.take_capture
+                  png = png_bytes(image)
+                  screenshots.each(&.call(png))
+                  screenshots.clear
+                else
+                  thread.request_capture
+                end
+              end
+            {% end %}
+            active = editor.viewport.live_scene? || editor.jobs_pending? || settling || !screenshots.empty?
+            immediate = !screenshots.empty?
           end
         ensure
           {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
@@ -794,6 +878,7 @@ module Garnet::Editor
           {% end %}
           sync_renderer.try &.close
           input.close
+          mcp_file.try { |path| File.delete?(path) }
         end
       end
     end
