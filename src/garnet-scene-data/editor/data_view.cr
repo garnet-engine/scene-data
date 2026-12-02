@@ -246,22 +246,25 @@ class Garnet::Editor::Workspace
       panel << label("Record", size: 14_f32)
     end
     values = document.values(row)
-    document.schema.fields.each do |info|
-      line = inline
-      commit = ->(value : JSON::Any) { apply_data([D::DataOperation.set(row, info.key, value)]); nil }
-      read = value_control(line, info, values[info.key]? || info.default, "data", field_label(info), on_commit: commit)
-      info.units.try { |units| line << label(units, muted: true, size: 11_f32) }
-      unless info.kind.array? || info.kind.record?
-        line << button("Set", variant: :quiet, test_id: "data-set:#{info.key}") do
-          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-          commit.call(value)
-        end
+    document.schema.fields.each { |info| panel << data_field_line(info, row, values) }
+  end
+
+  # One field of the row editor: its control, Set, and Reset when it has a value to drop.
+  private def data_field_line(info : D::Field, row : String?, values : Hash(String, JSON::Any)) : Entity
+    line = inline
+    commit = ->(value : JSON::Any) { apply_data([D::DataOperation.set(row, info.key, value)]); nil }
+    read = value_control(line, info, values[info.key]? || info.default, "data", field_label(info), on_commit: commit)
+    info.units.try { |units| line << label(units, muted: true, size: 11_f32) }
+    unless info.kind.array? || info.kind.record?
+      line << button("Set", variant: :quiet, test_id: "data-set:#{info.key}") do
+        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+        commit.call(value)
       end
-      if values.has_key?(info.key) && (!info.required? || info.default)
-        line << button("Reset", variant: :quiet, test_id: "data-reset:#{info.key}") { apply_data([D::DataOperation.unset(row, info.key)]) }
-      end
-      panel << line
     end
+    if values.has_key?(info.key) && (!info.required? || info.default)
+      line << button("Reset", variant: :quiet, test_id: "data-reset:#{info.key}") { apply_data([D::DataOperation.unset(row, info.key)]) }
+    end
+    line
   end
 
   private def build_row_tools(panel : Entity, file : E::DataFile) : Nil

@@ -89,8 +89,10 @@ describe "data assets in the editor" do
       listed = DataFixture.call(editor, url, "list_assets", {"kind" => JSON::Any.new("data")})["structuredContent"]["result"].as_a
       listed.map(&.["id"].as_s).should eq(["items"])
 
-      operations = JSON.parse(%([{"op": "add_row", "row": "sword", "value": {"name": "Sword", "price": 120}},
-                                 {"op": "add_row", "row": "apple", "value": {"name": "Apple", "stackable": true}}]))
+      operations = JSON.parse(<<-JSON)
+        [{"op": "add_row", "row": "sword", "value": {"name": "Sword", "price": 120}},
+         {"op": "add_row", "row": "apple", "value": {"name": "Apple", "stackable": true}}]
+        JSON
       applied = DataFixture.call(editor, url, "apply_operations", {"document" => JSON::Any.new("items"), "operations" => operations})
       applied["structuredContent"]["rows"].should eq(JSON.parse(%(["sword","apple"])))
       applied["structuredContent"]["dirty"].as_bool.should be_true
