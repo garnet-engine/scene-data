@@ -126,8 +126,10 @@ module Garnet::SceneData
     def self.field_schema(field : Field) : JSON::Any
       result = value_schema(field)
       field.label.try { |label| result["title"] = string(label) }
+      field.doc.try { |text| result["description"] = string(text) }
+      result["readOnly"] = JSON::Any.new(true) if field.read_only?
       field.default.try { |value| result["default"] = value }
-      if (type = field.reference_type) && (field.kind.entity? || field.kind.asset?)
+      if field.doc.nil? && (type = field.reference_type) && (field.kind.entity? || field.kind.asset?)
         result["description"] = string(field.kind.entity? ? "ID of a node with a #{type} component" : "ID of a #{type} asset")
       end
       if field.required? || !field.default.nil?

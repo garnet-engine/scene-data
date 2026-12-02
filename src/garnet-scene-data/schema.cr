@@ -70,6 +70,19 @@ module Garnet::SceneData
     getter event_slot : String?
     # Returns an optional human-readable label for inspectors.
     getter label : String?
+    # A longer explanation, shown as the field's tooltip.
+    getter doc : String?
+    # The inspector group the field is shown under (fields without one come first).
+    getter group : String?
+    # Shows the field only while the sibling field named first holds the
+    # value second, such as `{"kind", JSON::Any.new("spot")}`.
+    getter visible_if : Tuple(String, JSON::Any)?
+    # The increment numeric controls move in.
+    getter step : Float64?
+    # Whether inspectors show the value without letting it be edited.
+    getter? read_only : Bool = false
+    # A unit shown after numeric values, such as `"m"` or `"°"`.
+    getter units : String?
     @options : ::Array(String)?
     @children : ::Array(Field)?
 
@@ -171,6 +184,34 @@ module Garnet::SceneData
       new(key, :record, required, default: default, fields: fields, label: label)
     end
 
+    # A copy with inspector metadata: *doc*, *group*, *visible_if* (a
+    # sibling key and the value it must hold), *step*, *read_only* and
+    # *units*, and a *label*. Arguments left nil keep the current value.
+    def describe(*, doc : String? = nil, group : String? = nil, visible_if : Tuple(String, JSON::Any)? = nil,
+                 step : Number? = nil, read_only : Bool? = nil, units : String? = nil, label : String? = nil) : self
+      if step && !(step.to_f64.finite? && step > 0)
+        raise ArgumentError.new("Field #{@key} needs a positive step")
+      end
+      copy = self
+      doc.try { |value| copy.doc = value }
+      group.try { |value| copy.group = value }
+      visible_if.try { |value| copy.visible_if = value }
+      step.try { |value| copy.step = value.to_f64 }
+      copy.read_only = read_only unless read_only.nil?
+      units.try { |value| copy.units = value }
+      label.try { |value| copy.label = value }
+      copy
+    end
+
+    protected setter doc : String?, group : String?, visible_if : Tuple(String, JSON::Any)?, step : Float64?,
+      read_only : Bool, units : String?, label : String?
+
+    # Whether the field shows when its sibling values are *values* (see `#visible_if`).
+    def visible?(values : Hash(String, JSON::Any)) : Bool
+      condition = @visible_if || return true
+      values[condition[0]]? == condition[1]
+    end
+
     # Returns the option names of an `Enum` field.
     def options : ::Array(String)?
       @options.try(&.dup)
@@ -198,6 +239,12 @@ module Garnet::SceneData
         reference_type.try { |value| json.field "reference_type", value }
         event_slot.try { |value| json.field "event_slot", value }
         label.try { |value| json.field "label", value }
+        doc.try { |value| json.field "doc", value }
+        group.try { |value| json.field "group", value }
+        visible_if.try { |(sibling, value)| json.field("visible_if") { json.object { json.field "field", sibling; json.field "equals", value } } }
+        step.try { |value| json.field "step", value }
+        json.field "read_only", true if read_only?
+        units.try { |value| json.field "units", value }
         @options.try { |value| json.field "options", value }
         element.try { |value| json.field "element", value }
         json.field "fields", fields if kind.record?

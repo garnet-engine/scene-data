@@ -484,6 +484,7 @@ class Garnet::Editor::Workspace
     diagnostics.measure(:panel_update) do
       refresh
       refresh_status_bar
+      refresh_field_tooltip
     end
     # States, bindings, attention and styles, once the panels are current.
     @ui_world.frame(delta.total_seconds.to_f32)
@@ -1452,7 +1453,7 @@ class Garnet::Editor::Workspace
         if type == E::Transform::TYPE
           inspect_transform(section, id, inherited)
         else
-          schema.fields.each { |schema_field| inspect_field(section, id, schema, schema_field, inherited) }
+          inspect_fields(section, id, schema, inherited)
         end
       end
       @inspector << section
@@ -1778,8 +1779,11 @@ class Garnet::Editor::Workspace
     extra_rows = [] of Entity
     hooks = FieldHooks.new
     binding = nil.as(U::ValueBinding(JSON::Any?)?)
-    if asset_type
-      row << label(field_label(info), muted: true, size: 12_f32)
+    if info.read_only?
+      read_only_value(row, info, current)
+      hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
+    elsif asset_type
+      row << field_name(info)
       row << spacer
       row << label(current.try(&.as_s?) || "None", size: 12_f32)
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
@@ -1801,9 +1805,13 @@ class Garnet::Editor::Workspace
         nil
       end
       read = value_control(row, info, current, type, "#{id}.#{info.key}", on_commit: commit, extra_rows: extra_rows, hooks: hooks)
-      row << button("Set", variant: :quiet, test_id: "set:#{type}:#{info.key}") do
-        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-        commit.call(value)
+      info.units.try { |units| row << label(units, muted: true, size: 11_f32) }
+      # Arrays and records commit each change themselves.
+      unless info.kind.array? || info.kind.record?
+        row << button("Set", variant: :quiet, test_id: "set:#{type}:#{info.key}") do
+          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+          commit.call(value)
+        end
       end
     end
     bound = field_binding(id, type, info.key, property, hooks)
@@ -1898,7 +1906,12 @@ class Garnet::Editor::Workspace
   private def value_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
                             *, creating = false, on_commit : Proc(JSON::Any, Nil)? = nil,
                             extra_rows : Array(Entity)? = nil, hooks : FieldHooks? = nil) : Proc(JSON::Any?)
-    row << label(field_label(info), muted: true, size: 12_f32)
+    row << field_name(info)
+    # Arrays and records edit structurally where a change can commit;
+    # forms that collect values on submit edit them as JSON.
+    if (info.kind.array? || info.kind.record?) && (commit = on_commit)
+      return structured_control(row, info, current, "#{namespace}.#{info.key}", commit, extra_rows, hooks)
+    end
     test_id = "field:#{namespace}:#{info.key}"
     if info.kind.boolean? && (info.required? || !current.nil?)
       initial = current.try(&.as_bool?) || false
@@ -1947,12 +1960,12 @@ class Garnet::Editor::Workspace
       slider << U::Semantics.new(:slider, name, test_id: "slider:#{namespace}:#{info.key}")
       slider[U::Interactive].state.on(:pointer_move) do |event|
         if slider[U::Interactive].state.pressed.get
-          event.defer { input.buffer.replace_all(slider_state.get.to_f64.round(3).to_s) }
+          event.defer { input.buffer.replace_all(stepped(slider_state.get.to_f64, info.step).round(3).to_s) }
         end
       end
       slider[U::Interactive].state.on(:pointer_up) do |event|
         event.defer do
-          v = slider_state.get.to_f64.round(4)
+          v = stepped(slider_state.get.to_f64, info.step).round(4)
           input.buffer.replace_all(v.round(3).to_s)
           command { on_commit.call(JSON::Any.new(v)) } if on_commit
         end
@@ -2103,6 +2116,11 @@ class Garnet::Editor::Workspace
   # How a transform field shows *value*.
   private def transform_text(value : JSON::Any?) : String
     value.try { |given| D::Properties.number(given).try(&.round(5).to_s) } || ""
+  end
+
+  # *value* rounded to the nearest multiple of *step*, if one is set.
+  private def stepped(value : Float64, step : Float64?) : Float64
+    step ? (value / step).round * step : value
   end
 
   # How a field shows *value* in a text box.
@@ -2546,3 +2564,4 @@ require "./mcp_tools"
 require "./attention"
 require "./style"
 require "./workbench"
+require "./inspector_fields"

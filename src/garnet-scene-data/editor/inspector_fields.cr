@@ -1,0 +1,207 @@
+require "./workspace"
+
+module Garnet::Editor
+  # A field's documentation, on its inspector label; the inspector shows it
+  # as a tooltip while the label is hovered.
+  struct FieldDoc < Garnet::Component
+    getter text : String
+
+    def initialize(@text : String)
+    end
+  end
+end
+
+# The inspector's field layout: groups, conditions, read-only values,
+# tooltips and structured editing of arrays and records.
+class Garnet::Editor::Workspace
+  @field_tooltip : Entity?
+  @tooltip_target : Entity?
+
+  # Lays out a component's fields: ungrouped first, then each group under a
+  # collapsible header, skipping fields whose `visible_if` doesn't hold.
+  private def inspect_fields(section : Entity, id : String, schema : D::Schema, inherited : Bool) : Nil
+    values = {} of String => JSON::Any
+    schema.fields.each do |info|
+      document.property?(id, schema.id, info.key, local_references: true).try { |value| values[info.key] = value }
+    end
+    ungrouped, grouped = schema.fields.partition(&.group.nil?)
+    ungrouped.each { |info| inspect_field(section, id, schema, info, inherited) if info.visible?(values) }
+    grouped.group_by { |info| info.group || "" }.each do |name, fields|
+      key = {id, "#{schema.id}##{name}"}
+      collapsed = @collapsed_components.includes?(key)
+      header = button(name, variant: :quiet, test_id: "group:#{schema.id}:#{name}") do
+        @collapsed_components.delete(key) unless @collapsed_components.add?(key)
+        @inspector_dirty = true
+      end
+      button_icon(header, name, collapsed ? DISCLOSURE_RIGHT : DISCLOSURE_DOWN)
+      section << header
+      next if collapsed
+      fields.each { |info| inspect_field(section, id, schema, info, inherited) if info.visible?(values) }
+    end
+  end
+
+  # A field's name label, with its documentation as a tooltip.
+  private def field_name(info : D::Field) : Entity
+    name = label(field_label(info), muted: true, size: 12_f32)
+    if doc = info.doc
+      name << U::Interactive.new
+      name << E::FieldDoc.new(doc)
+    end
+    name
+  end
+
+  # Shows the hovered field's documentation next to its label.
+  private def refresh_field_tooltip : Nil
+    target = nil.as(Entity?)
+    @ui_world.query(E::FieldDoc, U::Hovered) { |entity, _, _| target = entity }
+    return if target.same?(@tooltip_target)
+    @tooltip_target = target
+    tooltip = @field_tooltip ||= begin
+      node = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(260_f32), padding: 6_f32, absolute: true)))
+      node << Garnet::Scene::Components::Z.new(-2_f32)
+      node << U::BoxStyle.new(fill: THEME.color(:popover), radius: 4_f32, border: U::Border.new(1_f32, :border))
+      node << U::Semantics.new(:tooltip)
+      view.entity << node
+      node
+    end
+    tooltip.children.to_a.each &.kill!
+    if found = target
+      tooltip << U::Anchor.new(found, 4_f32, U::AnchorSide::Bottom, U::AnchorAlign::Start)
+      tooltip << label(found[E::FieldDoc].text, size: 12_f32)
+      tooltip << tooltip[U::Style].with_display(true)
+    else
+      tooltip << tooltip[U::Style].with_display(false)
+    end
+  end
+
+  # Shows a read-only field's value.
+  private def read_only_value(row : Entity, info : D::Field, current : JSON::Any?) : Nil
+    row << field_name(info)
+    row << spacer
+    text = field_text(current)
+    row << label(info.units ? "#{text} #{info.units}" : text, size: 12_f32)
+  end
+
+  # Edits an array or record field with nested controls; every change
+  # commits the whole value, so it undoes in one step.
+  private def structured_control(row : Entity, info : D::Field, current : JSON::Any?, path : String,
+                                 on_commit : Proc(JSON::Any, Nil), extra_rows : Array(Entity)?,
+                                 hooks : FieldHooks?) : Proc(JSON::Any?)
+    state = current || blank_value(info)
+    box = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 4_f32, gap: 3_f32, shrink: 0_f32)))
+    box << U::BoxStyle.new(left: U::Border.new(2_f32, :border))
+    commit = ->(value : JSON::Any) { state = value; on_commit.call(value); nil }
+    structure(box, info, state, path, commit)
+    if rows = extra_rows
+      rows << box
+    else
+      row << box
+    end
+    # Nested values show by rebuilding; the inspector rebuilds on any change.
+    hooks.try &.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
+    -> { state.as(JSON::Any?) }
+  end
+
+  private def structure(box : Entity, info : D::Field, value : JSON::Any, path : String, commit : Proc(JSON::Any, Nil)) : Nil
+    if info.kind.record?
+      record_entries(box, info, value.as_h? || {} of String => JSON::Any, path, commit)
+    else
+      array_items(box, info, value.as_a? || [] of JSON::Any, path, commit)
+    end
+  end
+
+  private def record_entries(box : Entity, info : D::Field, entries : Hash(String, JSON::Any), path : String,
+                             commit : Proc(JSON::Any, Nil)) : Nil
+    info.fields.each do |child|
+      next unless child.visible?(entries)
+      child_row = inline
+      if child.read_only?
+        read_only_value(child_row, child, entries[child.key]?)
+        box << child_row
+        next
+      end
+      set = ->(updated : JSON::Any) do
+        copy = entries.dup
+        copy[child.key] = updated
+        commit.call(JSON::Any.new(copy))
+        nil
+      end
+      nested = [] of Entity
+      value_control(child_row, child, entries[child.key]?, path, "#{path}.#{child.key}", on_commit: set, extra_rows: nested)
+      box << child_row
+      nested.each { |extra| box << extra }
+    end
+  end
+
+  private def array_items(box : Entity, info : D::Field, items : Array(JSON::Any), path : String,
+                          commit : Proc(JSON::Any, Nil)) : Nil
+    element = info.element || raise D::Error.new("Array field #{info.key} has no element field")
+    items.each_with_index do |item, index|
+      item_row = inline
+      set = ->(updated : JSON::Any) do
+        copy = items.dup
+        copy[index] = updated
+        commit.call(JSON::Any.new(copy))
+        nil
+      end
+      nested = [] of Entity
+      value_control(item_row, element.describe(label: "#{index + 1}."), item, "#{path}[#{index}]", "#{path}[#{index}]",
+        on_commit: set, extra_rows: nested)
+      item_row << button("↑", variant: :quiet, enabled: index > 0, test_id: "array-up:#{path}:#{index}") do
+        commit.call(JSON::Any.new(moved(items, index, -1)))
+      end
+      item_row << button("↓", variant: :quiet, enabled: index < items.size - 1, test_id: "array-down:#{path}:#{index}") do
+        commit.call(JSON::Any.new(moved(items, index, 1)))
+      end
+      item_row << button("×", variant: :danger, test_id: "array-remove:#{path}:#{index}") do
+        copy = items.dup
+        copy.delete_at(index)
+        commit.call(JSON::Any.new(copy))
+      end
+      box << item_row
+      nested.each { |extra| box << extra }
+    end
+    box << button("+ Add #{field_label(element)}", variant: :quiet, test_id: "array-add:#{path}") do
+      commit.call(JSON::Any.new(items + [blank_value(element)]))
+    end
+  end
+
+  private def moved(items : Array(JSON::Any), index : Int32, offset : Int32) : Array(JSON::Any)
+    copy = items.dup
+    target = (index + offset).clamp(0, copy.size - 1)
+    copy.swap(index, target)
+    copy
+  end
+
+  # A starting value for a new *field* value: its default, or an empty one
+  # of its kind.
+  private def blank_value(field : D::Field) : JSON::Any
+    if value = field.default
+      return value
+    end
+    case field.kind
+    when .boolean? then JSON::Any.new(false)
+    when .number?  then JSON::Any.new(field.minimum || 0.0)
+    when .enum?    then JSON::Any.new(field.options.try(&.first?) || "")
+    when .array?   then JSON::Any.new([] of JSON::Any)
+    when .action?  then JSON::Any.new(nil)
+    when .record?
+      JSON::Any.new(field.fields.to_h { |child| {child.key, blank_value(child)} })
+    else
+      blank_components(field.kind) || JSON::Any.new("")
+    end
+  end
+
+  # An identity quaternion, opaque white, or zeros for other vectors.
+  private def blank_components(kind : D::FieldKind) : JSON::Any?
+    count = kind.components || return
+    parts = if kind.quaternion?
+              [0.0, 0.0, 0.0, 1.0]
+            elsif kind.color?
+              [1.0, 1.0, 1.0, 1.0]
+            else
+              Array.new(count, 0.0)
+            end
+    JSON::Any.new(parts.map { |part| JSON::Any.new(part) })
+  end
+end
