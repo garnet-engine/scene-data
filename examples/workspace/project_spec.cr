@@ -112,6 +112,8 @@ describe Editor::BuildJob do
       job = Editor::BuildJob.new(project, project.profile("desktop"), tool: GARNET_TOOL)
       job.wait.should be_true
       player = job.output
+      timings = JSON.parse(File.read(File.join(root, ".garnet", "build", "desktop-debug", "timings.json")))
+      timings["phases"].as_a.should_not be_empty
       output = IO::Memory.new
       Process.run(player, output: output).success?.should be_true
       output.to_s.should eq("built 0 false\n")
