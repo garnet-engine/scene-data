@@ -140,6 +140,7 @@ class Garnet::Editor::Workspace
   @seen_selection : String?
   @asset_selected : String?
   @show_import = false
+  @build_timings : JSON::Any?
   @show_settings = false
   @status_bar : Entity = U::Widgets.panel
   @status_texts = [] of String
@@ -736,6 +737,7 @@ class Garnet::Editor::Workspace
     job.log.lines.each { |line| log(line) unless line.empty? }
     if success
       log(message)
+      load_build_timings(job.profile)
     else
       report(IO::Error.new("The project job failed. Review the compiler or player output above."), nil)
       docks.select(:console)
@@ -768,6 +770,16 @@ class Garnet::Editor::Workspace
     U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
   end
 
+  # Reads the compile timings the last build of *profile* wrote (`garnet build --timings`).
+  private def load_build_timings(profile : E::BuildProfile) : Nil
+    session = @project_session || return
+    path = session.project.local_path(".garnet/build/#{profile.target}-#{profile.release ? "release" : "debug"}/timings.json")
+    @build_timings = JSON.parse(File.read(path)) if File.exists?(path)
+    build_diagnostics
+  rescue JSON::ParseException
+    @build_timings = nil
+  end
+
   private def build_diagnostics : Nil
     @diagnostics_panel.children.to_a.each &.kill!
     actions = inline
@@ -779,6 +791,16 @@ class Garnet::Editor::Workspace
       log("Exported #{path}")
     end
     @diagnostics_panel << actions
+    if timings = @build_timings
+      @diagnostics_panel << label("Last build: #{timings["seconds"]?.try(&.as_f?).try(&.round(1))} s, " \
+                                  "compiler #{timings["compiler_seconds"]?.try(&.as_f?).try(&.round(1))} s, " \
+                                  "#{timings["peak_memory_mb"]?.try(&.as_f?).try(&.round)} MB peak", size: 12_f32)
+      timings["phases"]?.try(&.as_a?).try &.each do |phase|
+        seconds = phase["seconds"]?.try(&.as_f?) || 0.0
+        next if seconds < 0.01
+        @diagnostics_panel << label("  #{phase["name"]?.try(&.as_s?)}  #{seconds.round(2)} s", muted: true, size: 11_f32)
+      end
+    end
     diagnostics.samples.group_by(&.name).each do |name, samples|
       times = samples.map(&.duration.total_milliseconds).sort
       p95 = times[(times.size * 0.95).ceil.to_i - 1]

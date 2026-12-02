@@ -63,7 +63,7 @@ module Garnet::Editor
       args = if @profile.bundle
                ["bundle"] + args + ["-o", @output, "--force"]
              else
-               ["build"] + args + ["-o", staged_output] + (@profile.release ? ["--release"] : [] of String)
+               ["build"] + args + ["-o", staged_output, "--timings"] + (@profile.release ? ["--release"] : [] of String)
              end
       begin
         @process = run(tool, args)
