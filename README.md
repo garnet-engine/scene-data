@@ -735,6 +735,16 @@ compile a host with `garnet-scene-data/editor/workspace`, a `ProjectSession`
 and a registry factory shared with the game. Extra `Content::Importer`s can
 be passed to the session; the scene importer checks the document envelope.
 
+With several scenes open, the Hierarchy lists all of them:
+- the scene being edited first, under a header marked **Editing**;
+- then every other open scene with its nodes.
+
+A trailing `*` marks unsaved changes. Choosing a node in another scene makes
+that scene the one being edited and selects the node, so you can work on two
+scenes without switching tabs; **Edit** switches without selecting anything.
+Each scene keeps its own undo history, and **Save All** writes every scene.
+Clicking another scene's header collapses it.
+
 Use Project to search assets, track a file under the asset root, move an
 asset, or refresh after external changes. Moving keeps the GUID and ID, so
 scenes that place the asset stay valid. Imports run on a worker and publish
