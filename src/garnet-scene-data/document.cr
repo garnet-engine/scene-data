@@ -1,6 +1,6 @@
 module Garnet::SceneData
   # Describes a node in the resolved scene tree for navigation and inspection.
-  record DocumentNode, id : String, depth : Int32, parent : String?, name : String? = nil
+  record DocumentNode, id : String, depth : Int32, parent : String?, name : String? = nil, active : Bool = true
 
   # Owns authored scene data, its validated preview, and an edit history.
   #
@@ -350,6 +350,11 @@ module Garnet::SceneData
       apply(Operation.add_component(id, type, values))
     end
 
+    # Turns node *id* and its subtree on or off.
+    def set_active(id : String, active : Bool) : Nil
+      apply(Operation.set_active(id, active))
+    end
+
     # Removes an authored component of *type* from *id*, raising if it is absent.
     def remove_component(id : String, type : String) : Nil
       apply(Operation.remove_component(id, type))
@@ -628,6 +633,17 @@ module Garnet::SceneData
             node.delete("name")
           end
         end
+      in .set_active?
+        id = operation.need(operation.node, "node")
+        active = operation.need(operation.value, "value").as_bool? || false
+        local(id) do
+          node = locate(id).data
+          if active
+            node.delete("active")
+          else
+            node["active"] = JSON::Any.new(false)
+          end
+        end
       in .restore_node?
         id = operation.need(operation.node, "node")
         saved = operation.need(operation.value, "value").as_h? || raise Error.new("restore_node requires node data")
@@ -818,7 +834,7 @@ module Garnet::SceneData
 
     private def collect(node : Values, result : Array(DocumentNode), depth : Int32, parent : String?)
       id = node["id"].as_s
-      result << DocumentNode.new(id, depth, parent, node["name"]?.try(&.as_s?))
+      result << DocumentNode.new(id, depth, parent, node["name"]?.try(&.as_s?), node["active"]?.try(&.as_bool?) != false)
       list(node, "children").each { |child| collect(child.as_h, result, depth + 1, id) }
     end
 

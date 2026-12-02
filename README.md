@@ -170,6 +170,17 @@ project, register `UIActions`, and call `UIActions.connect(entity)` once in
 the widget factory. The UI router's subscriptions read the current binding
 on each dispatch, including after undo or a rebind.
 
+### Turning nodes off
+
+A node with `"active": false` is built with `Garnet::Disabled`, so it and its
+subtree are skipped by queries and not drawn (see `garnet-ecs`). The
+`set_active` operation (`Operation.set_active(node, active)` or
+`draft.set_active`) turns a node on or off as an undoable edit, applied to
+live instances in place. In the editor, the inspector header's
+Active/Inactive toggle and the `scene.toggle_active` command
+(<kbd>Shift</kbd>+<kbd>A</kbd>) do the same, and inactive subtrees are
+greyed in the hierarchy.
+
 ## Edit operations and undo
 
 Every document edit is a list of `Operation`s, plain data that serializes to

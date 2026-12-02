@@ -56,6 +56,7 @@ module Garnet::SceneData
       Reorder
       Duplicate
       Rename
+      SetActive
       RestoreNode
       ReplaceDocument
     end
@@ -184,6 +185,12 @@ module Garnet::SceneData
     # Sets or clears the display name of *node*.
     def self.rename(node : String, name : String?) : self
       new(:rename, node: node, name: name)
+    end
+
+    # Turns *node* and its subtree on or off (`"active": false` in the
+    # document; `Garnet::Disabled` on the built entity).
+    def self.set_active(node : String, active : Bool) : self
+      new(:set_active, node: node, value: JSON::Any.new(active))
     end
 
     # Replaces the local data (everything but children) of *node*. Used as an undo record.

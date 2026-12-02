@@ -30,6 +30,7 @@ module Garnet::SceneData
       "reorder"          => { %w[node offset], NONE },
       "duplicate"        => { %w[node copy], NONE },
       "rename"           => { %w[node], %w[name] },
+      "set_active"       => { %w[node value], NONE },
       "restore_node"     => { %w[node value], NONE },
       "replace_document" => { %w[value], NONE },
     }
@@ -74,6 +75,7 @@ module Garnet::SceneData
         "properties" => object({
           "id"         => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}),
           "name"       => object({"type" => string("string")}),
+          "active"     => object({"type" => string("boolean"), "description" => string("false turns the node and its subtree off")}),
           "factory"    => factory_ids(registry),
           "instance"   => object({"type" => string("string"), "description" => string("Places another scene asset by ID")}),
           "components" => object({"type" => string("array"), "items" => component_ref}),

@@ -86,7 +86,7 @@ module Garnet::SceneData
       getter references = Set(String).new
     end
 
-    private record NodePlan, shape : NodeShape, entity : Garnet::Entity, factory : Proc(Garnet::Entity, Nil)? do
+    private record NodePlan, shape : NodeShape, entity : Garnet::Entity, factory : Proc(Garnet::Entity, Nil)?, active : Bool = true do
       getter initializers = [] of Initialization
     end
 
@@ -562,6 +562,7 @@ module Garnet::SceneData
         draft.initializers.each do |entry|
           draft.entity << entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))
         end
+        draft.entity << Garnet::Disabled.new unless draft.active
       end
     end
 
@@ -686,6 +687,15 @@ module Garnet::SceneData
         discard_entity(instance[id], parent.try { |key| instance[key] }) if gone && !parent_gone
       end
       order_children(candidate, entities) if structural
+      candidate.drafts.each do |draft|
+        next if fresh.includes?(draft.shape[0]) # built with its Disabled already
+        entity = entities[draft.shape[0]]
+        if draft.active
+          entity.enable if entity[Garnet::Disabled]?
+        elsif entity[Garnet::Disabled]?.nil?
+          entity.disable
+        end
+      end
       instance.entities = entities
       instance.shape = candidate.shape
       instance.values = candidate.values
@@ -783,9 +793,18 @@ module Garnet::SceneData
       factory = if factory_id
                   @factories[factory_id]? || raise Error.new("Unknown scene factory #{factory_id} at #{id}")
                 end
+      active = true
+      if flag = data["active"]?
+        value = flag.as_bool?
+        if value.nil?
+          raise Error.new("Expected true or false at #{id}.active", code: "invalid_value", path: "#{id}.active",
+            expected: "boolean", actual: flag.to_json)
+        end
+        active = value
+      end
       entity = Garnet::Entity.new
       entities[id] = entity
-      draft = NodePlan.new({id, parent, factory_id}, entity, factory)
+      draft = NodePlan.new({id, parent, factory_id}, entity, factory, active)
       drafts << draft
       types = Set(String).new
       array(data, "components", id).each do |entry|

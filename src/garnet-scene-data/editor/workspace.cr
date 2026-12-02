@@ -452,6 +452,7 @@ class Garnet::Editor::Workspace
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
     c.register("scene.delete", "Delete", category: "Scene", keys: ["delete", "backspace"], mode: scenes) { delete_node }
     c.register("scene.rename", "Rename", category: "Scene", keys: ["f2"], mode: scenes) { begin_rename }
+    c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.preview", "Preview Scene", category: "Scene", mode: scenes) { play }
     c.register("scene.stop_preview", "Stop Preview", category: "Scene", mode: scenes) { stop }
     c.register("scene.tool.select", "Select Tool", category: "Tools", keys: ["q"], mode: scenes) { set_tool(:select) }
@@ -1146,6 +1147,7 @@ class Garnet::Editor::Workspace
     hidden_depth = nil.as(Int32?)
     query = @filtered.downcase
     matches = tree_matches(nodes, query) unless query.empty?
+    inactive = inactive_nodes(nodes)
     nodes.each do |node|
       if depth = hidden_depth
         next if node.depth > depth && query.empty?
@@ -1166,7 +1168,8 @@ class Garnet::Editor::Workspace
       else
         row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: DISCLOSURE_WIDTH, shrink: 0_f32)))
       end
-      item = U::Widgets.button(U::Label.new(name, @font, 13_f32, THEME.color(:foreground)),
+      off = inactive.includes?(node.id)
+      item = U::Widgets.button(U::Label.new(name, @font, 13_f32, THEME.color(off ? :muted : :foreground)),
         U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
           height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
       interaction = item[U::Interactive].state
@@ -1183,7 +1186,7 @@ class Garnet::Editor::Workspace
       end
       item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
       row << Garnet::Name.new(Workspace.node_element(node.id))
-      row << U::Fingerprint.of(name)
+      row << U::Fingerprint.of({name, off})
       bounds = U::Bounds.new
       item << bounds
       @rows[node.id] = bounds
@@ -1262,6 +1265,21 @@ class Garnet::Editor::Workspace
       end
     end
     select_node(id)
+  end
+
+  # Turns the selected nodes off, or on if they are all off, as one edit.
+  def toggle_active : Nil
+    ids = @selected.get
+    return if ids.empty?
+    turn_on = ids.all? { |id| document.nodes.find(&.id.==(id)).try(&.active) == false }
+    structure { |draft| ids.each { |id| draft.set_active(id, turn_on) } }
+  end
+
+  # Nodes that are off: inactive themselves or under an inactive ancestor.
+  private def inactive_nodes(nodes : Array(D::DocumentNode)) : Set(String)
+    off = Set(String).new
+    nodes.each { |node| off << node.id if !node.active || node.parent.try { |parent| off.includes?(parent) } }
+    off
   end
 
   def duplicate_node : Nil
@@ -1371,6 +1389,13 @@ class Garnet::Editor::Workspace
     @inspector << title
     header = inline
     header << label(node.try(&.parent) ? "Entity" : "Scene root", muted: true, size: 12_f32)
+    unless inherited
+      active = node.try(&.active) != false
+      revision = document.revision
+      header << button(active ? "Active" : "Inactive", variant: :quiet, marked: active, test_id: "entity-active") do
+        structure(expected_revision: revision) { |draft| draft.set_active(id, !active) }
+      end
+    end
     header << spacer
     actions = [] of U::MenuAction
     unless inherited
