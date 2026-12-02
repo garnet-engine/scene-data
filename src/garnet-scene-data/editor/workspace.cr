@@ -727,6 +727,7 @@ class Garnet::Editor::Workspace
       viewport.view2d = Workspace.two_d_scene?(document)
     end
     select_node(selected && document.preview[selected]? ? selected : nil)
+    @hierarchy_dirty = true
     build_toolbar
     build_project
     rebuild_plugin_docks
@@ -1314,6 +1315,7 @@ class Garnet::Editor::Workspace
     end
     actions << spacer
     @hierarchy << actions
+    active_scene_header
     hidden_depth = nil.as(Int32?)
     query = @filtered.downcase
     matches = tree_matches(nodes, query) unless query.empty?
@@ -1366,6 +1368,7 @@ class Garnet::Editor::Workspace
       @hierarchy << row
     end
     @hierarchy << label("No matching entities", muted: true) if @visible_ids.empty?
+    build_other_scenes(query)
   end
 
   private def tree_matches(nodes : Array(D::DocumentNode), query : String) : Set(String)
@@ -2968,3 +2971,4 @@ require "./preview_runtime"
 require "./prefab_view"
 require "./editor_session"
 require "./code_tools"
+require "./multi_scene"
