@@ -76,12 +76,7 @@ module Garnet::Editor
         raise ArgumentError.new("asset list takes no arguments. #{ASSET_USAGE}") unless positional.empty?
         JSON::Any.new(database.entries(kind).map { |entry| asset_json(database, entry) })
       when "import"
-        path = single(positional, "asset import PATH")
-        type = kind || database.importer_for?(path).try(&.kind) || raise ArgumentError.new("No importer claims #{path}; pass --kind")
-        entry = database.track(path, type, id: id)
-        database.scan
-        database.import(entry.reference)
-        asset_json(database, database.entry(entry.guid))
+        import_asset(database, single(positional, "asset import PATH"), kind, id)
       when "move"
         raise ArgumentError.new("asset move takes ID PATH. #{ASSET_USAGE}") unless positional.size == 2
         asset_json(database, database.move(positional[0], positional[1]))
@@ -90,12 +85,26 @@ module Garnet::Editor
         artifact = database.reimport(reference)
         asset_json(database, database.entry(reference), artifact)
       when "settings"
-        reference = positional.shift? || raise ArgumentError.new("asset settings takes ID [KEY=VALUE ...]. #{ASSET_USAGE}")
-        apply_settings(database, reference, positional) unless positional.empty?
-        asset_json(database, database.entry(reference))
+        asset_settings(database, positional)
       else
         raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
       end
+    end
+
+    # Tracks and imports *path*, as *kind* when given or else by extension.
+    private def self.import_asset(database : Content::AssetDatabase, path : String, kind : String?, id : String?) : JSON::Any
+      type = kind || database.importer_for?(path).try(&.kind) || raise ArgumentError.new("No importer claims #{path}; pass --kind")
+      entry = database.track(path, type, id: id)
+      database.scan
+      database.import(entry.reference)
+      asset_json(database, database.entry(entry.guid))
+    end
+
+    # Shows an asset's settings, after applying any KEY=VALUE pairs in *args*.
+    private def self.asset_settings(database : Content::AssetDatabase, args : Array(String)) : JSON::Any
+      reference = args.shift? || raise ArgumentError.new("asset settings takes ID [KEY=VALUE ...]. #{ASSET_USAGE}")
+      apply_settings(database, reference, args) unless args.empty?
+      asset_json(database, database.entry(reference))
     end
 
     # Splits `asset` *args* into the `--kind` and `--id` options and the
