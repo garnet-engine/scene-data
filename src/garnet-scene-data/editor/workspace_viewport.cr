@@ -12,7 +12,7 @@ class Garnet::Editor::WorkshopViewport
   alias M = Garnet::Math::Mat4
   alias Point = Tuple(Float32, Float32)
   alias SceneRenderer = Proc(G::Recorder, D::Instance, Garnet::Entity, G::RenderTarget, Garnet::Math::Rect,
-    Garnet::Entity?, Array(Tuple(String, G::Draw3D)), Bool, G::Frame3D)
+                             Garnet::Entity?, Array(Tuple(String, G::Draw3D)), Bool, G::Frame3D)
 
   private CLEAR       = Garnet::Color.new(0.045_f32, 0.066_f32, 0.09_f32, 1_f32)
   private SCENE_CLEAR = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 1_f32)
@@ -82,6 +82,8 @@ class Garnet::Editor::WorkshopViewport
   property? show_grid = false
   property? live_scene = false
   property? preview_camera = false
+  # Draws contributed overlays over the scene view (see `Editor::Overlay`).
+  property overlay : Proc(E::OverlayContext, Nil)?
   property game_resolution : Tuple(Int32, Int32)?
   property pixel_scale = {1_f32, 1_f32}
   property scene_renderer : SceneRenderer?
@@ -448,6 +450,7 @@ class Garnet::Editor::WorkshopViewport
     draw_ground_grid(canvas, projection) if show_grid?
     markers = [] of Tuple(String, Point)
     draw_scene_guides(canvas, projection, instance, selected, markers) if show_guides?
+    @overlay.try &.call(E::OverlayContext.new(canvas, projection, instance, @selection.get))
     if tool.place? && (hp = @hover_point)
       draw_placement_reticle(canvas, projection, hp)
     end

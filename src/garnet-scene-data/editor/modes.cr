@@ -1,6 +1,7 @@
 require "../../garnet-scene-data"
 require "../editor"
 require "./commands"
+require "./contributions"
 
 module Garnet::Editor
   # Marks a subclass of `EditorMode` as an editor mode: a workspace in the
@@ -50,18 +51,78 @@ module Garnet::Editor
   annotation Plugin
   end
 
-  # What a mode or plugin can reach in the running editor: the command bus,
-  # the discovered plugins, the project's extensions, fonts and the console.
-  class ModeContext
+  # What a mode or plugin can reach in the running editor:
+  #
+  # * the command bus, the discovered plugins, the project's extensions,
+  #   fonts and the console;
+  # * the editor's state through its `Workbench`: the open document and
+  #   project, the registry and the selection (`#document`, `#session`,
+  #   `#registry`, `#selection`, `#select`);
+  # * `#contributions`, where modes and plugins add menu items, toolbar
+  #   buttons, status-bar text, viewport overlays, "Open with" handlers and
+  #   settings pages;
+  # * `#setting`, the values of those settings pages.
+  class Context
     getter commands : Commands
     getter plugins : PluginSet
     getter extensions : Extensions
     getter font : Garnet::Text::FontFamily
     getter project_root : String?
+    getter contributions = Contributions.new
+    getter settings : Settings
+    # The editor whose state this context reaches, if any.
+    property workbench : Workbench?
 
     def initialize(@commands : Commands, @plugins : PluginSet, @extensions : Extensions, @font : Garnet::Text::FontFamily,
                    *, @project_root : String? = nil, @log : Proc(String, Nil) = ->(_message : String) { },
-                   @report : Proc(Exception, Nil) = ->(_error : Exception) { }, @switch : Proc(String, Nil) = ->(_id : String) { })
+                   @report : Proc(Exception, Nil) = ->(_error : Exception) { }, @switch : Proc(String, Nil) = ->(_id : String) { },
+                   @settings : Settings = Settings.new)
+    end
+
+    # Whether this context reaches a running editor's state.
+    def workbench? : Bool
+      !@workbench.nil?
+    end
+
+    # The open scene's document.
+    def document : SceneData::Document
+      editor.document
+    end
+
+    # The component registry.
+    def registry : SceneData::Registry
+      editor.registry
+    end
+
+    # The open project, or nil for a single-scene editor.
+    def session : ProjectSession?
+      editor.session
+    end
+
+    # The project's asset database, when a project is open.
+    def assets : Content::AssetDatabase?
+      session.try(&.database)
+    end
+
+    # The selected scene nodes, the active one last.
+    def selection : Array(String)
+      editor.selected_ids
+    end
+
+    # Selects scene nodes by id.
+    def select(ids : Enumerable(String)) : Nil
+      editor.select_nodes(ids)
+    end
+
+    # The value of *key* on settings page *page*, or the field's default.
+    def setting(page : String, key : String) : JSON::Any?
+      @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|
+        found.schema.fields.find(&.key.==(key)).try(&.default)
+      end
+    end
+
+    private def editor : Workbench
+      @workbench || raise "This editor context has no workbench: it isn't attached to a running editor"
     end
 
     # Writes *message* to the editor console.
@@ -79,6 +140,10 @@ module Garnet::Editor
       @switch.call(id)
     end
   end
+
+  # The name modes and plugins used before `Context` took on the editor's
+  # state and contributions.
+  alias ModeContext = Context
 
   # Base class of editor modes (see `Mode`). A mode is created once per
   # editor window with no arguments, then `#attach`ed to the editor.
@@ -162,6 +227,26 @@ module Garnet::Editor
   @[PluginKind]
   abstract class CommandPlugin < EditorPlugin
     abstract def register(commands : Commands, context : ModeContext) : Nil
+  end
+
+  # A plugin that adds to the editor's UI through `Context#contributions`:
+  # menu items, toolbar buttons, status-bar text, viewport overlays, "Open
+  # with" handlers and settings pages. Runs after commands are registered,
+  # so contributions can name any command.
+  #
+  # ```
+  # @[Garnet::Editor::Plugin(id: "game.paths")]
+  # class PathTools < Garnet::Editor::WorkbenchPlugin
+  #   def contribute(context : Garnet::Editor::Context) : Nil
+  #     context.contributions.menu_item(:workspace, "game.paths.rebuild")
+  #     context.contributions.status("paths") { "#{count} paths" }
+  #     context.contributions.overlay("paths") { |overlay| draw_paths(overlay) }
+  #   end
+  # end
+  # ```
+  @[PluginKind]
+  abstract class WorkbenchPlugin < EditorPlugin
+    abstract def contribute(context : Context) : Nil
   end
 
   # The editor modes and plugins compiled into this editor build.
