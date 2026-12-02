@@ -540,6 +540,22 @@ edit. Fields wait while you are typing in them. `Registry#live_values`,
 registered with `read_back:` lets a component's values be read back when the
 component isn't its own configuration, as for `garnet.transform3d`.
 
+Every other edit reaches Preview too, without restarting it: after each
+change the editor calls `Registry#sync_live(game, document)`, which writes
+only the fields whose authored value changed onto the values the running
+components hold, so values game code set survive, and patches added,
+removed and moved nodes in place. An edit that needs a rebuild (a new scene
+root) is reported in the console and Preview keeps running.
+
+The **Runtime** dock shows the running world: Pause, Step, its systems in
+dispatch order with their last run time and an On/Off switch each
+(`Schedule#disable`), and its entities, scene nodes by id (click to select)
+and entities game code spawned by name or slot. **Keep** on an inspector
+component, **Keep Values** in the Runtime dock or the
+`preview.keep_runtime_values` command copies the running values of the
+selection into the authored scene as one undoable edit. Agents get the same
+through `get_preview`, `set_system` and `keep_runtime_values`.
+
 ### Context and contributions
 
 Modes and plugins reach the running editor through their
@@ -722,6 +738,7 @@ tools:
 | `data_schemas`, `get_data`, `create_data` | The project's data schemas; read or create a [data asset](#data-assets-and-tables) |
 | `apply_operations` with `document` | Apply data operations to a data asset as one undoable edit |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
+| `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 

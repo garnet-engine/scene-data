@@ -14,7 +14,8 @@ class Garnet::Editor::Workspace
     list_assets, set_import_settings and reimport_asset manage the
     project's assets; data_schemas, get_data, create_data, import_csv and
     apply_operations with a document id edit data assets (typed records and
-    tables), saved with the data.save command; get_logs reads the console; get_ui and screenshot show what is on screen.
+    tables), saved with the data.save command; get_preview, set_system and
+    keep_runtime_values inspect and steer the scene running in Preview; get_logs reads the console; get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
     command.
@@ -60,7 +61,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + asset_tools + data_tools + inspection_tools
+    command_tools + scene_tools + preview_tools + asset_tools + data_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)
@@ -90,6 +91,28 @@ class Garnet::Editor::Workspace
         artifact = session.database.reimport(id)
         log("An agent reimported #{id}")
         reply.call(MCP::Reply.json(Headless.asset_json(session.database, session.database.entry(id), artifact)))
+      end,
+    ]
+  end
+
+  private def preview_tools : Array(MCP::Tool)
+    [
+      tool("get_preview", "The scene running in Preview: whether it runs and is paused, its systems in dispatch order " \
+                          "(name, phase, enabled, last run time) and its entities (scene node id, label, depth, components).") do |_args, reply|
+        reply.call(MCP::Reply.json(preview_state))
+      end,
+      tool("set_system", "Enables or disables the Preview world's systems with a name, without stopping Preview.",
+        {"name"    => {"type" => "string", "description" => "A system name from get_preview"},
+         "enabled" => {"type" => "boolean"}}, ["name", "enabled"]) do |args, reply|
+        set_preview_system(args["name"].as_s, args["enabled"].as_bool)
+        reply.call(MCP::Reply.json(preview_state))
+      end,
+      tool("keep_runtime_values", "Copies values the running Preview holds into the authored scene as one undoable edit: " \
+                                  "a node's live fields, or one component's, or one field.",
+        {"node" => {"type" => "string", "description" => "A scene node id (default: the selection)"},
+         "component" => {"type" => "string"}, "key" => {"type" => "string"}}) do |args, reply|
+        count = keep_runtime_values(args["node"]?.try(&.as_s?) || selection.get, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))
+        reply.call(MCP::Reply.json(JSON::Any.new({"kept" => JSON::Any.new(count.to_i64), "revision" => JSON::Any.new(document.revision.to_i64)})))
       end,
     ]
   end
