@@ -57,6 +57,7 @@ class Garnet::Editor::Workspace
   alias L = Garnet::Layout
   alias V = Garnet::Math::Vec3
   alias S = Garnet::Scene::Components
+  alias G = Garnet::Graphics
   alias Entity = Garnet::Entity
 
   private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :diagnostics]
@@ -1472,9 +1473,11 @@ class Garnet::Editor::Workspace
       if session = @project_session
         database = session.database
         asset = database.entry(asset_id)
+        @inspector << thumbnail_picture(database, asset, 128_f32) if database.importer?(asset.kind)
         @inspector << label(asset.reference)
         @inspector << label(asset.path, muted: true)
         @inspector << label(asset.kind, muted: true)
+        build_import_settings(session, asset)
         @inspector << label("GUID #{asset.guid}", muted: true, size: 12_f32)
         @inspector << label("Revision #{session.artifact(asset.reference).revision[0, 12]}", muted: true, size: 12_f32)
         unless asset.dependencies.empty?
@@ -2582,17 +2585,197 @@ class Garnet::Editor::Workspace
     log("Placed #{item.name} at (#{point.x.round(2)}, #{point.y.round(2)}, #{point.z.round(2)})")
   end
 
+  @asset_folder = ""
+  @asset_kind : String?
+  @asset_grid = true
+  @project_menus = [] of Entity
+  @thumbnails = {} of String => G::Texture?
+
+  # The asset browser: folders, a kind filter, and the assets of the open
+  # folder (or every match while searching) as a thumbnail grid or a list.
   private def build_project : Nil
     @project_entries.children.to_a.each &.kill!
+    @project_menus.each &.kill!
+    @project_menus.clear
     if session = @project_session
+      database = session.database
       query = @filtered_assets.downcase
-      session.database.entries.sort_by(&.reference).each do |asset|
-        next unless query.empty? || asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
-        @project_entries << asset_row(asset.reference, File.basename(asset.path), asset.kind == "scene", kind: asset.kind)
+      entries = database.entries.sort_by(&.path)
+      @project_entries << asset_toolbar(entries.map(&.kind).uniq.sort!)
+      if query.empty?
+        asset_folders(entries).each do |folder|
+          @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
+            @asset_folder = folder
+            build_project
+          end
+        end
+      end
+      visible = entries.select do |asset|
+        next false if (kind = @asset_kind) && asset.kind != kind
+        if query.empty?
+          asset_dir(asset.path) == @asset_folder
+        else
+          asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
+        end
+      end
+      if @asset_grid
+        grid = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
+        visible.each { |asset| grid << asset_tile(database, asset) }
+        @project_entries << grid
+      else
+        visible.each do |asset|
+          @project_entries << asset_row(asset.reference, File.basename(asset.path), asset.kind == "scene", kind: asset.kind)
+        end
       end
     elsif sample = @sample_asset
       @project_entries << asset_row(sample[0], sample[1], true, test_id: "asset:#{sample[0].split('.').last}")
     end
+  end
+
+  # The open folder's path, the kind filter and the grid/list switch.
+  private def asset_toolbar(kinds : Array(String)) : Entity
+    row = inline
+    row << button("Assets", variant: :quiet, test_id: "asset-folder:") do
+      @asset_folder = ""
+      build_project
+    end
+    path = ""
+    @asset_folder.split('/', remove_empty: true).each do |part|
+      path = path.empty? ? part : "#{path}/#{part}"
+      target = path
+      row << label("/", muted: true, size: 12_f32)
+      row << button(part, variant: :quiet, test_id: "asset-crumb:#{target}") do
+        @asset_folder = target
+        build_project
+      end
+    end
+    row << spacer
+    actions = [menu_action("All kinds") { @asset_kind = nil; build_project }]
+    kinds.each { |kind| actions << menu_action(kind.capitalize) { @asset_kind = kind; build_project } }
+    row << toolbar_menu(@asset_kind.try(&.capitalize) || "All kinds", "Asset kind", "asset-kind", actions, menus: @project_menus)
+    row << button(@asset_grid ? "List" : "Grid", variant: :quiet, test_id: "asset-view") do
+      @asset_grid = !@asset_grid
+      build_project
+    end
+    row
+  end
+
+  # The folders directly inside the open folder.
+  private def asset_folders(entries : Array(Content::AssetDatabase::Entry)) : Array(String)
+    prefix = @asset_folder.empty? ? "" : "#{@asset_folder}/"
+    entries.compact_map do |asset|
+      next unless asset.path.starts_with?(prefix)
+      rest = asset.path[prefix.size..]
+      slash = rest.index('/') || next
+      "#{prefix}#{rest[0, slash]}"
+    end.uniq.sort!
+  end
+
+  private def asset_dir(path : String) : String
+    dir = File.dirname(path)
+    dir == "." ? "" : dir
+  end
+
+  private THUMBNAIL_SIZE = 56_f32
+
+  private def asset_tile(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry) : Entity
+    reference = asset.reference
+    tile = button("", variant: :quiet, test_id: "asset:#{reference}") { inspect_asset(reference) }
+    tile.delete(U::Caption)
+    tile << tile[U::Style].with_layout(L::Style.new(width: L::Length.points(THUMBNAIL_SIZE + 22), padding: 4_f32,
+      gap: 3_f32, align: :center, shrink: 0_f32))
+    tile << thumbnail_picture(database, asset, THUMBNAIL_SIZE)
+    caption = label(File.basename(asset.path), size: 11_f32)
+    caption << caption[U::Style].with_layout(L::Style.new(width: L::Length.points(THUMBNAIL_SIZE + 14)))
+    tile << caption
+    if asset.kind == "scene"
+      tile[U::Interactive].state.on(:pointer_up) do |event|
+        if point = viewport.drop_point(event.x, event.y)
+          event.prevent_default
+          event.defer { command { place_asset(reference, point) } }
+        end
+      end
+    end
+    tile
+  end
+
+  # *asset*'s thumbnail fitted in a *size* square, or its kind's initial
+  # when its importer has none.
+  private def thumbnail_picture(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry, size : Float32) : Entity
+    style = U::Style.new(layout: L::Style.new(width: L::Length.points(size), height: L::Length.points(size), shrink: 0_f32))
+    if texture = thumbnail(database, asset)
+      scale = size / {texture.width, texture.height}.max
+      w, h = texture.width * scale, texture.height * scale
+      drawing = G::Drawing.record do |canvas|
+        canvas.translate((size - w) / 2, (size - h) / 2)
+        canvas.draw_image(G::TextureRegion.new(texture), w, h)
+      end
+      picture = U::Widgets.picture(drawing, style)
+      picture << U::Semantics.new(:image, "#{asset.reference} thumbnail", test_id: "thumbnail:#{asset.reference}")
+      picture
+    else
+      placeholder = U::Widgets.panel(style.with_layout(L::Style.new(width: L::Length.points(size), height: L::Length.points(size),
+        shrink: 0_f32, align: :center, justify: :center)))
+      placeholder << U::BoxStyle.new(fill: :background, radius: 4_f32)
+      placeholder << label(asset.kind[0]?.try(&.upcase.to_s) || "?", muted: true, size: 18_f32)
+      placeholder
+    end
+  end
+
+  # The decoded thumbnail of *asset*, cached by its revision and settings;
+  # nil when its importer makes none or it fails to import.
+  private def thumbnail(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry) : G::Texture?
+    key = "#{asset.guid}:#{asset.revision}:#{asset.settings.to_json}"
+    return @thumbnails[key] if @thumbnails.has_key?(key)
+    @thumbnails[key] = begin
+      database.thumbnail(asset.reference).try { |bytes| G::Thumbnail.decode(bytes) }.try { |image| G::Texture.new(image) }
+    rescue error
+      log("No thumbnail for #{asset.reference}: #{error.message}")
+      nil
+    end
+  end
+
+  # The asset's import settings, from its importer's fields; a change
+  # writes the sidecar and reimports.
+  private def build_import_settings(session : E::ProjectSession, asset : Content::AssetDatabase::Entry) : Nil
+    fields = session.database.importer?(asset.kind).try(&.settings_fields) || return
+    return if fields.empty?
+    section = component_section
+    section << Garnet::Name.new("import-settings")
+    section << label("Import Settings", size: 14_f32)
+    reference = asset.reference
+    fields.each do |setting|
+      row = inline
+      commit = ->(value : JSON::Any) { update_import_setting(reference, setting, value); nil }
+      value_control(row, Workspace.import_field(setting), asset.settings[setting.key]? || setting.default,
+        "import:#{reference}", setting.key, on_commit: commit)
+      section << row
+    end
+    @inspector << section
+  end
+
+  # The inspector field that edits import setting *setting*.
+  def self.import_field(setting : Content::SettingField) : D::Field
+    kind = case setting.kind
+           when :boolean          then D::FieldKind::Boolean
+           when :number, :integer then D::FieldKind::Number
+           when :choice           then D::FieldKind::Enum
+           else                        D::FieldKind::Text
+           end
+    D::Field.new(setting.key, kind, false, setting.minimum, setting.maximum, default: setting.default,
+      options: setting.options, label: setting.label)
+  end
+
+  # Sets one import setting of asset *reference* and reimports it.
+  def update_import_setting(reference : String, setting : Content::SettingField, value : JSON::Any) : Nil
+    session = @project_session || raise ArgumentError.new("Import settings need an open project")
+    value = JSON::Any.new(value.as_f.round.to_i64) if setting.kind == :integer && value.as_f?
+    settings = session.database.settings(reference).as_h.dup
+    settings[setting.key] = value
+    session.update_asset_settings(reference, JSON::Any.new(settings))
+    log("Reimporting #{reference} with #{setting.key} = #{value.to_json}")
+  rescue error : Content::AssetError | IO::Error
+    report(error)
   end
 
   # Shows asset *id* in the inspector.

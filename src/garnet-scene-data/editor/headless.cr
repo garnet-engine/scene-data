@@ -17,6 +17,11 @@ module Garnet::Editor
   # apply FILE [--dry-run]   apply a JSON array of scene operations
   # build PROFILE            compile a player with a build profile
   # schema scene|operations  JSON Schema of this project's scenes or of edits
+  # asset list [--kind K]    assets with their kinds, paths and import settings
+  # asset import PATH [--kind K] [--id ID]   track a file under the asset root
+  # asset move ID PATH       move an asset and its sidecar, keeping its GUID
+  # asset reimport ID        import an asset again
+  # asset settings ID [KEY=VALUE ...]   show, or change and reimport with, its settings
   # ```
   #
   # Every command takes `--scene ID` to open a scene other than the startup
@@ -28,6 +33,10 @@ module Garnet::Editor
     # building registries with *registry_factory*, and returns the exit status.
     def self.run(args : Array(String), project_dir : String, registry_factory : ProjectSession::RegistryFactory,
                  output : IO = STDOUT, error : IO = STDERR) : Int32
+      if args.first? == "asset"
+        output.puts(asset(args[1..], Project.open(project_dir), registry_factory).to_json)
+        return 0
+      end
       verb, argument, scene, dry_run = parse(args)
       project = Project.open(project_dir)
       case verb
@@ -52,6 +61,110 @@ module Garnet::Editor
     rescue ex : Exception
       error.puts(failure(args.first?, ex))
       1
+    end
+
+    ASSET_USAGE = "usage: asset (list [--kind K] | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...])"
+
+    # Runs `asset` subcommand *args* against the project's asset database.
+    def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory) : JSON::Any
+      kind = nil.as(String?)
+      id = nil.as(String?)
+      positional = [] of String
+      OptionParser.parse(args) do |parser|
+        parser.on("--kind KIND", "Asset kind") { |value| kind = value }
+        parser.on("--id ID", "Logical asset ID") { |value| id = value }
+        parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}. #{ASSET_USAGE}") }
+        parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
+        parser.unknown_args { |before, after| positional.concat(before).concat(after) }
+      end
+      verb = positional.shift? || raise ArgumentError.new(ASSET_USAGE)
+      database = project.database(registry_factory.call(project))
+      database.scan
+      case verb
+      when "list"
+        raise ArgumentError.new("asset list takes no arguments. #{ASSET_USAGE}") unless positional.empty?
+        JSON::Any.new(database.entries(kind).map { |entry| asset_json(database, entry) })
+      when "import"
+        path = single(positional, "asset import PATH")
+        type = kind || database.importer_for?(path).try(&.kind) || raise ArgumentError.new("No importer claims #{path}; pass --kind")
+        entry = database.track(path, type, id: id)
+        database.scan
+        database.import(entry.reference)
+        asset_json(database, database.entry(entry.guid))
+      when "move"
+        raise ArgumentError.new("asset move takes ID PATH. #{ASSET_USAGE}") unless positional.size == 2
+        asset_json(database, database.move(positional[0], positional[1]))
+      when "reimport"
+        reference = single(positional, "asset reimport ID")
+        artifact = database.reimport(reference)
+        asset_json(database, database.entry(reference), artifact)
+      when "settings"
+        reference = positional.shift? || raise ArgumentError.new("asset settings takes ID [KEY=VALUE ...]. #{ASSET_USAGE}")
+        apply_settings(database, reference, positional) unless positional.empty?
+        asset_json(database, database.entry(reference))
+      else
+        raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
+      end
+    end
+
+    # Merges KEY=VALUE *pairs* into the asset's settings and reimports it.
+    private def self.apply_settings(database : Content::AssetDatabase, reference : String, pairs : Array(String)) : Nil
+      settings = database.settings(reference).as_h.dup
+      pairs.each do |pair|
+        key, separator, text = pair.partition('=')
+        raise ArgumentError.new("Expected KEY=VALUE, not #{pair}") if separator.empty? || key.empty?
+        settings[key] = setting_value(text)
+      end
+      database.update(reference, settings: JSON::Any.new(settings))
+      database.scan
+      database.import(reference)
+    end
+
+    # A command-line setting value: JSON when it parses (numbers, true,
+    # false, quoted text), otherwise the text itself.
+    def self.setting_value(text : String) : JSON::Any
+      JSON.parse(text)
+    rescue JSON::ParseException
+      JSON::Any.new(text)
+    end
+
+    private def self.single(positional : Array(String), usage : String) : String
+      raise ArgumentError.new("#{usage}. #{ASSET_USAGE}") unless positional.size == 1
+      positional.first
+    end
+
+    # An asset's id, kind, path, settings and the importer's setting fields.
+    def self.asset_json(database : Content::AssetDatabase, entry : Content::AssetDatabase::Entry,
+                        artifact : Content::Source? = nil) : JSON::Any
+      fields = database.importer?(entry.kind).try(&.settings_fields) || [] of Content::SettingField
+      JSON.parse(JSON.build do |json|
+        json.object do
+          json.field "id", entry.reference
+          json.field "guid", entry.guid
+          json.field "kind", entry.kind
+          json.field "path", entry.path
+          json.field "revision", entry.revision
+          json.field "settings", entry.settings
+          json.field "fields" do
+            json.array do
+              fields.each do |field|
+                json.object do
+                  json.field "key", field.key
+                  json.field "kind", field.kind.to_s
+                  json.field "default", field.default
+                  field.label.try { |text| json.field "label", text }
+                  field.minimum.try { |value| json.field "minimum", value }
+                  field.maximum.try { |value| json.field "maximum", value }
+                  field.options.try { |values| json.field "options", values }
+                end
+              end
+            end
+          end
+          if source = artifact
+            json.field "artifact", source.is_a?(Content::FileSource) ? source.path : nil
+          end
+        end
+      end)
     end
 
     # The JSON reporting *ex*: scene data errors carry their `code`, `path`,

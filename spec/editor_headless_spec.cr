@@ -5,6 +5,15 @@ require "../src/garnet-scene-data/editor/headless"
 
 private alias Headless = Garnet::Editor::Headless
 
+# A linked format: `.note` files, whose `loud` setting shouts them on load.
+private NOTE_IMPORTS = [] of String
+Garnet::Content::Importer.register(Garnet::Content::LoaderImporter(String).new("note", [".note"],
+  settings_fields: [Garnet::Content::SettingField.new("loud", :boolean, JSON::Any.new(false), label: "Loud"),
+                    Garnet::Content::SettingField.new("repeat", :integer, JSON::Any.new(1_i64), minimum: 1.0, maximum: 3.0)]) do |source, settings|
+  NOTE_IMPORTS << source.open(&.gets_to_end)
+  settings["loud"].as_bool ? source.open(&.gets_to_end).upcase : source.open(&.gets_to_end)
+end)
+
 private def with_headless_project(&)
   root = File.join(Dir.tempdir, "garnet-headless-#{Random::Secure.hex(8)}")
   Dir.mkdir_p(File.join(root, "assets"))
@@ -102,6 +111,56 @@ describe Garnet::Editor::Headless do
       File.write(File.join(root, "edits.json"), %({"op":"rename"}))
       _, _, error = headless(["apply", File.join(root, "edits.json")], root)
       JSON.parse(error)["message"].should eq("Scene operations must be a JSON array")
+    end
+  end
+
+  it "lists, imports, moves, reimports and configures assets with the linked importers" do
+    with_headless_project do |root|
+      File.write(File.join(root, "assets", "hello.note"), "hi")
+      status, result, _ = headless(["asset", "list", "--kind", "note"], root)
+      status.should eq(0)
+      notes = json(result).as_a
+      notes.size.should eq(1)
+      note = notes.first
+      note["path"].should eq("hello.note")
+      note["settings"].should eq(JSON.parse(%({"loud":false,"repeat":1})))
+      note["fields"].as_a.map(&.["key"].as_s).should eq(["loud", "repeat"])
+      id = note["id"].as_s
+
+      status, result, _ = headless(["asset", "settings", id, "loud=true", "repeat=2"], root)
+      status.should eq(0)
+      json(result)["settings"].should eq(JSON.parse(%({"loud":true,"repeat":2})))
+      sidecar = JSON.parse(File.read(File.join(root, "assets", "hello.note#{Garnet::Content::AssetDatabase::SIDECAR}")))
+      sidecar["settings"]["loud"].should eq(true)
+
+      status, _, error = headless(["asset", "settings", id, "repeat=9"], root)
+      status.should eq(1)
+      error.should contain("at most 3")
+
+      NOTE_IMPORTS.clear
+      status, result, _ = headless(["asset", "reimport", id], root)
+      status.should eq(0)
+      NOTE_IMPORTS.size.should eq(1)
+      File.exists?(json(result)["artifact"].as_s).should be_true
+
+      File.write(File.join(root, "loose.note"), "ok")
+      Dir.mkdir_p(File.join(root, "assets", "notes"))
+      File.rename(File.join(root, "loose.note"), File.join(root, "assets", "notes", "untracked.txt"))
+      status, result, _ = headless(["asset", "import", "notes/untracked.txt", "--kind", "note", "--id", "notes.extra"], root)
+      status.should eq(0)
+      json(result)["id"].should eq("notes.extra")
+
+      status, result, _ = headless(["asset", "move", id, "notes/hello.note"], root)
+      status.should eq(0)
+      json(result)["path"].should eq("notes/hello.note")
+      json(result)["guid"].should eq(note["guid"])
+
+      status, _, error = headless(["asset", "import", "notes/untracked.txt"], root)
+      status.should eq(1)
+      error.should contain("asset")
+      headless(["asset", "fly"], root)[0].should eq(1)
+      Headless.setting_value("2").should eq(JSON::Any.new(2_i64))
+      Headless.setting_value("plain").should eq(JSON::Any.new("plain"))
     end
   end
 end

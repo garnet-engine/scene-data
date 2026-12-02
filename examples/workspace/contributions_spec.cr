@@ -59,6 +59,22 @@ class ContribWorkbench < E::WorkbenchPlugin
   end
 end
 
+# A linked `.note` format with a setting and a thumbnail, for the asset browser.
+module NoteFixture
+  class_getter imports = [] of String
+  IMPORTER = Garnet::Content::LoaderImporter(String).new("note", [".note"],
+    settings_fields: [Garnet::Content::SettingField.new("loud", :boolean, JSON::Any.new(false), label: "Loud")],
+    thumbnail: ->(_source : Garnet::Content::Source, _settings : JSON::Any) {
+      Garnet::Graphics::Thumbnail.encode(Garnet::Graphics::Image.new(2, 2, Bytes.new(16, 200_u8))).as(Bytes?)
+    }) do |source, _settings|
+    text = source.open(&.gets_to_end)
+    imports << text
+    text
+  end
+end
+
+Garnet::Content::Importer.register(NoteFixture::IMPORTER)
+
 private def frame(editor : E::Workspace) : Garnet::UI::Frame
   editor.frame(1260_f32, 820_f32)
 end
@@ -77,7 +93,8 @@ end
 private def with_project(&)
   root = File.join(Dir.tempdir, "garnet-contrib-#{Random::Secure.hex(6)}")
   source = File.expand_path(".", __DIR__)
-  Dir.mkdir_p(File.join(root, "scenes"))
+  Dir.mkdir_p(File.join(root, "scenes", "notes"))
+  File.write(File.join(root, "scenes", "notes", "hello.note"), "hello")
   {"garnet.project.json", "game.cr"}.each { |name| File.copy(File.join(source, name), File.join(root, name)) }
   Dir.each_child(File.join(source, "scenes")) { |name| File.copy(File.join(source, "scenes", name), File.join(root, "scenes", name)) }
   font = ContribFixture.font
@@ -205,6 +222,40 @@ describe Garnet::Editor::Contributions do
   ensure
     router.try &.close
     editor.try &.close
+  end
+
+  it "browses assets by folder with thumbnails and reimports when an import setting changes" do
+    with_project do |editor, root|
+      router = Garnet::UI::Router.new
+      session = editor.session || fail "No project"
+      note = session.database.entries("note").first
+      shown = frame(editor)
+      shown.find(test_id: "asset:#{note.reference}").should be_empty
+      click(editor, router, test_id: "asset-folder:notes")
+      shown = frame(editor)
+      shown.find(test_id: "asset:#{note.reference}").size.should eq(1)
+      shown.find(test_id: "thumbnail:#{note.reference}").size.should eq(1)
+
+      click(editor, router, test_id: "asset-view")
+      frame(editor).find(test_id: "thumbnail:#{note.reference}").should be_empty
+      click(editor, router, test_id: "asset-view")
+
+      click(editor, router, test_id: "asset:#{note.reference}")
+      frame(editor).find(test_id: "field:import:#{note.reference}:loud").size.should eq(1)
+      NoteFixture.imports.clear
+      editor.update_import_setting(note.reference, NoteFixture::IMPORTER.settings_fields.first, JSON::Any.new(true))
+      deadline = Time.instant + 10.seconds
+      until editor.log_buffer.entries.any?(&.message.includes?("Refreshed project assets"))
+        raise "The reimport did not finish" if Time.instant > deadline
+        frame(editor)
+        sleep 5.milliseconds
+      end
+      session.database.settings(note.reference)["loud"].should eq(true)
+      NoteFixture.imports.should contain("hello")
+      sidecar = JSON.parse(File.read(File.join(root, "scenes", "notes", "hello.note#{Garnet::Content::AssetDatabase::SIDECAR}")))
+      sidecar["settings"]["loud"].should eq(true)
+      router.close
+    end
   end
 
   it "rejects unknown menus and duplicates" do

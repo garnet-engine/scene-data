@@ -89,8 +89,9 @@ describe Garnet::Editor::PluginSet do
     set.plugins(PluginFixture::SpriteImporter).map(&.extensions).should eq([["aseprite", "ase"], ["ase1"]])
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"aseprite", "PluginFixture::SpriteImporter", "sprites"})
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"fixture.commands", "Garnet::Editor::CommandPlugin", nil})
-    # The Scenes mode isn't in this program, so its plugins are skipped like the animation plugin.
-    set.skipped.map(&.id).sort!.should eq(["curves", "fixture.waypoints"])
+    # Without the Scenes mode its plugins are skipped like the animation plugin.
+    expected_skipped = set.modes.any?(&.id.==("scenes")) ? ["curves"] : ["curves", "fixture.waypoints"]
+    set.skipped.map(&.id).sort!.should eq(expected_skipped)
     set.plugins(PluginFixture::TrackEditor).should be_empty
   end
 

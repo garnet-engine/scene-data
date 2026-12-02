@@ -2,6 +2,7 @@ require "spec"
 require "http/client"
 require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
+require "file_utils"
 require "./workspace"
 
 module MCPFixture
@@ -42,6 +43,31 @@ module MCPFixture
   end
 end
 
+# A linked `.memo` format with one import setting.
+Garnet::Content::Importer.register(Garnet::Content::LoaderImporter(String).new("memo", [".memo"],
+  settings_fields: [Garnet::Content::SettingField.new("upper", :boolean, JSON::Any.new(false))]) do |source, _settings|
+  source.open(&.gets_to_end)
+end)
+
+# The workshop project copied with a memo asset, opened in an editor with MCP.
+private def with_mcp_project(&)
+  root = File.join(Dir.tempdir, "garnet-mcp-assets-#{Random::Secure.hex(6)}")
+  source = File.expand_path(".", __DIR__)
+  Dir.mkdir_p(File.join(root, "scenes"))
+  {"garnet.project.json", "game.cr"}.each { |name| File.copy(File.join(source, name), File.join(root, name)) }
+  Dir.each_child(File.join(source, "scenes")) { |name| File.copy(File.join(source, "scenes", name), File.join(root, "scenes", name)) }
+  File.write(File.join(root, "scenes", "todo.memo"), "buy rope")
+  font = MCPFixture.font
+  factory = ->(_project : Garnet::Editor::Project) { WorkshopProject.registry(font, embedded_assets: false) }
+  session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(File.join(root, "garnet.project.json")), factory)
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
+  editor.frame(1260_f32, 820_f32)
+  yield editor, editor.start_mcp, root
+ensure
+  editor.try &.close
+  FileUtils.rm_rf(root) if root
+end
+
 private def with_mcp_editor(&)
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, MCPFixture.font, "workshop-unused.json")
   editor.frame(1260_f32, 820_f32)
@@ -72,7 +98,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_logs get_ui screenshot])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema list_assets set_import_settings reimport_asset get_logs get_ui screenshot])
     end
   end
 
@@ -256,6 +282,40 @@ describe "the editor's MCP server" do
       waiting.first.call(Bytes[0x89, 0x50, 0x4E, 0x47])
       image = done.receive["result"]["content"].as_a.first
       {image["type"], image["mimeType"], image["data"]}.should eq({"image", "image/png", Base64.strict_encode(Bytes[0x89, 0x50, 0x4E, 0x47])})
+    end
+  end
+
+  it "lists assets, changes import settings and reimports them" do
+    with_mcp_project do |editor, url, root|
+      listed = MCPFixture.call(editor, url, "list_assets", {"kind" => JSON::Any.new("memo")})["structuredContent"]["result"].as_a
+      listed.size.should eq(1)
+      memo = listed.first
+      memo["settings"].should eq(JSON.parse(%({"upper":false})))
+      memo["fields"].as_a.first["key"].should eq("upper")
+      id = memo["id"]
+
+      result = MCPFixture.call(editor, url, "set_import_settings", {"id" => id, "settings" => JSON.parse(%({"upper":true}))})
+      result["isError"].as_bool.should be_false
+      sidecar = JSON.parse(File.read(File.join(root, "scenes", "todo.memo#{Garnet::Content::AssetDatabase::SIDECAR}")))
+      sidecar["settings"]["upper"].should eq(true)
+      deadline = Time.instant + 10.seconds
+      until editor.log_buffer.entries.any?(&.message.includes?("Refreshed project assets"))
+        raise "The reimport did not finish" if Time.instant > deadline
+        editor.frame(1260_f32, 820_f32)
+        sleep 5.milliseconds
+      end
+
+      bad = MCPFixture.call(editor, url, "set_import_settings", {"id" => id, "settings" => JSON.parse(%({"upper":"yes"}))})
+      bad["isError"].as_bool.should be_true
+
+      reimported = MCPFixture.call(editor, url, "reimport_asset", {"id" => id})["structuredContent"]
+      File.exists?(reimported["artifact"].as_s).should be_true
+    end
+  end
+
+  it "reports that asset tools need an open project" do
+    with_mcp_editor do |editor, url|
+      MCPFixture.call(editor, url, "list_assets")["isError"].as_bool.should be_true
     end
   end
 end

@@ -104,6 +104,15 @@ module Garnet::Editor
       refresh
     end
 
+    # Replaces the import settings of asset *id* (checked by its importer),
+    # then reimports in the background. See `#poll`.
+    def update_asset_settings(id : String, settings : JSON::Any) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      require_saved
+      @database.update(id, settings: settings)
+      refresh
+    end
+
     # Checks for a completed import and publishes it if every open scene can
     # be rebuilt against it. Returns whether a new import was published and
     # raises the import or rebuild failure.
