@@ -1,6 +1,7 @@
 require "./transform3d"
 require "./triggers"
 require "./shader_materials"
+require "./material_assets"
 
 module Garnet::SceneData
   # Standard authored 3D scene components covering cameras, lighting, fog,
@@ -487,6 +488,7 @@ module Garnet::SceneData
       registry.register(PlanarReflection3D, S::PlanarReflection3D, live: true) { |r| r.component }
       registry.register(PostProcess3D, S::PostProcess3D, live: true) { |p| p.component(texture_resolver) }
       ShaderMaterials.register_builtin(registry)
+      MaterialAssets.register(registry, texture_resolver: texture_resolver)
     end
   end
 end

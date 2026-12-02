@@ -61,10 +61,18 @@ module Garnet::SceneData
 
     # Registers the engine's `Graphics::Materials3D` programs as `garnet.material.<name>`.
     def self.register_builtin(registry : Registry) : Nil
+      builtins.each do |name, label, program, defaults|
+        id = "garnet.material.#{name}"
+        register(registry, id, program, defaults: defaults, label: "#{label} Material") unless registry.schema?(id)
+      end
+    end
+
+    # The built-in fragment programs: name, label, program and default parameters.
+    def self.builtins : Array(Tuple(String, String, G::Fragment3D, G::ShaderParameters?))
       materials = G::Materials3D
       # Terrain splat maps are data and must be linear; any texture gives the factory's default parameters.
       linear = G::Texture.new(G::Image.new(1, 1, Bytes[255, 255, 255, 255], color_space: :linear))
-      {
+      [
         {"stylized_lit", "Stylized Lit", G::Materials3D::STYLIZED_LIT_PROGRAM, materials.stylized_lit.parameters},
         {"lit_sprite", "Lit Sprite", G::Materials3D::LIT_SPRITE_PROGRAM, materials.lit_sprite.parameters},
         {"terrain_splat", "Terrain Splat", G::Materials3D::TERRAIN_SPLAT_PROGRAM,
@@ -73,10 +81,7 @@ module Garnet::SceneData
         {"foliage_wind", "Foliage Wind", G::Materials3D::FOLIAGE_WIND_PROGRAM, materials.foliage_wind(G::Drawing.white).parameters},
         {"fire_particle", "Fire Particle", G::Materials3D::FIRE_PARTICLE_PROGRAM, materials.fire_particle.parameters},
         {"light_shaft", "Light Shaft", G::Materials3D::LIGHT_SHAFT_PROGRAM, materials.light_shaft.parameters},
-      }.each do |name, label, program, defaults|
-        id = "garnet.material.#{name}"
-        register(registry, id, program, defaults: defaults, label: "#{label} Material") unless registry.schema?(id)
-      end
+      ] of Tuple(String, String, G::Fragment3D, G::ShaderParameters?)
     end
 
     private def self.field(field : G::ShaderField, default : JSON::Any?) : Field
