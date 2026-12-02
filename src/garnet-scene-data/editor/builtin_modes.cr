@@ -1,7 +1,7 @@
 require "./modes"
 
 module Garnet::Editor
-  class ModeContext
+  class Context
     # The workspace this context belongs to; the built-in modes use it to
     # reach the scene docks and the code editor.
     property! workspace : Workspace

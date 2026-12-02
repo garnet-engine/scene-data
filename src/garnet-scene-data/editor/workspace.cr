@@ -50,6 +50,7 @@ module Garnet::Editor
 end
 
 class Garnet::Editor::Workspace
+  include Garnet::Editor::Workbench
   alias E = Garnet::Editor
   alias D = Garnet::SceneData
   alias U = Garnet::UI
@@ -139,6 +140,9 @@ class Garnet::Editor::Workspace
   @seen_selection : String?
   @asset_selected : String?
   @show_import = false
+  @show_settings = false
+  @status_bar : Entity = U::Widgets.panel
+  @status_texts = [] of String
   @editing_name : String?
   @asset_filter : U::TextField
   @filtered_assets = ""
@@ -258,6 +262,7 @@ class Garnet::Editor::Workspace
     stage << @toolbar
     stage << @docks.entity
     stage << @code_workspace
+    stage << @status_bar
     @code_pane.attach_overlay_root(stage)
     stage << U::Styles.new(U::StyleSheet.standard(THEME) + Workspace.stylesheet)
     @ui_world.adopt(stage)
@@ -310,11 +315,13 @@ class Garnet::Editor::Workspace
 
   # Attaches every mode, mounts its view, registers commands and loads the keymap.
   private def start_modes(root : String, keymap_path : String?) : Nil
-    context = E::ModeContext.new(@commands, @plugins, @extensions, @font, project_root: root,
+    settings = E::Settings.new(@project_session.try { |session| File.join(session.project.root, ".garnet", "settings.json") })
+    context = E::Context.new(@commands, @plugins, @extensions, @font, project_root: root,
       log: ->(message : String) { log(message); nil },
       report: ->(error : Exception) { report(error); nil },
-      switch: ->(id : String) { set_mode(id); nil })
+      switch: ->(id : String) { set_mode(id); nil }, settings: settings)
     context.workspace = self
+    context.workbench = self
     @mode_context = context
     register_commands
     @mode_id = @plugins.modes.first?.try(&.id) || raise "This editor build has no modes" unless @plugins.mode?(@mode_id)
@@ -334,6 +341,8 @@ class Garnet::Editor::Workspace
       @mode_views[info.id] = mode_view
     end
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
+    @plugins.plugins(E::WorkbenchPlugin).each(&.contribute(context))
+    viewport.overlay = ->(overlay : E::OverlayContext) { draw_overlays(overlay); nil }
     @extensions.commands.each do |id|
       command_id = "project.#{id.downcase.gsub(/[^a-z0-9_.-]/, '_').strip('.')}"
       next if @commands[command_id]?
@@ -472,7 +481,10 @@ class Garnet::Editor::Workspace
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
     view.advance(delta)
-    diagnostics.measure(:panel_update) { refresh }
+    diagnostics.measure(:panel_update) do
+      refresh
+      refresh_status_bar
+    end
     # States, bindings, attention and styles, once the panels are current.
     @ui_world.frame(delta.total_seconds.to_f32)
     horizontal, vertical = pixel_scale
@@ -505,6 +517,7 @@ class Garnet::Editor::Workspace
     end
     @asset_selected = nil
     @show_import = false
+    @show_settings = false
     @editing_name = nil
     @action_form = nil
     @selected.set(selected)
@@ -941,6 +954,11 @@ class Garnet::Editor::Workspace
     top << mode_switch
 
     top << spacer
+    contributions.try &.toolbar_items.each do |item|
+      next unless item.mode.nil? || item.mode == @mode_id
+      top << button(item.label, test_id: "toolbar:#{item.command}", element: Workspace.command_element(item.command)) { run_command(item.command) }
+    end
+    actions = [] of U::MenuAction
     if session = @project_session
       if @build
         status = @player_started ? "Player running" : "Building"
@@ -961,15 +979,22 @@ class Garnet::Editor::Workspace
           top << button("Play", variant: :primary, test_id: "project-play", element: Workspace.command_element("project.play")) { start_build(true) }
         end
       end
-      actions = [menu_action("Save All") { session.save_all; @code_pane.save_all; build_toolbar }]
+      actions << menu_action("Save All") { session.save_all; @code_pane.save_all; build_toolbar }
       if session.scene_ids.size > 1
         actions << menu_action("Close Active Scene") { session.close_scene(session.active_id); load_scene(session.active) }
       end
       if session.active.recovery? && !session.active.dirty?
         actions << menu_action("Restore Draft") { session.active.restore }
       end
-      top << toolbar_menu("More", "Workspace actions", "workspace-actions", actions)
     end
+    if contributed = contributions
+      contributed.menu_items.each do |item|
+        next unless item.menu == :workspace && (entry = @commands[item.command]?)
+        actions << menu_action(item.label || entry.title) { run_command(item.command) }
+      end
+      actions << menu_action("Settings") { show_settings } unless contributed.settings_pages.empty?
+    end
+    top << toolbar_menu("More", "Workspace actions", "workspace-actions", actions) unless actions.empty?
     @toolbar << top
     build_scene_tools
     build_game_tools
@@ -1280,6 +1305,10 @@ class Garnet::Editor::Workspace
       show_import_form(session)
       return
     end
+    if @show_settings
+      build_settings
+      return
+    end
     if asset_id = @asset_selected
       if session = @project_session
         database = session.database
@@ -1304,6 +1333,10 @@ class Garnet::Editor::Workspace
         if asset.kind == "scene"
           @inspector << button("Open Scene", test_id: "asset-open") { open_scene(asset.reference) }
           @inspector << button("Place Instance", test_id: "asset-place") { place_asset(asset.reference, V.new) }
+        end
+        reference = asset.reference
+        contributions.try &.openers(asset.kind).each do |opener|
+          @inspector << button("Open with #{opener.title}", test_id: "open-with:#{opener.title}") { opener.open.call(reference) }
         end
         move = inline
         destination = U::TextField.new(asset.path, @font, 13_f32)
@@ -1347,6 +1380,10 @@ class Garnet::Editor::Workspace
       actions << menu_action("Move Up") { reorder(-1) }
       actions << menu_action("Move Down") { reorder(1) }
       actions << menu_action("Delete") { delete_node }
+    end
+    contributions.try &.menu_items.each do |item|
+      next unless item.menu == :entity && (entry = @commands[item.command]?)
+      actions << menu_action(item.label || entry.title) { run_command(item.command) }
     end
     unless actions.empty?
       header << toolbar_menu("Actions", "Entity actions", "entity-actions", actions, menus: @inspector_menus)
@@ -2375,8 +2412,10 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def inspect_asset(id : String) : Nil
+  # Shows asset *id* in the inspector.
+  def inspect_asset(id : String) : Nil
     select_node(nil)
+    @show_settings = false
     @asset_selected = id
     @inspector_dirty = true
   end
@@ -2445,7 +2484,7 @@ class Garnet::Editor::Workspace
   private def dock_json(state : U::DockState) : JSON::Any
     case state
     when U::DockStackState
-      JSON::Any.new({"panels" => JSON::Any.new(state.panels.map { |id| JSON::Any.new(id.to_s) }),
+      JSON::Any.new({"panels" => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
                      "active" => JSON::Any.new(state.active.to_s), "collapsed" => JSON::Any.new(state.collapsed?)})
     when U::DockSplitState
       JSON::Any.new({"first" => dock_json(state.first), "second" => dock_json(state.second),
@@ -2506,3 +2545,4 @@ end
 require "./mcp_tools"
 require "./attention"
 require "./style"
+require "./workbench"

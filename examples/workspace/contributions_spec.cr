@@ -1,0 +1,175 @@
+require "spec"
+require "file_utils"
+require "garnet-text-harfbuzz"
+require "harfbuzz/testing"
+require "./workspace"
+
+private alias E = Garnet::Editor
+private alias D = Garnet::SceneData
+
+module ContribFixture
+  class_property pings = 0
+  class_property marked : String? = nil
+  class_property status : String? = "Ready"
+  class_property? overlay_fails = false
+  class_getter overlays = [] of String?
+  class_getter opened = [] of String
+
+  def self.font : Garnet::Text::FontFamily
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+  end
+
+  SETTINGS = D::Schema.new("fixture.settings", 1,
+    [D::Field.new("speed", :number, minimum: 0.0, maximum: 10.0, default: JSON::Any.new(2.0))],
+    label: "Fixture", description: "Fixture tool settings")
+end
+
+@[E::Plugin(id: "fixture.commands")]
+class ContribCommands < E::CommandPlugin
+  def register(commands : E::Commands, context : E::Context) : Nil
+    commands.register("fixture.ping", "Ping", category: "Fixture") { ContribFixture.pings += 1 }
+    commands.register("fixture.mark", "Mark Entity", category: "Fixture") { ContribFixture.marked = context.selection.last? }
+  end
+end
+
+@[E::Plugin(id: "fixture.workbench")]
+class ContribWorkbench < E::WorkbenchPlugin
+  def contribute(context : E::Context) : Nil
+    contributions = context.contributions
+    contributions.menu_item(:workspace, "fixture.ping", "Ping the fixture")
+    contributions.menu_item(:entity, "fixture.mark")
+    contributions.toolbar_item("fixture.ping", "Ping", mode: "scenes")
+    contributions.status("fixture") { ContribFixture.status }
+    contributions.overlay("fixture") { |overlay| ContribFixture.overlays << overlay.selected; nil }
+    contributions.overlay("broken") { |_overlay| raise "boom" if ContribFixture.overlay_fails?; nil }
+    contributions.open_with("scene", "Fixture Viewer") { |reference| ContribFixture.opened << reference; nil }
+    contributions.settings_page("fixture", "Fixture", ContribFixture::SETTINGS)
+  end
+end
+
+private def frame(editor : E::Workspace) : Garnet::UI::Frame
+  editor.frame(1260_f32, 820_f32)
+end
+
+# Clicks the single element with *test_id* (or *label* in *role*).
+private def click(editor : E::Workspace, router : Garnet::UI::Router, *, test_id : String? = nil,
+                  role : Garnet::UI::Role? = nil, label : String? = nil) : Garnet::UI::Frame
+  shown = frame(editor)
+  router.present(shown)
+  matches = test_id ? shown.find(test_id: test_id) : shown.find(role: role, label: label)
+  matches.size.should eq(1)
+  router.activate(matches.first).should be_true
+  frame(editor)
+end
+
+private def with_project(&)
+  root = File.join(Dir.tempdir, "garnet-contrib-#{Random::Secure.hex(6)}")
+  source = File.expand_path(".", __DIR__)
+  Dir.mkdir_p(File.join(root, "scenes"))
+  {"garnet.project.json", "game.cr"}.each { |name| File.copy(File.join(source, name), File.join(root, name)) }
+  Dir.each_child(File.join(source, "scenes")) { |name| File.copy(File.join(source, "scenes", name), File.join(root, "scenes", name)) }
+  font = ContribFixture.font
+  factory = ->(_project : E::Project) { WorkshopProject.registry(font, embedded_assets: false) }
+  session = E::ProjectSession.new(E::Project.open(File.join(root, "garnet.project.json")), factory)
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
+  yield editor, root
+ensure
+  editor.try &.close
+  FileUtils.rm_rf(root) if root
+end
+
+describe Garnet::Editor::Context do
+  it "reaches the editor's document, project, registry and selection" do
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ContribFixture.font, "workshop-unused.json")
+    context = editor.mode_context
+    context.workbench?.should be_true
+    context.document.should be(editor.document)
+    context.registry.schema?(E::Transform::TYPE).should_not be_nil
+    context.session.should be_nil
+    context.assets.should be_nil
+    context.select(["rotor"])
+    context.selection.should eq(["rotor"])
+    editor.selection.get.should eq("rotor")
+    context.setting("fixture", "speed").should eq(JSON::Any.new(2.0))
+
+    headless = E::Context.new(E::Commands.new, E::PluginSet.new, E::Extensions.new, ContribFixture.font)
+    headless.workbench?.should be_false
+    expect_raises(Exception, /no workbench/) { headless.document }
+  ensure
+    editor.try &.close
+  end
+end
+
+describe Garnet::Editor::Contributions do
+  it "adds menu items, toolbar buttons, status text and overlays to the editor" do
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ContribFixture.font, "workshop-unused.json")
+    router = Garnet::UI::Router.new
+
+    # A toolbar button, shown in its mode only.
+    click(editor, router, test_id: "toolbar:fixture.ping")
+    ContribFixture.pings.should eq(1)
+    editor.set_mode("code")
+    frame(editor).find(test_id: "toolbar:fixture.ping").should be_empty
+    editor.set_mode("scenes")
+
+    # The More menu.
+    click(editor, router, test_id: "workspace-actions")
+    click(editor, router, role: :menu_item, label: "Ping the fixture")
+    ContribFixture.pings.should eq(2)
+
+    # The inspector's Actions menu for the selected entity.
+    editor.select_node("rotor")
+    click(editor, router, test_id: "entity-actions")
+    click(editor, router, role: :menu_item, label: "Mark Entity")
+    ContribFixture.marked.should eq("rotor")
+
+    # Status text follows its source.
+    frame(editor).find(label: "Ready").size.should eq(1)
+    ContribFixture.status = "Baking 3 paths"
+    shown = frame(editor)
+    shown.find(label: "Ready").should be_empty
+    shown.find(label: "Baking 3 paths").size.should eq(1)
+
+    # Overlays draw over the scene view with the selection; a failing one is turned off.
+    ContribFixture.overlays.clear
+    frame(editor)
+    ContribFixture.overlays.last?.should eq("rotor")
+    ContribFixture.overlay_fails = true
+    frame(editor)
+    frame(editor)
+    editor.log_buffer.entries.map(&.message).count(&.includes?("overlay broken failed")).should eq(1)
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "opens assets with contributed tools and keeps settings per project" do
+    with_project do |editor, root|
+      router = Garnet::UI::Router.new
+      editor.inspect_asset("workshop.main")
+      click(editor, router, test_id: "open-with:Fixture Viewer")
+      ContribFixture.opened.should eq(["workshop.main"])
+
+      editor.show_settings
+      shown = frame(editor)
+      shown.find(test_id: "field:settings:fixture:speed").size.should eq(1)
+      context = editor.mode_context
+      context.settings["fixture", "speed"] = JSON::Any.new(7.5)
+      context.setting("fixture", "speed").should eq(JSON::Any.new(7.5))
+      saved = JSON.parse(File.read(File.join(root, ".garnet", "settings.json")))
+      saved["fixture"]["speed"].should eq(7.5)
+      E::Settings.new(File.join(root, ".garnet", "settings.json"))["fixture", "speed"].should eq(JSON::Any.new(7.5))
+      router.close
+    end
+  end
+
+  it "rejects unknown menus and duplicates" do
+    contributions = E::Contributions.new
+    expect_raises(ArgumentError) { contributions.menu_item(:sidebar, "x") }
+    contributions.status("a") { nil }
+    expect_raises(ArgumentError) { contributions.status("a") { nil } }
+    contributions.overlay("o") { |_overlay| nil }
+    expect_raises(ArgumentError) { contributions.overlay("o") { |_overlay| nil } }
+  end
+end

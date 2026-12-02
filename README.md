@@ -421,6 +421,48 @@ edit. Fields wait while you are typing in them. `Registry#live_values`,
 registered with `read_back:` lets a component's values be read back when the
 component isn't its own configuration, as for `garnet.transform3d`.
 
+### Context and contributions
+
+Modes and plugins reach the running editor through their
+`Editor::Context` (`EditorMode#context`, or the argument of
+`CommandPlugin#register` and `WorkbenchPlugin#contribute`):
+
+- **Editor state:** `document`, `session`, `assets`, `registry`,
+  `selection` and `select(ids)`. These are read when needed: compare
+  `document.revision` or `selection` with what you saw last frame.
+- **The basics:** `commands`, `plugins`, `extensions`, `font`, `log`,
+  `report` and `switch_mode`.
+- **`contributions`** adds to the editor's UI:
+
+  | Call | Adds |
+  |---|---|
+  | `menu_item(:workspace or :entity, command, label)` | a command in the More menu, or the inspector's Actions menu for the selected entity |
+  | `toolbar_item(command, label, mode:)` | a top-bar button, shown in one mode or always |
+  | `status(id) { text or nil }` | status-bar text, read every frame |
+  | `overlay(id) { \|overlay\| ... }` | drawing over the Scenes viewport, with its canvas, projection, scene and selection; one that raises is logged and turned off |
+  | `open_with(kind, title) { \|asset\| ... }` | an "Open with" button in the asset inspector for assets of that kind |
+  | `settings_page(id, title, schema)` | a page under More → Settings, edited with the inspector's controls |
+
+- **`setting(page, key)`** reads a settings value, or the field's default.
+  Values are kept per project in `.garnet/settings.json`.
+
+A `WorkbenchPlugin` is the plugin kind for UI contributions. It runs after
+commands are registered, so its menu items and buttons can name any
+command:
+
+```crystal
+@[Garnet::Editor::Plugin(id: "game.paths")]
+class PathTools < Garnet::Editor::WorkbenchPlugin
+  def contribute(context : Garnet::Editor::Context) : Nil
+    context.contributions.menu_item(:workspace, "game.paths.rebuild")
+    context.contributions.status("paths") { "#{PathCache.count} paths" }
+    context.contributions.overlay("paths") { |overlay| PathCache.draw(overlay) }
+  end
+end
+```
+
+`ModeContext` remains as an alias of `Context`.
+
 ### Open a project
 
 Workshop opens a [`garnet.project.json`](../docs/project.md), the same file
