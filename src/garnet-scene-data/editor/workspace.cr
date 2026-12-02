@@ -60,7 +60,7 @@ class Garnet::Editor::Workspace
   alias G = Garnet::Graphics
   alias Entity = Garnet::Entity
 
-  private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :diagnostics]
+  private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :runtime, :diagnostics]
   private THEME            = U::Theme.palette(0x262a30, 0x3e444e, 0xfbf8f2, 0xd8d0c3, 0xf6b47c, 0x795c4d, 0x646b76, 0xf5a18e)
   private DISCLOSURE_WIDTH = L::Length.points(19_f32)
   private DISCLOSURE_RIGHT = Garnet::Vector::Path.build do |path|
@@ -113,6 +113,7 @@ class Garnet::Editor::Workspace
   @project : Entity
   @project_entries : Entity
   @console : Entity
+  @runtime : Entity
   @diagnostics_panel : Entity
   @toolbar : Entity
   @scene_tools : Entity
@@ -231,6 +232,7 @@ class Garnet::Editor::Workspace
     @project = list
     @project_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 5_f32, shrink: 0_f32)))
     @console = list
+    @runtime = list
     @diagnostics_panel = list
     @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: THEME.color(:background)))
     @scene_tools = toolbar("Scene tools")
@@ -251,6 +253,7 @@ class Garnet::Editor::Workspace
       dock(:palette, "Palette", @palette),
       dock(:project, "Project", @project),
       dock(:console, "Console", @console),
+      dock(:runtime, "Runtime", @runtime),
       dock(:diagnostics, "Diagnostics", @diagnostics_panel),
     ]
     @extensions.dock_panels.each do |extension|
@@ -259,7 +262,7 @@ class Garnet::Editor::Workspace
       panels << dock(extension.id, extension.title, panel)
     end
     @docks = U::DockLayout.new(panels, underlined_tabs: true,
-      collapsible_panels: [:hierarchy, :inspector, :palette, :project, :console, :diagnostics] + @plugin_views.keys,
+      collapsible_panels: [:hierarchy, :inspector, :palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys,
       hide_collapsed_sidebars: true)
     @docks.restore(default_layout)
     stage = U::Widgets.panel(U::Style.new(background: THEME.color(:background)))
@@ -439,6 +442,7 @@ class Garnet::Editor::Workspace
     c.register("workspace.save", "Save", category: "File", keys: ["mod+s"]) { save }
     c.register("workspace.undo", "Undo", category: "Edit", keys: ["mod+z"]) { history(true) }
     c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
+    c.register("preview.keep_runtime_values", "Keep Runtime Values of the Selection", category: "Preview") { keep_runtime_values }
     c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
     @plugins.modes.each do |info|
       c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id, switch: true) }
@@ -500,7 +504,10 @@ class Garnet::Editor::Workspace
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
     process_mcp
-    diagnostics.measure(:scene_sync) { viewport.sync }
+    diagnostics.measure(:scene_sync) do
+      viewport.sync
+      sync_preview
+    end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
     view.advance(delta)
@@ -652,6 +659,7 @@ class Garnet::Editor::Workspace
     set_mode("scenes")
     viewport.cancel
     viewport.play(@registry)
+    reset_preview_sync
     docks.select(:game)
     log("Started play session")
     build_toolbar
@@ -659,6 +667,7 @@ class Garnet::Editor::Workspace
 
   def stop : Nil
     viewport.stop
+    reset_preview_sync
     docks.select(:scene)
     log("Stopped play session")
     build_toolbar
@@ -791,7 +800,7 @@ class Garnet::Editor::Workspace
     inspector = U::DockStackState.new([:inspector], :inspector)
     views = U::DockStackState.new([:scene, :game], :scene)
     default_bottom = @placeables.empty? ? :project : :palette
-    bottom = U::DockStackState.new([:palette, :project, :console, :diagnostics] + @plugin_views.keys, default_bottom)
+    bottom = U::DockStackState.new([:palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys, default_bottom)
     middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
     U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
   end
@@ -976,6 +985,7 @@ class Garnet::Editor::Workspace
     # Entries from other sources (plugins, the engine) arrive through the buffer.
     @console_dirty = true if @log_buffer.sequence != @console_sequence
     build_console if @console_dirty
+    refresh_runtime_panel if docks.active?(:runtime)
   end
 
   private def build_toolbar : Nil
@@ -1592,6 +1602,9 @@ class Garnet::Editor::Workspace
       button_icon(disclosure, component_title, collapsed ? DISCLOSURE_RIGHT : DISCLOSURE_DOWN)
       heading << disclosure
       heading << spacer
+      if viewport.game.try(&.[id]?) && @registry.live_readable?(type)
+        heading << button("Keep", variant: :quiet, test_id: "keep:#{type}") { keep_runtime_values(id, type) }
+      end
       heading << button("Copy", variant: :quiet, test_id: "copy:#{type}") do
         copied = D::Draft::Values.new
         schema.fields.each do |f|
@@ -2937,3 +2950,4 @@ require "./style"
 require "./workbench"
 require "./inspector_fields"
 require "./data_view"
+require "./preview_runtime"
