@@ -242,7 +242,7 @@ module Garnet::SceneData
 
     # Registers every `Authored` component annotated with `Component`, every
     # component annotated with `State`, and every `Authored` action annotated
-    # with `Action` whose name is inside *namespace*.
+    # with `Action`, and data schemas with `Data`, whose name is inside *namespace*.
     #
     # Types are collected at compile time. Without *namespace*, all annotated
     # types in the program register. Types that are already registered (by an
@@ -265,6 +265,9 @@ module Garnet::SceneData
             {% if type.annotation(::Garnet::SceneData::Action) %}
               register_action({{type}}) unless action_schema?({{type}}.scene_binding.schema.id)
             {% end %}
+            {% if type.annotation(::Garnet::SceneData::Data) %}
+              register_data({{type}}) unless data_schema?({{type}}.scene_binding.schema.id)
+            {% end %}
           {% end %}
         {% end %}
       {% end %}
@@ -285,6 +288,9 @@ module Garnet::SceneData
             {% end %}
             {% if type.annotation(::Garnet::SceneData::Action) %}
               register_action({{type}}) unless action_schema?({{type}}.scene_binding.schema.id)
+            {% end %}
+            {% if type.annotation(::Garnet::SceneData::Data) %}
+              register_data({{type}}) unless data_schema?({{type}}.scene_binding.schema.id)
             {% end %}
           {% end %}
         {% end %}

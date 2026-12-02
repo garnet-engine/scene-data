@@ -16,6 +16,7 @@ module Garnet::Editor
     getter project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
     getter active_id : String
     @scenes = {} of String => SceneFile
+    @data_files = {} of String => DataFile
     @artifacts : Artifacts
     @worker : Thread?
     record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
@@ -72,6 +73,48 @@ module Garnet::Editor
 
     def save_all : Nil
       @scenes.each_value(&.save)
+      @data_files.each_value(&.save)
+    end
+
+    # Opens data asset *id* (a logical ID, GUID or asset path) if needed.
+    def data(id : String) : DataFile
+      reference = @database.entry(id).reference
+      @data_files[reference] ||= @project.open_data(reference, @registry, @database, @artifacts)
+    end
+
+    # Lists the references of the open data assets.
+    def data_ids : Array(String)
+      @data_files.keys
+    end
+
+    # Lists the references of the project's data assets, open or not.
+    def data_assets : Array(String)
+      @database.entries("data").map(&.reference)
+    end
+
+    # Closes a saved data asset.
+    def close_data(id : String) : Nil
+      reference = @database.entry(id).reference
+      raise IO::Error.new("Save #{reference} before closing it") if @data_files[reference]?.try(&.dirty?)
+      @data_files.delete(reference)
+    end
+
+    # Writes a new, empty data asset of data schema *schema* at asset path
+    # *path* (a table, or one record with its defaults), then tracks it as
+    # *id* and imports in the background like `#add_asset`.
+    def create_data(id : String, path : String, schema : String, *, table : Bool = true) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      file = File.join(@database.root, path)
+      raise IO::Error.new("#{path} already exists") if File.exists?(file)
+      document = SceneData::DataDocument.blank(@registry, schema, table: table)
+      Dir.mkdir_p(File.dirname(file))
+      Garnet::Editor.write_atomic(file) { |io| io << document.to_json }
+      begin
+        add_asset(id, "data", path)
+      rescue error
+        File.delete?(file)
+        raise error
+      end
     end
 
     def refreshing? : Bool
@@ -133,6 +176,10 @@ module Garnet::Editor
         scenes = @scenes.keys.to_h do |id|
           {id, candidate.project.open_scene(id, candidate.registry, candidate.database, artifacts)}
         end
+        data_files = @data_files.keys.compact_map do |id|
+          next unless candidate.database.entry?(id)
+          {id, candidate.project.open_data(id, candidate.registry, candidate.database, artifacts)}
+        end.to_h
       rescue error
         @added.try { |sidecar| File.delete?(sidecar) }
         raise error
@@ -140,6 +187,7 @@ module Garnet::Editor
         @added = nil
       end
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
+      @data_files = data_files
       true
     end
 
@@ -175,6 +223,9 @@ module Garnet::Editor
 
     private def require_saved : Nil
       if unsaved = @scenes.find { |_, scene| scene.dirty? }
+        raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
+      end
+      if unsaved = @data_files.find { |_, file| file.dirty? }
         raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
       end
     end

@@ -7,6 +7,8 @@ module Garnet::SceneData
   #   apply` and the editor's MCP server take them.
   # - `.document(registry)` describes a version 1 scene document whose
   #   components are the ones *registry* knows, each with its fields.
+  # - `.data_operations` and `.data(registry, id)` describe `DataOperation`s
+  #   and data assets of one data schema.
   module JSONSchema
     DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -118,6 +120,84 @@ module Garnet::SceneData
         "title"                => string(schema.label || schema.id),
         "properties"           => object({"type" => object({"const" => string(schema.id)}), "version" => object({"type" => string("integer"), "maximum" => JSON::Any.new(schema.version.to_i64)}), "values" => values}),
         "required"             => strings(%w[type version values]),
+        "additionalProperties" => JSON::Any.new(false),
+      }
+      schema.description.try { |text| described["description"] = string(text) }
+      JSON::Any.new(described)
+    end
+
+    # Fields each data operation requires, and the ones it also accepts.
+    DATA_OPERATION_FIELDS = {
+      "set"              => { %w[key value], %w[row] },
+      "unset"            => { %w[key], %w[row] },
+      "set_row"          => { %w[value], %w[row] },
+      "add_row"          => { %w[row], %w[value index] },
+      "remove_row"       => { %w[row], NONE },
+      "move_row"         => { %w[row index], NONE },
+      "rename_row"       => { %w[row id], NONE },
+      "replace_document" => { %w[value], NONE },
+    }
+
+    # A JSON array of `DataOperation`s.
+    def self.data_operations : JSON::Any
+      types = {"row" => "string", "key" => "string", "id" => "string", "index" => "integer"}
+      variants = DATA_OPERATION_FIELDS.map do |op, (required, optional)|
+        properties = {"op" => object({"const" => JSON::Any.new(op)}), "revision" => object({"type" => string("integer"), "minimum" => JSON::Any.new(0_i64)})}
+        (required + optional).each do |field|
+          properties[field] = types[field]?.try { |type| object({"type" => string(type)}) } || object({} of String => JSON::Any)
+        end
+        object({
+          "type"                 => string("object"),
+          "properties"           => JSON::Any.new(properties),
+          "required"             => strings(["op"] + required),
+          "additionalProperties" => JSON::Any.new(false),
+        })
+      end
+      object({
+        "$schema"     => string(DIALECT),
+        "$id"         => string("https://garnet-engine.dev/schemas/data-operations.json"),
+        "title"       => string("Garnet data operations"),
+        "description" => string("Edits of a data asset applied as one undoable batch. `row` names the row in a table and is omitted for a record. `revision`, when present, must equal the document revision when the batch starts."),
+        "type"        => string("array"),
+        "items"       => object({"oneOf" => JSON::Any.new(variants)}),
+      })
+    end
+
+    # A version 1 data document of data schema *id*, as a table or one record.
+    def self.data(registry : Registry, id : String) : JSON::Any
+      schema = registry.data_schema(id)
+      properties = {} of String => JSON::Any
+      required = [] of String
+      schema.fields.each do |field|
+        properties[field.key] = field_schema(field)
+        required << field.key if field.required? && field.default.nil?
+      end
+      values = object({
+        "type"                 => string("object"),
+        "properties"           => JSON::Any.new(properties),
+        "required"             => strings(required),
+        "additionalProperties" => JSON::Any.new(false),
+      })
+      row = object({
+        "type"                 => string("object"),
+        "properties"           => object({"id" => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}), "values" => values}),
+        "required"             => strings(%w[id]),
+        "additionalProperties" => JSON::Any.new(false),
+      })
+      described = {
+        "$schema"    => string(DIALECT),
+        "$id"        => string("https://garnet-engine.dev/schemas/data/#{id}.json"),
+        "title"      => string(schema.label || id),
+        "type"       => string("object"),
+        "properties" => object({
+          "version"        => object({"const" => JSON::Any.new(1_i64)}),
+          "schema"         => object({"const" => string(id)}),
+          "schema_version" => object({"type" => string("integer"), "minimum" => JSON::Any.new(1_i64), "maximum" => JSON::Any.new(schema.version.to_i64)}),
+          "value"          => values,
+          "rows"           => object({"type" => string("array"), "items" => row}),
+        }),
+        "required"             => strings(%w[version schema]),
+        "oneOf"                => JSON::Any.new([object({"required" => strings(%w[value])}), object({"required" => strings(%w[rows])})]),
         "additionalProperties" => JSON::Any.new(false),
       }
       schema.description.try { |text| described["description"] = string(text) }

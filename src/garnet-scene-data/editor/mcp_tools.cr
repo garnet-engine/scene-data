@@ -12,7 +12,9 @@ class Garnet::Editor::Workspace
     apply_operations read and edit the open scene with the same undoable
     operations as the editor UI (see get_schema for their JSON Schemas);
     list_assets, set_import_settings and reimport_asset manage the
-    project's assets; get_logs reads the console; get_ui and screenshot show what is on screen.
+    project's assets; data_schemas, get_data, create_data, import_csv and
+    apply_operations with a document id edit data assets (typed records and
+    tables), saved with the data.save command; get_logs reads the console; get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
     command.
@@ -58,7 +60,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + asset_tools + inspection_tools
+    command_tools + scene_tools + asset_tools + data_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)
@@ -90,6 +92,98 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(Headless.asset_json(session.database, session.database.entry(id), artifact)))
       end,
     ]
+  end
+
+  private def data_tools : Array(MCP::Tool)
+    [
+      tool("data_schemas", "The data schemas this project registers: id, version, label, description and fields.") do |_args, reply|
+        schemas = @registry.data_schemas.sort_by(&.id)
+        reply.call(MCP::Reply.json(JSON.parse(schemas.to_json)))
+      end,
+      tool("get_data", "A data asset's document (version 1 JSON: a table of rows or one record), its revision and whether it has unsaved edits. " \
+                       "list_assets with kind data lists them.",
+        {"document" => {"type" => "string", "description" => "A data asset id"}}, ["document"]) do |args, reply|
+        file = asset_session.data(args["document"].as_s)
+        reply.call(MCP::Reply.json(data_json(file, with_document: true)))
+      end,
+      tool("create_data", "Creates an empty data asset of a data schema at a path under the asset root and imports it " \
+                          "in the background; get_data works once list_assets shows it.",
+        {"id"     => {"type" => "string", "description" => "The new asset's logical id"},
+         "path"   => {"type" => "string", "description" => "Path under the asset root, such as data/items.json"},
+         "schema" => {"type" => "string", "description" => "A data schema id from data_schemas"},
+         "table"  => {"type" => "boolean", "description" => "A table of rows (default) or one record"}}, ["id", "path", "schema"]) do |args, reply|
+        session = asset_session
+        id, path, schema = args["id"].as_s, args["path"].as_s, args["schema"].as_s
+        session.create_data(id, path, schema, table: args["table"]?.try(&.as_bool?) != false)
+        log("An agent created data asset #{id} at #{path}")
+        reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(id), "path" => JSON::Any.new(path), "importing" => JSON::Any.new(true)})))
+      end,
+      tool("import_csv", "Merges a CSV file into a data table as one undoable edit: an id column and field columns by key or label. " \
+                         "Known ids update the columns given; new ids are added. replace makes the table exactly the CSV's rows.",
+        {"document" => {"type" => "string", "description" => "A data asset id"},
+         "path"     => {"type" => "string", "description" => "The CSV file, relative to the project directory"},
+         "csv"      => {"type" => "string", "description" => "CSV text, instead of a path"},
+         "replace"  => {"type" => "boolean", "description" => "Replace every row (default false: merge)"}}, ["document"]) do |args, reply|
+        session = asset_session
+        file = session.data(args["document"].as_s)
+        replace = args["replace"]?.try(&.as_bool?) || false
+        text = args["csv"]?.try(&.as_s?) || args["path"]?.try(&.as_s?).try { |path| File.read(session.project.local_path(path)) } ||
+               raise ArgumentError.new("Pass a CSV path or csv text")
+        count = file.document.import_csv(text, replace: replace)
+        log("An agent imported #{count} row#{count == 1 ? "" : "s"} into #{file.reference}")
+        @data_seen = nil
+        reply.call(MCP::Reply.json(data_json(file).tap { |result| result.as_h["rows_read"] = JSON::Any.new(count.to_i64) }))
+      end,
+      tool("export_csv", "A data table as CSV: an id column, then one column per field key.",
+        {"document" => {"type" => "string", "description" => "A data asset id"}}, ["document"]) do |args, reply|
+        file = asset_session.data(args["document"].as_s)
+        reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(file.reference), "csv" => JSON::Any.new(file.document.to_csv)})))
+      end,
+    ]
+  end
+
+  # The data asset an `apply_operations` *document* names, or nil for the
+  # open scene. Raises for anything else.
+  private def data_target(document : String?) : String?
+    return if document.nil? || document == active_scene_id
+    return document if @project_session.try(&.database.entry?(document)).try(&.kind) == "data"
+    raise ArgumentError.new("#{document} is neither the open scene nor a data asset; open the scene first")
+  end
+
+  private def json_schema(kind : String, data_schema : String?) : JSON::Any
+    case kind
+    when "scene"           then SceneData::JSONSchema.document(@registry)
+    when "data_operations" then SceneData::JSONSchema.data_operations
+    when "data"
+      SceneData::JSONSchema.data(@registry, data_schema || raise ArgumentError.new("kind data needs a schema id; data_schemas lists them"))
+    else SceneData::JSONSchema.operations
+    end
+  end
+
+  private def apply_data_operations(id : String, args : Hash(String, JSON::Any)) : JSON::Any
+    file = asset_session.data(id)
+    operations = args["operations"].as_a.map { |item| SceneData::DataOperation.parse(item) }
+    if expected = args["revision"]?.try(&.as_i64?)
+      operations = operations.map do |operation|
+        operation.revision = expected.to_u64
+        operation
+      end
+    end
+    file.document.apply(operations)
+    @data_seen = nil
+    log("An agent applied #{operations.size} data operation#{operations.size == 1 ? "" : "s"} to #{file.reference}")
+    data_json(file)
+  end
+
+  private def data_json(file : E::DataFile, *, with_document = false) : JSON::Any
+    document = file.document
+    result = {
+      "document" => JSON::Any.new(file.reference), "schema" => JSON::Any.new(document.schema_id),
+      "table" => JSON::Any.new(document.table?), "revision" => JSON::Any.new(document.revision.to_i64),
+      "dirty" => JSON::Any.new(file.dirty?), "rows" => JSON.parse(document.row_ids.to_json),
+    }
+    result["value"] = document.tree if with_document
+    JSON::Any.new(result)
   end
 
   private def asset_session : E::ProjectSession
@@ -132,10 +226,15 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(JSON::Any.new({"scene" => JSON::Any.new(active_scene_id), "revision" => JSON::Any.new(document.revision.to_i64),
                                                   "document" => JSON.parse(document.to_json)})))
       end,
-      tool("apply_operations", "Applies scene operations to the open scene as one undoable edit (see get_schema operations). " \
+      tool("apply_operations", "Applies operations as one undoable edit: scene operations to the open scene (see get_schema operations), " \
+                               "or, with document naming a data asset, data operations to it (see get_schema data_operations). " \
                                "Errors report a code, the path of the offending value and what was expected.",
         {"operations" => {"type" => "array", "items" => {"type" => "object"}, "description" => "Operations such as {\"op\":\"rename\",\"node\":\"gate\",\"name\":\"Front gate\"}"},
-         "revision"   => {"type" => "integer", "description" => "Fail unless the scene is still at this revision"}}, ["operations"]) do |args, reply|
+         "revision"   => {"type" => "integer", "description" => "Fail unless the document is still at this revision"},
+         "document"   => {"type" => "string", "description" => "A data asset id, or the open scene's id (the default)"}}, ["operations"]) do |args, reply|
+        if target = data_target(args["document"]?.try(&.as_s?))
+          next reply.call(MCP::Reply.json(apply_data_operations(target, args)))
+        end
         operations = args["operations"].as_a.map { |item| SceneData::Operation.parse(item) }
         if expected = args["revision"]?.try(&.as_i64?)
           operations = operations.map(&.at(expected.to_u64))
@@ -154,10 +253,11 @@ class Garnet::Editor::Workspace
         select_nodes(ids)
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@selected.get.to_json)})))
       end,
-      tool("get_schema", "JSON Schema of this project's scene documents (scene) or of scene operations (operations).",
-        {"kind" => {"enum" => ["scene", "operations"]}}, ["kind"]) do |args, reply|
-        schema = args["kind"].as_s == "scene" ? SceneData::JSONSchema.document(@registry) : SceneData::JSONSchema.operations
-        reply.call(MCP::Reply.json(schema))
+      tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
+                         "data assets of one data schema (data, with schema) or data operations (data_operations).",
+        {"kind"   => {"enum" => ["scene", "operations", "data", "data_operations"]},
+         "schema" => {"type" => "string", "description" => "The data schema id, for kind data"}}, ["kind"]) do |args, reply|
+        reply.call(MCP::Reply.json(json_schema(args["kind"].as_s, args["schema"]?.try(&.as_s?))))
       end,
     ]
   end
@@ -230,6 +330,7 @@ class Garnet::Editor::Workspace
       state["project"] = JSON::Any.new(session.project.name)
       state["open_scenes"] = JSON.parse(session.scene_ids.to_json)
       state["dirty"] = JSON::Any.new(session.active.dirty?)
+      state["open_data"] = JSON.parse(session.data_ids.to_json)
     end
     JSON::Any.new(state)
   end
