@@ -76,7 +76,8 @@ module Garnet::SceneData
 
     private record Registration, schema : Schema, type_name : String, make : Proc(Properties, Garnet::Component),
       prepare : Proc(Garnet::Entity, Properties, Proc(Nil))?, remove : Proc(Garnet::Entity, Nil),
-      encode : Proc(Garnet::Component, Values)? do
+      encode : Proc(Garnet::Component, Values)?,
+      live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?)) do
       getter migrations = {} of Int32 => Proc(Values, Values)
       getter override_migrations = {} of Int32 => Proc(Values, Values)
     end
@@ -130,8 +131,11 @@ module Garnet::SceneData
     # With *live*, changes can replace the component on the existing entity.
     # Supply *update* to compute a replacement using the current component as input.
     # Keep that computation free of mutation so a rejected edit leaves the preview intact.
+    # Supply *read_back* to turn a live component back into its configuration,
+    # so tools can show the values a running scene holds (see `#live_values`);
+    # it isn't needed when the configuration is the component itself.
     def register(binding : Binding(C), type : T.class, *, live = true, update : Proc(T, C, T)? = nil,
-                 &create : C -> T) : Nil forall C, T
+                 read_back : Proc(T, C)? = nil, &create : C -> T) : Nil forall C, T
       if update && !live
         raise ArgumentError.new("An update adapter requires live editing")
       end
@@ -145,6 +149,10 @@ module Garnet::SceneData
       encode = nil
       {% if C == T %}
         encode = ->(component : Garnet::Component) { binding.write(component.as(T)) }
+      {% else %}
+        if back = read_back
+          encode = ->(component : Garnet::Component) { binding.write(back.call(component.as(T))) }
+        end
       {% end %}
       register_component(binding.schema, type, load, replacement, encode)
     end
@@ -312,7 +320,11 @@ module Garnet::SceneData
                   end
                 end
       remove = ->(entity : Garnet::Entity) { entity.delete(T); nil }
-      @components[schema.id] = Registration.new(schema, type.name, make, prepare, remove, encode)
+      live = ->(entity : Garnet::Entity) do
+        ref = entity.component_ref(T)
+        {ref.revision, ref.get?.as(Garnet::Component?)}
+      end
+      @components[schema.id] = Registration.new(schema, type.name, make, prepare, remove, encode, live)
       @schema_ids[type.name] = schema.id
     end
 
@@ -420,6 +432,44 @@ module Garnet::SceneData
       return unless id = schema_id?(component)
       return unless encode = @components[id].encode
       {id, encode.call(component)}
+    end
+
+    # The World revision of component *id* on a live *entity* (see
+    # `Garnet::ComponentRef`): it changes whenever game code writes the
+    # component. Nil while the entity has none or is outside a World.
+    def live_revision(entity : Garnet::Entity, id : String) : UInt64?
+      registration = @components[id]? || return
+      registration.live.call(entity)[0]
+    end
+
+    # Whether component *id*'s values can be read back from a live entity
+    # (see `#live_values`).
+    def live_readable?(id : String) : Bool
+      !@components[id]?.try(&.encode).nil?
+    end
+
+    # The values of component *id* on a live *entity*, read back from the
+    # component when its registration can encode it (see `#encode?`).
+    def live_values(entity : Garnet::Entity, id : String) : Values?
+      registration = @components[id]? || return
+      component = registration.live.call(entity)[1] || return
+      found = encode?(component) || return
+      found[1] if found[0] == id
+    end
+
+    # Writes *values* (every property of component *id*) to node *node* of a
+    # live *instance*, such as the scene running in Preview, through the
+    # component's live update so runtime state it keeps survives. Raises
+    # `Error` for unknown components, invalid values and components that
+    # can't be edited live.
+    def write_live(instance : Instance, node : String, id : String, values : Values) : Nil
+      registration = @components[id]? || raise Error.new("Unknown component #{id}", code: "unknown_component", path: id, actual: id)
+      prepare = registration.prepare || raise Error.new("#{id} can't be edited while the scene runs", code: "invalid", path: "#{node}.#{id}")
+      entity = instance[node]? || raise Error.new("No entity #{node} in the running scene", code: "unknown_entity", path: node, actual: node)
+      location = "#{node}.#{id}"
+      values = values.dup
+      validate_fields(registration.schema.fields, values, location, Hash(String, Set(String)).new, nil, nil)
+      prepare.call(entity, Properties.new(values, instance.entities, self, location)).call
     end
 
     # Validates *values* for component *id* and constructs the component outside any scene.

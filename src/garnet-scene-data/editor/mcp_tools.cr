@@ -5,12 +5,15 @@ class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
   MCP_INSTRUCTIONS = <<-TEXT
     This server is a running Garnet editor. Work through it the way a user would:
-    list_commands and run_command use the command palette (switching modes,
-    saving, tools, building, playing); get_scene and apply_operations read and
-    edit the open scene with the same undoable operations as the editor UI
-    (see get_schema for their JSON Schemas); get_logs reads the console;
-    get_ui and screenshot show what is on screen. Edits appear in the editor
-    immediately and can be undone with the workspace.undo command.
+    list_commands and run_command use the command palette (saving, tools,
+    building, playing). Commands run in any mode without switching what the
+    user sees; workspace.mode.* commands switch it. get_scene and
+    apply_operations read and edit the open scene with the same undoable
+    operations as the editor UI (see get_schema for their JSON Schemas);
+    get_logs reads the console; get_ui and screenshot show what is on screen.
+    Your changes appear in the editor immediately (values that changed glow
+    when the user next sees them) and can be undone with the workspace.undo
+    command.
     TEXT
 
   @mcp : MCP::Server?
@@ -58,21 +61,26 @@ class Garnet::Editor::Workspace
 
   private def command_tools : Array(MCP::Tool)
     [
-      tool("list_commands", "Lists the editor's commands (the command palette): id, title, category, mode and shortcuts. " \
-                            "By default only those available in the active mode.",
-        {"available_only" => {"type" => "boolean", "description" => "Only commands that can run now (default true)"}}) do |args, reply|
-        only = args["available_only"]?.try(&.as_bool?) != false
-        list = only ? @commands.available(mode) : @commands.to_a
+      tool("list_commands", "Lists the editor's commands (the command palette): id, title, category, the mode it belongs to " \
+                            "(null for workspace-wide ones), shortcuts and whether it is enabled now.",
+        {"mode" => {"type" => "string", "description" => "Only commands of this mode and workspace-wide ones"}}) do |args, reply|
+        list = @commands.to_a
+        if wanted = args["mode"]?.try(&.as_s?)
+          list = list.select { |command| command.mode.nil? || command.mode == wanted }
+        end
         reply.call(MCP::Reply.json(JSON.parse(list.map { |command| command_json(command) }.to_json)))
       end,
-      tool("run_command", "Runs an editor command by id, as the command palette does. Fails if it isn't available in the active mode.",
-        {"id" => {"type" => "string", "description" => "A command id from list_commands, such as scene.toggle_grid"}}, ["id"]) do |args, reply|
+      tool("run_command", "Runs an editor command by id, in any mode, without switching the mode the user sees " \
+                          "(workspace.mode.* commands do switch it). Workspace-wide commands such as workspace.undo act in " \
+                          "`mode` if given, else the user's mode. Fails if the command is disabled.",
+        {"id"   => {"type" => "string", "description" => "A command id from list_commands, such as scene.toggle_grid"},
+         "mode" => {"type" => "string", "description" => "The mode a workspace-wide command acts in, such as scenes or code"}}, ["id"]) do |args, reply|
         id = args["id"].as_s
         entry = @commands[id]
-        unless entry.available?(mode)
-          next reply.call(MCP::Reply.failure("#{id} isn't available in the #{mode} mode", JSON::Any.new({"code" => JSON::Any.new("unavailable"), "mode" => JSON::Any.new(mode)})))
+        unless entry.enabled?
+          next reply.call(MCP::Reply.failure("#{id} can't run right now", JSON::Any.new({"code" => JSON::Any.new("disabled"), "path" => JSON::Any.new(id)})))
         end
-        command { entry.call }
+        run_remote_command(id, args["mode"]?.try(&.as_s?))
         reply.call(MCP::Reply.json(JSON::Any.new({"ran" => JSON::Any.new(id), "mode" => JSON::Any.new(mode)})))
       end,
     ]
@@ -163,7 +171,7 @@ class Garnet::Editor::Workspace
   private def command_json(command : E::Command) : Hash(String, JSON::Any)
     {"id" => JSON::Any.new(command.id), "title" => JSON::Any.new(command.title), "category" => JSON::Any.new(command.category),
      "mode" => JSON::Any.new(command.mode), "keys" => JSON.parse(@keymap.keys(command.id).to_json),
-     "available" => JSON::Any.new(command.available?(mode))}
+     "enabled" => JSON::Any.new(command.enabled?)}
   end
 
   private def active_scene_id : String?

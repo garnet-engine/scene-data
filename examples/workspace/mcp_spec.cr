@@ -76,21 +76,123 @@ describe "the editor's MCP server" do
     end
   end
 
-  it "runs the editor's commands" do
+  it "runs any mode's commands without switching the user's mode" do
     with_mcp_editor do |editor, url|
+      w = Garnet::Editor::Workspace
       listed = MCPFixture.call(editor, url, "list_commands")["structuredContent"]["result"].as_a
       grid = listed.find! { |command| command["id"] == "scene.toggle_grid" }
-      {grid["mode"], grid["keys"].as_a.map(&.as_s)}.should eq({"scenes", ["g"]})
+      {grid["mode"], grid["keys"].as_a.map(&.as_s), grid["enabled"]}.should eq({"scenes", ["g"], true})
+      code_only = MCPFixture.call(editor, url, "list_commands", {"mode" => JSON::Any.new("code")})["structuredContent"]["result"].as_a
+      code_only.map(&.["mode"]).uniq!.should eq([JSON::Any.new(nil)])
+
+      attention = editor.view.attention
+      editor.set_mode("code")
+      editor.frame(1260_f32, 820_f32)
+      attention.dot?(w.mode_element("scenes")).should be_false
       before = editor.viewport.show_grid?
       MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.toggle_grid")})["isError"].as_bool.should be_false
       editor.viewport.show_grid?.should eq(!before)
-
-      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.code")})
       editor.mode.should eq("code")
-      refused = MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.toggle_grid")})
-      refused["isError"].as_bool.should be_true
-      refused["structuredContent"]["code"].should eq("unavailable")
+      # What changed in Scenes since the user left it shows on its tab.
+      editor.frame(1260_f32, 820_f32)
+      attention.dot?(w.mode_element("scenes")).should be_true
+
+      # A command that would switch modes leaves the user where they are.
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.preview")})
+      editor.mode.should eq("code")
+      editor.viewport.game.should_not be_nil
+
+      # Workspace-wide commands act in the mode asked for.
+      rename = JSON.parse(Garnet::SceneData::Operation.rename("rotor", "Agent rotor").to_json)
+      MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON::Any.new([rename])})
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.undo"), "mode" => JSON::Any.new("scenes")})
+      editor.document.nodes.find! { |node| node.id == "rotor" }.name.should_not eq("Agent rotor")
+      editor.mode.should eq("code")
+
+      # Switching is still possible on purpose, and seeing Scenes clears its dot.
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.scenes")})
+      editor.mode.should eq("scenes")
+      editor.frame(1260_f32, 820_f32)
+      attention.dot?(w.mode_element("scenes")).should be_false
+      attention.dot?(w.mode_element("code")).should be_false
       MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("no.such")})["isError"].as_bool.should be_true
+    end
+  end
+
+  it "highlights what changed since the user last saw it" do
+    with_mcp_editor do |editor, url|
+      w = Garnet::Editor::Workspace
+      attention = editor.view.attention
+      row = w.node_element("rotor")
+      field = w.field_element("rotor", Garnet::Editor::Transform::TYPE, "x")
+      editor.select_node("rotor")
+      editor.frame(1260_f32, 820_f32)
+      editor.frame(1260_f32, 820_f32)
+      attention.seen(field).should_not be_nil
+      editor.select_node(nil)
+      editor.frame(1260_f32, 820_f32)
+
+      operations = [Garnet::SceneData::Operation.rename("rotor", "Spinner"),
+                    Garnet::SceneData::Operation.set("rotor", Garnet::Editor::Transform::TYPE, "x", JSON::Any.new(3.0))]
+      MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON.parse(operations.to_json)})["isError"].as_bool.should be_false
+      editor.frame(1260_f32, 820_f32)
+      # The renamed row is on screen; the field isn't, so it waits.
+      attention.changed?(row).should be_true
+      attention.changed?(field).should be_false
+      editor.select_node("rotor")
+      editor.frame(1260_f32, 820_f32)
+      editor.frame(1260_f32, 820_f32)
+      attention.changed?(field).should be_true
+      attention.changed?(w.entity_element("rotor")).should be_true
+      attention.changed?(w.component_element("rotor", Garnet::Editor::Transform::TYPE)).should be_true
+      editor.view.needs_frame?.should be_true
+
+      # The inspector's tab gets a dot when the selected entity changed while it was hidden.
+      editor.docks.collapse(:inspector, true)
+      editor.frame(1260_f32, 820_f32)
+      again = Garnet::SceneData::Operation.set("rotor", Garnet::Editor::Transform::TYPE, "x", JSON::Any.new(4.0))
+      MCPFixture.call(editor, url, "apply_operations", {"operations" => JSON.parse([again].to_json)})
+      editor.frame(1260_f32, 820_f32)
+      attention.dot?(Garnet::UI::DockLayout.panel_anchor(:inspector)).should be_true
+    end
+  end
+
+  it "keeps inspector fields and the scene running in Preview in step, both ways" do
+    with_mcp_editor do |editor, _url|
+      w = Garnet::Editor::Workspace
+      type = Garnet::Editor::Transform::TYPE
+      attention = editor.view.attention
+      editor.select_node("rotor")
+      editor.frame(1260_f32, 820_f32)
+      editor.play
+      editor.frame(1260_f32, 820_f32)
+      editor.frame(1260_f32, 820_f32)
+      game = editor.viewport.game || raise "Preview isn't running"
+      rotor = game["rotor"]
+
+      # Game code moves the rotor: the inspector shows it, and it glows.
+      authored_y = editor.document.property?("rotor", type, "y")
+      (rotor.world || raise "The rotor isn't running").query(Garnet::Mut(Garnet::Scene::Components::Transform3D)) do |entity, live|
+        live.value = Garnet::SceneData::Transform3D.new(Garnet::Math::Vec3.new(7, 0, 0)).component if entity.same?(rotor)
+      end
+      frame = editor.frame(1260_f32, 820_f32)
+      shown = frame.accessibility.find! { |node| node.test_id == "field:#{type}:x" }
+      shown.value.should eq("7.0")
+      attention.changed?(w.field_element("rotor", type, "x")).should be_true
+      editor.document.property?("rotor", type, "y").should eq(authored_y) # the authored scene is untouched
+
+      # The inspector writes: the running rotor and the authored scene both take it.
+      column = frame.find(test_id: "field:#{type}:x").first.parent || raise "The x field has no column"
+      column[Garnet::UI::Bound].binding.as(Garnet::UI::ValueBinding(JSON::Any?)).write(JSON::Any.new(2.5))
+      Garnet::SceneData::Transform3D.from(rotor[Garnet::Scene::Components::Transform3D]).position.x.should eq(2.5_f32)
+      editor.document.property?("rotor", type, "x").should eq(JSON::Any.new(2.5))
+      frame = editor.frame(1260_f32, 820_f32)
+      frame.accessibility.find! { |node| node.test_id == "field:#{type}:x" }.value.should eq("2.5")
+
+      # Stopping Preview shows the authored values again.
+      editor.stop
+      frame = editor.frame(1260_f32, 820_f32)
+      frame.accessibility.find! { |node| node.test_id == "field:#{type}:x" }.value.should eq("2.5")
     end
   end
 

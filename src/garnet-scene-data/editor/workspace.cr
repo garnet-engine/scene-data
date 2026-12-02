@@ -85,6 +85,8 @@ class Garnet::Editor::Workspace
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
+  # The mode a remote command acts in (see `#run_remote_command`).
+  @acting_mode : String?
   @palette_shown = Garnet::Signals::State(Bool).new(false)
   @command_palette : Entity?
   getter selection = Garnet::Signals::State(String?).new(nil)
@@ -92,6 +94,10 @@ class Garnet::Editor::Workspace
   getter saved : String
   getter diagnostics = Garnet::Diagnostics.new
   @world = Garnet::World.new
+  # The editor's own UI, in a world of its own: it runs the UI systems
+  # (styles, bindings, attention) every frame, which must not tick the
+  # scene being edited.
+  @ui_world = Garnet::World.new
   @registry : D::Registry
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
@@ -253,8 +259,10 @@ class Garnet::Editor::Workspace
     stage << @docks.entity
     stage << @code_workspace
     @code_pane.attach_overlay_root(stage)
-    @world.adopt(stage)
+    stage << U::Styles.new(U::StyleSheet.standard(THEME) + Workspace.stylesheet)
+    @ui_world.adopt(stage)
     @view = U::Root.new(stage, THEME)
+    @ui_world.add_plugin(U::Systems.new(@view))
     @game_start << label("Preview the open scene", size: 16_f32)
     @game_start << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
     @file_navigator.on_open_file = ->(path : String) do
@@ -322,6 +330,7 @@ class Garnet::Editor::Workspace
         mode_view = host
       end
       mode_view << mode_view[U::Style].with_display(info.id == @mode_id)
+      mode_view << Garnet::Name.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
@@ -333,6 +342,7 @@ class Garnet::Editor::Workspace
     @plugins.skipped.each { |info| log("Skipped editor plugin #{info.id}: this editor has no #{info.mode} mode") }
     @keymap = E::Keymap.load(@commands, keymap_path)
     @keymap.unknown.each { |id| log("Keymap binds #{id}, which this editor doesn't have") }
+    install_badges
     build_toolbar
   end
 
@@ -341,7 +351,13 @@ class Garnet::Editor::Workspace
     @mode_id
   end
 
+  # The mode commands act in: the visible one, or a remote command's.
   private def active_mode : E::EditorMode
+    @plugins.mode(@acting_mode || @mode_id).mode
+  end
+
+  # The mode the user sees.
+  private def visible_mode : E::EditorMode
     @plugins.mode(@mode_id).mode
   end
 
@@ -350,6 +366,27 @@ class Garnet::Editor::Workspace
     ran = false
     command { ran = @commands.run(id, @mode_id) }
     ran
+  end
+
+  # Runs command *id* for an outside caller, such as an agent, in whatever
+  # mode the user is in, without changing what they see. A command scoped
+  # to a mode acts in that mode; any other acts in *mode* if given, so
+  # `workspace.undo` with `"code"` undoes in the open file. A mode switch
+  # the command asks for becomes a dot on that mode's tab, except for the
+  # `workspace.mode.*` commands, which switch. The command's controls glow
+  # when next seen. Raises if it is disabled; errors propagate.
+  def run_remote_command(id : String, mode context : String? = nil) : Nil
+    entry = @commands[id]
+    raise ArgumentError.new("#{id} can't run right now") unless entry.enabled?
+    acting = entry.mode || context || @mode_id
+    raise ArgumentError.new("No editor mode #{acting}") unless @plugins.mode?(acting)
+    previous = @acting_mode
+    @acting_mode = acting
+    begin
+      entry.call
+    ensure
+      @acting_mode = previous
+    end
   end
 
   # Runs the command bound to *chord* (see `Chord`) in the active mode.
@@ -390,7 +427,7 @@ class Garnet::Editor::Workspace
     c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
     c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
     @plugins.modes.each do |info|
-      c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id) }
+      c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id, switch: true) }
     end
     if session = @project_session
       c.register("workspace.save_all", "Save All", category: "File", keys: ["mod+alt+s"]) do
@@ -436,6 +473,8 @@ class Garnet::Editor::Workspace
     viewport.advance(delta)
     view.advance(delta)
     diagnostics.measure(:panel_update) { refresh }
+    # States, bindings, attention and styles, once the panels are current.
+    @ui_world.frame(delta.total_seconds.to_f32)
     horizontal, vertical = pixel_scale
     diagnostics.measure(:layout_and_extract) do
       viewport.prepare do
@@ -498,11 +537,15 @@ class Garnet::Editor::Workspace
   end
 
   # Makes the mode with *id* active. Raises `ArgumentError` for an unknown mode.
-  def set_mode(id : String) : Nil
+  # Switches the editor to mode *id*. While a remote command runs, a switch
+  # it asks for only puts a dot on the mode's tab, unless *switch* is set.
+  def set_mode(id : String, *, switch = false) : Nil
     return if @mode_id == id
     target = @plugins.mode?(id) || raise ArgumentError.new("No editor mode #{id}")
+    # What the command changed there shows as a dot on the mode's tab.
+    return if @acting_mode && !switch
     viewport.cancel
-    active_mode.deactivated
+    visible_mode.deactivated
     @mode_views[@mode_id]?.try { |previous| previous << previous[U::Style].with_display(false) }
     @mode_id = id
     @mode_views[id]?.try { |current| current << current[U::Style].with_display(true) }
@@ -688,7 +731,6 @@ class Garnet::Editor::Workspace
   def report(error : Exception, entity = selection.get) : Nil
     @log.error(exception: error, &.emit(error.message || "Edit failed", entity: entity || ""))
     @console_dirty = true
-    docks.request_attention(:console)
   end
 
   def command(&) : Nil
@@ -756,39 +798,26 @@ class Garnet::Editor::Workspace
       U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
   end
 
-  private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil, &block : ->) : Entity
-    ink = case variant
-          when :primary then :background
-          when :danger  then :destructive
-          else               enabled ? :foreground : :muted
-          end
-    entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(ink)),
+  private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
+                     element : String? = nil, &block : ->) : Entity
+    entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(:foreground)),
       U::Style.new(layout: L::Style.new(height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32),
         clip: true, enabled: enabled, rounded_clip: false))
     entity << U::Semantics.new(:button, text, test_id: test_id)
-    entity << U::CursorHint.new(:hand)
-    state = entity[U::Interactive].state
-    scope = U::Scope.new
-    entity << U::Retained.new(scope)
-    appearance = Garnet::Signals::Computed(Tuple(Bool, Bool, Bool)).new { {state.hovered.get, state.pressed.get, state.focused.get} }
-    scope.bind(appearance) do |flags|
-      hover, pressed, focused = flags
-      fill = if variant == :primary
-               pressed ? :muted : :primary
-             elsif marked
-               :accent
-             elsif enabled && (hover || pressed)
-               :border
-             elsif variant == :command && enabled
-               :background
-             end
-      border = if focused || marked
-                 U::Border.new(1_f32, :primary)
-               elsif variant == :command && enabled
-                 U::Border.new(1_f32, :border)
-               end
-      entity << U::BoxStyle.new(fill: fill, radius: 4_f32, border: border) unless entity.dead?
+    if element
+      entity << Garnet::Name.new(element)
+      entity << U::Fingerprint.of(marked) # glows when switched on or off
     end
+    entity << U::CursorHint.new(:hand)
+    # The stylesheet gives it its look (see `Workspace.stylesheet`).
+    entity << E::Button.new
+    case variant
+    when :primary then entity << E::Primary.new
+    when :quiet   then entity << E::Quiet.new
+    when :danger  then entity << E::Danger.new
+    end
+    entity << U::Current.new if marked
+    state = entity[U::Interactive].state
     state.on(:click) { |event| event.defer { command { block.call } } }
     entity
   end
@@ -877,7 +906,7 @@ class Garnet::Editor::Workspace
     end
     @file_navigator.sync_filter
     @code_pane.sync_status
-    active_mode.refresh if @mode_context
+    visible_mode.refresh if @mode_context
     build_hierarchy if @hierarchy_dirty
     build_inspector if @inspector_dirty
     build_palette if @palette_dirty
@@ -892,18 +921,22 @@ class Garnet::Editor::Workspace
     @toolbar_menus.clear
     top = toolbar("Project commands")
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
-    top << button("Save", test_id: "save") { save }
-    can_undo, can_redo = (@mode_context && active_mode.history_state) || {document.can_undo?, document.can_redo?}
+    top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
+    can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
     history_tools = tool_group
-    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo") { history(true) }
-    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo") { history(false) }
+    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo", element: Workspace.command_element("workspace.undo")) { history(true) }
+    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo", element: Workspace.command_element("workspace.redo")) { history(false) }
     top << history_tools
     top << spacer
 
     # The mode switcher, centered: one button per mode in this editor build.
     mode_switch = tool_group
     @plugins.modes.each do |info|
-      mode_switch << button(info.title, variant: :quiet, marked: info.id == @mode_id, test_id: "mode:#{info.id}") { set_mode(info.id) }
+      tab = button(info.title, variant: :quiet, marked: info.id == @mode_id, test_id: "mode:#{info.id}",
+        element: Workspace.mode_tab_element(info.id)) { set_mode(info.id) }
+      mode_id = info.id
+      tab << U::Badge.new(Workspace.mode_element(mode_id)) { mode_fingerprint(mode_id) }
+      mode_switch << tab
     end
     top << mode_switch
 
@@ -923,9 +956,9 @@ class Garnet::Editor::Workspace
             build_toolbar
           end
         end)
-        top << button("Build", test_id: "build") { start_build(false) }
+        top << button("Build", test_id: "build", element: Workspace.command_element("project.build")) { start_build(false) }
         unless session.project.profile(profile).packaged?
-          top << button("Play", variant: :primary, test_id: "project-play") { start_build(true) }
+          top << button("Play", variant: :primary, test_id: "project-play", element: Workspace.command_element("project.play")) { start_build(true) }
         end
       end
       actions = [menu_action("Save All") { session.save_all; @code_pane.save_all; build_toolbar }]
@@ -969,10 +1002,12 @@ class Garnet::Editor::Workspace
     end
     transform = tool_group
     {E::TransformTool::Select, E::TransformTool::Move, E::TransformTool::Rotate, E::TransformTool::Scale}.each do |tool|
-      transform << button(tool.to_s, marked: viewport.tool == tool, variant: :quiet, test_id: "tool:#{tool.to_s.downcase}") { set_tool(tool) }
+      transform << button(tool.to_s, marked: viewport.tool == tool, variant: :quiet, test_id: "tool:#{tool.to_s.downcase}",
+        element: Workspace.command_element("scene.tool.#{tool.to_s.downcase}")) { set_tool(tool) }
     end
     if !all_placeables.empty?
-      transform << button("Place", marked: viewport.tool.place?, variant: :quiet, test_id: "tool:place") do
+      transform << button("Place", marked: viewport.tool.place?, variant: :quiet, test_id: "tool:place",
+        element: Workspace.command_element("scene.tool.place")) do
         @active_placeable ||= all_placeables.first?
         set_tool(:place)
       end
@@ -1031,7 +1066,8 @@ class Garnet::Editor::Workspace
     ]
     view_label = viewport.preview_camera? ? "Camera View" : (viewport.planar? ? "Front View" : "3D View")
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
-    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play") do
+    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
+      element: Workspace.command_element("scene.preview")) do
       viewport.game ? docks.select(:game) : play
     end
   end
@@ -1120,6 +1156,8 @@ class Garnet::Editor::Workspace
           left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
       end
       item << U::Semantics.new(:tree_item, name, test_id: "node:#{node.id}")
+      row << Garnet::Name.new(Workspace.node_element(node.id))
+      row << U::Fingerprint.of(name)
       bounds = U::Bounds.new
       item << bounds
       @rows[node.id] = bounds
@@ -1293,7 +1331,10 @@ class Garnet::Editor::Workspace
     end
     node = document.nodes.find { |item| item.id == id }
     inherited = !document.override_origin(id).nil?
-    @inspector << label(node.try(&.name) || id, size: 17_f32)
+    title = label(node.try(&.name) || id, size: 17_f32)
+    title << Garnet::Name.new(Workspace.entity_element(id))
+    title << U::Fingerprint.of(node.try(&.name) || id)
+    @inspector << title
     header = inline
     header << label(node.try(&.parent) ? "Entity" : "Scene root", muted: true, size: 12_f32)
     header << spacer
@@ -1332,6 +1373,8 @@ class Garnet::Editor::Workspace
     types.each do |type|
       schema = @registry.schema(type)
       section = component_section
+      section << Garnet::Name.new(Workspace.component_element(id, type))
+      section << U::Fingerprint.of(authored_values(id, type))
       heading = inline
       key = {id, type}
       collapsed = @collapsed_components.includes?(key)
@@ -1421,14 +1464,18 @@ class Garnet::Editor::Workspace
       row << name
       keys.each_with_index do |key, axis|
         property = E::Property.new(document, id, E::Transform::TYPE, key)
-        value = property.value
-        original = value.try { |v| D::Properties.number(v).try(&.round(5).to_s) } || ""
-        input = U::TextField.new(original, @font, 12_f32)
+        hooks = FieldHooks.new
+        binding = field_binding(id, E::Transform::TYPE, key, property, hooks)
+        input = U::TextField.new(transform_text(binding.value), @font, 12_f32)
         control = field(input, "#{id}.#{key}", test_id: "field:#{E::Transform::TYPE}:#{key}")
+        typing = control[U::Interactive].state
+        hooks.show = ->(shown : JSON::Any?) { input.buffer.replace_all(transform_text(shown)); nil }
+        hooks.editing = -> { typing.focused.get }
         on_return(control) do
-          next if input.buffer.text == original
+          next if input.buffer.text == transform_text(binding.value)
           number = input.buffer.text.to_f64? || raise D::Error.new("Enter a number for #{title} #{%w(X Y Z)[axis]}")
-          submit_property(property, JSON::Any.new(number))
+          viewport.cancel
+          binding.write(JSON::Any.new(number))
         end
         column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(0_f32), gap: 2_f32)))
         axis_label = %w(X Y Z)[axis]
@@ -1438,6 +1485,8 @@ class Garnet::Editor::Workspace
           column << label(axis_label, muted: true, size: 11_f32)
         end
         column << control
+        column << Garnet::Name.new(Workspace.field_element(id, E::Transform::TYPE, key))
+        column << U::Bound.new(binding)
         row << column
       end
       section << row
@@ -1690,10 +1739,13 @@ class Garnet::Editor::Workspace
     row = inline
     asset_type = info.reference_type if info.kind.asset?
     extra_rows = [] of Entity
+    hooks = FieldHooks.new
+    binding = nil.as(U::ValueBinding(JSON::Any?)?)
     if asset_type
       row << label(field_label(info), muted: true, size: 12_f32)
       row << spacer
       row << label(current.try(&.as_s?) || "None", size: 12_f32)
+      hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
       if assets.size > 6
@@ -1703,13 +1755,23 @@ class Garnet::Editor::Workspace
         end
       end
     else
-      commit = ->(val : JSON::Any) { submit_property(property, val) }
-      read = value_control(row, info, current, type, "#{id}.#{info.key}", on_commit: commit, extra_rows: extra_rows)
+      commit = ->(val : JSON::Any) do
+        if bound = binding
+          bound.write(val)
+        else
+          submit_property(property, val)
+        end
+        nil
+      end
+      read = value_control(row, info, current, type, "#{id}.#{info.key}", on_commit: commit, extra_rows: extra_rows, hooks: hooks)
       row << button("Set", variant: :quiet, test_id: "set:#{type}:#{info.key}") do
         value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-        submit_property(property, value)
+        commit.call(value)
       end
     end
+    bound = field_binding(id, type, info.key, property, hooks)
+    binding = bound
+    row << U::Bound.new(bound)
     if inherited
       if document.overridden?(id, type, info.key)
         row << button("Reset", variant: :quiet) do
@@ -1728,6 +1790,7 @@ class Garnet::Editor::Workspace
         property.reset
       end
     end
+    row << Garnet::Name.new(Workspace.field_element(id, type, info.key))
     section << row
     extra_rows.each { |extra| section << extra }
     # Expandable color palette & quick-tint picker
@@ -1797,7 +1860,7 @@ class Garnet::Editor::Workspace
 
   private def value_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
                             *, creating = false, on_commit : Proc(JSON::Any, Nil)? = nil,
-                            extra_rows : Array(Entity)? = nil) : Proc(JSON::Any?)
+                            extra_rows : Array(Entity)? = nil, hooks : FieldHooks? = nil) : Proc(JSON::Any?)
     row << label(field_label(info), muted: true, size: 12_f32)
     test_id = "field:#{namespace}:#{info.key}"
     if info.kind.boolean? && (info.required? || !current.nil?)
@@ -1817,17 +1880,25 @@ class Garnet::Editor::Workspace
       row << spacer
       row << control
       row << status
+      hooks.try &.show = ->(value : JSON::Any?) do
+        flag = value.try(&.as_bool?) || false
+        state.set(flag)
+        status << U::Caption.new(U::Label.new(flag ? "On" : "Off", @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
+        nil
+      end
       return -> { JSON::Any.new(state.get).as(JSON::Any?) }
     end
 
     if count = info.kind.components
-      return vector_control(row, info, current, namespace, name, test_id, count, on_commit: on_commit)
+      return vector_control(row, info, current, namespace, name, test_id, count, on_commit: on_commit, hooks: hooks)
     end
     if info.kind.enum?
+      # A new choice rebuilds the inspector, which shows it.
+      hooks.try &.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       return choice_control(row, info, current, test_id, on_commit: on_commit, extra_rows: extra_rows)
     end
 
-    text = current.try { |value| value.raw.nil? ? "" : (value.as_s? || value.to_json) } || ""
+    text = field_text(current)
     input = U::TextField.new(text, @font, 12_f32)
     bounded_slider = !creating && info.kind.number? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
     if bounded_slider && (lo = info.minimum) && (hi = info.maximum)
@@ -1853,8 +1924,24 @@ class Garnet::Editor::Workspace
       control = field(input, name, test_id: test_id, grow: 0_f32)
       control << control[U::Style].with_layout(L::Style.new(width: L::Length.points(58_f32),
         height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32))
+      if hooks
+        sliding = slider[U::Interactive].state
+        hooks.show = ->(value : JSON::Any?) do
+          number = value.try { |given| D::Properties.number(given) } || lo
+          slider_state.set(number.clamp(lo, hi).to_f32)
+          input.buffer.replace_all(field_text(value))
+          nil
+        end
+        typing = control[U::Interactive].state
+        hooks.editing = -> { sliding.pressed.get || typing.focused.get }
+      end
     else
       control = field(input, name, test_id: test_id)
+      if hooks
+        typing = control[U::Interactive].state
+        hooks.show = ->(value : JSON::Any?) { input.buffer.replace_all(field_text(value)); nil }
+        hooks.editing = -> { typing.focused.get }
+      end
     end
     read = -> do
       value = input.buffer.text
@@ -1880,7 +1967,8 @@ class Garnet::Editor::Workspace
 
   # Edits a vector, color or quaternion as one number field per component.
   private def vector_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
-                             test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil) : Proc(JSON::Any?)
+                             test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil,
+                             hooks : FieldHooks? = nil) : Proc(JSON::Any?)
     values = current.try(&.as_a?) || [] of JSON::Any
     if info.kind.color?
       swatch = values.map { |item| item.as_f? || item.as_i64?.try(&.to_f64) || 0.0 }
@@ -1907,6 +1995,20 @@ class Garnet::Editor::Workspace
       row << control
       inputs << input
       controls << control
+    end
+    if hooks
+      hooks.show = ->(value : JSON::Any?) do
+        if info.kind.color?
+          @inspector_dirty = true # the swatch follows on the rebuild
+        else
+          items = value.try(&.as_a?) || [] of JSON::Any
+          inputs.each_with_index do |input, index|
+            input.buffer.replace_all(items[index]?.try { |item| D::Properties.number(item).try(&.round(3).to_s) || item.to_json } || "")
+          end
+        end
+        nil
+      end
+      hooks.editing = -> { controls.any?(&.[U::Interactive].state.focused.get) }
     end
     read = -> do
       texts = inputs.map(&.buffer.text.strip)
@@ -1959,6 +2061,16 @@ class Garnet::Editor::Workspace
       end
     end
     -> { choice.try { |value| JSON::Any.new(value) } }
+  end
+
+  # How a transform field shows *value*.
+  private def transform_text(value : JSON::Any?) : String
+    value.try { |given| D::Properties.number(given).try(&.round(5).to_s) } || ""
+  end
+
+  # How a field shows *value* in a text box.
+  private def field_text(value : JSON::Any?) : String
+    value.try { |given| given.raw.nil? ? "" : (given.as_s? || given.to_json) } || ""
   end
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
@@ -2392,3 +2504,5 @@ class Garnet::Editor::Workspace
 end
 
 require "./mcp_tools"
+require "./attention"
+require "./style"

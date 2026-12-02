@@ -396,6 +396,31 @@ The keymap is `$GARNET_KEYMAP`, else `garnet/keymap.json` under
 elsewhere, and an empty list unbinds a command. Captures ignore the
 keymap.
 
+### Editor look
+
+The editor's UI is styled by stylesheets (see the UI README): its stage
+carries `UI::StyleSheet.standard` in the editor palette plus
+`Workspace.stylesheet`, which styles its command buttons by marker
+(`Editor::Button`, `Primary`, `Quiet`, `Danger`) and state (`:hovered`,
+`:pressed`, `:focused`, `:current`, `:disabled`). The editor's UI lives in its
+own World, which runs the UI systems each frame, so the scene being edited
+never ticks.
+
+### Live values in Preview
+
+Inspector fields are bound to their values (`UI::ValueBinding`) and kept in
+step by looking rather than being told. While Preview runs, a field shows
+the running scene's value. The registry reads it back from the live
+component, and its World revision (`Garnet::ComponentRef`) tells each frame
+whether to read again. When game code moves something, the field follows
+and glows. Otherwise the field shows the authored value. Editing a field
+during Preview writes both the running entity, through the component's live
+update so runtime state survives, and the authored scene, as an undoable
+edit. Fields wait while you are typing in them. `Registry#live_values`,
+`#live_revision` and `#write_live` are the API underneath, and a binding
+registered with `read_back:` lets a component's values be read back when the
+component isn't its own configuration, as for `garnet.transform3d`.
+
 ### Open a project
 
 Workshop opens a [`garnet.project.json`](../docs/project.md), the same file
@@ -473,7 +498,7 @@ tools:
 
 | Tool | What it does |
 | --- | --- |
-| `list_commands`, `run_command` | The command palette: switch modes, save, build, play, toggle tools |
+| `list_commands`, `run_command` | The command palette: save, build, play, toggle tools, in any mode |
 | `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
@@ -484,6 +509,23 @@ tools:
 Failures carry the structured scene error (`code`, `path`, `expected`,
 `actual`). Agent edits land in the same history as the user's, so
 `workspace.undo` reverts them.
+
+Agents don't move the user around. `run_command` runs a command from any
+mode without switching the visible one: a mode's command acts in its mode,
+and a workspace-wide one acts in the `mode` argument if given (so
+`workspace.undo` with `"code"` undoes in the open file). A switch the command
+would make becomes a dot on that mode's tab instead. Only the
+`workspace.mode.*` commands switch on purpose.
+
+What changed is highlighted by the UI's
+[attention](../ui/README.md#attention-and-value-bindings), and it doesn't
+matter who changed it: an agent, game code in Preview, undo, or another
+panel. Hierarchy rows, inspector headings, components, fields and tool
+buttons carry element ids and fingerprints. Any of them that changed since
+the user last saw it glows when it is next shown, for example when the
+edited entity is selected. Until then, the tabs of its panel and mode show
+a dot. The ids follow `Workspace.node_element`, `field_element` and the
+other `*_element` methods.
 
 The server speaks Streamable HTTP (JSON responses) at `POST /mcp` on
 `127.0.0.1`, port 7341 or a free one if that's taken
