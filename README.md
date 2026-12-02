@@ -792,6 +792,27 @@ Projects use every importer their editor build links
 `garnet asset list|import|move|reimport|settings` and over MCP as
 `list_assets`, `set_import_settings` and `reimport_asset`.
 
+### Code mode: language server and debugger
+
+The Code mode edits the project's files with `garnet-code-editor`. The
+first time it opens, the editor host starts crystalline (or
+`GARNET_CRYSTALLINE`) for `.cr` files. It starts from the project directory
+with the `CRYSTAL_PATH` that `garnet env` reports, so it resolves the
+project's shards. Errors show inline and in the gutter, hover shows types,
+completion merges the server's suggestions, and **Go to Definition**
+(F12, or mod+click) opens the target. The **Start Language Server** and
+**Stop Language Server** commands control it. Hosts can supply another
+server with `language_server_factory`.
+
+Clicking the gutter toggles a breakpoint. When **Play** starts the game
+with breakpoints set, the debugger (lldb-dap, through
+`debugger_factory`) attaches to the player and the debug panel opens under
+the code. It shows the stack and variables, and the current line is
+highlighted. **Continue** (F5), **Pause** (F6), **Step Over** (F10),
+**Step In** (F11) and **Step Out** (shift+F11) control it. **Attach Debugger
+to Player** and **Detach Debugger** attach and detach by hand, and
+detaching leaves the game running.
+
 ### Data mode
 
 The **Data** mode lists the project's data assets (kind `data`). Opening a

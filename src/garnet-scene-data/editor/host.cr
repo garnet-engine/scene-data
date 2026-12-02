@@ -535,6 +535,7 @@ module Garnet::Editor
         keymap_path: capture_dir ? nil : Keymap.user_path,
       )
       editor.editor_profile = profile
+      editor.language_server_factory = Workspace.default_language_server unless capture_dir
       # Reopen the last session; a scene named on the command line stays active.
       editor.restore_session(activate: scene.nil?) unless capture_dir
       ENV[CLI::EDITOR_BUILD_ERRORS_ENV]?.try { |log| editor.show_build_errors(log) unless log.empty? }
