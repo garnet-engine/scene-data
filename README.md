@@ -159,6 +159,51 @@ Entity references inside the source scene are local to each instance.
 Register `migrate_override` for sparse migrations, which can receive a subset
 of the source component fields.
 
+### Instance overrides, nesting and variants
+
+A placed instance changes its source scene's structure too, and the edits are
+stored on the instance node, never in the source:
+
+```json
+{"id": "west", "instance": "props.gate",
+ "overrides": [{"node": "frame", "component": "props.size", "version": 1, "values": {"width": 5}}],
+ "removed_nodes": ["lamp"],
+ "added_nodes": {"frame": [{"id": "bolt", "components": [...]}]},
+ "removed_components": [{"node": "door", "component": "props.glow"}],
+ "added_components": [{"node": "frame", "type": "props.glow", "version": 1, "values": {}}]}
+```
+
+Source nodes are named by their IDs local to the source scene. A source scene
+can place other scenes, and their nodes are named by qualified local IDs such
+as `door/hinge`, so a placement can override nested instances at any depth.
+The ordinary operations write these keys when they target a node of a placed
+scene: `set` and `unset` write field overrides, `add_component`,
+`remove_component`, `add_node`, `insert_node`, `instantiate` and `remove_node`
+write structural ones. A node the instance added (`document.added?`) is
+edited like any authored node. `Operation.revert(node, component, key)` drops
+overrides again: one field, one component's, everything about a node
+(restoring it if removed), a node the instance added (removing it), or, on
+the placement itself, all of them. `document.modified?`,
+`component_added?`, `removed_components` and `removed_nodes` report what an
+instance changes.
+
+A **variant** is a scene asset whose root places another scene asset, so it
+stores only its differences, like any instance:
+`{"version": 1, "root": {"id": "wide_gate", "instance": "props.gate", ...}}`.
+Placing a variant gives its base's nodes their base IDs (`east/frame`); in
+the variant's own document they are qualified by its root (`wide_gate/frame`,
+see `registry.source_node_id`).
+
+**Apply to source** turns overrides into ordinary operations on the source
+scene's document: `document.source_edits(node, component, key)` returns the
+source asset and those operations, and `document.apply_to_source(source_document,
+node, component, key)` applies them there and reverts them here, so the
+instance inherits the new source values. Applying a variant placement's
+overrides goes into the variant, and applying the variant's into its base.
+`registry.replace_scene_asset(id, source)` publishes an edited source scene;
+documents that place it report `assets_stale?` and re-expand with
+`refresh_assets`.
+
 `Field.entity(key, Component)` filters entity references by registered
 component type. `Field.asset(key, kind)` checks logical IDs registered with
 `registry.asset` and leaves asset acquisition to the project. `Field.action`
@@ -207,8 +252,8 @@ their inverses. `Draft` methods inside `edit`, `edit_live` and
 `edit_component` record the same operations. The available ops are `set`,
 `unset`, `set_override`, `reset_override`, `add_component`, `set_component`,
 `remove_component`, `add_node`, `instantiate`, `insert_node`, `remove_node`,
-`move_node`, `reparent`, `reorder`, `duplicate`, `rename`, `restore_node`
-and `replace_document`. `set` and `unset` on a node inside a placed scene
+`move_node`, `reparent`, `reorder`, `duplicate`, `rename`, `set_active`,
+`restore_node`, `replace_document` and `revert`. `set` and `unset` on a node inside a placed scene
 write sparse overrides. An operation's `revision`, when set, must match the
 document. `replace_document` swaps in a whole version 1 document (its inverse
 restores the previous one); `document.replace(json)` applies it as one
@@ -400,9 +445,18 @@ over empty space box-selects every node it touches. Move, Rotate and Scale
 use 2D handles (`Transform2DGizmo`) with the same space, pivot and snap
 settings. A scene with 2D nodes and no 3D ones opens in the 2D view, and
 each scene remembers the view it was last shown in. Reusable-scene
-instances support field overrides and resets, and **Open Source Scene**
-opens the scene they place. Change their component lists in the source
-scene.
+instances support [field and structural overrides](#instance-overrides-nesting-and-variants):
+the inspector of a placed node adds and removes its components and the
+hierarchy adds and deletes its children. The hierarchy marks nodes an
+instance added with `+` and overridden source nodes with `*`. The inspector
+says where a node comes from, with **Apply** and **Revert** for the node and
+for each overridden component, **Restore** for removed components and nodes,
+**Open Source Scene**, and on the placement **Apply All**, **Revert All** and
+**Create Variant** (a variant of the placed scene that keeps its current
+overrides, written next to it). Applying saves the source scene. Edits of an
+open source scene show in the scenes that place it when you switch back to
+them. The `scene.apply_to_source` and `scene.revert_overrides` commands act
+on the selection.
 
 The project's mesh, visibility and turn-action types are annotated. The mesh
 has an `emission` color and a `finish` enum, which the Inspector edits with
@@ -735,6 +789,8 @@ tools:
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
 | `get_schema` | JSON Schema of the project's scenes, of operations, of one data schema's assets or of data operations |
+| `get_overrides`, `apply_to_source` | A placed instance's overrides and the operations applying them would make; apply them to the source scene and inherit them back |
+| `create_variant` | Create a variant scene asset of a base scene, optionally starting from a placement's overrides |
 | `data_schemas`, `get_data`, `create_data` | The project's data schemas; read or create a [data asset](#data-assets-and-tables) |
 | `apply_operations` with `document` | Apply data operations to a data asset as one undoable edit |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |

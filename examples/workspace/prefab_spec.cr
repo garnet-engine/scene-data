@@ -1,0 +1,157 @@
+require "spec"
+require "http/client"
+require "garnet-text-harfbuzz"
+require "harfbuzz/testing"
+require "file_utils"
+require "./workspace"
+
+module PrefabFixture
+  MESH = "workshop.mesh"
+
+  def self.font : Garnet::Text::FontFamily
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+  end
+
+  def self.call(editor : Garnet::Editor::Workspace, url : String, tool : String, arguments = {} of String => JSON::Any) : JSON::Any
+    headers = HTTP::Headers{"Content-Type" => "application/json", "Authorization" => "Bearer #{editor.mcp.try(&.token)}"}
+    body = {"jsonrpc" => "2.0", "id" => 1, "method" => "tools/call", "params" => {"name" => tool, "arguments" => arguments}}.to_json
+    done = Channel(HTTP::Client::Response).new(1)
+    spawn { done.send(HTTP::Client.post(url, headers: headers, body: body)) }
+    deadline = Time.instant + 5.seconds
+    loop do
+      select
+      when response = done.receive
+        return JSON.parse(response.body)["result"]
+      else
+        raise "The MCP server did not answer" if Time.instant > deadline
+        editor.frame(1260_f32, 820_f32)
+        Fiber.yield
+      end
+    end
+  end
+
+  def self.wait_for_import(editor : Garnet::Editor::Workspace, count : Int32) : Nil
+    deadline = Time.instant + 10.seconds
+    until editor.log_buffer.entries.count(&.message.includes?("Refreshed project assets")) >= count
+      raise "The import did not finish" if Time.instant > deadline
+      editor.frame(1260_f32, 820_f32)
+      sleep 5.milliseconds
+    end
+  end
+
+  def self.click(editor : Garnet::Editor::Workspace, router : Garnet::UI::Router, test_id : String) : Garnet::UI::Frame
+    frame = editor.frame(1260_f32, 820_f32)
+    router.present(frame)
+    found = frame.find(test_id: test_id)
+    raise "No #{test_id} in the editor" if found.empty?
+    router.activate(found.first).should be_true
+    editor.frame(1260_f32, 820_f32)
+  end
+
+  def self.beacon(root : String) : JSON::Any
+    JSON.parse(File.read(File.join(root, "scenes", "beacon.json")))
+  end
+end
+
+# The workshop project copied into a temporary directory and opened in the editor.
+private def with_prefab_project(&)
+  root = File.join(Dir.tempdir, "garnet-prefab-#{Random::Secure.hex(6)}")
+  source = File.expand_path(".", __DIR__)
+  Dir.mkdir_p(File.join(root, "scenes"))
+  {"garnet.project.json", "game.cr"}.each { |name| File.copy(File.join(source, name), File.join(root, name)) }
+  Dir.each_child(File.join(source, "scenes")) { |name| File.copy(File.join(source, "scenes", name), File.join(root, "scenes", name)) }
+  font = PrefabFixture.font
+  factory = ->(_project : Garnet::Editor::Project) { WorkshopProject.registry(font, embedded_assets: false) }
+  session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(File.join(root, "garnet.project.json")), factory)
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
+  editor.frame(1260_f32, 820_f32)
+  yield editor, editor.start_mcp, root, session
+ensure
+  editor.try &.close
+  FileUtils.rm_rf(root) if root
+end
+
+describe "placed scenes in the editor" do
+  it "removes, restores and applies overrides from the inspector, with indicators" do
+    with_prefab_project do |editor, _url, root, _session|
+      router = Garnet::UI::Router.new
+      editor.select_node("signal/lamp")
+      frame = editor.frame(1260_f32, 820_f32)
+      frame.find(label: "From workshop.beacon").should_not be_empty
+
+      PrefabFixture.click(editor, router, "remove:#{PrefabFixture::MESH}")
+      editor.document.removed_components("signal/lamp").should eq([PrefabFixture::MESH])
+      frame = editor.frame(1260_f32, 820_f32)
+      frame.find(label: "Lamp *").should_not be_empty
+      frame.find(label: "From workshop.beacon (overridden)").should_not be_empty
+
+      PrefabFixture.click(editor, router, "restore:#{PrefabFixture::MESH}")
+      editor.document.removed_components("signal/lamp").should be_empty
+      editor.document.modified?("signal/lamp").should be_false
+
+      editor.document.apply(Garnet::SceneData::Operation.set("signal/lamp", PrefabFixture::MESH, "r", JSON::Any.new(0.1)))
+      PrefabFixture.click(editor, router, "apply:#{PrefabFixture::MESH}")
+      editor.document.overridden?("signal/lamp", PrefabFixture::MESH, "r").should be_false
+      editor.document.property?("signal/lamp", PrefabFixture::MESH, "r").should eq(JSON::Any.new(0.1))
+      lamp = PrefabFixture.beacon(root)["root"]["children"].as_a.find!(&.["id"].==("lamp"))
+      lamp["components"].as_a.find!(&.["type"].==(PrefabFixture::MESH))["values"]["r"].should eq(0.1)
+      router.close
+    end
+  end
+
+  it "adds a node to an instance, applies it through MCP and creates a variant" do
+    with_prefab_project do |editor, url, root, session|
+      operations = JSON.parse(<<-JSON)
+        [{"op": "add_node", "parent": "signal/stand", "node": "bolt"},
+         {"op": "add_component", "node": "signal/bolt", "component": "garnet.transform3d", "value": {"y": 2}}]
+        JSON
+      PrefabFixture.call(editor, url, "apply_operations", {"operations" => operations})["isError"].as_bool.should be_false
+      editor.document.added?("signal/bolt").should be_true
+      editor.select_node("signal/bolt")
+      editor.frame(1260_f32, 820_f32)
+      editor.frame(1260_f32, 820_f32).find(test_id: "node:signal/bolt").map(&.[Garnet::UI::Semantics].label).should eq(["+ signal/bolt"])
+
+      overrides = PrefabFixture.call(editor, url, "get_overrides", {"node" => JSON::Any.new("signal")})["structuredContent"]
+      overrides["source"].should eq("workshop.beacon")
+      overrides["overrides"]["added_nodes"]["stand"][0]["id"].should eq("bolt")
+      overrides["apply_operations"].as_a.map(&.["op"].as_s).should contain("insert_node")
+
+      variant = PrefabFixture.call(editor, url, "create_variant", {"id"        => JSON::Any.new("workshop.tall_beacon"),
+                                                                   "path"      => JSON::Any.new("props/tall_beacon.json"),
+                                                                   "base"      => JSON::Any.new("workshop.beacon"),
+                                                                   "placement" => JSON::Any.new("signal")})
+      variant["isError"].as_bool.should be_true
+      variant["content"][0]["text"].as_s.should contain("Save")
+      PrefabFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("workspace.save_all")})["isError"].as_bool.should be_false
+      variant = PrefabFixture.call(editor, url, "create_variant", {"id"        => JSON::Any.new("workshop.tall_beacon"),
+                                                                   "path"      => JSON::Any.new("props/tall_beacon.json"),
+                                                                   "base"      => JSON::Any.new("workshop.beacon"),
+                                                                   "placement" => JSON::Any.new("signal")})
+      variant["isError"].as_bool.should be_false
+      PrefabFixture.wait_for_import(editor, 1)
+      saved = JSON.parse(File.read(File.join(session.database.root, "props", "tall_beacon.json")))
+      saved["root"]["instance"].should eq("workshop.beacon")
+      saved["root"]["added_nodes"]["stand"][0]["id"].should eq("bolt")
+
+      applied = PrefabFixture.call(editor, url, "apply_to_source", {"node" => JSON::Any.new("signal")})
+      applied["isError"].as_bool.should be_false
+      applied["structuredContent"]["source"].should eq("workshop.beacon")
+      editor.document.added?("signal/bolt").should be_false
+      editor.document.nodes.find!(&.id.==("signal/bolt")).parent.should eq("signal/stand")
+      stand = PrefabFixture.beacon(root)["root"]["children"].as_a.find!(&.["id"].==("stand"))
+      stand["children"][0]["id"].should eq("bolt")
+      editor.document.instance_overrides("signal").try(&.as_h.empty?).should be_true
+    end
+  end
+
+  it "shows edits of a source scene in the scenes that place it" do
+    with_prefab_project do |editor, _url, _root, session|
+      editor.open_scene("workshop.beacon")
+      editor.document.apply(Garnet::SceneData::Operation.set("lamp", PrefabFixture::MESH, "g", JSON::Any.new(0.9)))
+      editor.open_scene("workshop.main")
+      editor.document.property?("signal/lamp", PrefabFixture::MESH, "g").should eq(JSON::Any.new(0.9))
+      session["workshop.beacon"].dirty?.should be_true
+    end
+  end
+end
