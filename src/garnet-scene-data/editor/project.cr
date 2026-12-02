@@ -87,6 +87,8 @@ module Garnet::Editor
       database = Content::AssetDatabase.new(asset_root, cache: local_path(".garnet/artifacts"))
       database.register(SceneData::SceneImporter.new(registry))
       importers.each { |importer| database.register(importer) }
+      # The format shards this build links (textures, models, fonts, ...).
+      database.register_defaults
       database
     end
 

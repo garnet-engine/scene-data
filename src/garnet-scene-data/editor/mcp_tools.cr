@@ -1,4 +1,5 @@
 require "./mcp"
+require "./headless"
 require "./workspace"
 
 class Garnet::Editor::Workspace
@@ -10,7 +11,8 @@ class Garnet::Editor::Workspace
     user sees; workspace.mode.* commands switch it. get_scene and
     apply_operations read and edit the open scene with the same undoable
     operations as the editor UI (see get_schema for their JSON Schemas);
-    get_logs reads the console; get_ui and screenshot show what is on screen.
+    list_assets, set_import_settings and reimport_asset manage the
+    project's assets; get_logs reads the console; get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
     command.
@@ -56,7 +58,42 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + inspection_tools
+    command_tools + scene_tools + asset_tools + inspection_tools
+  end
+
+  private def asset_tools : Array(MCP::Tool)
+    [
+      tool("list_assets", "The open project's assets: id, GUID, kind, path, revision, import settings and the importer's setting fields.",
+        {"kind" => {"type" => "string", "description" => "Only assets of this kind, such as texture or model"}}) do |args, reply|
+        session = asset_session
+        entries = session.database.entries(args["kind"]?.try(&.as_s?))
+        reply.call(MCP::Reply.json(JSON::Any.new(entries.map { |entry| Headless.asset_json(session.database, entry) })))
+      end,
+      tool("set_import_settings", "Changes import settings of an asset (checked against its importer's fields) and reimports it " \
+                                  "in the background, as editing them in the inspector does.",
+        {"id"       => {"type" => "string", "description" => "An asset id from list_assets"},
+         "settings" => {"type" => "object", "description" => "Settings to change, such as {\"mipmaps\": true}"}}, ["id", "settings"]) do |args, reply|
+        session = asset_session
+        id = args["id"].as_s
+        settings = session.database.settings(id).as_h.dup
+        args["settings"].as_h.each { |key, value| settings[key] = value }
+        session.update_asset_settings(id, JSON::Any.new(settings))
+        log("An agent changed the import settings of #{id}")
+        reply.call(MCP::Reply.json(Headless.asset_json(session.database, session.database.entry(id))))
+      end,
+      tool("reimport_asset", "Imports an asset again, replacing its cached artifact.",
+        {"id" => {"type" => "string", "description" => "An asset id from list_assets"}}, ["id"]) do |args, reply|
+        session = asset_session
+        id = args["id"].as_s
+        artifact = session.database.reimport(id)
+        log("An agent reimported #{id}")
+        reply.call(MCP::Reply.json(Headless.asset_json(session.database, session.database.entry(id), artifact)))
+      end,
+    ]
+  end
+
+  private def asset_session : E::ProjectSession
+    @project_session || raise ArgumentError.new("Asset tools need an open project")
   end
 
   private def command_tools : Array(MCP::Tool)

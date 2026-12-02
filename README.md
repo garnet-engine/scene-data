@@ -627,6 +627,21 @@ example `[{"op":"rename","node":"rotor","name":"Main rotor"}]`. Omit
 `--dry-run` to save. One rejected operation rolls back the batch. These
 commands use the same registry and document transactions as Workshop.
 
+### Asset browser
+
+With a project open, the Project dock browses its assets: folders from the
+asset paths (with a path bar back up), a kind filter, and a thumbnail grid
+or a list (search shows matches from every folder). Thumbnails come from
+each importer (`AssetDatabase#thumbnail`) in the `Graphics::Thumbnail`
+format; linked format shards make them for textures and for models.
+Selecting an asset shows its thumbnail and, under **Import Settings**, the
+fields its importer declares (`Content::SettingField`); changing one writes
+the sidecar and reimports in the background (`ProjectSession#update_asset_settings`).
+Projects use every importer their editor build links
+(`AssetDatabase#register_defaults`). The same actions run headless as
+`garnet asset list|import|move|reimport|settings` and over MCP as
+`list_assets`, `set_import_settings` and `reimport_asset`.
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
