@@ -137,6 +137,7 @@ describe "the Code mode's language server and debugger" do
       editor.open_code_file(source).should be_true
       CodeToolsFixture.wait(editor) { !editor.code_pane.diagnostics_for(source).empty? }
       started.should eq([root])
+      editor.log_buffer.entries.any?(&.message.includes?("shard.yml")).should be_true
       editor.language_client.should_not be_nil
       editor.code_pane.diagnostics_for(source).first.message.should eq("undefined method 'oops'")
       editor.jobs_pending?.should be_true

@@ -58,6 +58,10 @@ class Garnet::Editor::Workspace
       channel.send(error)
     end
     log("Starting the language server")
+    unless File.file?(File.join(root, "shard.yml"))
+      log("crystalline type-checks only projects with a shard.yml naming the file to check; " \
+          "add one with `crystalline:` `main: <your entry or handlers file>` (garnet new writes it)")
+    end
   end
 
   # Stops the language server, if it runs.
