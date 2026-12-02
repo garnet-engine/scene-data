@@ -456,6 +456,7 @@ class Garnet::Editor::Workspace
       c.register("project.play", "Play", category: "Project", keys: ["mod+p"]) { start_build(true) }
       c.register("project.build", "Build", category: "Project", keys: ["mod+b"]) { start_build(false) }
       c.register("project.stop_player", "Stop Player", category: "Project", enabled: -> { !@build.nil? }) { stop_build }
+      c.register("editor.rebuild", "Rebuild Editor", category: "Project") { request_restart }
     end
     scenes = "scenes"
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
@@ -2863,10 +2864,11 @@ class Garnet::Editor::Workspace
   # settings.
   private def layout_json : JSON::Any
     JSON::Any.new({
-      "docks" => dock_json(docks.snapshot),
-      "snap"  => JSON.parse(viewport.snap_settings.to_json),
-      "space" => JSON::Any.new(viewport.space.to_s.downcase),
-      "pivot" => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "docks"   => dock_json(docks.snapshot),
+      "snap"    => JSON.parse(viewport.snap_settings.to_json),
+      "space"   => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot"   => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "session" => session_json,
     })
   end
 
@@ -2951,3 +2953,4 @@ require "./inspector_fields"
 require "./data_view"
 require "./preview_runtime"
 require "./prefab_view"
+require "./editor_session"

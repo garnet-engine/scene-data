@@ -95,6 +95,24 @@ describe Garnet::Editor::PluginSet do
     set.plugins(PluginFixture::TrackEditor).should be_empty
   end
 
+  it "keeps only the modes and plugins of an editor profile" do
+    set = Garnet::Editor::PluginSet.discover
+    profile = Garnet::CLI::EditorProfile.new("level", "Level design", ["sprites"], ["aseprite", "fixture.commands"])
+    set.restrict(profile).should be(set)
+    set.modes.map(&.id).should_not contain("audio")
+    set.modes.map(&.id).should contain("sprites")
+    set.plugins(PluginFixture::SpriteImporter).map(&.extensions).should eq([["aseprite", "ase"]])
+    set.plugin_infos.map(&.id).should_not contain("fixture.waypoints")
+    set.excluded.should contain("audio")
+    set.excluded.should contain("aseprite-legacy")
+
+    everything = Garnet::Editor::PluginSet.discover
+    count = everything.modes.size
+    everything.restrict(Garnet::CLI::EditorProfile.new("all", nil, [] of String, [] of String))
+    everything.modes.size.should eq(count)
+    everything.excluded.should be_empty
+  end
+
   it "gives modes the editor context and their plugins" do
     set = Garnet::Editor::PluginSet.discover
     commands = Garnet::Editor::Commands.new

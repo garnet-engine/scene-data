@@ -507,6 +507,9 @@ module Garnet::Editor
       end
 
       ui_family, code_family = load_fonts
+      profile = editor_profile(project)
+      plugins = PluginSet.discover
+      plugins.restrict(profile) if profile
 
       session = ProjectSession.new(project, registry_factory, scene)
       layout_path = capture_dir ? nil : project.local_path(".garnet/workspace.json")
@@ -527,9 +530,14 @@ module Garnet::Editor
         placeables: merged_placeables,
         code_font: code_family,
         extensions: extensions,
+        plugins: plugins,
         # Captures use the default bindings, so they look the same on every machine.
         keymap_path: capture_dir ? nil : Keymap.user_path,
       )
+      editor.editor_profile = profile
+      # Reopen the last session; a scene named on the command line stays active.
+      editor.restore_session(activate: scene.nil?) unless capture_dir
+      ENV[CLI::EDITOR_BUILD_ERRORS_ENV]?.try { |log| editor.show_build_errors(log) unless log.empty? }
       # Engine and plugin code log with the standard `::Log`; their entries go
       # to the editor console (and its MCP server) as well as standard error.
       ::Log.setup do |config|
@@ -546,8 +554,8 @@ module Garnet::Editor
         image_decoder = G::STBDecoder.new
         editor.code_pane.image_loader = ->(path : String) : G::Texture? do
           G::Texture.load(Garnet::Content::FileSource.new(path), image_decoder)
-        rescue
-          nil
+rescue
+  nil
         end
       {% end %}
 
@@ -783,6 +791,7 @@ module Garnet::Editor
                 break
               end
             end
+            break if editor.restart_requested?
 
             fb_w, fb_h = host.framebuffer_size
             lw, lh = host.window.size
@@ -878,8 +887,21 @@ module Garnet::Editor
           sync_renderer.try &.close
           input.close
           mcp_file.try { |path| File.delete?(path) }
+          # Saves the layout and session, and recovery drafts of unsaved scenes.
+          editor.close
         end
       end
+      exit CLI::EDITOR_RESTART_EXIT if editor.restart_requested?
+    end
+
+    # The role profile `garnet edit --profile` chose (or the project's
+    # default), or `nil`. An unknown name is reported and ignored.
+    private def self.editor_profile(project : Project) : CLI::EditorProfile?
+      requested = ENV[CLI::EDITOR_PROFILE_ENV]?.presence
+      project.definition.select_editor_profile(requested)
+    rescue error : CLI::Error
+      STDERR.puts "garnet: #{error.message}"
+      nil
     end
 
     private def self.default_texture_resolver(project : Project) : Proc(String, G::Texture?)?
