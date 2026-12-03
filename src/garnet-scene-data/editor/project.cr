@@ -156,12 +156,27 @@ module Garnet::Editor
       register_project_files(registry)
     end
 
+    # Every regular file under *dir*, recursively, not following symlinks.
+    # Walks the tree rather than globbing: `Dir.glob` reads `\` in Windows
+    # paths, and `[`, `{` or `*` in any folder name, as pattern syntax.
+    private def files_under(dir : String, into files = [] of String) : Array(String)
+      Dir.each_child(dir) do |name|
+        path = File.join(dir, name)
+        next if File.symlink?(path)
+        if File.directory?(path)
+          files_under(path, files)
+        elsif File.file?(path)
+          files << path
+        end
+      end
+      files
+    end
+
     private def register_project_files(registry : SceneData::Registry) : Nil
       assets_dir = File.join(root, "assets")
       return unless Dir.exists?(assets_dir)
       base_path = Path.new(assets_dir)
-      Dir.glob(File.join(assets_dir, "**", "*")).sort.each do |file|
-        next unless File.file?(file) && !File.symlink?(file)
+      files_under(assets_dir).sort!.each do |file|
         rel = Path.new(file).relative_to(base_path).to_posix.to_s
         next if registry.asset_kind?(rel)
         ext = File.extname(rel).downcase
