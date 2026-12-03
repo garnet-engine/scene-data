@@ -502,6 +502,7 @@ module Garnet::Editor
         SceneData::Standard3D.register(reg, texture_resolver: resolved_tex)
         SceneData::Standard2D.register(reg, texture_resolver: resolved_tex)
         SceneData::World3D.register(reg, texture_resolver: resolved_tex)
+        SceneData.register_physics(reg)
         SceneData::UIActions.register(reg)
         SceneData::RuntimeActions.register(reg)
         configure_registry.try &.call(reg)
