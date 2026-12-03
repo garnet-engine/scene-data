@@ -983,7 +983,66 @@ garnet asset schema spritesheet
 garnet asset schema spritesheet --operations
 garnet asset validate [ID]
 garnet asset apply ID edits.json [--dry-run] [--revision N]
+garnet asset schema spritesheet --errors
 ```
+
+#### Domain error codes
+
+Errors keep one of the stable `SceneData::Error::CODES` (`invalid_value`,
+`revision_conflict`, …) as `code`, so tools that know only those still
+branch correctly. A document kind can add its own, more specific code:
+`domain` names the kind and `domain_code` is the kind's code, such as a
+graph's `type_mismatch` or `cycle`. The CLI's JSON errors (`garnet asset`
+and `garnet scene`, on standard error) and MCP failures include both:
+
+```json
+{"code": "invalid_value", "domain": "graph", "domain_code": "type_mismatch",
+ "message": "Cannot connect color to float", "path": "edges.3"}
+```
+
+A `DocumentType` lists its codes in `error_codes` (code to meaning), and
+`garnet asset schema KIND --errors` or MCP `get_document_schema` with
+`errors: true` prints them beside the stable ones. Domain codes are
+lowercase words joined by underscores and never repeat a stable code.
+`Error.domain` turns another shard's error into one: a stable code stays
+the `code`, anything else becomes the `domain_code`, with the stable code
+`codes:` maps it to (or `fallback:`, `invalid` by default) as `code`:
+
+```crystal
+rescue error : Garnet::UIGraph::Error
+  raise Garnet::SceneData::Error.domain("material_graph", error.code, error.message || "",
+    path: error.path, codes: {"type_mismatch" => "invalid_value", "cycle" => "invalid_value"})
+```
+
+#### Wave-1 documents as asset kinds
+
+The editing shards built for the modes (`ui-graph`, `ui-timeline`, `raster`,
+`audio-edit`, `mesh-edit`) don't depend on `scene-data`. Their documents
+have the `AssetDocument` shape, so the mode that owns an asset kind wraps
+one in a thin adapter. None is registered here: choosing the kind name,
+extension and importer, and saving side files, are the owning mode's
+decisions (Paint for `raster`, Sound Lab for `audio-edit`, Modeling for
+`mesh-edit`; a `UIGraph::Graph` is a library each graph mode embeds). The
+recipe:
+
+1. Subclass `AssetDocument` and forward `revision`, `tree`, `apply_json`,
+   `validate`, `undo`, `redo`, `can_undo?`, `can_redo?` and `metadata` to
+   the wrapped document. Return the mode's kind from `kind`.
+2. Translate the shard's error into `SceneData::Error.domain(kind, …)` in
+   each forwarded call. `Raster::Error` and `UIGraph::Error` codes such as
+   `revision_conflict` or `out_of_range` are stable codes already; others
+   (`layer_locked`, `cycle`, `non_manifold`) become domain codes.
+3. Subclass `DocumentType`: `open` parses with the shard (`Raster::Document.load`,
+   `AudioEdit::EditDocument`, `MeshEdit::Document`), `document_schema` and
+   `operations_schema` return the shard's schemas (`Raster::Schema.operations`,
+   `EditDocument.operations_schema`, `MeshEdit::Document.operations_schema`),
+   and `error_codes` lists the shard's codes that aren't stable ones.
+4. Register it from a `DocumentPlugin` in the mode's shard.
+
+Heavy-data documents keep their payloads in side files (`hero.paint.json`
+next to `hero.paint/`). `AssetFile#save` writes the JSON tree only, so those
+modes also need a save hook that writes the side files with the JSON; that
+lands with the first of them.
 
 ### Agents (MCP)
 
@@ -1011,7 +1070,7 @@ tools:
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 
 Failures carry the structured scene error (`code`, `path`, `expected`,
-`actual`). Agent edits land in the same history as the user's, so
+`actual`, and a kind's own `domain` and `domain_code` when it has one). Agent edits land in the same history as the user's, so
 `workspace.undo` reverts them.
 
 Agents don't move the user around. `run_command` runs a command from any
