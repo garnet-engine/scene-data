@@ -49,7 +49,8 @@ module Garnet::Editor
     record SceneCacheKey, revision : UInt64, root_id : String, selected_id : String?,
       camera_id : UInt64, eye_x : Int32, eye_y : Int32, eye_z : Int32,
       fwd_x : Int32, fwd_y : Int32, fwd_z : Int32, ortho : Bool,
-      width : Int32, height : Int32, editor_mode : Bool, live_tick : Int32
+      width : Int32, height : Int32, editor_mode : Bool, live_tick : Int32,
+      debug_view : G::DebugView3D
 
     # Encapsulates a single 3D viewport render job (drawing + target size) so
     # an OpenGL render thread can execute it off the UI thread.
@@ -91,6 +92,8 @@ module Garnet::Editor
 
         getter frames_rendered : UInt64 = 0_u64
         getter scene_jobs_rendered : UInt64 = 0_u64
+        # The render thread's renderer timings (set before `#initialize` returns).
+        getter gpu_timings : G::GPUTimings?
 
         def initialize(@window : ::GLFW::Window)
           @thread = Thread.new("garnet-editor-render") { run_loop }
@@ -172,6 +175,7 @@ module Garnet::Editor
               created
             end
             renderer = r
+            @gpu_timings = r.gpu_timings
             @queue_mutex.synchronize do
               @ready = true
               @ready_cond.signal
@@ -594,6 +598,12 @@ rescue
           sync_renderer = Renderer.new
         {% end %}
 
+        {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
+          editor.gpu_timings = render_thread.try(&.gpu_timings) || sync_renderer.try(&.gpu_timings)
+        {% else %}
+          editor.gpu_timings = sync_renderer.try(&.gpu_timings)
+        {% end %}
+
         scene_helper = Garnet::Scene.new
         preview_worlds = {} of UInt64 => Garnet::World
         preview_times = {} of UInt64 => Float32
@@ -641,12 +651,13 @@ rescue
           rt = G::RenderTarget.new(tw, th)
 
           clear_col = Garnet::Color.new(0.11_f32, 0.13_f32, 0.17_f32, 1.0_f32)
+          view_mode = editor_mode ? editor.viewport.debug_view : G::DebugView3D::Lit
           job_rect = Garnet::Math::Rect.new(0_f32, 0_f32, tw.to_f32, th.to_f32)
 
           if sr = sync_renderer
             sync_frame : G::Frame3D? = nil
             drawing = G::Drawing.record do |rec|
-              sync_frame = scene_helper.draw_3d(rec, instance.root, camera, rt, job_rect, clear_col) do |entity, draw|
+              sync_frame = scene_helper.draw_3d(rec, instance.root, camera, rt, job_rect, clear_col, debug_view: view_mode) do |entity, draw|
                 if nid = instance.node_id?(entity)
                   draws_out << {nid, draw}
                 end
@@ -670,7 +681,7 @@ rescue
               (-cam_world[1, 2] * 1000_f32).round.to_i,
               (-cam_world[2, 2] * 1000_f32).round.to_i,
               cam_settings.try(&.orthographic?) || false,
-              tw, th, editor_mode, live_tick,
+              tw, th, editor_mode, live_tick, view_mode,
             )
 
             out_frame = if editor_mode
@@ -680,7 +691,7 @@ rescue
                           else
                             editor_frame : G::Frame3D? = nil
                             drawing = G::Drawing.record do |rec|
-                              editor_frame = scene_helper.draw_3d(rec, instance.root, camera, rt, job_rect, clear_col) do |entity, draw|
+                              editor_frame = scene_helper.draw_3d(rec, instance.root, camera, rt, job_rect, clear_col, debug_view: view_mode) do |entity, draw|
                                 if nid = instance.node_id?(entity)
                                   draws_out << {nid, draw}
                                 end

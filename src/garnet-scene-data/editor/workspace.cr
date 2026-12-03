@@ -115,6 +115,9 @@ class Garnet::Editor::Workspace
   @console : Entity
   @runtime : Entity
   @diagnostics_panel : Entity
+  @gpu_panel : Entity
+  @gpu_frames_shown : UInt64? = nil
+  @gpu_shown_at : Time::Instant? = nil
   @toolbar : Entity
   @scene_tools : Entity
   @game_tools : Entity
@@ -241,6 +244,7 @@ class Garnet::Editor::Workspace
     @console = list
     @runtime = list
     @diagnostics_panel = list
+    @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
     @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: THEME.color(:background)))
     @scene_tools = toolbar("Scene tools")
     @game_tools = toolbar("Preview controls")
@@ -506,6 +510,10 @@ class Garnet::Editor::Workspace
     c.register("scene.pan_down", "Pan Down", category: "View", keys: ["down"], mode: scenes) { viewport.pan_camera(0_f32, -1_f32) }
     c.register("scene.pan_left", "Pan Left", category: "View", keys: ["left"], mode: scenes) { viewport.pan_camera(-1_f32, 0_f32) }
     c.register("scene.pan_right", "Pan Right", category: "View", keys: ["right"], mode: scenes) { viewport.pan_camera(1_f32, 0_f32) }
+    G::DebugView3D.each do |view_mode|
+      c.register("scene.view_mode.#{view_mode.to_s.underscore}", "View Mode: #{Workspace.view_mode_title(view_mode)}",
+        category: "View", mode: scenes) { set_view_mode(view_mode) }
+    end
   end
 
   def frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : U::Frame
@@ -521,6 +529,7 @@ class Garnet::Editor::Workspace
     poll_code_tools
     poll_game_sources
     process_mcp
+    sync_gpu_timings
     diagnostics.measure(:scene_sync) do
       viewport.sync
       sync_preview
@@ -849,6 +858,9 @@ class Garnet::Editor::Workspace
       log("Exported #{path}")
     end
     @diagnostics_panel << actions
+    @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
+    @diagnostics_panel << @gpu_panel
+    build_gpu_timings
     if timings = @build_timings
       @diagnostics_panel << label("Last build: #{timings["seconds"]?.try(&.as_f?).try(&.round(1))} s, " \
                                   "compiler #{timings["compiler_seconds"]?.try(&.as_f?).try(&.round(1))} s, " \
@@ -863,6 +875,52 @@ class Garnet::Editor::Workspace
       times = samples.map(&.duration.total_milliseconds).sort
       p95 = times[(times.size * 0.95).ceil.to_i - 1]
       @diagnostics_panel << label("#{name.to_s.gsub('_', ' ')}  #{p95.round(2)} ms p95 · #{times.size} samples")
+    end
+  end
+
+  # The renderer's per-pass GPU timings, or `nil` when its backend cannot
+  # measure them. The host sets it from the renderer it creates; the
+  # workspace measures only while the Diagnostics dock is showing.
+  getter gpu_timings : G::GPUTimings?
+
+  # Sets `#gpu_timings` and shows them in Diagnostics.
+  def gpu_timings=(timings : G::GPUTimings?) : G::GPUTimings?
+    @gpu_timings.try(&.enabled = false) unless @gpu_timings.same?(timings)
+    @gpu_timings = timings
+    build_gpu_timings
+    timings
+  end
+
+  private GPU_REFRESH = 1.second
+
+  # Turns GPU pass timing on while Diagnostics shows and refreshes its rows
+  # about once a second when new frames have resolved.
+  private def sync_gpu_timings : Nil
+    timings = @gpu_timings || return
+    showing = docks.active?(:diagnostics)
+    timings.enabled = showing
+    return unless showing && timings.frames != @gpu_frames_shown
+    now = Time.instant
+    return if (shown = @gpu_shown_at) && now - shown < GPU_REFRESH
+    build_gpu_timings
+  end
+
+  private def build_gpu_timings : Nil
+    @gpu_panel.children.to_a.each &.kill!
+    @gpu_shown_at = Time.instant
+    unless timings = @gpu_timings
+      @gpu_panel << label("GPU pass timings: unavailable on this backend", muted: true, size: 12_f32)
+      return
+    end
+    @gpu_frames_shown = timings.frames
+    passes = timings.latest
+    if passes.empty?
+      @gpu_panel << label("GPU pass timings: waiting for a measured frame", muted: true, size: 12_f32)
+      return
+    end
+    @gpu_panel << label("GPU passes  #{timings.total_milliseconds.round(2)} ms total", size: 12_f32)
+    passes.each do |pass|
+      @gpu_panel << label("  #{pass.name}  #{pass.milliseconds.round(3)} ms", muted: true, size: 11_f32)
     end
   end
 
@@ -1187,10 +1245,31 @@ class Garnet::Editor::Workspace
                  else
                    viewport.planar? ? "Front View" : "3D View"
                  end
+    view_options.concat(view_mode_actions)
+    view_label += " · #{Workspace.view_mode_title(viewport.debug_view)}" unless viewport.debug_view.lit?
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
     @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
       element: Workspace.command_element("scene.preview")) do
       viewport.game ? docks.select(:game) : play
+    end
+  end
+
+  # The menu and command title of a 3D scene view mode.
+  def self.view_mode_title(view_mode : G::DebugView3D) : String
+    view_mode.shadow_cascades? ? "Shadow Cascades" : view_mode.to_s
+  end
+
+  # Shows the 3D scene view as *view_mode*: the lit image or a renderer
+  # debug view (`Graphics::DebugView3D`).
+  def set_view_mode(view_mode : G::DebugView3D) : Nil
+    viewport.debug_view = view_mode
+    build_toolbar
+  end
+
+  private def view_mode_actions : Array(U::MenuAction)
+    G::DebugView3D.values.map do |view_mode|
+      title = "View Mode: #{Workspace.view_mode_title(view_mode)}"
+      menu_action(viewport.debug_view == view_mode ? "✓ #{title}" : title) { set_view_mode(view_mode) }
     end
   end
 
