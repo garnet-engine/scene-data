@@ -946,3 +946,64 @@ describe "the 2D scene view" do
     editor.try &.close
   end
 end
+
+module ViewModeFixture
+  def self.view_frames(drawing : Garnet::Graphics::Drawing, found = [] of Garnet::Graphics::Frame3D) : Array(Garnet::Graphics::Frame3D)
+    drawing.each do |op|
+      if op.is_a?(Garnet::Graphics::View3DOp)
+        found << op.frame
+      elsif op.responds_to?(:content) && (content = op.content).is_a?(Garnet::Graphics::Drawing)
+        view_frames(content, found)
+      end
+    end
+    found
+  end
+end
+
+it "switches the scene view mode from the view menu and commands and renders the frame in it" do
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
+  router = Garnet::UI::Router.new
+  editor.viewport.debug_view.lit?.should be_true
+  editor.run_command("scene.view_mode.normals").should be_true
+  editor.viewport.debug_view.normals?.should be_true
+  frame = editor.frame(1260_f32, 820_f32)
+  frames = ViewModeFixture.view_frames(frame.drawing)
+  frames.should_not be_empty
+  frames.first.debug_view.normals?.should be_true
+  router.present(frame)
+  router.activate(frame.find(test_id: "scene-projection").first).should be_true
+  frame = editor.frame(1260_f32, 820_f32)
+  frame.find(role: :menu_item, label: "✓ View Mode: Normals").should_not be_empty
+  router.present(frame)
+  router.activate(frame.find(role: :menu_item, label: "View Mode: Shadow Cascades").first).should be_true
+  editor.viewport.debug_view.shadow_cascades?.should be_true
+  editor.run_command("scene.view_mode.lit").should be_true
+  frame = editor.frame(1260_f32, 820_f32)
+  ViewModeFixture.view_frames(frame.drawing).first.debug_view.lit?.should be_true
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
+it "shows per-pass GPU timings in Diagnostics, or that the backend cannot measure them" do
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
+  editor.docks.select(:diagnostics)
+  frame = editor.frame(1260_f32, 820_f32)
+  frame.accessibility.any?(&.label.==("GPU pass timings: unavailable on this backend")).should be_true
+
+  timings = Garnet::Graphics::GPUTimings.new
+  timings.publish([Garnet::Graphics::GPUPassTiming.new("shadow", 0.5), Garnet::Graphics::GPUPassTiming.new("scene", 1.25)])
+  editor.gpu_timings = timings
+  frame = editor.frame(1260_f32, 820_f32)
+  timings.enabled?.should be_true
+  labels = frame.accessibility.compact_map(&.label)
+  labels.should contain("GPU passes  1.75 ms total")
+  labels.should contain("  shadow  0.5 ms")
+  labels.should contain("  scene  1.25 ms")
+
+  editor.docks.select(:console)
+  editor.frame(1260_f32, 820_f32)
+  timings.enabled?.should be_false
+ensure
+  editor.try &.close
+end

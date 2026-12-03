@@ -493,7 +493,13 @@ selection. Search keeps matching entities and their ancestors visible.
 Use the Scene tools to select, move, rotate, scale, pan, and orbit.
 Scroll to zoom, press F to frame the selection, and press Escape to cancel
 a drag. The Scene view menu switches between perspective and front views
-of the same scene and can outline UI bounds. Drag a transform handle or
+of the same scene and can outline UI bounds. Its **View Mode** entries
+show the 3D scene lit (the default) or as a renderer debug view:
+Wireframe, Albedo, Normals, Depth, Overdraw or Shadow Cascades. A debug
+view skips the camera's post-processing stack; the game view always renders
+lit. The same modes are the `scene.view_mode.<name>` commands
+(`scene.view_mode.shadow_cascades`, for example), so the command palette
+and MCP's `run_command` reach them. Drag a transform handle or
 edit the grouped XYZ values in Inspector and press Return. Each finished
 drag records one undo. F2 renames, Command-D duplicates and Delete removes
 the selected entity. Use **Add Component** in the Inspector to attach a
@@ -570,7 +576,11 @@ stores the dock arrangement in a sidecar beside the save target. Set
 `GARNET_WORKSPACE_CAPTURE=shot.tga` to save the third presented frame and
 exit. The Diagnostics dock records scene sync, panel updates,
 layout/extraction, render/submission and swap wait; export a trace for
-Perfetto or Chrome.
+Perfetto or Chrome. It also lists the renderer's per-pass GPU timings
+(shadow, scene, SSAO, effects and so on, plus their total), measured only
+while the dock shows and refreshed about once a second or on **Sample**.
+Backends that cannot measure them (OpenGL) show "GPU pass timings:
+unavailable on this backend".
 
 ### Modes, plugins and commands
 

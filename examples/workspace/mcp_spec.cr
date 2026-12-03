@@ -119,6 +119,8 @@ describe "the editor's MCP server" do
       before = editor.viewport.show_grid?
       MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.toggle_grid")})["isError"].as_bool.should be_false
       editor.viewport.show_grid?.should eq(!before)
+      MCPFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("scene.view_mode.wireframe")})["isError"].as_bool.should be_false
+      editor.viewport.debug_view.wireframe?.should be_true
       editor.mode.should eq("code")
       # What changed in Scenes since the user left it shows on its tab.
       editor.frame(1260_f32, 820_f32)

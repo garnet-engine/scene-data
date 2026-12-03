@@ -91,6 +91,10 @@ class Garnet::Editor::WorkshopViewport
   property? show_grid = false
   property? live_scene = false
   property? preview_camera = false
+  # What the 3D scene view shows: the lit image or a renderer debug view
+  # (wireframe, albedo, normals, depth, overdraw, shadow cascades). The game
+  # view always renders lit.
+  property debug_view : G::DebugView3D = G::DebugView3D::Lit
   # Draws contributed overlays over the scene view (see `Editor::Overlay`).
   property overlay : Proc(E::OverlayContext, Nil)?
   property game_resolution : Tuple(Int32, Int32)?
@@ -806,7 +810,7 @@ class Garnet::Editor::WorkshopViewport
                 custom.call(canvas, instance, active_camera, target, rect, selected, draws, true)
               else
                 ids = @document.nodes.to_h { |node| {instance[node.id], node.id} }
-                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, SCENE_CLEAR) do |owner, draw|
+                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, SCENE_CLEAR, debug_view: debug_view) do |owner, draw|
                   if id = ids[owner]?
                     draws << {id, draw}
                   end
