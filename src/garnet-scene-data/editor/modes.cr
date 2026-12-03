@@ -250,6 +250,24 @@ module Garnet::Editor
     abstract def contribute(context : Context) : Nil
   end
 
+  # A plugin that registers editable asset document kinds (`SceneData::DocumentType`)
+  # so `garnet asset apply|validate|schema`, `ProjectSession` and the editor MCP
+  # server edit them with the same revision-checked, undoable operation protocol
+  # as scenes and data tables.
+  #
+  # ```
+  # @[Garnet::Editor::Plugin(id: "sprites.documents")]
+  # class SpriteDocuments < Garnet::Editor::DocumentPlugin
+  #   def register(documents : Garnet::SceneData::DocumentRegistry) : Nil
+  #     documents.register(SpriteSheetDocumentType.new)
+  #   end
+  # end
+  # ```
+  @[PluginKind]
+  abstract class DocumentPlugin < EditorPlugin
+    abstract def register(documents : SceneData::DocumentRegistry) : Nil
+  end
+
   # The editor modes and plugins compiled into this editor build.
   #
   # `.discover` collects every type annotated with `Mode` or `Plugin` at
@@ -340,6 +358,14 @@ module Garnet::Editor
     # The plugins of *kind*, a class annotated with `PluginKind`.
     def plugins(kind : T.class) : Array(T) forall T
       @plugins.compact_map { |info| info.plugin.as?(T) if info.kind == T.name }
+    end
+
+    # Builds a `SceneData::DocumentRegistry` with the built-in kinds (`"data"`,
+    # `"material"`) plus every kind registered by discovered `DocumentPlugin`s.
+    def document_registry : SceneData::DocumentRegistry
+      registry = SceneData::DocumentRegistry.default
+      plugins(DocumentPlugin).each(&.register(registry))
+      registry
     end
 
     # Every mode and plugin compiled into the program (see `Mode`,

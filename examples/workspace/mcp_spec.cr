@@ -59,7 +59,11 @@ private def with_mcp_project(&)
   File.write(File.join(root, "scenes", "todo.memo"), "buy rope")
   font = MCPFixture.font
   factory = ->(_project : Garnet::Editor::Project) { WorkshopProject.registry(font, embedded_assets: false) }
-  session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(File.join(root, "garnet.project.json")), factory)
+  session = Garnet::Editor::ProjectSession.new(
+    Garnet::Editor::Project.open(File.join(root, "garnet.project.json")),
+    factory,
+    documents: Garnet::Editor::PluginSet.discover.document_registry,
+  )
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
   editor.frame(1260_f32, 820_f32)
   yield editor, editor.start_mcp, root
@@ -98,7 +102,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv get_logs get_ui screenshot])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema get_logs get_ui screenshot])
     end
   end
 
@@ -319,6 +323,186 @@ describe "the editor's MCP server" do
   it "reports that asset tools need an open project" do
     with_mcp_editor do |editor, url|
       MCPFixture.call(editor, url, "list_assets")["isError"].as_bool.should be_true
+      MCPFixture.call(editor, url, "list_documents")["isError"].as_bool.should be_true
     end
+  end
+
+  it "lists, creates, edits, undoes, redoes, saves and exports schemas for generalized asset documents" do
+    with_mcp_project do |editor, url, root|
+      listed = MCPFixture.call(editor, url, "list_documents")["structuredContent"]
+      listed["kinds"].as_a.map(&.as_s).should contain("mcp_note")
+      listed["kinds"].as_a.map(&.as_s).should contain("data")
+
+      schema = MCPFixture.call(editor, url, "get_document_schema", {"kind" => JSON::Any.new("mcp_note")})["structuredContent"]
+      schema["title"].should eq("MCP note document")
+      op_schema = MCPFixture.call(editor, url, "get_document_schema",
+        {"kind" => JSON::Any.new("mcp_note"), "operations" => JSON::Any.new(true)})["structuredContent"]
+      op_schema["title"].should eq("MCP note operations")
+
+      created = MCPFixture.call(editor, url, "create_document", {
+        "id"      => JSON::Any.new("welcome_note"),
+        "kind"    => JSON::Any.new("mcp_note"),
+        "path"    => JSON::Any.new("welcome.mcpnote.json"),
+        "options" => JSON::Any.new({"title" => JSON::Any.new("Welcome")}),
+      })
+      created["isError"].as_bool.should be_false
+      deadline = Time.instant + 10.seconds
+      until editor.log_buffer.entries.any?(&.message.includes?("Refreshed project assets"))
+        raise "The create_document import did not finish" if Time.instant > deadline
+        editor.frame(1260_f32, 820_f32)
+        sleep 5.milliseconds
+      end
+
+      doc = MCPFixture.call(editor, url, "get_document", {"document" => JSON::Any.new("welcome_note")})["structuredContent"]
+      doc["kind"].should eq("mcp_note")
+      doc["revision"].should eq(0)
+      doc["value"]["title"].should eq("Welcome")
+
+      edited = MCPFixture.call(editor, url, "apply_document_operations", {
+        "document"   => JSON::Any.new("welcome_note"),
+        "operations" => JSON::Any.new([JSON.parse(%({"op":"set_title","title":"Updated"}))]),
+        "revision"   => JSON::Any.new(0_i64),
+      })["structuredContent"]
+      edited["revision"].should eq(1)
+      edited["dirty"].as_bool.should be_true
+      edited["can_undo"].as_bool.should be_true
+
+      # apply_operations with `document` routes to any registered document kind too.
+      edited2 = MCPFixture.call(editor, url, "apply_operations", {
+        "document"   => JSON::Any.new("welcome_note"),
+        "operations" => JSON::Any.new([JSON.parse(%({"op":"set_title","title":"Final"}))]),
+        "revision"   => JSON::Any.new(1_i64),
+      })["structuredContent"]
+      edited2["revision"].should eq(2)
+
+      # Stale revision fails with revision_conflict.
+      stale = MCPFixture.call(editor, url, "apply_document_operations", {
+        "document"   => JSON::Any.new("welcome_note"),
+        "operations" => JSON::Any.new([JSON.parse(%({"op":"set_title","title":"Nope"}))]),
+        "revision"   => JSON::Any.new(0_i64),
+      })
+      stale["isError"].as_bool.should be_true
+      stale["structuredContent"]["code"].should eq("revision_conflict")
+
+      undone = MCPFixture.call(editor, url, "undo_document", {"document" => JSON::Any.new("welcome_note")})["structuredContent"]
+      undone["undid"].as_bool.should be_true
+      MCPFixture.call(editor, url, "get_document", {"document" => JSON::Any.new("welcome_note")})["structuredContent"]["value"]["title"].should eq("Updated")
+
+      redone = MCPFixture.call(editor, url, "redo_document", {"document" => JSON::Any.new("welcome_note")})["structuredContent"]
+      redone["redid"].as_bool.should be_true
+
+      saved = MCPFixture.call(editor, url, "save_document", {"document" => JSON::Any.new("welcome_note")})["structuredContent"]
+      saved["dirty"].as_bool.should be_false
+      File.read(File.join(root, "scenes", "welcome.mcpnote.json")).should contain("Final")
+
+      bad_kind = MCPFixture.call(editor, url, "get_document_schema", {"kind" => JSON::Any.new("missing_kind")})
+      bad_kind["isError"].as_bool.should be_true
+      bad_kind["structuredContent"]["code"].should eq("unknown_kind")
+    end
+  end
+end
+
+class MCPNoteDocument < Garnet::SceneData::AssetDocument
+  getter revision : UInt64 = 0_u64
+  @title : String
+  @undo = [] of String
+  @redo = [] of String
+
+  def initialize(source : String | JSON::Any)
+    obj = (source.is_a?(String) ? JSON.parse(source) : source).as_h
+    @title = obj["title"].as_s
+  end
+
+  def kind : String
+    "mcp_note"
+  end
+
+  def tree : JSON::Any
+    JSON::Any.new({"title" => JSON::Any.new(@title)})
+  end
+
+  def to_json : String
+    tree.to_pretty_json + "\n"
+  end
+
+  def validate : Nil
+    raise Garnet::SceneData::Error.new("title cannot be empty", code: "invalid_value", path: "title") if @title.empty?
+  end
+
+  def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
+    if expected_revision && expected_revision != @revision
+      raise Garnet::SceneData::Error.new("Revision conflict", code: "revision_conflict",
+        expected: expected_revision.to_s, actual: @revision.to_s)
+    end
+    before = @title
+    next_title = @title
+    operations.each do |item|
+      obj = item.as_h
+      raise Garnet::SceneData::Error.new("Unknown op", code: "invalid_value", path: "op") unless obj["op"]?.try(&.as_s?) == "set_title"
+      next_title = obj["title"].as_s
+    end
+    raise Garnet::SceneData::Error.new("title cannot be empty", code: "invalid_value", path: "title") if next_title.empty?
+    @undo << @title
+    @redo.clear
+    @title = next_title
+    @revision += 1
+    [JSON::Any.new({"op" => JSON::Any.new("set_title"), "title" => JSON::Any.new(before)})]
+  end
+
+  def undo : Bool
+    return false if @undo.empty?
+    @redo << @title
+    @title = @undo.pop
+    @revision += 1
+    true
+  end
+
+  def redo : Bool
+    return false if @redo.empty?
+    @undo << @title
+    @title = @redo.pop
+    @revision += 1
+    true
+  end
+
+  def can_undo? : Bool
+    !@undo.empty?
+  end
+
+  def can_redo? : Bool
+    !@redo.empty?
+  end
+end
+
+class MCPNoteDocumentType < Garnet::SceneData::DocumentType
+  def kind : String
+    "mcp_note"
+  end
+
+  def open(registry : Garnet::SceneData::Registry, source : String | JSON::Any) : Garnet::SceneData::AssetDocument
+    MCPNoteDocument.new(source)
+  end
+
+  def document_schema(registry : Garnet::SceneData::Registry, subschema : String? = nil) : JSON::Any
+    JSON.parse(%({"title":"MCP note document","type":"object","required":["title"],"properties":{"title":{"type":"string"}}}))
+  end
+
+  def operations_schema(registry : Garnet::SceneData::Registry) : JSON::Any
+    JSON.parse(%({"title":"MCP note operations","type":"array","items":{"type":"object","required":["op","title"]}}))
+  end
+
+  def create_blank(registry : Garnet::SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : Garnet::SceneData::AssetDocument
+    MCPNoteDocument.new(JSON::Any.new({"title" => JSON::Any.new(options["title"]?.try(&.as_s?) || "Note")}))
+  end
+
+  def importer(registry : Garnet::SceneData::Registry) : Garnet::Content::Importer?
+    Garnet::Content::LoaderImporter(String).new("mcp_note", [".mcpnote.json"]) { |source, _| source.open(&.gets_to_end) }
+  end
+end
+
+@[Garnet::Editor::Plugin(id: "spec.mcp_notes")]
+class MCPNoteDocumentPlugin < Garnet::Editor::DocumentPlugin
+  def register(documents : Garnet::SceneData::DocumentRegistry) : Nil
+    documents.register(MCPNoteDocumentType.new)
   end
 end

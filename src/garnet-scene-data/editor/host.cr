@@ -516,7 +516,7 @@ module Garnet::Editor
       plugins = PluginSet.discover
       plugins.restrict(profile) if profile
 
-      session = ProjectSession.new(project, registry_factory, scene)
+      session = ProjectSession.new(project, registry_factory, scene, documents: plugins.document_registry)
       layout_path = capture_dir ? nil : project.local_path(".garnet/workspace.json")
       template = ->(draft : SceneData::Draft, id : String) do
         draft.add_component(id, Transform::BINDING, Transform.new)

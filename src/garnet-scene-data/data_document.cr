@@ -1,4 +1,5 @@
 require "./data"
+require "./asset_document"
 
 module Garnet::SceneData
   # One serializable edit of a `DataDocument`, the data-asset counterpart of
@@ -117,24 +118,26 @@ module Garnet::SceneData
   # document.import_csv(File.read("items.csv"))
   # File.write("data/items.json", document.to_json)
   # ```
-  class DataDocument
+  class DataDocument < AssetDocument
     alias Values = Hash(String, JSON::Any)
     alias Row = Tuple(String, Values)
 
     HISTORY_LIMIT = 200
 
     getter registry : Registry
+    # The asset kind (`"data"` or `"material"`).
+    getter kind : String
     # The data schema ID.
     getter schema_id : String
     # Advances on each successful edit, undo and redo.
-    getter revision = 0_u64
+    getter revision : UInt64 = 0_u64
     @value : Values?
     @rows : Array(Row)?
     @undo = [] of JSON::Any
     @redo = [] of JSON::Any
 
     # Parses and validates *source*, upgrading it to the current schema version.
-    def initialize(@registry : Registry, source : String | JSON::Any)
+    def initialize(@registry : Registry, source : String | JSON::Any, *, @kind : String = "data")
       envelope = DataEnvelope.parse(source)
       @schema_id = envelope.schema
       @value, @rows = load(envelope)
@@ -142,10 +145,10 @@ module Garnet::SceneData
     end
 
     # A new, empty document of schema *schema*: a table, or one record with its defaults.
-    def self.blank(registry : Registry, schema : String, *, table : Bool = true) : self
+    def self.blank(registry : Registry, schema : String, *, table : Bool = true, kind : String = "data") : self
       version = registry.data_schema(schema).version
       envelope = table ? DataEnvelope.new(schema, version, rows: [] of Row) : DataEnvelope.new(schema, version, value: Values.new)
-      new(registry, envelope.to_json_any)
+      new(registry, envelope.to_json_any, kind: kind)
     end
 
     # The data schema.
@@ -193,6 +196,35 @@ module Garnet::SceneData
     # :ditto:
     def apply(operation : DataOperation) : UInt64
       apply([operation])
+    end
+
+    def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
+      if expected_revision && expected_revision != @revision
+        raise Error.new("Data document revision has changed", code: "revision_conflict",
+          expected: expected_revision.to_s, actual: @revision.to_s)
+      end
+      before = tree
+      parsed = operations.map do |item|
+        op = DataOperation.parse(item)
+        if expected_revision && op.revision.nil?
+          op.revision = expected_revision
+        end
+        op
+      end
+      apply(parsed)
+      [JSON.parse(DataOperation.replace_document(before).to_json)]
+    end
+
+    def validate : Nil
+      validate(@value, @rows)
+    end
+
+    def metadata : Hash(String, JSON::Any)
+      {
+        "schema" => JSON::Any.new(@schema_id),
+        "table"  => JSON::Any.new(table?),
+        "rows"   => JSON.parse(row_ids.to_json),
+      }
     end
 
     def undo : Bool

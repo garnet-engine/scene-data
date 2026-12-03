@@ -206,7 +206,21 @@ module Garnet::Editor
       if Content::FileSource.new(source).revision != artifact.source_revision
         raise IO::Error.new("#{entry.path} changed during import")
       end
-      DataFile.new(entry.reference, source, artifact.source_revision, SceneData::DataDocument.new(registry, File.read(artifact.path)))
+      DataFile.new(entry.reference, source, artifact.source_revision,
+        SceneData::DataDocument.new(registry, File.read(artifact.path), kind: entry.kind))
+    end
+
+    # Opens any editable asset *reference* whose kind is registered in *documents*.
+    def open_document(reference : String, documents : SceneData::DocumentRegistry, registry : SceneData::Registry,
+                      database : Content::AssetDatabase, artifacts : Hash(String, Artifact)? = nil) : AssetFile
+      entry = database.entry(reference)
+      type = documents[entry.kind]
+      source = File.join(asset_root, entry.path)
+      disk_revision = Content::FileSource.new(source).revision
+      if (artifact = artifacts.try(&.[entry.reference]?)) && disk_revision != artifact.source_revision
+        raise IO::Error.new("#{entry.path} changed during import")
+      end
+      AssetFile.new(entry.reference, entry.kind, source, disk_revision, type.open(registry, File.read(source)))
     end
 
     # Opens scene *reference* from its prepared artifact.
@@ -331,14 +345,34 @@ module Garnet::Editor
     end
   end
 
+  # Common interface for open editable asset files (`DataFile` and `AssetFile`).
+  module EditableFile
+    abstract def reference : String
+    abstract def kind : String
+    abstract def path : String
+    abstract def asset_document : SceneData::AssetDocument
+    abstract def dirty? : Bool
+    abstract def save : Nil
+  end
+
   # Tracks a data asset's saved revision (see `SceneData::DataDocument`).
   class DataFile
+    include EditableFile
+
     # Returns the asset reference, the absolute source path and the open document.
     getter reference : String, path : String, document : SceneData::DataDocument
     @saved : JSON::Any
 
     protected def initialize(@reference, @path, @disk_revision : String, @document)
       @saved = document.tree
+    end
+
+    def kind : String
+      @document.kind
+    end
+
+    def asset_document : SceneData::AssetDocument
+      @document
     end
 
     # Reports whether the document differs from the saved file. Formatting is ignored.
@@ -357,6 +391,37 @@ module Garnet::Editor
       Garnet::Editor.write_atomic(path) { |file| file << value }
       @disk_revision = Content.sha256(value)
       @saved = document.tree
+    end
+  end
+
+  # Tracks any registered `SceneData::AssetDocument`'s saved revision on disk.
+  class AssetFile
+    include EditableFile
+
+    getter reference : String, kind : String, path : String, document : SceneData::AssetDocument
+    @saved : JSON::Any
+
+    protected def initialize(@reference, @kind, @path, @disk_revision : String, @document)
+      @saved = document.tree
+    end
+
+    def asset_document : SceneData::AssetDocument
+      @document
+    end
+
+    def dirty? : Bool
+      @document.tree != @saved
+    end
+
+    def save : Nil
+      return unless dirty?
+      unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
+        raise IO::Error.new("#{path} changed on disk since it was opened")
+      end
+      value = @document.to_json
+      Garnet::Editor.write_atomic(path) { |file| file << value }
+      @disk_revision = Content.sha256(value)
+      @saved = @document.tree
     end
   end
 

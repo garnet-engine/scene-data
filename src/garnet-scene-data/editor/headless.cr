@@ -2,6 +2,7 @@ require "json"
 require "option_parser"
 require "./project"
 require "./session"
+require "./modes"
 require "./build"
 
 module Garnet::Editor
@@ -18,10 +19,14 @@ module Garnet::Editor
   # build PROFILE            compile a player with a build profile
   # schema scene|operations  JSON Schema of this project's scenes or of edits
   # asset list [--kind K]    assets with their kinds, paths and import settings
+  # asset kinds              registered editable asset document kinds
   # asset import PATH [--kind K] [--id ID]   track a file under the asset root
   # asset move ID PATH       move an asset and its sidecar, keeping its GUID
   # asset reimport ID        import an asset again
   # asset settings ID [KEY=VALUE ...]   show, or change and reimport with, its settings
+  # asset apply ID FILE [--dry-run] [--revision N]   apply JSON operations to an editable asset
+  # asset validate [ID]      validate one editable asset, or all of them
+  # asset schema KIND [--operations] [--schema NAME] JSON Schema of a document kind or its edits
   # ```
   #
   # Every command takes `--scene ID` to open a scene other than the startup
@@ -32,9 +37,10 @@ module Garnet::Editor
     # Runs the command in *args* against the project at *project_dir*,
     # building registries with *registry_factory*, and returns the exit status.
     def self.run(args : Array(String), project_dir : String, registry_factory : ProjectSession::RegistryFactory,
-                 output : IO = STDOUT, error : IO = STDERR) : Int32
+                 output : IO = STDOUT, error : IO = STDERR,
+                 documents : SceneData::DocumentRegistry = PluginSet.discover.document_registry) : Int32
       if args.first? == "asset"
-        output.puts(asset(args[1..], Project.open(project_dir), registry_factory).to_json)
+        output.puts(asset(args[1..], Project.open(project_dir), registry_factory, documents).to_json)
         return 0
       end
       verb, argument, scene, dry_run = parse(args)
@@ -46,7 +52,7 @@ module Garnet::Editor
         output.puts(schema(argument, project, registry_factory).to_pretty_json)
         0
       else
-        session = ProjectSession.new(project, registry_factory, scene)
+        session = ProjectSession.new(project, registry_factory, scene, documents: documents)
         begin
           case verb
           when "list"     then output.puts(list(project, session).to_json)
@@ -63,32 +69,101 @@ module Garnet::Editor
       1
     end
 
-    ASSET_USAGE = "usage: asset (list [--kind K] | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...])"
+    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | validate [ID] | schema KIND [--operations] [--schema NAME])"
 
     # Runs `asset` subcommand *args* against the project's asset database.
-    def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory) : JSON::Any
-      kind, id, positional = parse_asset_args(args)
+    def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory,
+                   documents : SceneData::DocumentRegistry = PluginSet.discover.document_registry) : JSON::Any
+      opts = parse_asset_args(args)
+      positional = opts.positional
       verb = positional.shift? || raise ArgumentError.new(ASSET_USAGE)
-      database = project.database(registry_factory.call(project))
+      if verb == "kinds"
+        raise ArgumentError.new("asset kinds takes no arguments. #{ASSET_USAGE}") unless positional.empty?
+        return JSON::Any.new(documents.kinds.map { |name| JSON::Any.new(name) })
+      end
+      registry = registry_factory.call(project)
+      if verb == "schema"
+        kind_name = single(positional, "asset schema KIND")
+        type = documents[kind_name]
+        return opts.operations ? type.operations_schema(registry) : type.document_schema(registry, opts.schema)
+      end
+      database = project.database(registry, documents.importers(registry))
       database.scan
+      asset_database_command(verb, opts, project, database, registry, documents)
+    end
+
+    private def self.asset_database_command(verb : String, opts : AssetOptions, project : Project,
+                                            database : Content::AssetDatabase, registry : SceneData::Registry,
+                                            documents : SceneData::DocumentRegistry) : JSON::Any
+      positional = opts.positional
       case verb
       when "list"
         raise ArgumentError.new("asset list takes no arguments. #{ASSET_USAGE}") unless positional.empty?
-        JSON::Any.new(database.entries(kind).map { |entry| asset_json(database, entry) })
+        JSON::Any.new(database.entries(opts.kind).map { |entry| asset_json(database, entry) })
       when "import"
-        import_asset(database, single(positional, "asset import PATH"), kind, id)
+        import_asset(database, single(positional, "asset import PATH"), opts.kind, opts.id)
       when "move"
         raise ArgumentError.new("asset move takes ID PATH. #{ASSET_USAGE}") unless positional.size == 2
         asset_json(database, database.move(positional[0], positional[1]))
       when "reimport"
         reference = single(positional, "asset reimport ID")
-        artifact = database.reimport(reference)
-        asset_json(database, database.entry(reference), artifact)
+        asset_json(database, database.entry(reference), database.reimport(reference))
       when "settings"
         asset_settings(database, positional)
+      when "apply"
+        raise ArgumentError.new("asset apply takes ID FILE. #{ASSET_USAGE}") unless positional.size == 2
+        asset_apply(project, database, registry, documents, positional[0], File.read(positional[1]), opts.dry_run, opts.revision)
+      when "validate"
+        raise ArgumentError.new("asset validate takes at most one ID. #{ASSET_USAGE}") if positional.size > 1
+        asset_validate(project, database, registry, documents, positional.first?)
       else
         raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
       end
+    end
+
+    private record AssetOptions, kind : String?, id : String?, schema : String?, dry_run : Bool,
+      operations : Bool, revision : UInt64?, positional : Array(String)
+
+    private def self.asset_apply(project : Project, database : Content::AssetDatabase, registry : SceneData::Registry,
+                                 documents : SceneData::DocumentRegistry, reference : String, json : String,
+                                 dry_run : Bool, revision : UInt64?) : JSON::Any
+      parsed = JSON.parse(json)
+      ops = parsed.as_a? || raise SceneData::Error.new("Asset operations must be a JSON array", code: "invalid_json")
+      file = project.open_document(reference, documents, registry, database)
+      doc = file.asset_document
+      inverse = doc.apply_json(ops, expected_revision: revision)
+      unless dry_run
+        file.save
+        database.scan
+        database.reimport(file.reference) if database.importer?(file.kind)
+      end
+      result = {
+        "id"       => JSON::Any.new(file.reference),
+        "kind"     => JSON::Any.new(file.kind),
+        "revision" => JSON::Any.new(doc.revision.to_i64),
+        "dry_run"  => JSON::Any.new(dry_run),
+        "inverse"  => JSON::Any.new(inverse),
+        "document" => doc.tree,
+      }
+      doc.metadata.each { |key, value| result[key] = value }
+      JSON::Any.new(result)
+    rescue ex : JSON::ParseException
+      raise SceneData::Error.new("Invalid asset operations JSON: #{ex.message}", code: "invalid_json")
+    end
+
+    private def self.asset_validate(project : Project, database : Content::AssetDatabase, registry : SceneData::Registry,
+                                    documents : SceneData::DocumentRegistry, reference : String?) : JSON::Any
+      entries = if reference
+                  [database.entry(reference)]
+                else
+                  documents.kinds.flat_map { |kind| database.entries(kind) }
+                end
+      validated = entries.map do |entry|
+        file = project.open_document(entry.reference, documents, registry, database)
+        file.asset_document.validate
+        JSON::Any.new({"id" => JSON::Any.new(entry.reference), "kind" => JSON::Any.new(entry.kind)})
+      end
+      JSON::Any.new({"validated" => JSON::Any.new(validated), "status" => JSON::Any.new("valid")})
     end
 
     # Tracks and imports *path*, as *kind* when given or else by extension.
@@ -107,20 +182,29 @@ module Garnet::Editor
       asset_json(database, database.entry(reference))
     end
 
-    # Splits `asset` *args* into the `--kind` and `--id` options and the
-    # positional arguments.
-    private def self.parse_asset_args(args : Array(String)) : {String?, String?, Array(String)}
+    # Splits `asset` *args* into options and positional arguments.
+    private def self.parse_asset_args(args : Array(String)) : AssetOptions
       kind = nil.as(String?)
       id = nil.as(String?)
+      schema = nil.as(String?)
+      dry_run = false
+      operations = false
+      revision = nil.as(UInt64?)
       positional = [] of String
       OptionParser.parse(args) do |parser|
         parser.on("--kind KIND", "Asset kind") { |value| kind = value }
         parser.on("--id ID", "Logical asset ID") { |value| id = value }
+        parser.on("--schema NAME", "Data schema ID for asset schema") { |value| schema = value }
+        parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
+        parser.on("--operations", "Print the operations JSON Schema for asset schema") { operations = true }
+        parser.on("--revision N", "Expected document revision for asset apply") do |value|
+          revision = value.to_u64? || raise ArgumentError.new("--revision must be a non-negative integer")
+        end
         parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}. #{ASSET_USAGE}") }
         parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
         parser.unknown_args { |before, after| positional.concat(before).concat(after) }
       end
-      {kind, id, positional}
+      AssetOptions.new(kind, id, schema, dry_run, operations, revision, positional)
     end
 
     # Merges KEY=VALUE *pairs* into the asset's settings and reimports it.
