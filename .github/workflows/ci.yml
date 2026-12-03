@@ -39,3 +39,244 @@ jobs:
 
       - name: Run specs
         run: CRYSTAL_PATH="$(crystal env CRYSTAL_PATH):src" crystal spec
+
+  windows:
+    # vcpkg is preinstalled on the runner; its binary cache is kept between runs.
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+      GLFW_VERSION: "3.4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.19.1
+
+      - name: Configure access to private garnet-engine shards
+        env:
+          GARNET_SHARDS_TOKEN: ${{ secrets.GARNET_SHARDS_TOKEN }}
+        run: |
+          if [ -n "${GARNET_SHARDS_TOKEN:-}" ]; then
+            git config --global url."https://x-access-token:${GARNET_SHARDS_TOKEN}@github.com/garnet-engine/".insteadOf "https://github.com/garnet-engine/"
+          fi
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install make
+        run: choco install make --no-progress -y
+
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-${{ github.run_id }}
+          restore-keys: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-
+
+      - name: Install harfbuzz, fribidi, libunibreak, tree-sitter with vcpkg
+        run: |
+          mkdir -p vcpkg-cache
+          vcpkg_root="$(cygpath -u "$VCPKG_INSTALLATION_ROOT")"
+          "$vcpkg_root/vcpkg" install "harfbuzz[core]" fribidi libunibreak tree-sitter --triplet x64-windows
+          installed="$vcpkg_root/installed/x64-windows"
+          echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$installed/lib")" >> "$GITHUB_ENV"
+          cygpath -w "$installed/bin" >> "$GITHUB_PATH"
+
+      - name: Install GLFW
+        run: |
+          curl -fsSL -o glfw.zip "https://github.com/glfw/glfw/releases/download/${GLFW_VERSION}/glfw-${GLFW_VERSION}.bin.WIN64.zip"
+          unzip -q glfw.zip -d "$RUNNER_TEMP"
+          glfw_lib="$RUNNER_TEMP/glfw-${GLFW_VERSION}.bin.WIN64/lib-vc2022"
+          echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$glfw_lib")" >> "$GITHUB_ENV"
+          cygpath -w "$glfw_lib" >> "$GITHUB_PATH"
+
+      - name: Install shards
+        run: shards install
+
+      - name: Run specs
+        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec
+
+  # End to end on Windows: a project made by `garnet new`, the headless
+  # editor commands, a Build from the editor, and the editor window itself
+  # rendering on Mesa llvmpipe.
+  windows-editor:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+      GLFW_VERSION: "3.4"
+      MESA_VERSION: "26.3.1"
+    steps:
+      # This checkout of scene-data is the workspace's top-level shard, so
+      # the editor builds from it; the other shards are fetched from main.
+      - uses: actions/checkout@v4
+        with:
+          path: scene-data
+
+      - uses: actions/checkout@v4
+        with:
+          repository: garnet-engine/cli
+          ref: main
+          path: cli
+          token: ${{ secrets.GARNET_SHARDS_TOKEN || github.token }}
+
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.19.1
+
+      - name: Configure access to private garnet-engine shards
+        env:
+          GARNET_SHARDS_TOKEN: ${{ secrets.GARNET_SHARDS_TOKEN }}
+        run: |
+          if [ -n "${GARNET_SHARDS_TOKEN:-}" ]; then
+            git config --global url."https://x-access-token:${GARNET_SHARDS_TOKEN}@github.com/garnet-engine/".insteadOf "https://github.com/garnet-engine/"
+          fi
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install make
+        run: choco install make --no-progress -y
+
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-${{ github.run_id }}
+          restore-keys: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-
+
+      - name: Install harfbuzz, fribidi, libunibreak, tree-sitter with vcpkg
+        run: |
+          mkdir -p vcpkg-cache
+          vcpkg_root="$(cygpath -u "$VCPKG_INSTALLATION_ROOT")"
+          "$vcpkg_root/vcpkg" install "harfbuzz[core]" fribidi libunibreak tree-sitter --triplet x64-windows
+          installed="$vcpkg_root/installed/x64-windows"
+          echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$installed/lib")" >> "$GITHUB_ENV"
+          cygpath -w "$installed/bin" >> "$GITHUB_PATH"
+
+      - name: Install GLFW
+        run: |
+          curl -fsSL -o glfw.zip "https://github.com/glfw/glfw/releases/download/${GLFW_VERSION}/glfw-${GLFW_VERSION}.bin.WIN64.zip"
+          unzip -q glfw.zip -d "$RUNNER_TEMP"
+          glfw_lib="$RUNNER_TEMP/glfw-${GLFW_VERSION}.bin.WIN64/lib-vc2022"
+          echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$glfw_lib")" >> "$GITHUB_ENV"
+          cygpath -w "$glfw_lib" >> "$GITHUB_PATH"
+
+      # The runners have no GPU and Windows' own opengl32.dll stops at
+      # OpenGL 1.1. Mesa's llvmpipe opengl32.dll, placed beside an
+      # executable, provides a software OpenGL 4.5 context.
+      - name: Install Mesa llvmpipe
+        run: |
+          curl -fsSL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/${MESA_VERSION}/mesa3d-${MESA_VERSION}-release-msvc.7z"
+          7z x -y -o"$RUNNER_TEMP/mesa" mesa.7z > /dev/null
+
+      # Shards a project and the editor name without a source (the engine
+      # and the editor host's window, renderer and text shards) come from
+      # the checkout, as in a Garnet workspace; the CLI fetches the rest.
+      - name: Check out the engine and editor host shards
+        run: |
+          for repo in engine graphics-stb ui-glfw platform-glfw text-harfbuzz harfbuzz.cr renderer-gl; do
+            git clone --quiet --depth 1 "https://github.com/garnet-engine/$repo.git" "$repo"
+          done
+
+      # The editor's Build finds this garnet.exe in the checkout.
+      - name: Build garnet CLI
+        run: |
+          mkdir -p .garnet/bin
+          crystal build cli/src/main.cr -o .garnet/bin/garnet.exe
+          echo "GARNET=$PWD/.garnet/bin/garnet.exe" >> "$GITHUB_ENV"
+
+      - name: Check the Windows toolchain
+        run: |
+          "$GARNET" doctor
+
+      - name: Create a project
+        run: |
+          "$GARNET" new Smoke --dir smoke
+          ls smoke smoke/scenes
+
+      # The first command builds the editor (garnet edit's build).
+      - name: Headless scene commands
+        working-directory: smoke
+        run: |
+          "$GARNET" scene list | tee list.json
+          grep -q '"smoke.main"' list.json
+          "$GARNET" scene validate | tee validate.json
+          grep -q '"status":"valid"' validate.json
+          "$GARNET" scene schema operations > operations.schema.json
+          grep -q '"\$schema"' operations.schema.json
+          editor=.garnet/build/desktop-gl-editor-debug
+          ls -l "$editor"
+          for file in Smoke-editor.exe glfw3.dll; do test -s "$editor/$file"; done
+
+      - name: Headless asset commands
+        working-directory: smoke
+        run: |
+          cp scenes/main.scene.json scenes/copy.json
+          "$GARNET" asset import copy.json --kind scene --id smoke.copy | tee import.json
+          grep -q '"smoke.copy"' import.json
+          "$GARNET" asset move smoke.copy levels/copy.json | tee move.json
+          test -s scenes/levels/copy.json
+          "$GARNET" asset list --kind scene | tee assets.json
+          grep -q '"levels/copy.json"' assets.json
+          "$GARNET" scene validate | grep -q '"smoke.copy"'
+
+      # The editor runs `garnet build` for the profile and publishes the
+      # player with its DLLs, which then renders on llvmpipe.
+      - name: Build the player from the editor
+        working-directory: smoke
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          GARNET_CAPTURE_FRAMES: "30"
+          GARNET_CAPTURE_DIR: player-shots
+        run: |
+          "$GARNET" scene build desktop-gl | tee build.json
+          player=.garnet/bin/Smoke-desktop-gl.exe
+          ls -l .garnet/bin
+          test -s "$player"
+          test -s .garnet/bin/glfw3.dll
+          cp "$RUNNER_TEMP"/mesa/x64/*.dll .garnet/bin/
+          timeout 300 "$player"
+          test -s player-shots/frame-00030.png
+
+      # Opens the editor window, renders 30 frames (on the render thread),
+      # saves the last one and quits.
+      - name: Run garnet edit on Mesa llvmpipe
+        working-directory: smoke
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          GARNET_CAPTURE_FRAMES: "30"
+          GARNET_CAPTURE_DIR: shots
+        run: |
+          cp "$RUNNER_TEMP"/mesa/x64/*.dll .garnet/build/desktop-gl-editor-debug/
+          timeout 600 "$GARNET" edit
+          test -s shots/editor-frame-00030.png
+          test -s .garnet/build/desktop-gl-editor-debug/Smoke-editor.exe.last-good
+
+      # A failed rebuild opens the last good editor, which still renders.
+      - name: Fall back to the last good editor
+        working-directory: smoke
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          GARNET_CAPTURE_FRAMES: "30"
+          GARNET_CAPTURE_DIR: fallback-shots
+        run: |
+          echo 'this is not Crystal (' >> src/smoke.cr
+          timeout 600 "$GARNET" edit 2>&1 | tee fallback.log
+          grep -q 'opening the last good editor' fallback.log
+          test -s .garnet/editor-build-errors.log
+          test -s fallback-shots/editor-frame-00030.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-windows
+          path: |
+            smoke/shots/*.png
+            smoke/fallback-shots/*.png
+            smoke/player-shots/*.png
+            smoke/*.json

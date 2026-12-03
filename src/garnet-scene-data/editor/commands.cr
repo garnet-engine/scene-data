@@ -192,13 +192,25 @@ module Garnet::Editor
     end
 
     # The user keymap: `$GARNET_KEYMAP`, else `garnet/keymap.json` under
-    # `$XDG_CONFIG_HOME` (default `~/.config`).
+    # `$XDG_CONFIG_HOME` (default `~/.config`, or `%APPDATA%` on Windows).
     def self.user_path : String?
       if path = ENV["GARNET_KEYMAP"]?.presence
         return path
       end
-      config = ENV["XDG_CONFIG_HOME"]?.presence || ENV["HOME"]?.presence.try { |home| File.join(home, ".config") }
-      config.try { |dir| File.join(dir, "garnet", "keymap.json") }
+      config_dir.try { |dir| File.join(dir, "garnet", "keymap.json") }
+    end
+
+    # The per-user configuration directory: `$XDG_CONFIG_HOME`, else the
+    # platform default.
+    def self.config_dir : String?
+      if dir = ENV["XDG_CONFIG_HOME"]?.presence
+        return dir
+      end
+      {% if flag?(:win32) %}
+        ENV["APPDATA"]?.presence
+      {% else %}
+        ENV["HOME"]?.presence.try { |home| File.join(home, ".config") }
+      {% end %}
     end
 
     # The chords bound to command *id*.

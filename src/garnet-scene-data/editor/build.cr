@@ -27,21 +27,22 @@ module Garnet::Editor
     @player : Process?
     @success : Bool?
 
-    # Returns the `garnet` command used for builds: `GARNET_CLI`, the
-    # `scripts/garnet` of the checkout holding the project (or named by its
-    # `garnet` field), or `garnet` on PATH.
+    # Returns the `garnet` command used for builds: `GARNET_CLI`, the CLI of
+    # the checkout holding the project (or named by its `garnet` field; see
+    # `.checkout_tool`), or `garnet` on PATH.
     def self.tool(project : Project) : String
       if tool = ENV["GARNET_CLI"]?
         return tool
       end
       if checkout = project.definition.garnet
-        script = File.join(project.root, checkout, "scripts", "garnet")
-        return script if File.file?(script)
+        tool = checkout_tool(File.join(project.root, checkout))
+        return tool if tool
       end
       directory = project.root
       loop do
-        script = File.join(directory, "scripts", "garnet")
-        return script if File.file?(script) && File.file?(File.join(directory, "cli", "shard.yml"))
+        if File.file?(File.join(directory, "cli", "shard.yml")) && (tool = checkout_tool(directory))
+          return tool
+        end
         parent = File.dirname(directory)
         break if parent == directory
         directory = parent
@@ -49,12 +50,50 @@ module Garnet::Editor
       "garnet"
     end
 
+    # The CLI a Garnet checkout at *root* runs builds with, if it has one:
+    # its `scripts/garnet` wrapper, or on Windows the `.garnet/bin/garnet.exe`
+    # that `scripts\garnet.cmd` builds (a `.cmd` file cannot be started as a
+    # process directly).
+    def self.checkout_tool(root : String) : String?
+      tool = {% if flag?(:win32) %}
+               File.join(root, ".garnet", "bin", "garnet.exe")
+             {% else %}
+               File.join(root, "scripts", "garnet")
+             {% end %}
+      tool if File.file?(tool)
+    end
+
+    # The file name of a player executable *path*: with `.exe` on Windows,
+    # where `garnet build -o name` writes `name.exe`.
+    def self.executable(path : String) : String
+      {% if flag?(:win32) %}
+        path.downcase.ends_with?(".exe") ? path : "#{path}.exe"
+      {% else %}
+        path
+      {% end %}
+    end
+
+    # Moves the DLLs `garnet build` deployed beside a staged player in
+    # *staging* to *destination*, the published player's directory, so it
+    # starts on Windows. Returns the DLL names. A DLL already published
+    # with the same contents is kept (a running player may hold it open).
+    def self.publish_runtime(staging : String, destination : String) : Array(String)
+      names = Dir.children(staging).select(&.downcase.ends_with?(".dll")).sort!
+      names.each do |name|
+        source = File.join(staging, name)
+        target = File.join(destination, name)
+        next if File.file?(target) && File.same_content?(source, target)
+        File.rename(source, target)
+      end
+      names
+    end
+
     def initialize(@project : Project, @profile : BuildProfile, *, tool : String = BuildJob.tool(project))
       executable = @project.definition.executable
       @output = if @profile.bundle
                   @project.local_path(".garnet/bundles/#{executable}-#{@profile.target}.app")
                 else
-                  @project.local_path(".garnet/bin/#{executable}-#{@profile.id}")
+                  BuildJob.executable(@project.local_path(".garnet/bin/#{executable}-#{@profile.id}"))
                 end
       Dir.mkdir_p(File.dirname(@output))
       @directory = File.join(File.dirname(@output), ".garnet-build-#{Random::Secure.hex(8)}")
@@ -88,7 +127,10 @@ module Garnet::Editor
       @process = nil
       @success = false
       if process.wait.success?
-        File.rename(staged_output, output) unless @profile.bundle
+        unless @profile.bundle
+          File.rename(staged_output, output)
+          BuildJob.publish_runtime(@directory, File.dirname(output))
+        end
         @success = true
       end
       @success == true
