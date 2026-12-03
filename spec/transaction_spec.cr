@@ -190,9 +190,8 @@ describe "multi-document transactions" do
   it "applies a batch file from garnet asset apply --batch" do
     TransactionSpec.with_project do |root|
       batch = File.join(root, "rename.json")
-      File.write(batch, {"label" => "Rename potion", "documents" => TransactionSpec.rename_parts.map { |part|
-        {"document" => part.document, "operations" => part.operations}
-      }}.to_json)
+      parts = TransactionSpec.rename_parts.map { |part| {"document" => part.document, "operations" => part.operations} }
+      File.write(batch, {"label" => "Rename potion", "documents" => parts}.to_json)
       run = ->(args : Array(String)) do
         output, error = IO::Memory.new, IO::Memory.new
         status = Garnet::Editor::Headless.run(args, root, TransactionSpec::FACTORY, output, error)
@@ -213,8 +212,10 @@ describe "multi-document transactions" do
       File.read(File.join(root, "assets", "level.json")).should contain("Tonic stall")
 
       # Already renamed: the batch fails as a whole and reports which document.
-      File.write(batch, %({"documents":[{"document":"offers","operations":[{"op":"set","row":"morning","key":"item","value":"elixir"}]},
-                                        {"document":"items","operations":[{"op":"rename_row","row":"potion","id":"elixir"}]}]}))
+      File.write(batch, <<-JSON)
+        {"documents":[{"document":"offers","operations":[{"op":"set","row":"morning","key":"item","value":"elixir"}]},
+                      {"document":"items","operations":[{"op":"rename_row","row":"potion","id":"elixir"}]}]}
+        JSON
       status, _, error = run.call(["asset", "apply", "--batch", batch])
       status.should eq(1)
       (error || fail "no error")["path"].as_s.should start_with("items")
