@@ -486,6 +486,9 @@ class Garnet::Editor::Workspace
         end
         reply.call(MCP::Reply.json(JSON::Any.new({"mode" => JSON::Any.new(mode), "nodes" => JSON::Any.new(nodes)})))
       end,
+      tool("get_frame_dump", "The latest render frame pass dump (pass names, target sizes, draw/instance/triangle counts, CPU and GPU timings), plus Preview ECS system timings and editor traces.") do |_args, reply|
+        reply.call(MCP::Reply.json(frame_dump_json))
+      end,
       tool("screenshot", "A PNG of the editor window, taken after the next frame.") do |_args, reply|
         provider = screenshot_provider || raise ArgumentError.new("Screenshots need the editor window; this editor has none")
         provider.call(->(png : Bytes) { reply.call(MCP::Reply.png(png, "The Garnet editor in the #{mode} mode")); nil })

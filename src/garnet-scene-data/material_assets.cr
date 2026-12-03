@@ -115,12 +115,67 @@ module Garnet::SceneData
       @envelopes = {} of String => DataEnvelope
 
       def initialize(@registry : Registry, @sources : Hash(String, String))
+        @sources.each_key { |id| @registry.asset(id, KIND) unless @registry.asset_kind?(id) }
       end
 
       # The material *id*.
       def material(id : String) : G::Material3D
         schema, values = values(id, Set(String).new)
         MaterialAssets.build(@registry, schema, @registry.data_values(schema, values, id))
+      end
+
+      # Returns `[id, parent, ...]` following `base` links from most specific to root.
+      def inheritance_chain(id : String) : Array(String)
+        chain = [] of String
+        seen = Set(String).new
+        current : String? = id
+        while cid = current
+          break unless seen.add?(cid)
+          chain << cid
+          break unless @sources.has_key?(cid)
+          env = envelope(cid)
+          break unless MaterialAssets.material_schema?(env.schema)
+          own = @registry.upgrade_data(env.schema, env.schema_version, env.value || Registry::Values.new, cid)
+          base = own["base"]?.try(&.as_s?)
+          current = (base.nil? || base.empty?) ? nil : base
+        end
+        chain
+      end
+
+      # Resolves *id* into `{schema_id, resolved_values, origins}` where
+      # `origins[key]` is `"override"`, `"inherited:<ancestor_id>"`, or `"default"`.
+      def resolve_with_origins(id : String) : Tuple(String, Registry::Values, Hash(String, String))
+        schema, explicit, origins = collect_origins(id, Set(String).new, is_leaf: true)
+        resolved = @registry.data_values(schema, explicit, id)
+        @registry.data_schema(schema).fields.each do |field|
+          origins[field.key] ||= "default"
+        end
+        {schema, resolved, origins}
+      end
+
+      private def collect_origins(id : String, seen : Set(String), is_leaf : Bool) : Tuple(String, Registry::Values, Hash(String, String))
+        raise Error.new("Material #{id} is its own base", path: id) unless seen.add?(id)
+        env = envelope(id)
+        unless MaterialAssets.material_schema?(env.schema)
+          raise Error.new("#{id} is a #{env.schema} data asset, not a material", path: id)
+        end
+        own = @registry.upgrade_data(env.schema, env.schema_version, env.value || Registry::Values.new, id)
+        base = own["base"]?.try(&.as_s?)
+        merged = Registry::Values.new
+        origins = {} of String => String
+        if base && !base.empty?
+          base_schema, inherited, base_origins = collect_origins(base, seen, is_leaf: false)
+          if base_schema != env.schema
+            raise Error.new("Material #{id} (#{env.schema}) can't be based on #{base} (#{base_schema})", path: "#{id}.base")
+          end
+          merged.merge!(inherited)
+          origins.merge!(base_origins)
+        end
+        own.each do |key, value|
+          merged[key] = value
+          origins[key] = is_leaf ? "override" : "inherited:#{id}"
+        end
+        {env.schema, merged, origins}
       end
 
       # The schema and explicit values of *id*, its base's beneath them.
@@ -172,7 +227,33 @@ module Garnet::SceneData
       G::Thumbnail.render([G::Draw3D.new(sphere, material: material)])
     end
 
+    # Renders a live lit preview image of *material* on a `:sphere` or `:quad`.
+    def self.preview(material : G::Material3D, *, shape : Symbol = :sphere, size : Int32 = 160) : G::Image
+      mesh = shape == :quad ? quad : sphere
+      bytes = G::Thumbnail.render([G::Draw3D.new(mesh, material: material)], size: size)
+      G::Thumbnail.decode(bytes) || G::Image.new(size, size, Bytes.new(size * size * 4, 0_u8))
+    end
+
     @@sphere : G::Mesh3D?
+    @@quad : G::Mesh3D?
+
+    private def self.quad : G::Mesh3D
+      @@quad ||= G::Mesh3D.new(
+        G::Stream(Float32).new([
+          -1_f32, -1_f32, 0_f32,
+          1_f32, -1_f32, 0_f32,
+          1_f32, 1_f32, 0_f32,
+          -1_f32, 1_f32, 0_f32,
+        ]),
+        G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
+        normals: G::Stream(Float32).new([
+          0_f32, 0_f32, 1_f32,
+          0_f32, 0_f32, 1_f32,
+          0_f32, 0_f32, 1_f32,
+          0_f32, 0_f32, 1_f32,
+        ]),
+      )
+    end
 
     private def self.sphere : G::Mesh3D
       @@sphere ||= begin
@@ -230,7 +311,7 @@ module Garnet::SceneData
   # Tracks material assets (kind `"material"`) and gives each a thumbnail of
   # the material on a sphere.
   class MaterialImporter < DataImporter
-    def initialize(registry : Registry, extensions : Array(String) = [".material"])
+    def initialize(registry : Registry, extensions : Array(String) = [".material", ".material.json"])
       super(registry, MaterialAssets::KIND, extensions)
     end
 

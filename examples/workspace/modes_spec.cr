@@ -82,7 +82,7 @@ it "lists every mode of the build in the top bar and switches to a plugin mode's
   router = Garnet::UI::Router.new
   frame = editor.frame(1260_f32, 820_f32)
   switcher = frame.accessibility.select { |node| node.test_id.try(&.starts_with?("mode:")) }
-  switcher.map(&.test_id).should eq(["mode:scenes", "mode:data", "mode:code", "mode:sprites"])
+  switcher.map(&.test_id).should eq(["mode:scenes", "mode:data", "mode:materials", "mode:code", "mode:profiler", "mode:sprites"])
   frame.find(test_id: "sprites-view").should be_empty
   frame.find(role: :tab, label: "Fixture").size.should eq(1)
 
