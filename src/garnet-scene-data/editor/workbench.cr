@@ -74,19 +74,27 @@ class Garnet::Editor::Workspace
   # Rebuilds the status bar when the contributed texts change.
   private def refresh_status_bar : Nil
     items = contributions.try(&.status_items) || [] of E::StatusItem
-    texts = items.compact_map do |item|
-      item.text.call
-    rescue error
-      "#{item.id}: #{error.message}"
+    # Each shown item with its text: one whose text is nil is hidden.
+    shown = items.compact_map do |item|
+      text = begin
+        item.text.call
+      rescue error
+        "#{item.id}: #{error.message}"
+      end
+      {item.id, text} if text
     end
-    return if texts == @status_texts && @status_bar[U::Style]?
-    @status_texts = texts
+    return if shown == @status_texts && @status_bar[U::Style]?
+    @status_texts = shown
     @status_bar.children.to_a.each &.kill!
     @status_bar << U::Style.new(layout: L::Style.new(direction: :row, gap: 14_f32, padding: 3_f32, shrink: 0_f32,
-      display: !texts.empty?), background: THEME.color(:surface))
-    texts.each_with_index do |text, index|
-      entry = label(text, muted: true, size: 11_f32)
-      entry << Garnet::Name.new("status:#{items[index]?.try(&.id)}")
+      display: !shown.empty?), background: THEME.color(:surface))
+    shown.each do |(id, text)|
+      entry = if id == JOBS_STATUS
+                button(text, variant: :quiet, test_id: "status:#{id}") { toggle_jobs_popup }
+              else
+                label(text, muted: true, size: 11_f32)
+              end
+      entry << Garnet::Name.new("status:#{id}")
       @status_bar << entry
     end
   end

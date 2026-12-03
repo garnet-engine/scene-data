@@ -272,3 +272,58 @@ describe Garnet::Editor::Contributions do
     expect_raises(ArgumentError) { contributions.gizmo(E::TransformGizmo::ID, nil, draw: draw, drag: drag) }
   end
 end
+
+describe Garnet::Editor::JobRunner do
+  it "runs a mode's job through the context, shows it in the status bar and the Jobs popup, and cancels it" do
+    with_project do |editor, _root|
+      router = Garnet::UI::Router.new
+      context = editor.mode_context
+      context.jobs.should be(editor.job_runner)
+      frame(editor).find(test_id: "status:editor.jobs").should be_empty
+
+      results = [] of Int32
+      quick = context.jobs.submit("Count crates", category: "bake") do |progress|
+        progress.report(1.0, "counted")
+        3
+      end
+      quick.on_success { |count| results << count }
+      slow = context.jobs.submit("Simulate") do |progress|
+        progress.report(0.5, "settling")
+        until progress.cancelled?
+          sleep 1.millisecond
+        end
+        progress.check!
+      end
+      editor.jobs_pending?.should be_true
+      deadline = Time.instant + 5.seconds
+      until quick.finished? && slow.message == "settling"
+        raise "Timed out" if Time.instant > deadline
+        frame(editor)
+        sleep 1.millisecond
+      end
+      results.should eq([3])
+      editor.console_messages.should contain("Finished Count crates")
+      editor.jobs_status.should eq("Simulate 50% · settling")
+
+      shown = click(editor, router, test_id: "status:editor.jobs")
+      editor.jobs_popup_open?.should be_true
+      shown.find(test_id: "jobs-popup").size.should eq(1)
+      click(editor, router, test_id: "job-cancel:#{slow.id}")
+      until slow.finished?
+        raise "Timed out" if Time.instant > deadline
+        frame(editor)
+        sleep 1.millisecond
+      end
+      slow.state.cancelled?.should be_true
+      editor.console_messages.should contain("Cancelled Simulate")
+      frame(editor).find(test_id: "status:editor.jobs").should be_empty
+
+      editor.run_command("jobs.clear_finished").should be_true
+      editor.job_runner.jobs.should be_empty
+      editor.run_command("jobs.show").should be_true
+      editor.jobs_popup_open?.should be_false
+      editor.commands["jobs.cancel_all"].enabled?.should be_false
+      router.close
+    end
+  end
+end

@@ -151,7 +151,7 @@ class Garnet::Editor::Workspace
   @build_timings : JSON::Any?
   @show_settings = false
   @status_bar : Entity = U::Widgets.panel
-  @status_texts = [] of String
+  @status_texts = [] of Tuple(String, String)
   @editing_name : String?
   @asset_filter : U::TextField
   @filtered_assets = ""
@@ -340,7 +340,8 @@ class Garnet::Editor::Workspace
     context = E::Context.new(@commands, @plugins, @extensions, @font, project_root: root,
       log: ->(message : String) { log(message); nil },
       report: ->(error : Exception) { report(error); nil },
-      switch: ->(id : String) { set_mode(id); nil }, settings: settings)
+      switch: ->(id : String) { set_mode(id); nil }, settings: settings, jobs: job_runner)
+    context.contributions.status(JOBS_STATUS) { jobs_status }
     context.workspace = self
     context.workbench = self
     @mode_context = context
@@ -474,6 +475,7 @@ class Garnet::Editor::Workspace
       c.register("editor.rebuild", "Rebuild Editor", category: "Project") { request_restart }
     end
     register_transaction_commands
+    register_job_commands
     scenes = "scenes"
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
     c.register("scene.delete", "Delete", category: "Scene", keys: ["delete", "backspace"], mode: scenes) { delete_node }
@@ -528,6 +530,7 @@ class Garnet::Editor::Workspace
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     command { poll_jobs }
+    command { poll_background_jobs }
     sync_materials
     apply_pending_material_slots
     poll_code_tools
@@ -658,6 +661,7 @@ class Garnet::Editor::Workspace
 
   def close : Nil
     stop_mcp
+    @job_runner.try &.close
     detach_debugger
     stop_language_server
     @build.try &.close
@@ -713,7 +717,7 @@ class Garnet::Editor::Workspace
   end
 
   def jobs_pending? : Bool
-    !@build.nil? || (@project_session.try(&.refreshing?) || false) || code_tools_active?
+    !@build.nil? || (@project_session.try(&.refreshing?) || false) || code_tools_active? || job_runner.active?
   end
 
   # Returns a snapshot of the current console for headless or native test drivers.
@@ -3068,3 +3072,4 @@ require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"
 require "./transaction_view"
+require "./jobs_view"
