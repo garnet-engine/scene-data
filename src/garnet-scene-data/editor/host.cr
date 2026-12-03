@@ -12,6 +12,7 @@ require "harfbuzz/testing"
 require "garnet-jobs/rw_lock"
 require "./workspace"
 require "./headless"
+require "./frame_capture"
 require "../standard_3d"
 require "../standard_2d"
 require "../world_3d"
@@ -556,6 +557,8 @@ module Garnet::Editor
       mcp_file = capture_dir ? nil : start_mcp(editor, project)
       screenshots = [] of Proc(Bytes, Nil)
       editor.screenshot_provider = ->(deliver : Proc(Bytes, Nil)) { screenshots << deliver; nil }
+      # `GARNET_CAPTURE_FRAMES` saves one frame of the interactive editor, then quits.
+      frame_capture = capture_dir ? nil : FrameCapture.from_env
 
       {% if Garnet::Graphics.has_constant?(:STBDecoder) %}
         image_decoder = G::STBDecoder.new
@@ -806,6 +809,7 @@ rescue
               end
             end
             break if editor.restart_requested?
+            break if frame_capture.try(&.done?)
 
             fb_w, fb_h = host.framebuffer_size
             lw, lh = host.window.size
@@ -891,6 +895,7 @@ rescue
                 end
               end
             {% end %}
+            frame_capture.try { |capture| screenshots << capture.saver if capture.frame_drawn }
             active = editor.viewport.live_scene? || editor.jobs_pending? || settling || !screenshots.empty? || editor.view.needs_frame?
             immediate = !screenshots.empty?
           end

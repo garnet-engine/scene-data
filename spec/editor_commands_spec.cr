@@ -100,16 +100,27 @@ describe Garnet::Editor::Keymap do
   end
 
   it "finds the user keymap from the environment" do
-    old = {ENV["GARNET_KEYMAP"]?, ENV["XDG_CONFIG_HOME"]?}
-    ENV["GARNET_KEYMAP"] = "/tmp/custom.json"
-    E::Keymap.user_path.should eq("/tmp/custom.json")
+    old = {ENV["GARNET_KEYMAP"]?, ENV["XDG_CONFIG_HOME"]?, ENV["APPDATA"]?}
+    custom = File.join(Dir.tempdir, "custom.json")
+    ENV["GARNET_KEYMAP"] = custom
+    E::Keymap.user_path.should eq(custom)
     ENV.delete("GARNET_KEYMAP")
-    ENV["XDG_CONFIG_HOME"] = "/tmp/config"
-    E::Keymap.user_path.should eq("/tmp/config/garnet/keymap.json")
+    config = File.join(Dir.tempdir, "config")
+    ENV["XDG_CONFIG_HOME"] = config
+    E::Keymap.user_path.should eq(File.join(config, "garnet", "keymap.json"))
+    ENV.delete("XDG_CONFIG_HOME")
+    {% if flag?(:win32) %}
+      roaming = File.join(Dir.tempdir, "Roaming")
+      ENV["APPDATA"] = roaming
+      E::Keymap.user_path.should eq(File.join(roaming, "garnet", "keymap.json"))
+    {% else %}
+      E::Keymap.user_path.should eq(ENV["HOME"]?.presence.try { |home| File.join(home, ".config", "garnet", "keymap.json") })
+    {% end %}
   ensure
     if old
       old[0] ? (ENV["GARNET_KEYMAP"] = old[0]) : ENV.delete("GARNET_KEYMAP")
       old[1] ? (ENV["XDG_CONFIG_HOME"] = old[1]) : ENV.delete("XDG_CONFIG_HOME")
+      old[2] ? (ENV["APPDATA"] = old[2]) : ENV.delete("APPDATA")
     end
   end
 end

@@ -213,7 +213,7 @@ describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlug
   end
 
   it "loads a project via SchemaPlugin + LoaderPlugin and transitions scenes via built-in garnet.load_scene" do
-    tmp = File.join("/tmp", "garnet-phase2-proj-#{Process.pid}-#{Random.rand(100_000)}")
+    tmp = File.join(Dir.tempdir, "garnet-phase2-proj-#{Process.pid}-#{Random.rand(100_000)}")
     FileUtils.mkdir_p(File.join(tmp, "assets", "scenes"))
     begin
       start_scene = {
