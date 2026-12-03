@@ -16,7 +16,10 @@ module Garnet::Editor
     items = [] of Placeable
     models_dir = File.join(project.root, "assets", "models")
     return items unless Dir.exists?(models_dir)
-    Dir.glob(File.join(models_dir, "*.{glb,gltf}")).sort.each do |file|
+    # Lists the folder rather than globbing it: `Dir.glob` reads `\` in
+    # Windows paths as an escape.
+    files = Dir.children(models_dir).select { |name| {".glb", ".gltf"}.includes?(File.extname(name).downcase) }
+    files.map! { |name| File.join(models_dir, name) }.sort!.each do |file|
       base = File.basename(file)
       stem = File.basename(base, File.extname(base))
       rel = "models/#{base}"
