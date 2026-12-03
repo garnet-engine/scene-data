@@ -1,0 +1,368 @@
+require "json"
+require "./project"
+
+module Garnet::Editor
+  # One document's operations in a multi-document transaction: the asset
+  # reference of a scene or a registered editable asset, its JSON
+  # operations (scene operations for a scene, the kind's own otherwise), and
+  # optionally the revision it must still be at.
+  record TransactionPart, document : String, operations : Array(JSON::Any), revision : UInt64? = nil do
+    # Parses `{"document": ID, "operations": [...], "revision": N}`; *index*
+    # names the part in errors.
+    def self.parse(value : JSON::Any, index : Int32 = 0) : self
+      object = value.as_h? || raise SceneData::Error.new("Transaction part #{index} must be an object", code: "invalid_json", path: "documents.#{index}")
+      document = object["document"]?.try(&.as_s?) ||
+                 raise SceneData::Error.new("Transaction part #{index} needs a document id", code: "missing_property", path: "documents.#{index}.document")
+      operations = object["operations"]?.try(&.as_a?) ||
+                   raise SceneData::Error.new("Transaction part #{index} needs an operations array", code: "missing_property", path: "documents.#{index}.operations")
+      revision = object["revision"]?.try do |raw|
+        raw.as_i64?.try { |number| number.to_u64 if number >= 0 } ||
+          raise SceneData::Error.new("revision must be a non-negative integer", code: "invalid_value", path: "documents.#{index}.revision", actual: SceneData::Error.describe(raw))
+      end
+      new(document, operations, revision)
+    end
+
+    # Parses a batch: `{"label": ..., "documents": [part, ...]}` or a bare
+    # array of parts. Returns the label (nil when absent) and the parts.
+    def self.parse_batch(value : JSON::Any) : {String?, Array(TransactionPart)}
+      label = nil.as(String?)
+      list = value.as_a? || begin
+        object = value.as_h? || raise SceneData::Error.new("A transaction is an object or an array of parts", code: "invalid_json")
+        label = object["label"]?.try(&.as_s?)
+        object["documents"]?.try(&.as_a?) || raise SceneData::Error.new("A transaction needs a documents array", code: "missing_property", path: "documents")
+      end
+      {label, list.map_with_index { |part, index| parse(part, index) }}
+    end
+  end
+
+  # A document a transaction edits: a scene or any `SceneData::AssetDocument`.
+  abstract class TransactionTarget
+    # The asset reference.
+    abstract def reference : String
+    abstract def kind : String
+    abstract def revision : UInt64
+    # The live document object, which identifies the target across lookups.
+    abstract def subject : Reference
+    # Applies *operations* to a scratch copy and returns its resulting
+    # tree; raises as `#apply` would, leaving the document untouched.
+    abstract def check(operations : Array(JSON::Any)) : JSON::Any
+    # Applies *operations* as one undoable edit; returns the inverse operations.
+    abstract def apply(operations : Array(JSON::Any)) : Array(JSON::Any)
+    abstract def undo : Bool
+    abstract def redo : Bool
+    abstract def tree : JSON::Any
+  end
+
+  # A scene in a transaction.
+  class SceneTarget < TransactionTarget
+    getter file : SceneFile
+
+    def initialize(@file : SceneFile)
+    end
+
+    def reference : String
+      @file.reference
+    end
+
+    def kind : String
+      "scene"
+    end
+
+    def revision : UInt64
+      @file.document.revision
+    end
+
+    def subject : Reference
+      @file.document
+    end
+
+    def check(operations : Array(JSON::Any)) : JSON::Any
+      parsed = operations.map { |item| SceneData::Operation.parse(item) }
+      scratch = SceneData::Document.new(@file.document.registry, @file.document.to_json)
+      begin
+        scratch.apply(parsed)
+        scratch.tree
+      ensure
+        scratch.preview.root.kill! unless scratch.preview.root.dead?
+      end
+    end
+
+    def apply(operations : Array(JSON::Any)) : Array(JSON::Any)
+      parsed = operations.map { |item| SceneData::Operation.parse(item) }
+      JSON.parse(@file.document.apply(parsed).to_json).as_a
+    end
+
+    def undo : Bool
+      @file.document.undo
+    end
+
+    def redo : Bool
+      @file.document.redo
+    end
+
+    def tree : JSON::Any
+      @file.document.tree
+    end
+  end
+
+  # An editable asset document in a transaction.
+  class AssetTarget < TransactionTarget
+    getter file : EditableFile
+
+    def initialize(@file : EditableFile, @type : SceneData::DocumentType, @registry : SceneData::Registry)
+    end
+
+    def reference : String
+      @file.reference
+    end
+
+    def kind : String
+      @file.kind
+    end
+
+    def revision : UInt64
+      @file.asset_document.revision
+    end
+
+    def subject : Reference
+      @file.asset_document
+    end
+
+    def check(operations : Array(JSON::Any)) : JSON::Any
+      scratch = @type.open(@registry, @file.asset_document.tree)
+      scratch.apply_json(operations)
+      scratch.tree
+    end
+
+    def apply(operations : Array(JSON::Any)) : Array(JSON::Any)
+      @file.asset_document.apply_json(operations)
+    end
+
+    def undo : Bool
+      @file.asset_document.undo
+    end
+
+    def redo : Bool
+      @file.asset_document.redo
+    end
+
+    def tree : JSON::Any
+      @file.asset_document.tree
+    end
+  end
+
+  # One undo step that spans several documents (see `ProjectSession#transact`).
+  #
+  # Each document's own history also holds its part, so undoing in one
+  # document's mode undoes only that part. The transaction as a whole stays
+  # undoable while every document is still the same open object at the
+  # revision the transaction left it at; afterwards each part is undone in
+  # its own document.
+  class Transaction
+    # One document's part: its target and the revision the transaction
+    # (or its last undo or redo) left it at.
+    class Step
+      getter target : TransactionTarget
+      getter inverse : Array(JSON::Any)
+      property revision : UInt64
+
+      def initialize(@target : TransactionTarget, @inverse : Array(JSON::Any), @revision : UInt64)
+      end
+    end
+
+    getter id : UInt64
+    getter label : String
+    getter steps : Array(Step)
+
+    def initialize(@id : UInt64, @label : String, @steps : Array(Step))
+    end
+
+    # The references of the documents it edited, in order.
+    def documents : Array(String)
+      @steps.map(&.target.reference)
+    end
+
+    def includes?(reference : String?) : Bool
+      !reference.nil? && documents.includes?(reference)
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.object do
+        json.field "id", @id
+        json.field "label", @label
+        json.field "documents" do
+          json.array do
+            @steps.each do |step|
+              json.object do
+                json.field "document", step.target.reference
+                json.field "kind", step.target.kind
+                json.field "revision", step.revision
+                json.field "inverse", step.inverse
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  # The multi-document transactions of a session, newest last, with their
+  # own undo and redo stacks beside each document's history.
+  class TransactionHistory
+    # How many transactions Undo keeps.
+    LIMIT = 100
+
+    @undo = [] of Transaction
+    @redo = [] of Transaction
+    @next_id = 1_u64
+
+    # Finds the open target for a reference, or nil when it isn't open.
+    def initialize(&@resolve : String -> TransactionTarget?)
+    end
+
+    def undo_entries : Array(Transaction)
+      @undo.dup
+    end
+
+    def redo_entries : Array(Transaction)
+      @redo.dup
+    end
+
+    # The transaction Undo would revert, if any.
+    def last_undo : Transaction?
+      @undo.last?
+    end
+
+    # The transaction Redo would reapply, if any.
+    def last_redo : Transaction?
+      @redo.last?
+    end
+
+    protected def next_id : UInt64
+      id = @next_id
+      @next_id += 1
+      id
+    end
+
+    protected def record(transaction : Transaction) : Nil
+      @undo << transaction
+      @undo.shift if @undo.size > LIMIT
+      @redo.clear
+    end
+
+    # Forgets every transaction, such as after the session reloads its documents.
+    def clear : Nil
+      @undo.clear
+      @redo.clear
+    end
+
+    # Whether *transaction* can still be undone (or redone) as a whole:
+    # every document is the same open object at its recorded revision.
+    def current?(transaction : Transaction) : Bool
+      stale(transaction).nil?
+    end
+
+    # Reverts the newest transaction in every document it edited. Returns
+    # nil when there is none. Raises `SceneData::Error` (`revision_conflict`,
+    # naming the document) and forgets it when a document changed since.
+    def undo : Transaction?
+      transaction = @undo.last? || return
+      step(transaction, @undo, @redo, undo: true)
+    end
+
+    # Reapplies the newest undone transaction. See `#undo`.
+    def redo : Transaction?
+      transaction = @redo.last? || return
+      step(transaction, @redo, @undo, undo: false)
+    end
+
+    private def step(transaction : Transaction, from : Array(Transaction), to : Array(Transaction), *, undo : Bool) : Transaction
+      if problem = stale(transaction)
+        from.pop
+        raise problem
+      end
+      order = undo ? transaction.steps.reverse : transaction.steps
+      done = [] of Transaction::Step
+      begin
+        order.each do |part|
+          changed = undo ? part.target.undo : part.target.redo
+          raise SceneData::Error.new("#{part.target.reference} has no history to #{undo ? "undo" : "redo"}", code: "revision_conflict", path: part.target.reference) unless changed
+          done << part
+          part.revision = part.target.revision
+        end
+      rescue error
+        done.reverse_each do |part|
+          undo ? part.target.redo : part.target.undo
+          part.revision = part.target.revision
+        end
+        from.pop
+        raise error
+      end
+      from.pop
+      to << transaction
+      transaction
+    end
+
+    private def stale(transaction : Transaction) : SceneData::Error?
+      transaction.steps.each do |part|
+        reference = part.target.reference
+        current = @resolve.call(reference)
+        unless current && current.subject.same?(part.target.subject)
+          return SceneData::Error.new("#{reference} was closed or reloaded since \"#{transaction.label}\"", code: "revision_conflict", path: reference)
+        end
+        unless current.revision == part.revision
+          return SceneData::Error.new("#{reference} changed since \"#{transaction.label}\"; undo its part in that document",
+            code: "revision_conflict", path: reference, expected: part.revision.to_s, actual: current.revision.to_s)
+        end
+      end
+      nil
+    end
+
+    # Applies *parts* to their *targets* as one transaction: checks every
+    # revision guard, then every batch on a scratch copy, then applies them
+    # in order. Nothing changes unless every part succeeds; should a part
+    # still fail while applying, the parts already applied are undone.
+    def apply(label : String, parts : Array(TransactionPart), targets : Array(TransactionTarget)) : Transaction
+      prepare(parts, targets)
+      steps = [] of Transaction::Step
+      begin
+        parts.each_with_index do |part, index|
+          target = targets[index]
+          inverse = target.apply(part.operations)
+          steps << Transaction::Step.new(target, inverse, target.revision)
+        end
+      rescue error
+        steps.reverse_each(&.target.undo)
+        raise error
+      end
+      Transaction.new(next_id, label, steps).tap { |transaction| record(transaction) }
+    end
+
+    # Checks *parts* without applying them and returns each document's tree
+    # as it would be.
+    def check(parts : Array(TransactionPart), targets : Array(TransactionTarget)) : Array(JSON::Any)
+      prepare(parts, targets)
+    end
+
+    private def prepare(parts : Array(TransactionPart), targets : Array(TransactionTarget)) : Array(JSON::Any)
+      raise SceneData::Error.new("A transaction needs at least one document", code: "missing_property", path: "documents") if parts.empty?
+      seen = Set(String).new
+      targets.each_with_index do |target, index|
+        unless seen.add?(target.reference)
+          raise SceneData::Error.new("#{target.reference} appears twice in one transaction; merge its operations", code: "duplicate", path: "documents.#{index}.document", actual: target.reference)
+        end
+        if (expected = parts[index].revision) && expected != target.revision
+          raise SceneData::Error.new("#{target.reference} changed since the transaction was prepared", code: "revision_conflict",
+            path: target.reference, expected: expected.to_s, actual: target.revision.to_s)
+        end
+      end
+      parts.map_with_index do |part, index|
+        targets[index].check(part.operations)
+      rescue error : SceneData::Error
+        raise SceneData::Error.new("#{targets[index].reference}: #{error.message}", code: error.code,
+          path: error.path.try { |inner| "#{targets[index].reference}:#{inner}" } || targets[index].reference,
+          expected: error.expected, actual: error.actual, domain: error.domain, domain_code: error.domain_code)
+      end
+    end
+  end
+end

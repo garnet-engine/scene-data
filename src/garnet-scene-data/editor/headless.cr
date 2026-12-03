@@ -4,6 +4,7 @@ require "./project"
 require "./session"
 require "./modes"
 require "./build"
+require "./transactions"
 
 module Garnet::Editor
   # Scene commands without a window, for the CLI (`garnet scene ...`),
@@ -25,6 +26,7 @@ module Garnet::Editor
   # asset reimport ID        import an asset again
   # asset settings ID [KEY=VALUE ...]   show, or change and reimport with, its settings
   # asset apply ID FILE [--dry-run] [--revision N]   apply JSON operations to an editable asset
+  # asset apply --batch FILE [--dry-run]   apply operations to several documents as one transaction
   # asset validate [ID]      validate one editable asset, or all of them
   # asset schema KIND [--operations] [--schema NAME] JSON Schema of a document kind or its edits
   # asset schema KIND --errors   the error codes documents of that kind report
@@ -70,7 +72,7 @@ module Garnet::Editor
       1
     end
 
-    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME])"
+    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | apply --batch FILE [--dry-run] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME])"
 
     # Runs `asset` subcommand *args* against the project's asset database.
     def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory,
@@ -82,6 +84,7 @@ module Garnet::Editor
         raise ArgumentError.new("asset kinds takes no arguments. #{ASSET_USAGE}") unless positional.empty?
         return JSON::Any.new(documents.kinds.map { |name| JSON::Any.new(name) })
       end
+      return batch_apply(project, registry_factory, documents, opts) if verb == "apply" && opts.batch
       registry = registry_factory.call(project)
       if verb == "schema"
         kind_name = single(positional, "asset schema KIND")
@@ -125,7 +128,7 @@ module Garnet::Editor
     end
 
     private record AssetOptions, kind : String?, id : String?, schema : String?, dry_run : Bool,
-      operations : Bool, errors : Bool, revision : UInt64?, positional : Array(String)
+      operations : Bool, errors : Bool, batch : Bool, revision : UInt64?, positional : Array(String)
 
     private def self.asset_apply(project : Project, database : Content::AssetDatabase, registry : SceneData::Registry,
                                  documents : SceneData::DocumentRegistry, reference : String, json : String,
@@ -152,6 +155,54 @@ module Garnet::Editor
       JSON::Any.new(result)
     rescue ex : JSON::ParseException
       raise SceneData::Error.new("Invalid asset operations JSON: #{ex.message}", code: "invalid_json")
+    end
+
+    # Applies a transaction file (`{"label": ..., "documents": [{"document":
+    # ID, "operations": [...], "revision": N}, ...]}`, see
+    # `TransactionPart.parse_batch`) to scenes and editable assets as one
+    # all-or-nothing edit, then saves each document unless *dry_run*.
+    private def self.batch_apply(project : Project, registry_factory : ProjectSession::RegistryFactory,
+                                 documents : SceneData::DocumentRegistry, opts : AssetOptions) : JSON::Any
+      raise ArgumentError.new("asset apply --batch takes FILE. #{ASSET_USAGE}") unless opts.positional.size == 1
+      raise ArgumentError.new("asset apply --batch takes revisions per document, not --revision. #{ASSET_USAGE}") if opts.revision
+      dry_run = opts.dry_run
+      label, parts = TransactionPart.parse_batch(JSON.parse(File.read(opts.positional[0])))
+      session = ProjectSession.new(project, registry_factory, documents: documents)
+      begin
+        results = if dry_run
+                    trees = session.check_transaction(parts)
+                    parts.map_with_index do |part, index|
+                      target = session.target(part.document)
+                      batch_json(target.reference, target.kind, target.revision, trees[index])
+                    end
+                  else
+                    transaction = session.transact(label || "Batch edit", parts)
+                    transaction.steps.map do |step|
+                      target = step.target
+                      case target
+                      when SceneTarget then target.file.save
+                      when AssetTarget then save_asset(session, target.file)
+                      end
+                      batch_json(target.reference, target.kind, target.revision, target.tree)
+                    end
+                  end
+        JSON::Any.new({"label" => JSON::Any.new(label), "dry_run" => JSON::Any.new(dry_run), "documents" => JSON::Any.new(results)})
+      ensure
+        session.close
+      end
+    rescue ex : JSON::ParseException
+      raise SceneData::Error.new("Invalid transaction JSON: #{ex.message}", code: "invalid_json")
+    end
+
+    private def self.save_asset(session : ProjectSession, file : EditableFile) : Nil
+      file.save
+      session.database.scan
+      session.database.reimport(file.reference) if session.database.importer?(file.kind)
+    end
+
+    private def self.batch_json(reference : String, kind : String, revision : UInt64, tree : JSON::Any) : JSON::Any
+      JSON::Any.new({"id" => JSON::Any.new(reference), "kind" => JSON::Any.new(kind),
+                     "revision" => JSON::Any.new(revision.to_i64), "document" => tree})
     end
 
     private def self.asset_validate(project : Project, database : Content::AssetDatabase, registry : SceneData::Registry,
@@ -193,6 +244,7 @@ module Garnet::Editor
       dry_run = false
       operations = false
       errors = false
+      batch = false
       revision = nil.as(UInt64?)
       positional = [] of String
       OptionParser.parse(args) do |parser|
@@ -202,6 +254,7 @@ module Garnet::Editor
         parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
         parser.on("--operations", "Print the operations JSON Schema for asset schema") { operations = true }
         parser.on("--errors", "Print the error codes of a document kind for asset schema") { errors = true }
+        parser.on("--batch", "Apply a multi-document transaction file with asset apply") { batch = true }
         parser.on("--revision N", "Expected document revision for asset apply") do |value|
           revision = value.to_u64? || raise ArgumentError.new("--revision must be a non-negative integer")
         end
@@ -209,7 +262,7 @@ module Garnet::Editor
         parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
         parser.unknown_args { |before, after| positional.concat(before).concat(after) }
       end
-      AssetOptions.new(kind, id, schema, dry_run, operations, errors, revision, positional)
+      AssetOptions.new(kind, id, schema, dry_run, operations, errors, batch, revision, positional)
     end
 
     # Merges KEY=VALUE *pairs* into the asset's settings and reimports it.

@@ -94,5 +94,9 @@ module Garnet::Editor
     def history_state : {Bool, Bool}?
       context.workspace.data_history_state
     end
+
+    def history_document : String?
+      context.workspace.data_file.try(&.reference)
+    end
   end
 end

@@ -200,6 +200,14 @@ module Garnet::Editor
     def history_state : {Bool, Bool}?
       nil
     end
+
+    # The asset reference whose history `#history` acts on, if any. When
+    # the newest multi-document transaction includes it (and nothing it
+    # touched changed since), Undo and Redo revert or reapply the whole
+    # transaction instead (see `ProjectSession#transact`).
+    def history_document : String?
+      nil
+    end
   end
 
   # Base class of every plugin kind (see `PluginKind` and `Plugin`). Plugins
