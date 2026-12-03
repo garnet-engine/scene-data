@@ -47,7 +47,7 @@ describe Garnet::Editor::JobRunner do
   it "reports failures with structured errors" do
     runner = Garnet::Editor::JobRunner.new
     errors = [] of String
-    job = runner.submit("Validate") { raise Garnet::SceneData::Error.new("bad row", code: "unknown_row", path: "rows.x"); 0 }
+    job = runner.submit("Validate") { |progress| progress.cancelled? ? 0 : raise Garnet::SceneData::Error.new("bad row", code: "unknown_row", path: "rows.x") }
     job.on_failure { |error| errors << error.message.to_s }
     runner.wait
     job.state.failed?.should be_true
@@ -56,7 +56,7 @@ describe Garnet::Editor::JobRunner do
     error = JSON.parse(job.to_json)["error"]
     {error["code"], error["path"]}.should eq({"unknown_row", "rows.x"})
 
-    plain = runner.submit("Crash") { raise "boom"; nil }
+    plain = runner.submit("Crash") { |progress| progress.cancelled? ? 0 : raise "boom" }
     runner.wait
     JSON.parse(plain.to_json)["error"].should eq(JSON.parse(%({"code":"error","message":"boom"})))
     runner.close
@@ -87,7 +87,7 @@ describe Garnet::Editor::JobRunner do
     succeeded = [] of Symbol
     first.on_success { |value| succeeded << value }
     runner.cancel(first.id).should be_true
-    JSON.parse(first.to_json)["cancel_requested"].should eq(true)
+    JSON.parse(first.to_json)["cancel_requested"].as_bool.should be_true
     EditorJobsSpec.until(runner) { first.finished? }
     first.state.cancelled?.should be_true
     succeeded.should be_empty

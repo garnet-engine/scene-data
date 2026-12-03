@@ -341,11 +341,11 @@ describe "the editor's MCP server" do
         sleep 1.millisecond
       end
       listed = MCPFixture.call(editor, url, "list_jobs", {"active" => JSON::Any.new(true)})["structuredContent"]
-      listed["active"].should eq(true)
+      listed["active"].as_bool.should be_true
       listed["jobs"].as_a.map { |entry| {entry["title"], entry["state"], entry["message"]} }.should eq([{"Agent bake", "running", "texels"}])
       id = JSON::Any.new(job.id.to_i64)
       MCPFixture.call(editor, url, "get_job", {"id" => id})["structuredContent"]["progress"].should eq(0.3)
-      MCPFixture.call(editor, url, "cancel_job", {"id" => id})["structuredContent"]["cancel_requested"].should eq(true)
+      MCPFixture.call(editor, url, "cancel_job", {"id" => id})["structuredContent"]["cancel_requested"].as_bool.should be_true
       until job.finished?
         editor.frame(1260_f32, 820_f32)
         sleep 1.millisecond
