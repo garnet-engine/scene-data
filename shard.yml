@@ -6,6 +6,10 @@ dependencies:
   garnet-ecs:
     github: garnet-engine/ecs
     branch: main
+  # The editor's background job runner (`Editor::JobRunner`).
+  garnet-jobs:
+    github: garnet-engine/jobs
+    branch: main
   garnet-content:
     github: garnet-engine/content
     branch: main

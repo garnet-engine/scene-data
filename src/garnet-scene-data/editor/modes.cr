@@ -3,6 +3,7 @@ require "garnet-cli/project"
 require "../editor"
 require "./commands"
 require "./contributions"
+require "./jobs"
 
 module Garnet::Editor
   # Marks a subclass of `EditorMode` as an editor mode: a workspace in the
@@ -62,7 +63,9 @@ module Garnet::Editor
   # * `#contributions`, where modes and plugins add menu items, toolbar
   #   buttons, status-bar text, viewport overlays, "Open with" handlers and
   #   settings pages;
-  # * `#setting`, the values of those settings pages.
+  # * `#setting`, the values of those settings pages;
+  # * `#jobs`, the background job runner for bakes, simulations and other
+  #   long work.
   class Context
     getter commands : Commands
     getter plugins : PluginSet
@@ -71,13 +74,15 @@ module Garnet::Editor
     getter project_root : String?
     getter contributions = Contributions.new
     getter settings : Settings
+    # Runs long work off the editor thread (see `JobRunner`).
+    getter jobs : JobRunner
     # The editor whose state this context reaches, if any.
     property workbench : Workbench?
 
     def initialize(@commands : Commands, @plugins : PluginSet, @extensions : Extensions, @font : Garnet::Text::FontFamily,
                    *, @project_root : String? = nil, @log : Proc(String, Nil) = ->(_message : String) { },
                    @report : Proc(Exception, Nil) = ->(_error : Exception) { }, @switch : Proc(String, Nil) = ->(_id : String) { },
-                   @settings : Settings = Settings.new)
+                   @settings : Settings = Settings.new, @jobs : JobRunner = JobRunner.new)
     end
 
     # Whether this context reaches a running editor's state.

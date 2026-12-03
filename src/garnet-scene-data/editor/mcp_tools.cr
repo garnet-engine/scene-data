@@ -19,7 +19,8 @@ class Garnet::Editor::Workspace
     graphs) with revision-checked undoable operations; apply_transaction
     edits several documents and scenes as one all-or-nothing step (renames,
     reference fix-ups) that undo_transaction and redo_transaction revert
-    together; data_schemas, get_data,
+    together; list_jobs, get_job and cancel_job follow background jobs
+    (bakes, simulations, batch work); data_schemas, get_data,
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview; get_logs reads the console; get_ui and screenshot show what is on screen.
@@ -68,7 +69,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools + inspection_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools + job_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)

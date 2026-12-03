@@ -720,6 +720,8 @@ Modes and plugins reach the running editor through their
 
 - **`setting(page, key)`** reads a settings value, or the field's default.
   Values are kept per project in `.garnet/settings.json`.
+- **`jobs`** runs long work off the editor thread (see
+  [Background jobs](#background-jobs)).
 
 A `WorkbenchPlugin` is the plugin kind for UI contributions. It runs after
 commands are registered, so its menu items and buttons can name any
@@ -764,6 +766,47 @@ context.contributions.gizmo("game.light-range", "garnet.light3d",
 A gizmo that raises is logged and turned off.
 
 `ModeContext` remains as an alias of `Context`.
+
+### Background jobs
+
+Bakes, simulations, batch processing and imports run as jobs on
+`Context#jobs`, an `Editor::JobRunner`:
+
+```crystal
+job = context.jobs.submit("Bake lightmap", category: "bake") do |progress|
+  texels.each_with_index do |texel, index|
+    progress.check! # raises JobCancelled once someone cancels
+    bake(texel)
+    progress.report(index / texels.size, "#{index} of #{texels.size} texels")
+  end
+  lightmap
+end
+job.on_success { |lightmap| apply(lightmap) } # on the editor thread
+job.on_failure { |error| context.report(error) }
+```
+
+- **Off the editor thread, results on it.** The work gets its inputs up
+  front and must not touch documents or worlds. It runs on a
+  `Garnet::Jobs` pool of the runner's own in multithreaded builds (so long
+  jobs never hold up `World#par_query` on the shared pool), else on a
+  thread per running job. At most `max_running` (2) run at once; the rest
+  wait in order. The editor calls `JobRunner#poll` every frame, which
+  delivers finished jobs: their state, `result` and the `on_success`,
+  `on_failure` and `on_finish` callbacks, all on the editor thread.
+- **Progress and cancellation.** `JobProgress#report(fraction, message)`
+  updates a job's progress (0 to 1). `Job#cancel` stops a queued job from
+  starting and makes running work see `progress.cancelled?`; work that
+  checks it ends `Cancelled`. A job is `Queued`, `Running`, `Succeeded`,
+  `Failed` (with `error`) or `Cancelled`.
+- **In the editor.** The status bar shows the running job's title, progress
+  and message; clicking it opens the Jobs popup, which lists running,
+  queued and the 20 most recent finished jobs with Cancel buttons. The
+  commands `jobs.show`, `jobs.cancel_all` and `jobs.clear_finished`, and the
+  MCP tools `list_jobs`, `get_job` and `cancel_job`, do the same. Finished,
+  cancelled and failed jobs are logged to the console. Closing the editor
+  cancels its jobs and waits for them.
+- `JobRunner#wait(timeout)` polls until every job finishes, for headless
+  tools and specs.
 
 ### Open a project
 
@@ -1115,6 +1158,7 @@ tools:
 | `list_documents`, `get_document`, `create_document` | List, read or create any registered editable [asset document](#editable-asset-documents) |
 | `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
 | `apply_transaction`, `undo_transaction`, `redo_transaction`, `list_transactions` | Apply operations to several scenes and documents as one all-or-nothing [transaction](#multi-document-transactions) (optionally `dry_run`), and step or list transactions |
+| `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |

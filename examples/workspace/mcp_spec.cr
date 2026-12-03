@@ -102,7 +102,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions get_logs get_ui get_frame_dump screenshot])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions list_jobs get_job cancel_job get_logs get_ui get_frame_dump screenshot])
     end
   end
 
@@ -324,6 +324,34 @@ describe "the editor's MCP server" do
     with_mcp_editor do |editor, url|
       MCPFixture.call(editor, url, "list_assets")["isError"].as_bool.should be_true
       MCPFixture.call(editor, url, "list_documents")["isError"].as_bool.should be_true
+    end
+  end
+
+  it "lists, reads and cancels background jobs" do
+    with_mcp_editor do |editor, url|
+      job = editor.job_runner.submit("Agent bake") do |progress|
+        progress.report(0.3, "texels")
+        until progress.cancelled?
+          sleep 1.millisecond
+        end
+        progress.check!
+      end
+      until job.message == "texels"
+        editor.frame(1260_f32, 820_f32)
+        sleep 1.millisecond
+      end
+      listed = MCPFixture.call(editor, url, "list_jobs", {"active" => JSON::Any.new(true)})["structuredContent"]
+      listed["active"].as_bool.should be_true
+      listed["jobs"].as_a.map { |entry| {entry["title"], entry["state"], entry["message"]} }.should eq([{"Agent bake", "running", "texels"}])
+      id = JSON::Any.new(job.id.to_i64)
+      MCPFixture.call(editor, url, "get_job", {"id" => id})["structuredContent"]["progress"].should eq(0.3)
+      MCPFixture.call(editor, url, "cancel_job", {"id" => id})["structuredContent"]["cancel_requested"].as_bool.should be_true
+      until job.finished?
+        editor.frame(1260_f32, 820_f32)
+        sleep 1.millisecond
+      end
+      MCPFixture.call(editor, url, "get_job", {"id" => id})["structuredContent"]["state"].should eq("cancelled")
+      MCPFixture.call(editor, url, "get_job", {"id" => JSON::Any.new(999_i64)})["isError"].as_bool.should be_true
     end
   end
 
