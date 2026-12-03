@@ -631,7 +631,10 @@ rescue
           pw = preview_worlds[rid]?
           unless pw
             pw = Garnet::World.new
-            pw.add_plugin(Garnet::Scene::Collision3DPlugin.new)
+            {% if Garnet.has_constant?(:Physics3D) && Garnet::Physics3D.has_constant?(:Scene) %}
+              # Colliders for queries and foliage footprints; the preview shows the authored state.
+              pw.add_plugin(Garnet::Physics3D::Scene::Plugin.new(simulate: false))
+            {% end %}
             pw.add_plugin(Garnet::Scene::Terrain3DPlugin.new(texture_resolver: resolved_tex))
             pw.add_plugin(Garnet::Scene::WaterPlane3DPlugin.new)
             pw.add_plugin(Garnet::Scene::Foliage3DPlugin.new(texture_resolver: resolved_tex))

@@ -38,6 +38,13 @@ module Phase2Spec
 end
 
 describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlugin" do
+  it "leaves colliders to the physics schemas" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::World3D.register(registry)
+    registry.schema?("garnet.walk_surface3d").should_not be_nil
+    registry.schema?("garnet.collider3d").should be_nil
+  end
+
   it "register_all skips annotated types the editor's standard sets already registered" do
     registry = Garnet::SceneData::Registry.new
     Garnet::SceneData::Standard3D.register(registry)
