@@ -87,5 +87,26 @@ module Garnet::SceneData
     def importer(registry : Registry) : Content::Importer?
       nil
     end
+
+    # The kind's own error codes (`Error#domain_code`, with `#kind` as the
+    # `Error#domain`), each with what it means. Errors still carry one of
+    # the stable `Error::CODES` as `Error#code`.
+    def error_codes : Hash(String, String)
+      {} of String => String
+    end
+
+    # The error codes documents of this kind report: the stable `codes`
+    # every kind shares and this kind's `domain_codes` (see `#error_codes`).
+    # Raises `ArgumentError` for a domain code that is malformed or repeats a
+    # stable one.
+    def error_catalog : JSON::Any
+      domain = error_codes
+      domain.each_key { |code| Error.check_domain_code(code) }
+      JSON::Any.new({
+        "kind"         => JSON::Any.new(kind),
+        "codes"        => JSON::Any.new(Error::CODES.transform_values { |text| JSON::Any.new(text) }),
+        "domain_codes" => JSON::Any.new(domain.transform_values { |text| JSON::Any.new(text) }),
+      })
+    end
   end
 end

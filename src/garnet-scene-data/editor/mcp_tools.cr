@@ -322,13 +322,17 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(id), "kind" => JSON::Any.new(kind),
                                                   "path" => JSON::Any.new(path), "importing" => JSON::Any.new(true)})))
       end,
-      tool("get_document_schema", "JSON Schema of any registered editable asset document kind, or of its operations when operations=true.",
+      tool("get_document_schema", "JSON Schema of any registered editable asset document kind, of its operations when operations=true, " \
+                                  "or with errors=true the error codes its documents report (the stable codes and the kind's domain_codes).",
         {"kind"       => {"type" => "string", "description" => "A registered document kind from list_documents"},
          "operations" => {"type" => "boolean", "description" => "Return the operations schema instead of the document schema"},
+         "errors"     => {"type" => "boolean", "description" => "Return the kind's error codes instead of a schema"},
          "schema"     => {"type" => "string", "description" => "Optional sub-schema id (required for kind data)"}}, ["kind"]) do |args, reply|
         session = asset_session
         type = session.documents[args["kind"].as_s]
-        schema = if args["operations"]?.try(&.as_bool?)
+        schema = if args["errors"]?.try(&.as_bool?)
+                   type.error_catalog
+                 elsif args["operations"]?.try(&.as_bool?)
                    type.operations_schema(@registry)
                  else
                    type.document_schema(@registry, args["schema"]?.try(&.as_s?))

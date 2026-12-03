@@ -15,6 +15,18 @@ module Garnet::SceneData
   # {"code": "out_of_range", "message": "gate.example.gate.width is above its maximum 144.0",
   #  "path": "gate.example.gate.width", "expected": "<= 144.0", "actual": "200"}
   # ```
+  #
+  # A document kind can say more than the stable codes do. Its *domain* (the
+  # document kind, such as `"graph"`) and *domain_code* (such as
+  # `type_mismatch` or `cycle`) ride along with a stable *code*, so a tool
+  # that only knows the stable codes still branches correctly. A kind lists
+  # its domain codes in `DocumentType#error_codes`; `.domain` builds such an
+  # error from another shard's error code:
+  #
+  # ```json
+  # {"code": "invalid_value", "domain": "graph", "domain_code": "type_mismatch",
+  #  "message": "Cannot connect color to float", "path": "edges.3"}
+  # ```
   class Error < Garnet::Error
     # Error codes, for tools to branch on. Messages may change; codes don't.
     CODES = {
@@ -38,21 +50,69 @@ module Garnet::SceneData
     getter path : String?
     getter expected : String?
     getter actual : String?
+    # The document kind whose vocabulary `#domain_code` comes from.
+    getter domain : String?
+    # A document kind's own, more specific code, such as `cycle`.
+    getter domain_code : String?
 
     def initialize(message : String, *, @code : String = "invalid", @path : String? = nil,
-                   @expected : String? = nil, @actual : String? = nil)
+                   @expected : String? = nil, @actual : String? = nil,
+                   @domain : String? = nil, @domain_code : String? = nil)
       raise ArgumentError.new("Unknown scene data error code #{@code}") unless CODES.has_key?(@code)
+      if (@domain.nil? || @domain.try(&.empty?)) != @domain_code.nil?
+        raise ArgumentError.new("A domain error code needs both a domain and a domain_code")
+      end
+      @domain_code.try { |value| Error.check_domain_code(value) }
       super(message)
     end
 
-    def to_json(json : JSON::Builder) : Nil
-      json.object do
-        json.field "code", code
-        json.field "message", message
-        path.try { |value| json.field "path", value }
-        expected.try { |value| json.field "expected", value }
-        actual.try { |value| json.field "actual", value }
+    # Whether *code* can be a domain code: lowercase words joined by
+    # underscores that aren't already one of the stable `CODES`.
+    def self.domain_code?(code : String) : Bool
+      code.matches?(/\A[a-z][a-z0-9_]*\z/) && !CODES.has_key?(code)
+    end
+
+    protected def self.check_domain_code(code : String) : Nil
+      return if domain_code?(code)
+      raise ArgumentError.new("#{code.inspect} is a stable scene data error code; pass it as code") if CODES.has_key?(code)
+      raise ArgumentError.new("Invalid domain error code #{code.inspect}: use lowercase words joined by underscores")
+    end
+
+    # An error for *code* from document kind *domain*'s vocabulary, such as
+    # a `UIGraph::Error` or `Raster::Error` code. A stable code becomes
+    # `#code` itself; any other becomes `#domain_code`, with *fallback* (or
+    # the stable code *codes* maps it to) as `#code`.
+    #
+    # ```
+    # rescue error : Garnet::UIGraph::Error
+    #   raise Garnet::SceneData::Error.domain("graph", error.code, error.message || "", path: error.path,
+    #     codes: {"type_mismatch" => "invalid_value", "cycle" => "invalid"})
+    # ```
+    def self.domain(domain : String, code : String, message : String, *, path : String? = nil,
+                    expected : String? = nil, actual : String? = nil, fallback : String = "invalid",
+                    codes : Hash(String, String) = {} of String => String) : self
+      if CODES.has_key?(code)
+        new(message, code: code, path: path, expected: expected, actual: actual)
+      else
+        new(message, code: codes[code]? || fallback, path: path, expected: expected, actual: actual,
+          domain: domain, domain_code: code)
       end
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.object { json_fields(json) }
+    end
+
+    # Writes the error's fields into an open JSON object, for callers that
+    # add their own (such as the CLI's `command`).
+    def json_fields(json : JSON::Builder) : Nil
+      json.field "code", code
+      json.field "message", message
+      path.try { |value| json.field "path", value }
+      expected.try { |value| json.field "expected", value }
+      actual.try { |value| json.field "actual", value }
+      domain.try { |value| json.field "domain", value }
+      domain_code.try { |value| json.field "domain_code", value }
     end
 
     # *value* as short JSON text for `actual`.

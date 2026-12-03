@@ -27,6 +27,7 @@ module Garnet::Editor
   # asset apply ID FILE [--dry-run] [--revision N]   apply JSON operations to an editable asset
   # asset validate [ID]      validate one editable asset, or all of them
   # asset schema KIND [--operations] [--schema NAME] JSON Schema of a document kind or its edits
+  # asset schema KIND --errors   the error codes documents of that kind report
   # ```
   #
   # Every command takes `--scene ID` to open a scene other than the startup
@@ -69,7 +70,7 @@ module Garnet::Editor
       1
     end
 
-    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | validate [ID] | schema KIND [--operations] [--schema NAME])"
+    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME])"
 
     # Runs `asset` subcommand *args* against the project's asset database.
     def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory,
@@ -85,6 +86,8 @@ module Garnet::Editor
       if verb == "schema"
         kind_name = single(positional, "asset schema KIND")
         type = documents[kind_name]
+        raise ArgumentError.new("Pass at most one of --operations and --errors. #{ASSET_USAGE}") if opts.operations && opts.errors
+        return type.error_catalog if opts.errors
         return opts.operations ? type.operations_schema(registry) : type.document_schema(registry, opts.schema)
       end
       database = project.database(registry, documents.importers(registry))
@@ -122,7 +125,7 @@ module Garnet::Editor
     end
 
     private record AssetOptions, kind : String?, id : String?, schema : String?, dry_run : Bool,
-      operations : Bool, revision : UInt64?, positional : Array(String)
+      operations : Bool, errors : Bool, revision : UInt64?, positional : Array(String)
 
     private def self.asset_apply(project : Project, database : Content::AssetDatabase, registry : SceneData::Registry,
                                  documents : SceneData::DocumentRegistry, reference : String, json : String,
@@ -189,6 +192,7 @@ module Garnet::Editor
       schema = nil.as(String?)
       dry_run = false
       operations = false
+      errors = false
       revision = nil.as(UInt64?)
       positional = [] of String
       OptionParser.parse(args) do |parser|
@@ -197,6 +201,7 @@ module Garnet::Editor
         parser.on("--schema NAME", "Data schema ID for asset schema") { |value| schema = value }
         parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
         parser.on("--operations", "Print the operations JSON Schema for asset schema") { operations = true }
+        parser.on("--errors", "Print the error codes of a document kind for asset schema") { errors = true }
         parser.on("--revision N", "Expected document revision for asset apply") do |value|
           revision = value.to_u64? || raise ArgumentError.new("--revision must be a non-negative integer")
         end
@@ -204,7 +209,7 @@ module Garnet::Editor
         parser.missing_option { |flag| raise ArgumentError.new("#{flag} needs a value. #{ASSET_USAGE}") }
         parser.unknown_args { |before, after| positional.concat(before).concat(after) }
       end
-      AssetOptions.new(kind, id, schema, dry_run, operations, revision, positional)
+      AssetOptions.new(kind, id, schema, dry_run, operations, errors, revision, positional)
     end
 
     # Merges KEY=VALUE *pairs* into the asset's settings and reimports it.
@@ -268,18 +273,15 @@ module Garnet::Editor
     end
 
     # The JSON reporting *ex*: scene data errors carry their `code`, `path`,
-    # `expected` and `actual` (see `SceneData::Error`); anything else is
-    # `{"code": "error"}` (`"usage"` for bad arguments) with its message.
+    # `expected`, `actual` and any `domain` and `domain_code` (see
+    # `SceneData::Error`); anything else is `{"code": "error"}` (`"usage"`
+    # for bad arguments) with its message.
     def self.failure(command : String?, ex : Exception) : String
       JSON.build do |json|
         json.object do
           json.field "command", command
           if ex.is_a?(SceneData::Error)
-            json.field "code", ex.code
-            json.field "message", ex.message
-            ex.path.try { |value| json.field "path", value }
-            ex.expected.try { |value| json.field "expected", value }
-            ex.actual.try { |value| json.field "actual", value }
+            ex.json_fields(json)
           else
             json.field "code", ex.is_a?(ArgumentError) ? "usage" : "error"
             json.field "message", ex.message || ex.class.name
