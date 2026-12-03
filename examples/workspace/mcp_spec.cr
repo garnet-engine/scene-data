@@ -102,7 +102,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions list_jobs get_job cancel_job get_logs get_ui get_frame_dump screenshot])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions list_jobs get_job cancel_job get_logs get_ui get_frame_dump screenshot list_profile_sessions open_profile_session get_profile_summary])
     end
   end
 
