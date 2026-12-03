@@ -8,8 +8,10 @@ module EditorSandboxSpec
   alias Stage = Garnet::Editor::SandboxStage
   alias V = Garnet::Math::Vec3
 
-  CRATE = %({"version":1,"root":{"id":"crate","components":[
-    {"type":"garnet.transform3d","version":1,"values":{"y":0.5}}]}})
+  CRATE = <<-JSON
+    {"version":1,"root":{"id":"crate","components":[
+      {"type":"garnet.transform3d","version":1,"values":{"y":0.5}}]}}
+    JSON
 
   def self.registry(*, world = true) : Data::Registry
     registry = Data::Registry.new
