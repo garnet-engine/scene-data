@@ -49,7 +49,7 @@ module Garnet::SceneData
     def self.default : self
       new
         .register(DataDocumentType.new("data"))
-        .register(DataDocumentType.new("material", default_schema: "garnet.material.standard", default_table: false))
+        .register(DataDocumentType.new("material", default_schema: "garnet.material_asset", default_table: false))
     end
 
     # Registers *type* under its `#kind`, replacing any previous registration

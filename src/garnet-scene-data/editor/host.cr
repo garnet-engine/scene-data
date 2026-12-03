@@ -95,6 +95,8 @@ module Garnet::Editor
         getter scene_jobs_rendered : UInt64 = 0_u64
         # The render thread's renderer timings (set before `#initialize` returns).
         getter gpu_timings : G::GPUTimings?
+        # The render thread's frame profiler (set before `#initialize` returns).
+        getter frame_profiler : G::FrameProfiler?
 
         def initialize(@window : ::GLFW::Window)
           @thread = Thread.new("garnet-editor-render") { run_loop }
@@ -177,6 +179,7 @@ module Garnet::Editor
             end
             renderer = r
             @gpu_timings = r.gpu_timings
+            @frame_profiler = r.frame_profiler
             @queue_mutex.synchronize do
               @ready = true
               @ready_cond.signal
@@ -603,8 +606,10 @@ rescue
 
         {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
           editor.gpu_timings = render_thread.try(&.gpu_timings) || sync_renderer.try(&.gpu_timings)
+          editor.frame_profiler = render_thread.try(&.frame_profiler) || sync_renderer.try(&.frame_profiler)
         {% else %}
           editor.gpu_timings = sync_renderer.try(&.gpu_timings)
+          editor.frame_profiler = sync_renderer.try(&.frame_profiler)
         {% end %}
 
         scene_helper = Garnet::Scene.new
