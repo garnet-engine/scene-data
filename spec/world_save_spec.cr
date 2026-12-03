@@ -1,39 +1,41 @@
 require "spec"
 require "../src/garnet-scene-data"
 
-@[Garnet::SceneData::State(id: "r1.health", version: 2)]
-private struct SaveHealth < Garnet::Component
-  include Garnet::SceneData::Authored
+module WorldSaveSpecFixture
+  @[Garnet::SceneData::State(id: "r1.health", version: 2)]
+  struct SaveHealth < Garnet::Component
+    include Garnet::SceneData::Authored
 
-  @[Garnet::SceneData::Property(min: 0)]
-  getter hp : Int32 = 100
+    @[Garnet::SceneData::Property(min: 0)]
+    getter hp : Int32 = 100
 
-  @[Garnet::SceneData::Property(min: 0)]
-  getter armor : Int32 = 0
+    @[Garnet::SceneData::Property(min: 0)]
+    getter armor : Int32 = 0
 
-  def initialize(@hp = 100, @armor = 0)
+    def initialize(@hp = 100, @armor = 0)
+    end
   end
-end
 
-@[Garnet::SceneData::State(id: "r1.position", version: 1)]
-private struct SavePos < Garnet::Component
-  include Garnet::SceneData::Authored
+  @[Garnet::SceneData::State(id: "r1.position", version: 1)]
+  struct SavePos < Garnet::Component
+    include Garnet::SceneData::Authored
 
-  @[Garnet::SceneData::Property]
-  getter x : Float64 = 0.0
+    @[Garnet::SceneData::Property]
+    getter x : Float64 = 0.0
 
-  @[Garnet::SceneData::Property]
-  getter y : Float64 = 0.0
+    @[Garnet::SceneData::Property]
+    getter y : Float64 = 0.0
 
-  def initialize(@x = 0.0, @y = 0.0)
+    def initialize(@x = 0.0, @y = 0.0)
+    end
   end
 end
 
 describe "Garnet::SceneData persistent world save/load (R1)" do
   it "round-trips PersistentId authored entities, destroyed authored entities, dynamically spawned entities, and state migrations" do
     registry = Garnet::SceneData::Registry.new
-    registry.state(SaveHealth)
-    registry.state(SavePos)
+    registry.state(WorldSaveSpecFixture::SaveHealth)
+    registry.state(WorldSaveSpecFixture::SavePos)
     registry.migrate_state("r1.health", from: 1) do |values|
       upgraded = values.dup
       upgraded["armor"] = JSON::Any.new(5_i64)
@@ -45,19 +47,19 @@ describe "Garnet::SceneData persistent world save/load (R1)" do
     hero1 = world1.spawn(
       Garnet::SceneData::SceneNode.new("hero", 1_u64),
       Garnet::SceneData::PersistentId.new("guid-hero", scene_authored: true),
-      SaveHealth.new(hp: 65, armor: 10),
-      SavePos.new(x: 12.5, y: -3.0)
+      WorldSaveSpecFixture::SaveHealth.new(hp: 65, armor: 10),
+      WorldSaveSpecFixture::SavePos.new(x: 12.5, y: -3.0)
     )
     crate1 = world1.spawn(
       Garnet::SceneData::SceneNode.new("crate_01", 1_u64),
       Garnet::SceneData::PersistentId.new("guid-crate-01", scene_authored: true),
-      SaveHealth.new(hp: 20, armor: 0)
+      WorldSaveSpecFixture::SaveHealth.new(hp: 20, armor: 0)
     )
     # Destroy the crate and spawn a dynamic loot entity
     crate1.kill!
     loot1 = world1.spawn(
       Garnet::SceneData::PersistentId.new("guid-loot-99", prefab: "gold_pouch", scene_authored: false),
-      SavePos.new(x: 4.0, y: 7.5)
+      WorldSaveSpecFixture::SavePos.new(x: 4.0, y: 7.5)
     )
     hero1.should_not be_nil
     loot1.should_not be_nil
@@ -82,13 +84,13 @@ describe "Garnet::SceneData persistent world save/load (R1)" do
     hero2 = world2.spawn(
       Garnet::SceneData::SceneNode.new("hero", 2_u64),
       Garnet::SceneData::PersistentId.new("guid-hero", scene_authored: true),
-      SaveHealth.new(hp: 100, armor: 0),
-      SavePos.new(x: 0.0, y: 0.0)
+      WorldSaveSpecFixture::SaveHealth.new(hp: 100, armor: 0),
+      WorldSaveSpecFixture::SavePos.new(x: 0.0, y: 0.0)
     )
     crate2 = world2.spawn(
       Garnet::SceneData::SceneNode.new("crate_01", 2_u64),
       Garnet::SceneData::PersistentId.new("guid-crate-01", scene_authored: true),
-      SaveHealth.new(hp: 20, armor: 0)
+      WorldSaveSpecFixture::SaveHealth.new(hp: 20, armor: 0)
     )
 
     spawned_prefabs = [] of String
@@ -103,9 +105,9 @@ describe "Garnet::SceneData persistent world save/load (R1)" do
     report.skipped.should be_empty
 
     crate2.dead?.should be_true
-    hero2[SaveHealth].hp.should eq(65)
-    hero2[SaveHealth].armor.should eq(10)
-    hero2[SavePos].x.should eq(12.5)
+    hero2[WorldSaveSpecFixture::SaveHealth].hp.should eq(65)
+    hero2[WorldSaveSpecFixture::SaveHealth].armor.should eq(10)
+    hero2[WorldSaveSpecFixture::SavePos].x.should eq(12.5)
     spawned_prefabs.should eq(["gold_pouch"])
 
     # Verify dynamically spawned loot entity exists with restored position
@@ -115,8 +117,8 @@ describe "Garnet::SceneData persistent world save/load (R1)" do
     end
     restored_loot.should_not be_nil
     if rl = restored_loot
-      rl[SavePos].x.should eq(4.0)
-      rl[SavePos].y.should eq(7.5)
+      rl[WorldSaveSpecFixture::SavePos].x.should eq(4.0)
+      rl[WorldSaveSpecFixture::SavePos].y.should eq(7.5)
     end
 
     # Verify v1 -> v2 state migration during load_world
@@ -141,7 +143,7 @@ describe "Garnet::SceneData persistent world save/load (R1)" do
       }
       JSON
     registry.load_world(world2, v1_save)
-    hero2[SaveHealth].hp.should eq(42)
-    hero2[SaveHealth].armor.should eq(5)
+    hero2[WorldSaveSpecFixture::SaveHealth].hp.should eq(42)
+    hero2[WorldSaveSpecFixture::SaveHealth].armor.should eq(5)
   end
 end
