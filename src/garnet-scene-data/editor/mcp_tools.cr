@@ -12,9 +12,13 @@ class Garnet::Editor::Workspace
     apply_operations read and edit the open scene with the same undoable
     operations as the editor UI (see get_schema for their JSON Schemas);
     list_assets, set_import_settings and reimport_asset manage the
-    project's assets; data_schemas, get_data, create_data, import_csv and
-    apply_operations with a document id edit data assets (typed records and
-    tables), saved with the data.save command; get_preview, set_system and
+    project's assets; list_documents, get_document, apply_document_operations,
+    undo_document, redo_document, save_document, create_document and
+    get_document_schema edit any registered text asset document kind (data
+    tables, materials, and plugin kinds such as sprite sheets or animation
+    graphs) with revision-checked undoable operations; data_schemas, get_data,
+    create_data, import_csv and apply_operations with a document id also work
+    for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview; get_logs reads the console; get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
@@ -61,7 +65,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + inspection_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)
@@ -232,12 +236,106 @@ class Garnet::Editor::Workspace
     ]
   end
 
-  # The data asset an `apply_operations` *document* names, or nil for the
+  # The editable asset an `apply_operations` *document* names, or nil for the
   # open scene. Raises for anything else.
-  private def data_target(document : String?) : String?
+  private def editable_target(document : String?) : String?
     return if document.nil? || document == active_scene_id
-    return document if E::DATA_KINDS.includes?(@project_session.try(&.database.entry?(document)).try(&.kind))
-    raise ArgumentError.new("#{document} is neither the open scene nor a data asset; open the scene first")
+    session = @project_session
+    if session && (entry = session.database.entry?(document)) && session.documents.has?(entry.kind)
+      return document
+    end
+    raise ArgumentError.new("#{document} is neither the open scene nor an editable asset document; open the scene first")
+  end
+
+  private def document_tools : Array(MCP::Tool)
+    [
+      tool("list_documents", "Lists editable text asset documents in the open project (data tables, materials, and plugin document kinds), " \
+                             "together with the registered document kinds.",
+        {"kind" => {"type" => "string", "description" => "Filter by asset kind (see kinds in the response)"}}) do |args, reply|
+        session = asset_session
+        entries = session.editable_assets(args["kind"]?.try(&.as_s?))
+        docs = entries.map do |entry|
+          open_file = session.open_document?(entry.reference)
+          item = {
+            "id"   => JSON::Any.new(entry.reference),
+            "kind" => JSON::Any.new(entry.kind),
+            "path" => JSON::Any.new(entry.path),
+            "open" => JSON::Any.new(!open_file.nil?),
+          }
+          if open_file
+            item["dirty"] = JSON::Any.new(open_file.dirty?)
+            item["revision"] = JSON::Any.new(open_file.asset_document.revision.to_i64)
+          end
+          JSON::Any.new(item)
+        end
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "kinds"     => JSON.parse(session.documents.kinds.to_json),
+          "documents" => JSON::Any.new(docs),
+        })))
+      end,
+      tool("get_document", "Opens and returns an editable asset document's JSON tree, kind, revision, dirty state and undo/redo availability.",
+        {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
+        file = asset_session.document(args["document"].as_s)
+        reply.call(MCP::Reply.json(document_json(file, with_document: true)))
+      end,
+      tool("apply_document_operations", "Applies a JSON array of typed operations to any registered editable asset document as one undoable edit. " \
+                                        "See get_document_schema with operations=true for each kind's operation schema.",
+        {"document"   => {"type" => "string", "description" => "An asset id from list_documents"},
+         "operations" => {"type" => "array", "items" => {"type" => "object"}, "description" => "Operations to apply"},
+         "revision"   => {"type" => "integer", "description" => "Fail with revision_conflict unless the document is at this revision"}},
+        ["document", "operations"]) do |args, reply|
+        reply.call(MCP::Reply.json(apply_asset_document_operations(args["document"].as_s, args)))
+      end,
+      tool("undo_document", "Undoes the last edit on an open editable asset document.",
+        {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
+        file = asset_session.document(args["document"].as_s)
+        undid = file.asset_document.undo
+        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
+        reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["undid"] = JSON::Any.new(undid) }))
+      end,
+      tool("redo_document", "Redoes the last undone edit on an open editable asset document.",
+        {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
+        file = asset_session.document(args["document"].as_s)
+        redid = file.asset_document.redo
+        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
+        reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["redid"] = JSON::Any.new(redid) }))
+      end,
+      tool("save_document", "Saves an open editable asset document to disk.",
+        {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
+        session = asset_session
+        file = session.document(args["document"].as_s)
+        file.save
+        log("An agent saved #{file.kind} document #{file.reference}")
+        reply.call(MCP::Reply.json(document_json(file)))
+      end,
+      tool("create_document", "Creates a new blank editable asset document of any registered kind at a path under the asset root and imports it in the background.",
+        {"id"      => {"type" => "string", "description" => "The new asset's logical id"},
+         "kind"    => {"type" => "string", "description" => "A registered document kind from list_documents"},
+         "path"    => {"type" => "string", "description" => "Path under the asset root"},
+         "options" => {"type" => "object", "description" => "Kind-specific creation options (for data: {\"schema\": ..., \"table\": true})"}},
+        ["id", "kind", "path"]) do |args, reply|
+        session = asset_session
+        id, kind, path = args["id"].as_s, args["kind"].as_s, args["path"].as_s
+        options = args["options"]?.try(&.as_h?) || {} of String => JSON::Any
+        session.create_document(id, kind, path, options)
+        log("An agent created #{kind} document #{id} at #{path}")
+        reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(id), "kind" => JSON::Any.new(kind),
+                                                  "path" => JSON::Any.new(path), "importing" => JSON::Any.new(true)})))
+      end,
+      tool("get_document_schema", "JSON Schema of any registered editable asset document kind, or of its operations when operations=true.",
+        {"kind"       => {"type" => "string", "description" => "A registered document kind from list_documents"},
+         "operations" => {"type" => "boolean", "description" => "Return the operations schema instead of the document schema"},
+         "schema"     => {"type" => "string", "description" => "Optional sub-schema id (required for kind data)"}}, ["kind"]) do |args, reply|
+        session = asset_session
+        type = session.documents[args["kind"].as_s]
+        schema = if args["operations"]?.try(&.as_bool?)
+                   type.operations_schema(@registry)
+                 else
+                   type.document_schema(@registry, args["schema"]?.try(&.as_s?))
+                 end
+        reply.call(MCP::Reply.json(schema))
+      end,
+    ]
   end
 
   private def json_schema(kind : String, data_schema : String?) : JSON::Any
@@ -250,19 +348,31 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def apply_data_operations(id : String, args : Hash(String, JSON::Any)) : JSON::Any
-    file = asset_session.data(id)
-    operations = args["operations"].as_a.map { |item| SceneData::DataOperation.parse(item) }
-    if expected = args["revision"]?.try(&.as_i64?)
-      operations = operations.map do |operation|
-        operation.revision = expected.to_u64
-        operation
-      end
-    end
-    file.document.apply(operations)
-    @data_seen = nil
-    log("An agent applied #{operations.size} data operation#{operations.size == 1 ? "" : "s"} to #{file.reference}")
-    data_json(file)
+  private def apply_asset_document_operations(id : String, args : Hash(String, JSON::Any)) : JSON::Any
+    file = asset_session.document(id)
+    doc = file.asset_document
+    ops = args["operations"].as_a
+    expected = args["revision"]?.try(&.as_i64?).try(&.to_u64)
+    inverse = doc.apply_json(ops, expected_revision: expected)
+    @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
+    log("An agent applied #{ops.size} #{file.kind} operation#{ops.size == 1 ? "" : "s"} to #{file.reference}")
+    document_json(file, inverse: inverse)
+  end
+
+  private def document_json(file : E::EditableFile, *, with_document = false, inverse : Array(JSON::Any)? = nil) : JSON::Any
+    doc = file.asset_document
+    result = {
+      "document" => JSON::Any.new(file.reference),
+      "kind"     => JSON::Any.new(file.kind),
+      "revision" => JSON::Any.new(doc.revision.to_i64),
+      "dirty"    => JSON::Any.new(file.dirty?),
+      "can_undo" => JSON::Any.new(doc.can_undo?),
+      "can_redo" => JSON::Any.new(doc.can_redo?),
+    }
+    doc.metadata.each { |key, value| result[key] = value }
+    result["inverse"] = JSON::Any.new(inverse) if inverse
+    result["value"] = doc.tree if with_document
+    JSON::Any.new(result)
   end
 
   private def data_json(file : E::DataFile, *, with_document = false) : JSON::Any
@@ -317,13 +427,13 @@ class Garnet::Editor::Workspace
                                                   "document" => JSON.parse(document.to_json)})))
       end,
       tool("apply_operations", "Applies operations as one undoable edit: scene operations to the open scene (see get_schema operations), " \
-                               "or, with document naming a data asset, data operations to it (see get_schema data_operations). " \
+                               "or, with document naming any registered editable asset (data, material, or plugin kinds), that document's operations. " \
                                "Errors report a code, the path of the offending value and what was expected.",
         {"operations" => {"type" => "array", "items" => {"type" => "object"}, "description" => "Operations such as {\"op\":\"rename\",\"node\":\"gate\",\"name\":\"Front gate\"}"},
          "revision"   => {"type" => "integer", "description" => "Fail unless the document is still at this revision"},
-         "document"   => {"type" => "string", "description" => "A data asset id, or the open scene's id (the default)"}}, ["operations"]) do |args, reply|
-        if target = data_target(args["document"]?.try(&.as_s?))
-          next reply.call(MCP::Reply.json(apply_data_operations(target, args)))
+         "document"   => {"type" => "string", "description" => "An editable asset id, or the open scene's id (the default)"}}, ["operations"]) do |args, reply|
+        if target = editable_target(args["document"]?.try(&.as_s?))
+          next reply.call(MCP::Reply.json(apply_asset_document_operations(target, args)))
         end
         operations = args["operations"].as_a.map { |item| SceneData::Operation.parse(item) }
         if expected = args["revision"]?.try(&.as_i64?)
@@ -422,6 +532,8 @@ class Garnet::Editor::Workspace
       state["open_scenes"] = JSON.parse(session.scene_ids.to_json)
       state["dirty"] = JSON::Any.new(session.active.dirty?)
       state["open_data"] = JSON.parse(session.data_ids.to_json)
+      state["open_documents"] = JSON.parse(session.document_ids.to_json)
+      state["document_kinds"] = JSON.parse(session.documents.kinds.to_json)
     end
     JSON::Any.new(state)
   end

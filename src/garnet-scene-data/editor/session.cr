@@ -14,9 +14,11 @@ module Garnet::Editor
     alias RegistryFactory = Proc(Project, SceneData::Registry)
 
     getter project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
+    getter documents : SceneData::DocumentRegistry
     getter active_id : String
     @scenes = {} of String => SceneFile
     @data_files = {} of String => DataFile
+    @asset_files = {} of String => AssetFile
     @artifacts : Artifacts
     @worker : Thread?
     record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
@@ -28,9 +30,11 @@ module Garnet::Editor
     # Opens *project* and its startup scene, or *scene* when given.
     #
     # *importers* are registered with each asset database after the scene importer.
+    # *documents* lists the editable asset document kinds (and any importers they contribute).
     def initialize(@project : Project, @registry_factory : RegistryFactory, scene : String? = nil, *,
-                   @importers = [] of Content::Importer)
-      candidate = ProjectSession.candidate(@project, @registry_factory, @importers)
+                   @importers = [] of Content::Importer,
+                   @documents : SceneData::DocumentRegistry = SceneData::DocumentRegistry.default)
+      candidate = ProjectSession.candidate(@project, @registry_factory, @importers, @documents)
       @registry, @database = candidate.registry, candidate.database
       @artifacts = @project.prepare(@database, @registry)
       @project.register_assets(@registry, @database, @artifacts)
@@ -111,12 +115,80 @@ module Garnet::Editor
     def save_all : Nil
       @scenes.each_value(&.save)
       @data_files.each_value(&.save)
+      @asset_files.each_value(&.save)
     end
 
     # Opens data asset *id* (a logical ID, GUID or asset path) if needed.
     def data(id : String) : DataFile
       reference = @database.entry(id).reference
       @data_files[reference] ||= @project.open_data(reference, @registry, @database, @artifacts)
+    end
+
+    # Opens any editable asset *id* whose kind is registered in `#documents`.
+    # `"data"` and `"material"` assets share the same live `DataFile` as `#data`.
+    def document(id : String) : EditableFile
+      entry = @database.entry(id)
+      if DATA_KINDS.includes?(entry.kind)
+        data(entry.reference)
+      else
+        @asset_files[entry.reference] ||= @project.open_document(entry.reference, @documents, @registry, @database, @artifacts)
+      end
+    end
+
+    # Returns the already-open editable file for *id*, or nil if not opened yet.
+    def open_document?(id : String) : EditableFile?
+      reference = @database.entry?(id).try(&.reference) || id
+      @data_files[reference]? || @asset_files[reference]?
+    end
+
+    # Lists the references of open non-scene editable asset documents.
+    def document_ids : Array(String)
+      (@data_files.keys + @asset_files.keys).uniq
+    end
+
+    # Lists tracked assets whose kind is registered in `#documents` (filtered by *kind* when given).
+    def editable_assets(kind : String? = nil) : Array(Content::AssetDatabase::Entry)
+      if kind
+        @documents[kind] # raises SceneData::Error(unknown_kind) if unregistered
+        @database.entries(kind)
+      else
+        @documents.kinds.flat_map { |registered| @database.entries(registered) }
+      end
+    end
+
+    # Saves open editable asset document *id*.
+    def save_document(id : String) : Nil
+      document(id).save
+    end
+
+    # Closes a saved editable asset document.
+    def close_document(id : String) : Nil
+      entry = @database.entry(id)
+      if DATA_KINDS.includes?(entry.kind)
+        close_data(entry.reference)
+      else
+        raise IO::Error.new("Save #{entry.reference} before closing it") if @asset_files[entry.reference]?.try(&.dirty?)
+        @asset_files.delete(entry.reference)
+      end
+    end
+
+    # Creates a new blank document of registered *kind* at asset path *path*,
+    # then tracks and imports it in the background like `#add_asset`.
+    def create_document(id : String, kind : String, path : String,
+                        options : Hash(String, JSON::Any) = {} of String => JSON::Any) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      type = @documents[kind]
+      file = File.join(@database.root, path)
+      raise IO::Error.new("#{path} already exists") if File.exists?(file)
+      doc = type.create_blank(@registry, options)
+      Dir.mkdir_p(File.dirname(file))
+      Garnet::Editor.write_atomic(file) { |io| io << doc.to_json }
+      begin
+        add_asset(id, kind, path)
+      rescue error
+        File.delete?(file)
+        raise error
+      end
     end
 
     # Lists the references of the open data assets.
@@ -238,6 +310,10 @@ module Garnet::Editor
           next unless candidate.database.entry?(id)
           {id, candidate.project.open_data(id, candidate.registry, candidate.database, artifacts)}
         end.to_h
+        asset_files = @asset_files.keys.compact_map do |id|
+          next unless candidate.database.entry?(id)
+          {id, candidate.project.open_document(id, @documents, candidate.registry, candidate.database, artifacts)}
+        end.to_h
       rescue error
         @added.try { |sidecar| File.delete?(sidecar) }
         raise error
@@ -246,6 +322,7 @@ module Garnet::Editor
       end
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
       @data_files = data_files
+      @asset_files = asset_files
       true
     end
 
@@ -294,15 +371,20 @@ module Garnet::Editor
       if unsaved = @data_files.find { |_, file| file.dirty? }
         raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
       end
+      if unsaved = @asset_files.find { |_, file| file.dirty? }
+        raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
+      end
     end
 
     private def candidate(project : Project) : Candidate
-      ProjectSession.candidate(project, @registry_factory, @importers)
+      ProjectSession.candidate(project, @registry_factory, @importers, @documents)
     end
 
-    protected def self.candidate(project : Project, factory : RegistryFactory, importers : Array(Content::Importer)) : Candidate
+    protected def self.candidate(project : Project, factory : RegistryFactory, importers : Array(Content::Importer),
+                                 documents : SceneData::DocumentRegistry = SceneData::DocumentRegistry.default) : Candidate
       registry = factory.call(project)
-      Candidate.new(project, registry, project.database(registry, importers))
+      all_importers = importers + documents.importers(registry)
+      Candidate.new(project, registry, project.database(registry, all_importers))
     end
   end
 end

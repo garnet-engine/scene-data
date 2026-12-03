@@ -950,6 +950,41 @@ an empty table or record of a registered data schema and tracks it
 **Save** (`data.save`) writes the open data assets. The session opens
 them with `ProjectSession#data` and saves them with the scenes in `save_all`.
 
+### Editable asset documents
+
+Any editor plugin shard can contribute a new editable text asset kind
+(`.spritesheet.json`, `.tileset.json`, `.anim.json`, `.mixer.json`, …) so it
+shares revision-checked operations, undo/redo, validation, JSON Schema export,
+the CLI (`garnet asset apply|validate|schema|kinds`) and the editor MCP server
+with scenes and data tables:
+
+1. Subclass `Garnet::SceneData::AssetDocument` (`kind`, `revision`, `tree`,
+   `to_json`, `apply_json`, `validate`, `undo`, `redo`, `can_undo?`, `can_redo?`).
+   `DataDocument` implements this contract for `"data"` and `"material"`.
+2. Subclass `Garnet::SceneData::DocumentType` (`kind`, `open`, `document_schema`,
+   `operations_schema`, and optionally `create_blank` and `importer`).
+3. Register it through an annotated `Garnet::Editor::DocumentPlugin`:
+
+```crystal
+@[Garnet::Editor::Plugin(id: "sprites.documents")]
+class SpriteDocuments < Garnet::Editor::DocumentPlugin
+  def register(documents : Garnet::SceneData::DocumentRegistry) : Nil
+    documents.register(SpriteSheetDocumentType.new)
+  end
+end
+```
+
+`PluginSet.discover.document_registry` collects every compiled-in
+`DocumentPlugin` automatically for both `Host.run` and headless commands:
+
+```sh
+garnet asset kinds
+garnet asset schema spritesheet
+garnet asset schema spritesheet --operations
+garnet asset validate [ID]
+garnet asset apply ID edits.json [--dry-run] [--revision N]
+```
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -966,7 +1001,9 @@ tools:
 | `get_overrides`, `apply_to_source` | A placed instance's overrides and the operations applying them would make; apply them to the source scene and inherit them back |
 | `create_variant` | Create a variant scene asset of a base scene, optionally starting from a placement's overrides |
 | `data_schemas`, `get_data`, `create_data` | The project's data schemas; read or create a [data asset](#data-assets-and-tables) |
-| `apply_operations` with `document` | Apply data operations to a data asset as one undoable edit |
+| `apply_operations` with `document` | Apply operations to any registered editable asset document (data, material, or plugin kinds) as one undoable edit |
+| `list_documents`, `get_document`, `create_document` | List, read or create any registered editable [asset document](#editable-asset-documents) |
+| `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_logs` | Console entries after a sequence number |

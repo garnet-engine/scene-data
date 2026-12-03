@@ -28,6 +28,7 @@ module Garnet::SceneData
       "unknown_entity"    => "An entity ID that isn't in the document",
       "unknown_action"    => "An action ID that isn't registered",
       "unknown_schema"    => "A data schema ID that isn't registered",
+      "unknown_kind"      => "An asset document kind that isn't registered",
       "unknown_row"       => "A row ID that isn't in the data table",
       "duplicate"         => "An ID or component that already exists",
       "revision_conflict" => "The document changed since the edit was prepared",
@@ -72,6 +73,8 @@ require "./garnet-scene-data/operation"
 require "./garnet-scene-data/document"
 require "./garnet-scene-data/live_sync"
 require "./garnet-scene-data/scene_importer"
+require "./garnet-scene-data/asset_document"
 require "./garnet-scene-data/data_document"
 require "./garnet-scene-data/data_importer"
 require "./garnet-scene-data/json_schema"
+require "./garnet-scene-data/document_registry"
