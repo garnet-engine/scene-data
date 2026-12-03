@@ -165,29 +165,33 @@ class PaletteDocumentType < Garnet::SceneData::DocumentType
   end
 
   def document_schema(registry : Garnet::SceneData::Registry, subschema : String? = nil) : JSON::Any
-    JSON.parse(%({
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "Palette document",
-      "type": "object",
-      "required": ["name", "swatches"],
-      "properties": {
-        "name": {"type": "string"},
-        "swatches": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}}
+    JSON.parse(<<-JSON)
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Palette document",
+        "type": "object",
+        "required": ["name", "swatches"],
+        "properties": {
+          "name": {"type": "string"},
+          "swatches": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}}
+        }
       }
-    }))
+      JSON
   end
 
   def operations_schema(registry : Garnet::SceneData::Registry) : JSON::Any
-    JSON.parse(%({
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "Palette operations",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["op"],
-        "properties": {"op": {"enum": ["rename", "set_swatch", "remove_swatch"]}}
+    JSON.parse(<<-JSON)
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Palette operations",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["op"],
+          "properties": {"op": {"enum": ["rename", "set_swatch", "remove_swatch"]}}
+        }
       }
-    }))
+      JSON
   end
 
   def create_blank(registry : Garnet::SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : Garnet::SceneData::AssetDocument
