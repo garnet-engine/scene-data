@@ -182,7 +182,8 @@ jobs:
           echo "GARNET=$PWD/.garnet/bin/garnet.exe" >> "$GITHUB_ENV"
 
       - name: Check the Windows toolchain
-        run: "$GARNET" doctor
+        run: |
+          "$GARNET" doctor
 
       - name: Create a project
         run: |
