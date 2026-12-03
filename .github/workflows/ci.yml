@@ -245,6 +245,21 @@ jobs:
           cp "$RUNNER_TEMP"/mesa/x64/*.dll .garnet/build/desktop-gl-editor-debug/
           timeout 600 "$GARNET" edit
           test -s shots/editor-frame-00030.png
+          test -s .garnet/build/desktop-gl-editor-debug/Smoke-editor.exe.last-good
+
+      # A failed rebuild opens the last good editor, which still renders.
+      - name: Fall back to the last good editor
+        working-directory: smoke
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          GARNET_CAPTURE_FRAMES: "30"
+          GARNET_CAPTURE_DIR: fallback-shots
+        run: |
+          echo 'this is not Crystal (' >> src/smoke.cr
+          timeout 600 "$GARNET" edit 2>&1 | tee fallback.log
+          grep -q 'opening the last good editor' fallback.log
+          test -s .garnet/editor-build-errors.log
+          test -s fallback-shots/editor-frame-00030.png
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -252,5 +267,6 @@ jobs:
           name: editor-windows
           path: |
             smoke/shots/*.png
+            smoke/fallback-shots/*.png
             smoke/player-shots/*.png
             smoke/*.json
