@@ -1138,6 +1138,27 @@ transaction file and saves each document:
   {"document": "market", "operations": [{"op": "rename", "node": "stall", "name": "Tonic stall"}]}]}
 ```
 
+### Profiling sessions
+
+The Profiler mode shows the Preview's frame dump and ECS system timings.
+For representative numbers, profile a player build instead: `garnet run
+--profiling` records a `.gprof` session (see the garnet-runtime README) to
+`.garnet/profiles/`. **Open Profile Session…** (`profiler.open_session`,
+also a button in the Profiler) lists the project's session files (the
+project root, `.garnet/profiles/` and `.garnet/build/*/`), and **Open Latest
+Profile Session** opens the newest. With a session open the Profiler shows:
+
+- the session's frames, duration, average fps, frame-time percentiles,
+  draws, triangles, GPU time and GC summary;
+- a frame-time histogram, the slowest hitches with their GC pauses and
+  markers, and per-pass CPU/GPU statistics;
+- per-system and per-phase statistics, jobs, markers and counters.
+
+**Close Profile Session** returns to the Preview. The editor only reads the
+file: games never talk to the editor. `Workspace#open_profile_session`,
+`#profile_session_files` and `#profile_summary_json` are the same features
+as API.
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -1162,6 +1183,7 @@ tools:
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
+| `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 

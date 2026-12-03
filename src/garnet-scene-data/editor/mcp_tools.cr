@@ -1,6 +1,7 @@
 require "./mcp"
 require "./headless"
 require "./workspace"
+require "./profile_sessions"
 
 class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
@@ -23,7 +24,10 @@ class Garnet::Editor::Workspace
     (bakes, simulations, batch work); data_schemas, get_data,
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
-    keep_runtime_values inspect and steer the scene running in Preview; get_logs reads the console; get_ui and screenshot show what is on screen.
+    keep_runtime_values inspect and steer the scene running in Preview;
+    list_profile_sessions, open_profile_session and get_profile_summary read
+    profiling sessions recorded by player builds; get_logs reads the console;
+    get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
     command.
@@ -69,7 +73,44 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools + job_tools + inspection_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools +
+      job_tools + inspection_tools + profile_tools
+  end
+
+  private def profile_tools : Array(MCP::Tool)
+    [
+      tool("list_profile_sessions", "Profiling session files (.gprof) recorded by player builds (garnet run --profiling) " \
+                                    "in the project, newest first.") do |_args, reply|
+        files = profile_session_files.map { |file| JSON::Any.new(file) }
+        reply.call(MCP::Reply.json(JSON::Any.new({"sessions" => JSON::Any.new(files), "open" => JSON::Any.new(profile_session_path)})))
+      end,
+      tool("open_profile_session", "Opens a .gprof session in the Profiler (as its Open Profile Session… command does) and returns its summary.",
+        {"path" => {"type" => "string", "description" => "Session file, absolute or relative to the project root"}}, ["path"]) do |args, reply|
+        path = args["path"]?.try(&.as_s?) || raise ArgumentError.new("path is required")
+        profile_errors { open_profile_session(path) }
+        reply.call(MCP::Reply.json(profile_summary_json))
+      end,
+      tool("get_profile_summary", "Statistics of a recorded profiling session: frame-time percentiles and histogram, hitches, " \
+                                  "per-system and per-phase times, render passes and draws, GC pauses, heap and allocation, " \
+                                  "jobs, markers and counters. Defaults to the session open in the Profiler.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
+         "hitch_ms"   => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+        summary = profile_errors do
+          profile_summary_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?),
+            args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
+        end
+        reply.call(MCP::Reply.json(summary))
+      end,
+    ]
+  end
+
+  # Reports unreadable session files to the agent as tool errors.
+  private def profile_errors(&)
+    yield
+  rescue error : Garnet::Profile::FormatError
+    raise ArgumentError.new("#{error.message}")
   end
 
   private def asset_tools : Array(MCP::Tool)

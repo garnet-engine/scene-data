@@ -237,4 +237,83 @@ describe "V3 Materials and Profiler workspaces" do
       end
     end
   end
+  it "opens profile sessions recorded by player builds in ProfilerMode and over MCP" do
+    with_v3_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, test_font, session.active.path,
+        project_session: session, plugins: plugins)
+      begin
+        frames = (0...6).map do |index|
+          interval = index == 4 ? 80_000_000_i64 : 16_000_000_i64
+          Garnet::Profile::FrameSample.new(index.to_u32, index.to_i64 * 16_000_000, interval, 8_000_000_i64, 4_194_304_i64, 0_i64,
+            1024_i64, index == 4 ? 1_u32 : 0_u32, index == 4 ? 3_000_000_i64 : 0_i64, 0, 0_i64)
+        end
+        update = Garnet::Schedule::Phase::Update.value.to_u8
+        recorded = Garnet::Profile::Session.new({"backend" => JSON::Any.new("metal")}, ["game.ai", "scene", "boss_spawn"], frames,
+          frames.map { |frame| Garnet::Profile::SystemSample.new(frame.index, 0_u16, update, 1_u16, 1_000_000_i64) },
+          frames.map { |frame| Garnet::Profile::PassSample.new(frame.index, 1_u16, 2_000_000_i64, 3_000_000_i64, 7, 9, 900_i64) },
+          [Garnet::Profile::MarkerSample.new(4_u32, 2_u16, 64_000_000_i64)], [] of Garnet::Profile::CounterSample,
+          [Garnet::Profile::GCPauseSample.new(4_u32, 65_000_000_i64, 3_000_000_i64, 1_000_000_i64)])
+        base = project.root
+        Dir.mkdir_p(File.join(base, ".garnet", "profiles"))
+        path = File.join(base, ".garnet", "profiles", "desktop-1.gprof")
+        recorded.write(path)
+        File.write(File.join(base, "broken.gprof"), "not a session")
+        # Newest first: the recorded session is the latest.
+        File.touch(File.join(base, "broken.gprof"), Time.utc - 1.hour)
+        editor.frame(1200_f32, 800_f32)
+        url = editor.start_mcp
+
+        listed = call_mcp(editor, url, "list_profile_sessions")["structuredContent"]
+        listed["sessions"].as_a.map(&.as_s).should eq([path, File.join(base, "broken.gprof")])
+        listed["open"].raw.should be_nil
+
+        # Run from the palette, the command switches to the Profiler; remote
+        # commands leave the user's mode alone, so switch first here.
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.profiler")})
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.open_session")})
+        editor.mode.should eq("profiler")
+        editor.frame(1200_f32, 800_f32)
+        ids = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a.compact_map { |node| node["test_id"]?.try(&.as_s?) }
+        ids.should contain("profiler-session-file:#{File.join(".garnet", "profiles", "desktop-1.gprof")}")
+        ids.should contain("profiler-session-file:broken.gprof")
+
+        mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+        mode.open_session(File.join(base, "broken.gprof")).should be_false
+        mode.choosing?.should be_true
+        mode.open_session(path).should be_true
+        mode.choosing?.should be_false
+        editor.profile_session_path.should eq(path)
+        editor.frame(1200_f32, 800_f32)
+        ids = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a.compact_map { |node| node["test_id"]?.try(&.as_s?) }
+        %w[profiler-summary profiler-session-frames profiler-session-gc profiler-pass:0:scene profiler-system:game.ai
+          profiler-hitch:4 profiler-marker:4:boss_spawn profiler-close-session].each { |id| ids.should contain(id) }
+
+        summary = call_mcp(editor, url, "get_profile_summary")["structuredContent"]
+        summary["path"].should eq(path)
+        summary["frames"].should eq(6)
+        summary["meta"]["backend"].should eq("metal")
+        summary["hitches"][0]["frame"].should eq(4)
+        summary["passes"][0]["gpu_milliseconds"]["p50"].as_f.should eq(3.0)
+        summary["gc"]["collections"].should eq(1)
+        ranged = call_mcp(editor, url, "get_profile_summary", {"from_frame" => JSON::Any.new(0_i64), "to_frame" => JSON::Any.new(2_i64)})
+        ranged["structuredContent"]["frames"].should eq(3)
+        bad = call_mcp(editor, url, "get_profile_summary", {"path" => JSON::Any.new("broken.gprof")})
+        bad["isError"].as_bool.should be_true
+
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.close_session")})
+        editor.profile_session.should be_nil
+        opened = call_mcp(editor, url, "open_profile_session", {"path" => JSON::Any.new(File.join(".garnet", "profiles", "desktop-1.gprof"))})
+        opened["structuredContent"]["frames"].should eq(6)
+        editor.profile_session_path.should eq(path)
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.close_session")})
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.open_latest_session")})
+        editor.profile_session_path.should eq(path)
+      ensure
+        editor.close
+      end
+    end
+  end
 end
