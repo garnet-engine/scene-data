@@ -3,6 +3,7 @@ require "./commands"
 require "./session"
 require "./gizmos"
 require "./gizmos_2d"
+require "./sandbox"
 
 module Garnet::Editor
   # The editor state a mode or plugin may read and change through its
@@ -30,6 +31,14 @@ module Garnet::Editor
 
     # The id of the mode the user sees.
     abstract def mode : String
+
+    # Opens a sandbox stage the editor advances every frame until
+    # `#close_sandbox` (see `SandboxStage`).
+    abstract def open_sandbox(*, floor : Bool = true, lighting : Bool = true, pawn : Bool = false,
+                              pawn_model : String? = nil, floor_size : Float64 = 40.0) : SandboxStage
+
+    # Stops and forgets a sandbox stage.
+    abstract def close_sandbox(stage : SandboxStage) : Nil
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top

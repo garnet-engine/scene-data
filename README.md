@@ -722,6 +722,8 @@ Modes and plugins reach the running editor through their
   Values are kept per project in `.garnet/settings.json`.
 - **`jobs`** runs long work off the editor thread (see
   [Background jobs](#background-jobs)).
+- **`open_sandbox`** and **`close_sandbox`** give a mode a throwaway
+  world to try assets in (see [Sandbox stages](#sandbox-stages)).
 
 A `WorkbenchPlugin` is the plugin kind for UI contributions. It runs after
 commands are registered, so its menu items and buttons can name any
@@ -807,6 +809,53 @@ job.on_failure { |error| context.report(error) }
   cancels its jobs and waits for them.
 - `JobRunner#wait(timeout)` polls until every job finishes, for headless
   tools and specs.
+
+### Sandbox stages
+
+Modes that try out one asset (Props, Characters, Physics, Controls & Feel,
+VFX, Look Dev) open a sandbox stage instead of editing the user's scene:
+a throwaway Preview World with a floor, a sky and a sun, an orbit camera
+and an optional test pawn.
+
+```crystal
+stage = context.open_sandbox(pawn: true)
+crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
+stage.frame(crate) # point the camera at it
+stage.start        # simulate
+panel << context.workspace.sandbox_view(stage)
+# later
+context.close_sandbox(stage)
+```
+
+- **A scene that is never saved.** `SandboxStage#document` is an ordinary
+  scene document, so `place` (a scene asset, or a node built in a block),
+  `move`, `remove` and `clear` are undoable scene edits. The stage's own
+  nodes (`sandbox.floor`, `sandbox.environment`, `sandbox.sun`,
+  `sandbox.camera`, `sandbox.pawn`) can't be removed or reused.
+- **Only registered components.** The floor uses `garnet.terrain3d` and
+  `garnet.collider3d`, the sky `garnet.environment3d`, the sun
+  `garnet.light3d`, the camera `garnet.camera3d` and the pawn
+  `garnet.character_controller3d`, each only when the registry has it
+  (`Standard3D.register` and `World3D.register` provide them, and
+  `garnet-physics3d-scene/scene_data` the collider).
+  `garnet.transform3d` is required, and so is the controller for a pawn.
+- **Simulated like Preview.** `start` builds the document into a World of
+  its own, with the World plugins the editor host uses for Preview
+  (`Workspace#sandbox_world_setup`), physics simulating when
+  `garnet-physics3d-scene` is loaded. The editor calls `advance` on every
+  open stage each frame: edits reach the running World through
+  `Registry#sync_live` (or rebuild it when they can't), then it simulates
+  the frame's time (at most `MAX_STEP`) unless `paused?`. `step` runs one
+  fixed step, `restart` starts over from the document, `stop` throws the
+  World away.
+- **Camera.** `orbit(yaw, pitch)`, `pan(right, up)`, `zoom(factor)`,
+  `look_at(point, distance)` and `frame(id)` steer the camera around its
+  `focus`. Modes map their own input to these.
+- **Drawing.** `Workspace#sandbox_view(stage)` is a panel that draws the
+  running stage through its camera with the viewport's renderer
+  (`WorkshopViewport#render`), the way the game view draws Preview.
+- Closing the editor stops every stage. Outside the editor, create a
+  `SandboxStage` with a registry and call `advance` yourself.
 
 ### Open a project
 

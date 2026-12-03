@@ -327,3 +327,27 @@ describe Garnet::Editor::JobRunner do
     end
   end
 end
+
+describe Garnet::Editor::SandboxStage do
+  it "opens a sandbox stage from the context that the editor advances every frame" do
+    with_project do |editor, _root|
+      context = editor.mode_context
+      stage = context.open_sandbox
+      editor.sandboxes.should eq([stage])
+      marker = stage.place(id: "marker") { |draft, id| draft.append(id, "#{id}.tip") }
+      stage.start
+      stage.camera.should_not be_nil
+      2.times { editor.frame(1260_f32, 820_f32, delta: 50.milliseconds) }
+      stage.time.should be_close(0.1, 1e-9)
+      (stage.instance || fail "not running")[marker]?.should_not be_nil
+      view = editor.sandbox_view(stage)
+      view[Garnet::UI::Semantics].test_id.should eq("sandbox-view")
+
+      # The user's scene is untouched.
+      editor.document.nodes.map(&.id).should_not contain("marker")
+      context.close_sandbox(stage)
+      stage.running?.should be_false
+      editor.sandboxes.should be_empty
+    end
+  end
+end
