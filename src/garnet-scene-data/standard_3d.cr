@@ -470,6 +470,98 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.decal3d", version: 1, label: "Projected Decal", category: "Rendering",
+      description: "Scene-depth PBR projected box decal (Albedo+Alpha, Normal, ORM, angle & depth fade)")]
+    struct Decal3D
+      include Authored
+
+      @[Property(asset: "texture", label: "Albedo")]
+      getter albedo : String?
+
+      @[Property(asset: "texture", label: "Normal Map")]
+      getter normal_map : String?
+
+      @[Property(asset: "texture", label: "ORM Map")]
+      getter orm_map : String?
+
+      @[Property(asset: "texture", label: "Occlusion Map")]
+      getter occlusion_map : String?
+
+      @[Property(asset: "texture", label: "Emissive Map")]
+      getter emissive_map : String?
+
+      @[Property(label: "Size")]
+      getter size : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(1_f32, 1_f32, 1_f32)
+
+      @[Property(label: "Tint")]
+      getter tint : Garnet::Color = Garnet::Color::WHITE
+
+      @[Property(min: 0.0, max: 1.0, label: "Opacity")]
+      getter opacity : Float32 = 1.0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Metallic")]
+      getter metallic : Float32 = 0.0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Roughness")]
+      getter roughness : Float32 = 0.8_f32
+
+      @[Property(min: 0.0, max: 4.0, label: "Normal Scale")]
+      getter normal_scale : Float32 = 1.0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Occlusion Strength")]
+      getter occlusion_strength : Float32 = 1.0_f32
+
+      @[Property(label: "Emission")]
+      getter emission : Garnet::Color = Garnet::Color::BLACK
+
+      @[Property(min: 0.0, max: 0.99, label: "Angle Cutoff")]
+      getter angle_cutoff : Float32 = 0.25_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Angle Fade")]
+      getter angle_fade : Float32 = 0.2_f32
+
+      @[Property(min: 0.0, max: 0.5, label: "Depth Fade")]
+      getter depth_fade : Float32 = 0.15_f32
+
+      @[Property(min: 0.0, max: 0.5, label: "Edge Fade")]
+      getter edge_fade : Float32 = 0.05_f32
+
+      @[Property(label: "ORM Packed")]
+      getter? orm_packed : Bool = true
+
+      @[Property(label: "Unlit")]
+      getter? unlit : Bool = false
+
+      @[Property(label: "Sort Order")]
+      getter sort_order : Int32 = 0
+
+      def initialize(@albedo = nil, @normal_map = nil, @orm_map = nil, @occlusion_map = nil, @emissive_map = nil,
+                     @size = Garnet::Math::Vec3.new(1_f32, 1_f32, 1_f32), @tint = Garnet::Color::WHITE,
+                     @opacity = 1.0_f32, @metallic = 0.0_f32, @roughness = 0.8_f32,
+                     @normal_scale = 1.0_f32, @occlusion_strength = 1.0_f32, @emission = Garnet::Color::BLACK,
+                     @angle_cutoff = 0.25_f32, @angle_fade = 0.2_f32, @depth_fade = 0.15_f32, @edge_fade = 0.05_f32,
+                     @orm_packed = true, @unlit = false, @sort_order = 0)
+      end
+
+      def component(resolver : Proc(String, G::Texture?)? = nil) : S::Decal3D
+        S::Decal3D.new(
+          resolve_tex(albedo, resolver),
+          normal_map: resolve_tex(normal_map, resolver),
+          orm_map: resolve_tex(orm_map, resolver),
+          occlusion_map: resolve_tex(occlusion_map, resolver),
+          emissive_map: resolve_tex(emissive_map, resolver),
+          size: size, tint: tint, opacity: opacity, metallic: metallic, roughness: roughness,
+          normal_scale: normal_scale, occlusion_strength: occlusion_strength, emission: emission,
+          angle_cutoff: angle_cutoff, angle_fade: angle_fade, depth_fade: depth_fade, edge_fade: edge_fade,
+          orm_packed: orm_packed?, unlit: unlit?, sort_order: sort_order
+        )
+      end
+
+      private def resolve_tex(id : String?, resolver : Proc(String, G::Texture?)?) : G::Texture?
+        id ? resolver.try(&.call(id)) : nil
+      end
+    end
+
     # Registers all standard 3D scene, lighting, effect, and trigger schemas.
     def self.register(registry : Registry, *,
                       texture_resolver : Proc(String, G::Texture?)? = nil) : Nil
@@ -487,6 +579,7 @@ module Garnet::SceneData
       registry.register(Edges3D, S::Edges3D, live: true) { |e| e.component }
       registry.register(PlanarReflection3D, S::PlanarReflection3D, live: true) { |r| r.component }
       registry.register(PostProcess3D, S::PostProcess3D, live: true) { |p| p.component(texture_resolver) }
+      registry.register(Decal3D, S::Decal3D, live: true) { |d| d.component(texture_resolver) }
       ShaderMaterials.register_builtin(registry)
       MaterialAssets.register(registry, texture_resolver: texture_resolver)
     end
