@@ -46,8 +46,11 @@ module Garnet::SceneData
   end
 
   # Authored `SceneData` schemas for modular 3D world, terrain, water, foliage,
-  # particles, light shafts, flipbook sprites, atmosphere presets, collision,
-  # character movement, camera follow, models, and floating popups.
+  # particles, light shafts, flipbook sprites, atmosphere presets, walk
+  # surfaces, character movement, camera follow, models, and floating popups.
+  #
+  # Colliders (`garnet.collider3d`) are physics components, registered by
+  # `garnet-physics3d-scene/scene_data`.
   module World3D
     alias G = Garnet::Graphics
     alias S = Garnet::Scene::Components
@@ -503,43 +506,6 @@ module Garnet::SceneData
       end
     end
 
-    @[Component(id: "garnet.collider3d", version: 1, label: "Collider 3D", category: "Physics",
-      description: "Solid OBB box, cylinder, or sphere collision volume")]
-    struct Collider3D
-      include Authored
-
-      @[Property(label: "Shape")]
-      getter shape : S::Collider3D::Shape = S::Collider3D::Shape::Box
-
-      @[Property(label: "Half Extents")]
-      getter half_extents : V = V.new(1.0_f32, 1.0_f32, 1.0_f32)
-
-      @[Property(min: 0.05, max: 100.0, label: "Radius")]
-      getter radius : Float32 = 1.0_f32
-
-      @[Property(min: 0.05, max: 100.0, label: "Height")]
-      getter height : Float32 = 2.0_f32
-
-      @[Property(label: "Offset")]
-      getter offset : V = V.new
-
-      @[Property(label: "Solid")]
-      getter? solid : Bool = true
-
-      @[Property(label: "Tag")]
-      getter tag : String = ""
-
-      def initialize(@shape = S::Collider3D::Shape::Box,
-                     @half_extents = V.new(1.0_f32, 1.0_f32, 1.0_f32),
-                     @radius = 1.0_f32, @height = 2.0_f32,
-                     @offset = V.new, @solid = true, @tag = "")
-      end
-
-      def component : S::Collider3D
-        S::Collider3D.new(shape, half_extents, radius, height, offset, solid?, tag)
-      end
-    end
-
     @[Component(id: "garnet.walk_surface3d", version: 1, label: "Walk Surface 3D", category: "Physics",
       description: "Elevated walkable deck, pier, bridge, or sloped ramp")]
     struct WalkSurface3D
@@ -704,7 +670,6 @@ module Garnet::SceneData
       registry.register(Flipbook3D, S::Flipbook3D, live: true) { |f| f.component(texture_resolver) }
       registry.register(ContactShadow3D, S::ContactShadow3D, live: true) { |c| c.component }
       registry.register(AtmospherePresets3D, S::AtmospherePresets3D, live: true) { |a| a.component }
-      registry.register(Collider3D, S::Collider3D, live: true) { |c| c.component }
       registry.register(WalkSurface3D, S::WalkSurface3D, live: true) { |w| w.component }
       registry.register(CharacterController3D, S::CharacterController3D, live: true) { |c| c.component }
       registry.register(CameraFollow3D, S::CameraFollow3D, live: true) { |c| c.component }

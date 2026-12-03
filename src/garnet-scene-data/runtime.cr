@@ -107,6 +107,9 @@ module Garnet::SceneData
       if @register_standard_3d && !reg.schema?("garnet.terrain3d")
         World3D.register(reg, texture_resolver: @texture_resolver)
       end
+      if @register_standard_3d
+        SceneData.register_physics(reg)
+      end
       if @register_ui_actions && !reg.schema?("garnet.ui.actions")
         UIActions.register(reg)
       end
@@ -690,5 +693,17 @@ module Garnet::SceneData
         @manager = nil
       end
     end
+  end
+end
+
+module Garnet::SceneData
+  # Registers the physics schemas (`garnet.collider3d`,
+  # `garnet.rigid_body3d`) when `garnet-physics3d-scene/scene_data` is
+  # loaded; otherwise does nothing.
+  def self.register_physics(registry : Registry) : Nil
+    {% if Garnet.has_constant?(:Physics3D) && Garnet::Physics3D.has_constant?(:Scene) &&
+            Garnet::Physics3D::Scene.has_constant?(:SchemaPlugin) %}
+      Garnet::Physics3D::Scene.register(registry)
+    {% end %}
   end
 end
