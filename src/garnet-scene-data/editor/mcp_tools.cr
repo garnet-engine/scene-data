@@ -16,7 +16,10 @@ class Garnet::Editor::Workspace
     undo_document, redo_document, save_document, create_document and
     get_document_schema edit any registered text asset document kind (data
     tables, materials, and plugin kinds such as sprite sheets or animation
-    graphs) with revision-checked undoable operations; data_schemas, get_data,
+    graphs) with revision-checked undoable operations; apply_transaction
+    edits several documents and scenes as one all-or-nothing step (renames,
+    reference fix-ups) that undo_transaction and redo_transaction revert
+    together; data_schemas, get_data,
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview; get_logs reads the console; get_ui and screenshot show what is on screen.
@@ -65,7 +68,7 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + inspection_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools + inspection_tools
   end
 
   private def asset_tools : Array(MCP::Tool)
@@ -541,6 +544,8 @@ class Garnet::Editor::Workspace
       state["open_data"] = JSON.parse(session.data_ids.to_json)
       state["open_documents"] = JSON.parse(session.document_ids.to_json)
       state["document_kinds"] = JSON.parse(session.documents.kinds.to_json)
+      state["transaction_undo"] = JSON::Any.new(session.transactions.last_undo.try(&.label))
+      state["transaction_redo"] = JSON::Any.new(session.transactions.last_redo.try(&.label))
     end
     JSON::Any.new(state)
   end

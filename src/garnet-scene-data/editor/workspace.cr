@@ -473,6 +473,7 @@ class Garnet::Editor::Workspace
       c.register("project.stop_player", "Stop Player", category: "Project", enabled: -> { !@build.nil? }) { stop_build }
       c.register("editor.rebuild", "Rebuild Editor", category: "Project") { request_restart }
     end
+    register_transaction_commands
     scenes = "scenes"
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
     c.register("scene.delete", "Delete", category: "Scene", keys: ["delete", "backspace"], mode: scenes) { delete_node }
@@ -678,6 +679,7 @@ class Garnet::Editor::Workspace
   end
 
   def history(undo : Bool) : Nil
+    return if transaction_history(undo)
     if @mode_context && active_mode.history(undo)
       build_toolbar
       return
@@ -3065,3 +3067,4 @@ require "./multi_scene"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"
+require "./transaction_view"

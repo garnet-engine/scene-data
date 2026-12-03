@@ -69,3 +69,36 @@ describe "several open scenes in one hierarchy" do
     end
   end
 end
+
+describe "multi-document transactions in the editor" do
+  it "undoes a transaction across scenes from either scene's Undo, and falls back once one changes" do
+    with_two_scenes do |editor, session|
+      parts = [
+        Garnet::Editor::TransactionPart.new("workshop.main", [JSON.parse(Garnet::SceneData::Operation.rename("crate", "Beacon crate").to_json)]),
+        Garnet::Editor::TransactionPart.new("workshop.beacon", [JSON.parse(Garnet::SceneData::Operation.rename("lamp", "Crate lamp").to_json)]),
+      ]
+      name = ->(scene : String, id : String) { session.scene(scene).document.nodes.find!(&.id.==(id)).name }
+      editor.transact("Link crate and lamp", parts)
+      {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq({"Beacon crate", "Crate lamp"})
+      editor.history_target.should eq("workshop.main")
+      editor.console_messages.last.should contain("Link crate and lamp")
+
+      editor.run_command("workspace.undo").should be_true
+      name.call("workshop.main", "crate").should_not eq("Beacon crate")
+      name.call("workshop.beacon", "lamp").should_not eq("Crate lamp")
+      editor.run_command("workspace.redo").should be_true
+      {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq({"Beacon crate", "Crate lamp"})
+
+      # An edit of its own in the beacon scene: Undo there acts on that edit,
+      # and the transaction can no longer be undone as a whole.
+      editor.open_scene("workshop.beacon")
+      editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Lone lamp"))
+      editor.run_command("workspace.undo").should be_true
+      name.call("workshop.beacon", "lamp").should eq("Crate lamp")
+      name.call("workshop.main", "crate").should eq("Beacon crate")
+      editor.commands["transaction.undo"].enabled?.should be_true
+      expect_raises(Garnet::SceneData::Error, /changed since/) { editor.undo_transaction }
+      editor.commands["transaction.undo"].enabled?.should be_false
+    end
+  end
+end

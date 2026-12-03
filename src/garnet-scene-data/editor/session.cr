@@ -1,4 +1,5 @@
 require "./project"
+require "./transactions"
 
 module Garnet::Editor
   # Holds the open scenes of a project and publishes asset imports to them together.
@@ -26,6 +27,8 @@ module Garnet::Editor
     @result : ImportResult | Exception | Nil
     @lock = Thread::Mutex.new
     @added : String?
+    # Multi-document transactions over the open documents (see `#transact`).
+    getter transactions : TransactionHistory = TransactionHistory.new { nil }
 
     # Opens *project* and its startup scene, or *scene* when given.
     #
@@ -40,6 +43,7 @@ module Garnet::Editor
       @project.register_assets(@registry, @database, @artifacts)
       @active_id = @database.entry(scene || @project.startup(@database)).reference
       @scenes[@active_id] = open(@active_id)
+      @transactions = TransactionHistory.new { |reference| open_target?(reference) }
     end
 
     def active : SceneFile
@@ -323,7 +327,47 @@ module Garnet::Editor
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
       @data_files = data_files
       @asset_files = asset_files
+      # The documents were reopened, so recorded transactions no longer apply.
+      @transactions.clear
       true
+    end
+
+    # Applies *parts* to several documents (scenes and editable assets,
+    # opened as needed) as one transaction: all of them change or none does,
+    # each document gets one undo entry, and `#transactions` records one
+    # step that undoes and redoes them together. Each part's `revision`, when
+    # given, must match its document. Raises `SceneData::Error`: a failing
+    # part's error has its document's reference prefixed to its `path`
+    # (`items:rows.sword`), and `duplicate` when a document appears twice.
+    def transact(label : String, parts : Array(TransactionPart)) : Transaction
+      @transactions.apply(label, parts, parts.map { |part| target(part.document) })
+    end
+
+    # Checks *parts* as `#transact` would, without changing anything, and
+    # returns each document's tree as it would be.
+    def check_transaction(parts : Array(TransactionPart)) : Array(JSON::Any)
+      @transactions.check(parts, parts.map { |part| target(part.document) })
+    end
+
+    # The transaction target for document *id*, opening it if needed.
+    def target(id : String) : TransactionTarget
+      entry = @database.entry(id)
+      if entry.kind == "scene"
+        SceneTarget.new(scene(entry.reference))
+      else
+        file = document(entry.reference)
+        AssetTarget.new(file, @documents[file.kind], @registry)
+      end
+    end
+
+    # The transaction target for document *id* if it is open, else nil.
+    def open_target?(id : String) : TransactionTarget?
+      reference = @database.entry?(id).try(&.reference) || id
+      if scene = @scenes[reference]?
+        SceneTarget.new(scene)
+      elsif file = open_document?(reference)
+        @documents[file.kind]?.try { |type| AssetTarget.new(file, type, @registry) }
+      end
     end
 
     # Writes recovery drafts for unsaved scenes.

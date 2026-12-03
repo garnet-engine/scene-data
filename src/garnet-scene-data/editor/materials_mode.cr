@@ -110,6 +110,10 @@ module Garnet::Editor
       {doc.try(&.can_undo?) || false, doc.try(&.can_redo?) || false}
     end
 
+    def history_document : String?
+      current_file.try(&.reference)
+    end
+
     def open_material(reference : String) : Nil
       session = context.session || return
       file = session.data(reference)

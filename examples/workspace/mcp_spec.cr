@@ -102,7 +102,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema get_logs get_ui get_frame_dump screenshot])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select get_schema get_overrides apply_to_source extract_materials create_variant get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions get_logs get_ui get_frame_dump screenshot])
     end
   end
 
@@ -324,6 +324,37 @@ describe "the editor's MCP server" do
     with_mcp_editor do |editor, url|
       MCPFixture.call(editor, url, "list_assets")["isError"].as_bool.should be_true
       MCPFixture.call(editor, url, "list_documents")["isError"].as_bool.should be_true
+    end
+  end
+
+  it "applies, lists, undoes and redoes multi-document transactions" do
+    with_mcp_project do |editor, url, _root|
+      rename = ->(node : String, label : String) { JSON.parse(Garnet::SceneData::Operation.rename(node, label).to_json) }
+      documents = JSON.parse([
+        {"document" => "workshop.main", "operations" => [rename.call("crate", "Agent crate")]},
+        {"document" => "workshop.beacon", "operations" => [rename.call("lamp", "Agent lamp")]},
+      ].to_json)
+      preview = MCPFixture.call(editor, url, "apply_transaction", {"documents" => documents, "dry_run" => JSON::Any.new(true)})["structuredContent"]
+      preview["documents"].as_a.map(&.["document"].as_s).should eq(%w[workshop.main workshop.beacon])
+      editor.session.try(&.transactions.last_undo).should be_nil
+
+      applied = MCPFixture.call(editor, url, "apply_transaction", {"label" => JSON::Any.new("Rename props"), "documents" => documents})
+      applied["isError"].as_bool.should be_false
+      applied["structuredContent"]["label"].should eq("Rename props")
+      MCPFixture.call(editor, url, "get_state")["structuredContent"]["transaction_undo"].should eq("Rename props")
+      listed = MCPFixture.call(editor, url, "list_transactions")["structuredContent"]
+      {listed["undo"].as_a.size, listed["can_undo"].as_bool}.should eq({1, true})
+
+      session = editor.session || fail "no session"
+      lamp = -> { session.scene("workshop.beacon").document.nodes.find!(&.id.==("lamp")).name }
+      MCPFixture.call(editor, url, "undo_transaction")["isError"].as_bool.should be_false
+      lamp.call.should_not eq("Agent lamp")
+      MCPFixture.call(editor, url, "redo_transaction")["isError"].as_bool.should be_false
+      lamp.call.should eq("Agent lamp")
+
+      bad = JSON.parse([{"document" => "workshop.main", "operations" => [rename.call("ghost", "Boo")]}].to_json)
+      failed = MCPFixture.call(editor, url, "apply_transaction", {"documents" => bad})["structuredContent"]
+      {failed["code"], failed["path"]}.should eq({"unknown_entity", "workshop.main:ghost"})
     end
   end
 

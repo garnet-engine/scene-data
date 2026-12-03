@@ -1044,6 +1044,57 @@ next to `hero.paint/`). `AssetFile#save` writes the JSON tree only, so those
 modes also need a save hook that writes the side files with the JSON; that
 lands with the first of them.
 
+### Multi-document transactions
+
+Renames and reference fix-ups touch several documents at once: an item
+renamed in a data table, the tables and scenes that name it. A transaction
+applies one batch of operations to each document as a single step:
+
+```crystal
+parts = [
+  Garnet::Editor::TransactionPart.new("items", [rename_row], revision: 4_u64),
+  Garnet::Editor::TransactionPart.new("shops", [set_item]),
+  Garnet::Editor::TransactionPart.new("market", [rename_node]), # a scene
+]
+transaction = session.transact("Rename potion to tonic", parts)
+session.transactions.undo # reverts all three
+session.transactions.redo
+```
+
+- **All or nothing.** `ProjectSession#transact` opens what it needs, checks
+  every `revision` guard, then runs every batch on a scratch copy, and only
+  then applies them. A failing part changes nothing; its error keeps its
+  `code` and puts the document first in its `path` (`shops:rows.morning`).
+  A document named twice is a `duplicate`. `#check_transaction` returns the
+  resulting trees without applying anything.
+- **One undo step.** Each document's history gets its part as usual, and
+  `session.transactions` (a `TransactionHistory`) records one step that
+  undoes and redoes the parts together, last document first.
+- **Revision guards on undo.** The step stays whole while every document is
+  the same open object at the revision the transaction left it at. Once one
+  changes on its own, or is closed or reloaded, undoing the whole step fails
+  with `revision_conflict` naming that document and the step is dropped;
+  each part can still be undone in its own document. Reloading after an
+  import clears the history.
+
+**Undo routing in the editor.** A mode says which document its Undo acts on
+with `EditorMode#history_document` (Data and Materials return the open
+asset; modes that leave Undo to the editor act on the open scene). When the
+newest transaction includes that document and is still whole, Undo and
+Redo revert or reapply the entire transaction; otherwise they act on the
+one document, as before. The commands `transaction.undo` and
+`transaction.redo` (Edit category) step the newest transaction from any
+mode. `Workspace#transact` applies one and refreshes the panels.
+
+From the CLI, `garnet asset apply --batch FILE [--dry-run]` applies a
+transaction file and saves each document:
+
+```json
+{"label": "Rename potion", "documents": [
+  {"document": "items", "operations": [{"op": "rename_row", "row": "potion", "id": "tonic"}], "revision": 4},
+  {"document": "market", "operations": [{"op": "rename", "node": "stall", "name": "Tonic stall"}]}]}
+```
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -1063,6 +1114,7 @@ tools:
 | `apply_operations` with `document` | Apply operations to any registered editable asset document (data, material, or plugin kinds) as one undoable edit |
 | `list_documents`, `get_document`, `create_document` | List, read or create any registered editable [asset document](#editable-asset-documents) |
 | `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
+| `apply_transaction`, `undo_transaction`, `redo_transaction`, `list_transactions` | Apply operations to several scenes and documents as one all-or-nothing [transaction](#multi-document-transactions) (optionally `dry_run`), and step or list transactions |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
