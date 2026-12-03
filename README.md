@@ -650,7 +650,7 @@ command:
 ```
 
 The keymap is `$GARNET_KEYMAP`, else `garnet/keymap.json` under
-`$XDG_CONFIG_HOME` (default `~/.config`). `mod` is ⌘ on macOS and Ctrl
+`$XDG_CONFIG_HOME` (default `~/.config`, or `%APPDATA%` on Windows). `mod` is ⌘ on macOS and Ctrl
 elsewhere, and an empty list unbinds a command. Captures ignore the
 keymap.
 
@@ -881,6 +881,23 @@ project=scene-data/examples/workspace
 example `[{"op":"rename","node":"rotor","name":"Main rotor"}]`. Omit
 `--dry-run` to save. One rejected operation rolls back the batch. These
 commands use the same registry and document transactions as Workshop.
+
+### Captures and Windows
+
+`GARNET_EDITOR_CAPTURE=DIR` renders the editor in a hidden window and saves
+`DIR/editor.png`. `GARNET_CAPTURE_FRAMES=N` (with `GARNET_CAPTURE_DIR`,
+default `garnet-captures`) instead runs the interactive editor, visible and
+with its render thread, saves frame N as `editor-frame-0000N.png` and quits;
+smoke tests use it to check the real editor renders.
+
+On Windows, `garnet edit` needs the MSVC toolchain, GLFW and the vcpkg
+libraries (`vcpkg install "harfbuzz[core]" fribidi libunibreak tree-sitter
+--triplet x64-windows`, with `installed\x64-windows\lib` on
+`CRYSTAL_LIBRARY_PATH` and `installed\x64-windows\bin` on `PATH`); see
+`garnet doctor`. Build and Play run the checkout's `.garnet\bin\garnet.exe`
+(made by `scripts\garnet.cmd`) or `garnet` on `PATH`, and players are
+published to `.garnet\bin\<executable>-<profile>.exe` with their DLLs.
+CI covers this end to end on a GPU-less runner with Mesa llvmpipe.
 
 ### Asset browser
 
