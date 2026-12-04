@@ -117,6 +117,8 @@ class Garnet::Editor::Workspace
   @plugin_views = {} of Symbol => Entity
   @code_workspace : Entity
   @hierarchy : Entity
+  # Holds the scene tab strip over the Scene view (see `#scene_tab_strip`).
+  @scene_tab_holder : Entity
   @inspector : Entity
   @palette : Entity
   @palette_entries : Entity
@@ -255,6 +257,8 @@ class Garnet::Editor::Workspace
     @scene_tools = toolbar("Scene tools")
     @game_tools = toolbar("Preview controls")
     scene_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
+    @scene_tab_holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32)))
+    scene_dock << @scene_tab_holder
     scene_dock << @scene_tools
     scene_dock << viewport.scene_panel
     game_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
@@ -309,6 +313,7 @@ class Garnet::Editor::Workspace
     end
     restore_layout
     build_hierarchy_panel
+    scene_tab_strip.try { |strip| @scene_tab_holder << strip.entity }
     build_toolbar
     if session = @project_session
       controls = inline
@@ -481,6 +486,7 @@ class Garnet::Editor::Workspace
     end
     register_transaction_commands
     register_hierarchy_commands
+    register_tab_commands
     register_job_commands
     scenes = "scenes"
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
@@ -2943,6 +2949,7 @@ require "./editor_session"
 require "./code_tools"
 require "./multi_scene"
 require "./workspace_hierarchy"
+require "./workspace_tabs"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"
