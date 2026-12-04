@@ -1233,8 +1233,8 @@ Heavy-data documents keep their payloads in side files (see below).
 
 A kind whose documents carry heavy binary payloads (pixels, samples,
 meshes) keeps them in side files beside the JSON rather than in the tree.
-The `DocumentType` declares their suffixes and the document hands over and
-takes back the bytes:
+The `DocumentType` declares their patterns and the document hands over and
+takes back the bytes, keyed by each file's suffix:
 
 ```crystal
 class PaintDocumentType < Garnet::SceneData::DocumentType
@@ -1254,18 +1254,32 @@ class PaintDocument < Garnet::SceneData::AssetDocument
 end
 ```
 
+A pattern (`SceneData::SideFile::Pattern`) is a suffix appended to the main
+file's path. Its last segment may use `*` for one file name, so
+`".takes/*.flac"` names every FLAC file in `voice.audio.json.takes/`, and
+the document's keys are then `".takes/intro.flac"` and so on. Other shards
+add patterns to a kind they don't own, such as a mode that keeps a
+heavy-data format of its own beside another shard's documents:
+
+```crystal
+documents.register_side_files("terrain", [".erosion/*.bin"]) # in a DocumentPlugin
+documents.side_files("terrain") # the type's patterns, then registered ones
+```
+
 `AssetFile` loads them when the document opens and writes them when it
 saves, in one `FileCommit` with the main file: side files first, the main
 file last. Each side file starts with a one-line stamp holding the SHA-256
 of the main file it was saved with (`SceneData::SideFile`), so a side file
 left by an interrupted save or edited outside the editor fails to open
 with `revision_conflict` instead of pairing the JSON with the wrong
-payload. A declared side file the document leaves out is removed on save.
-Edits that change a payload must advance the document's `revision`; the
-editor compares payload digests to tell whether it is unsaved. Pick
-suffixes no importer claims, or the asset database tracks the side files
-as assets of their own. Importers that read side files strip the stamp
-with `SceneData::SideFile.read`.
+payload. A side file on disk the document no longer lists is removed on
+save, along with a side-file folder that leaves empty, and a key no pattern
+names is refused. Edits that change a payload must advance the document's
+`revision`; the editor compares payload digests to tell whether it is
+unsaved. The editor's asset database ignores side files
+(`DocumentRegistry#side_file?`, through `Content::AssetDatabase#ignore`), so
+an importer of their extension never claims them. Importers that read side
+files strip the stamp with `SceneData::SideFile.read`.
 
 #### Saving several files
 
@@ -1312,11 +1326,16 @@ session.transactions.redo
   `session.transactions` (a `TransactionHistory`) records one step that
   undoes and redoes the parts together, last document first.
 - **Revision guards on undo.** The step stays whole while every document is
-  the same open object at the revision the transaction left it at. Once one
-  changes on its own, or is closed or reloaded, undoing the whole step fails
-  with `revision_conflict` naming that document and the step is dropped;
-  each part can still be undone in its own document. Reloading after an
-  import clears the history.
+  the same open object with the contents the transaction left it at. An
+  outside change that was itself reverted (an edit and then the document's
+  own Undo) doesn't count, even though the revision moved on: undo and redo
+  then check that each document lands on the tree its part recorded, and
+  put the document back and refuse when its own history held another edit
+  on top (say, an edit reverted by hand, or an edit that dropped the
+  document's own redo). Once a document's contents differ, or it is closed
+  or reloaded, undoing the whole step fails with `revision_conflict` naming
+  that document and the step is dropped; each part can still be undone in
+  its own document. Reloading after an import clears the history.
 
 **Binding widgets to documents.** `Editor::DocumentTarget(T)` is a
 `UI::Target` for a value inside an open asset document, so an inspector

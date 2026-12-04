@@ -311,6 +311,106 @@ describe "multi-document transactions" do
     end
   end
 
+  it "undoes and redoes as a whole after an outside edit that was itself undone" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        items = session.data("items").document
+        start = TransactionSpec.state(session)
+        rename = session.transact("Rename potion", TransactionSpec.rename_parts)
+        renamed = TransactionSpec.state(session)
+        left = items.revision
+        # The items table's own edit, then its own Undo: the revision moved
+        # on, but the table is back where the session left it.
+        items.apply(Garnet::SceneData::DataOperation.set("tonic", "price", JSON::Any.new(40_i64)))
+        items.undo.should be_true
+        items.revision.should_not eq(left)
+        history.current?(rename).should be_true
+        history.undo.should be(rename)
+        TransactionSpec.state(session).should eq(start)
+        TransactionSpec.values(session)[0].should eq(25)
+        items.can_redo?.should be_true
+
+        # The same on the way back: the offers table's own Redo and Undo of
+        # its part between the session's Undo and Redo.
+        offers = session.data("offers").document
+        offers.redo.should be_true
+        offers.undo.should be_true
+        history.redo.should be(rename)
+        TransactionSpec.state(session).should eq(renamed)
+        history.undo.should be(rename)
+        history.redo.should be(rename)
+        TransactionSpec.state(session).should eq(renamed)
+
+        # A later transaction keeps the older one undoable too.
+        items.apply(Garnet::SceneData::DataOperation.set("tonic", "price", JSON::Any.new(40_i64)))
+        items.undo.should be_true
+        reprice = session.transact("Reprice", [TransactionSpec.part("items", %({"op":"set","row":"tonic","key":"price","value":30}))])
+        history.undo.should be(reprice)
+        history.undo.should be(rename)
+        TransactionSpec.state(session).should eq(start)
+        TransactionSpec.values(session)[0].should eq(25)
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "still refuses when an outside edit was reverted by another edit, not undone" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        items = session.data("items").document
+        session.transact("Rename potion", TransactionSpec.rename_parts)
+        renamed = TransactionSpec.values(session)
+        # Two edits of the table's own that cancel out: its contents match,
+        # but its own Undo would now undo the second edit, not the rename.
+        items.apply(Garnet::SceneData::DataOperation.set("tonic", "price", JSON::Any.new(40_i64)))
+        items.apply(Garnet::SceneData::DataOperation.set("tonic", "price", JSON::Any.new(25_i64)))
+        error = TransactionSpec.error { history.undo }
+        {error.code, error.path}.should eq({"revision_conflict", "items"})
+        error.message.to_s.should contain("other edits in its own history")
+        history.last_undo.should be_nil
+        TransactionSpec.state(session).should eq({["tonic"], "tonic", "Tonic stall"})
+        TransactionSpec.values(session).should eq(renamed)
+        # Every document's own history is as it was.
+        items.undo.should be_true
+        TransactionSpec.values(session)[0].should eq(40)
+        session.data("offers").document.undo.should be_true
+        TransactionSpec.values(session)[1].should eq("potion")
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "refuses a redo once an outside edit replaced the document's own redo" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        items = session.data("items").document
+        rename = session.transact("Rename potion", TransactionSpec.rename_parts)
+        history.undo.should be(rename)
+        # A new edit drops the table's redo of the rename; undoing it leaves
+        # the same contents, but the table's Redo now redoes that edit.
+        items.apply(Garnet::SceneData::DataOperation.set("potion", "price", JSON::Any.new(40_i64)))
+        items.undo.should be_true
+        error = TransactionSpec.error { history.redo }
+        {error.code, error.path}.should eq({"revision_conflict", "items"})
+        history.last_redo.should be_nil
+        TransactionSpec.state(session).should eq({["potion"], "potion", "Potion stall"})
+        TransactionSpec.values(session)[0].should eq(25)
+        items.redo.should be_true
+        TransactionSpec.values(session)[0].should eq(40)
+      ensure
+        session.close
+      end
+    end
+  end
+
   it "parses transaction files" do
     label, parts = Garnet::Editor::TransactionPart.parse_batch(JSON.parse(
       %({"label":"Rename","documents":[{"document":"items","operations":[{"op":"rename_row","row":"a","id":"b"}],"revision":3}]})))

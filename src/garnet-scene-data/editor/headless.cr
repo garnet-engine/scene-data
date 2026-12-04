@@ -94,7 +94,7 @@ module Garnet::Editor
         return type.error_catalog if opts.errors
         return opts.operations ? type.operations_schema(registry) : type.document_schema(registry, opts.schema)
       end
-      database = project.database(registry, documents.importers(registry))
+      database = project.database(registry, documents.importers(registry), documents)
       database.scan
       asset_database_command(verb, opts, project, database, registry, documents)
     end
@@ -143,7 +143,7 @@ module Garnet::Editor
                                  documents : SceneData::DocumentRegistry, positional : Array(String)) : JSON::Any
       raise ArgumentError.new("asset find takes a QUERY. #{ASSET_USAGE}") if positional.empty?
       registry = registry_factory.call(project)
-      database = project.database(registry, documents.importers(registry))
+      database = project.database(registry, documents.importers(registry), documents)
       database.scan
       JSON::Any.new(database.find(positional.join(' ')).map { |entry| asset_json(database, entry) })
     end
