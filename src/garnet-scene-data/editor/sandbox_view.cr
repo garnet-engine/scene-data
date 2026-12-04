@@ -34,16 +34,19 @@ class Garnet::Editor::Workspace
   # A panel that draws *stage* through its camera, the way the game view
   # draws Preview; empty until the stage is started. Dragging, the wheel
   # and keys steer the camera while it has focus (see `E::SandboxInput`);
-  # other keys fall through to the editor's shortcuts.
-  def sandbox_view(stage : E::SandboxStage) : Entity
+  # other keys fall through to the editor's shortcuts. With *gizmo*, the
+  # view draws it on its target node and its handles drag that node.
+  def sandbox_view(stage : E::SandboxStage, gizmo : E::SandboxGizmo? = nil) : Entity
     view = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
     view << U::Semantics.new(:image, "Sandbox", test_id: "sandbox-view")
-    input = E::SandboxInput.new(stage)
+    input = E::SandboxInput.new(stage, gizmo)
     view << U::ContentPaint.new do |canvas, width, height|
       input.view_height = height
       instance = stage.instance
       camera = stage.camera
-      viewport.render(canvas, instance, camera, width, height) if instance && camera
+      next unless instance && camera
+      projection = viewport.render(canvas, instance, camera, width, height)
+      gizmo.try { |found| projection.try { |view_projection| found.draw(canvas, stage, view_projection) } }
     end
     input.attach(view)
   end

@@ -413,7 +413,7 @@ describe Garnet::Editor::SandboxStage do
       2.times { editor.frame(1260_f32, 820_f32, delta: 50.milliseconds) }
       stage.time.should be_close(0.1, 1e-9)
       (stage.instance || fail "not running")[marker]?.should_not be_nil
-      view = editor.sandbox_view(stage)
+      view = context.sandbox_view(stage)
       view[Garnet::UI::Semantics].test_id.should eq("sandbox-view")
 
       # The user's scene is untouched.

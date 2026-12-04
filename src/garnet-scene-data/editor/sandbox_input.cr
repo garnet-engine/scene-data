@@ -1,5 +1,6 @@
 require "garnet-ui"
 require "./sandbox"
+require "./sandbox_gizmo"
 
 module Garnet::Editor
   # Steers a `SandboxStage`'s orbit camera from the UI events of the view
@@ -22,6 +23,9 @@ module Garnet::Editor
   # wheel zoom curve, and the same pan step for the arrow keys. Every
   # button arrives as a UI pointer event (`UI::Event#button`); a right-drag
   # opens no context menu.
+  #
+  # With a `SandboxGizmo`, a left press on one of its handles drags the
+  # gizmo instead, and Escape abandons that drag.
   #
   # The view takes keys only while focused (a click focuses it), as a
   # `UI::KeyInputHandler`: keys it doesn't use, and any key with ⌘ or Ctrl
@@ -51,12 +55,13 @@ module Garnet::Editor
     end
 
     getter stage : SandboxStage
+    getter gizmo : SandboxGizmo?
     # The view's height in layout units, which scales pans; the view
     # updates it when it paints.
     property view_height : Float32 = 400_f32
     @drag : {Drag, Float32, Float32}? = nil
 
-    def initialize(@stage : SandboxStage)
+    def initialize(@stage : SandboxStage, @gizmo : SandboxGizmo? = nil)
     end
 
     # Adds the input components to *view* (a focusable `UI::Interactive`,
@@ -88,6 +93,7 @@ module Garnet::Editor
     def press(x : Float32, y : Float32, modifiers : Garnet::Input::Modifiers,
               button : Garnet::Input::MouseButton = Garnet::Input::MouseButton::Left) : Nil
       return unless button.left? || button.right? || button.middle?
+      return if button.left? && modifiers.none? && @gizmo.try(&.press(@stage, {x, y}))
       mode = if button.middle?
                Drag::Pan
              elsif button.right?
@@ -104,6 +110,9 @@ module Garnet::Editor
 
     # Moves the drag to view point (*x*, *y*).
     def move(x : Float32, y : Float32) : Nil
+      if (gizmo = @gizmo) && gizmo.dragging?
+        return gizmo.move({x, y})
+      end
       mode, last_x, last_y = @drag || return
       dx, dy = x - last_x, y - last_y
       case mode
@@ -117,6 +126,7 @@ module Garnet::Editor
     end
 
     def release : Nil
+      @gizmo.try &.release
       @drag = nil
     end
 
@@ -129,12 +139,18 @@ module Garnet::Editor
 
     def handle_key(stroke : UI::KeyStroke) : Bool
       return false if stroke.release? || stroke.primary? || stroke.control? || stroke.super?
+      return cancel_gizmo if stroke.key.escape? && @gizmo.try(&.dragging?)
       if stroke.key.f?
         return false if stroke.alt? || stroke.shift? || stroke.repeat?
         @stage.frame
         return true
       end
       zoom(stroke.key) || arrow(stroke.key, orbit: stroke.alt?)
+    end
+
+    private def cancel_gizmo : Bool
+      @gizmo.try &.cancel
+      true
     end
 
     # Zooms in for `=` (or keypad `+`) and out for `-`.

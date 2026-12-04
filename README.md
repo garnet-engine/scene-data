@@ -901,7 +901,7 @@ stage = context.open_sandbox(pawn: true)
 crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
 stage.frame(crate) # point the camera at it
 stage.start        # simulate
-panel << context.workspace.sandbox_view(stage)
+panel << context.sandbox_view(stage)
 # later
 context.close_sandbox(stage)
 ```
@@ -930,7 +930,8 @@ context.close_sandbox(stage)
 - **Camera.** `orbit(yaw, pitch)`, `pan(right, up, forward:)`,
   `zoom(factor)`, `look_at(point, distance)`, `frame(id)` and `frame` (the
   newest placed asset, else the pawn) steer the camera around its `focus`.
-- **Drawing and input.** `Workspace#sandbox_view(stage)` is a panel that
+- **Drawing and input.** `Context#sandbox_view(stage)` (and
+  `Workspace#sandbox_view`) is a panel that
   draws the running stage through its camera with the viewport's renderer
   (`WorkshopViewport#render`), the way the game view draws Preview, and
   steers the camera from its UI events (`SandboxInput`): drag (or Alt-drag)
@@ -1261,6 +1262,32 @@ garnet asset validate [ID]
 garnet asset apply ID edits.json [--dry-run] [--revision N]
 garnet asset schema spritesheet --errors
 ```
+
+#### Animation clips and graphs
+
+`"anim"` (`.anim.json`, `AnimClipDocument` over `Animation::PropertyClip`)
+and `"animgraph"` (`.animgraph.json`, `AnimGraphDocument` over
+`Animation::AnimationGraph`) are built in, like `"data"` and `"material"`,
+so the Animation mode, Cinematics, `garnet asset` and MCP agents share one
+operation set. Every batch is atomic and one undo step; failures name the
+operation (`operations.N`) and carry domain codes (`unknown_track`,
+`unknown_key`, `unknown_marker`, `unknown_state`, `unknown_layer`, …).
+
+- Clips: `set_name`, `set_duration`, `set_loop`; tracks (`add_track`,
+  `set_track`, `rename_track`, `remove_track`); keys (`set_keyframe`,
+  `remove_keyframe`, `set_pose_key` to key several tracks at one time,
+  and `remove_keys`, `move_keys`, `scale_keys`, `set_easing`,
+  `set_tangents`, `paste_keys` over `[{path, time}]` key lists, built on
+  `Animation::ClipEdits`); events (`add_event`, `remove_event`,
+  `set_events`) and named markers (`add_marker`, `set_marker`,
+  `remove_marker`, `set_markers`). `AnimClipDocument.operations(from, to)`
+  turns an edited copy of a clip into the batch that stores it.
+- Graphs: parameters (`set_parameter`, `rename_parameter`, which
+  conditions and blend spaces follow, `remove_parameter`); layers
+  (`add_layer`, `set_layer`, `set_layer_mask`, `remove_layer`); states
+  (`set_state`, `rename_state`, `set_initial_state`,
+  `set_graph_node_position`, `remove_state`); transitions
+  (`add_transition`, `set_transition` by index, `remove_transition`).
 
 #### Domain error codes
 

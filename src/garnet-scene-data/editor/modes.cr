@@ -145,9 +145,10 @@ module Garnet::Editor
       editor.close_sandbox(stage)
     end
 
-    # A panel showing *stage* through its orbit camera (see `Workbench#sandbox_view`).
-    def sandbox_view(stage : SandboxStage) : Garnet::Entity
-      editor.sandbox_view(stage)
+    # A panel showing *stage* through its camera, for a mode's own layout
+    # (see `Workspace#sandbox_view`).
+    def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
+      editor.sandbox_view(stage, gizmo)
     end
 
     # The image file at *path* as a texture, if this editor can decode it.
@@ -467,7 +468,8 @@ module Garnet::Editor
     end
 
     # Builds a `SceneData::DocumentRegistry` with the built-in kinds (`"data"`,
-    # `"material"`) plus every kind registered by discovered `DocumentPlugin`s.
+    # `"material"`, `"anim"`, `"animgraph"`) plus every kind registered by
+    # discovered `DocumentPlugin`s.
     def document_registry : SceneData::DocumentRegistry
       registry = SceneData::DocumentRegistry.default
       plugins(DocumentPlugin).each(&.register(registry))
