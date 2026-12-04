@@ -190,8 +190,9 @@ it "shows plugin log entries and structured errors in the console" do
   frame = editor.frame(1260_f32, 820_f32)
   frame.find(label: "game.waypoints: Baked 12 waypoints").size.should eq(1)
   frame.find(test_id: "diagnostic").size.should eq(1)
-  errors = editor.log_buffer.entries(minimum: :error)
-  {errors.last.message, errors.last.entity, errors.last.error.try(&.code)}.should eq({"Rotor too wide", "rotor", "out_of_range"})
+  # Other plugin fixtures may log errors too, so find this one by message.
+  reported = editor.log_buffer.entries(minimum: :error).find { |entry| entry.message == "Rotor too wide" } || fail "The reported error wasn't logged"
+  {reported.entity, reported.error.try(&.code)}.should eq({"rotor", "out_of_range"})
   editor.console_messages.should contain("Rotor too wide")
 ensure
   editor.try &.close

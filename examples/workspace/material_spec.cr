@@ -110,7 +110,8 @@ describe "material assets in the editor" do
       editor.select_node("crate")
       editor.frame(1260_f32, 820_f32).find(test_id: "extract-materials").size.should eq(1)
       extracted = MaterialFixture.call(editor, url, "extract_materials", {"node" => JSON::Any.new("crate")})
-      extracted["structuredContent"]["materials"].should eq(JSON.parse(%(["crate.1"])))
+      content = extracted["structuredContent"]? || fail "extract_materials failed: #{extracted.to_json}"
+      content["materials"].should eq(JSON.parse(%(["crate.1"])))
       MaterialFixture.wait_for_import(editor, 1)
       editor.frame(1260_f32, 820_f32)
       session.database.entry("crate.1").kind.should eq("material")
