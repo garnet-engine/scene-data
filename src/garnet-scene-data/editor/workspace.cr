@@ -308,6 +308,7 @@ class Garnet::Editor::Workspace
       nil
     end
     restore_layout
+    wire_viewport_drops
     build_hierarchy_panel
     build_toolbar
     if session = @project_session
@@ -565,6 +566,7 @@ class Garnet::Editor::Workspace
       refresh
       refresh_status_bar
       refresh_field_tooltip
+      refresh_drag_label
     end
     # States, bindings, attention and styles, once the panels are current.
     @ui_world.frame(delta.total_seconds.to_f32)
@@ -1109,6 +1111,7 @@ class Garnet::Editor::Workspace
         element: Workspace.mode_tab_element(info.id)) { set_mode(info.id) }
       mode_id = info.id
       tab << U::Badge.new(Workspace.mode_element(mode_id)) { mode_fingerprint(mode_id) }
+      wire_mode_tab_drop(tab, mode_id)
       mode_switch << tab
     end
     top << mode_switch
@@ -1945,6 +1948,7 @@ class Garnet::Editor::Workspace
         end
       end
       browse_asset(row, id, type, info, asset_type)
+      wire_reference_drop(row, property, asset_type)
     else
       commit = ->(val : JSON::Any) do
         if bound = binding
@@ -2943,6 +2947,7 @@ require "./editor_session"
 require "./code_tools"
 require "./multi_scene"
 require "./workspace_hierarchy"
+require "./workspace_asset_drag"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"

@@ -48,6 +48,36 @@ module AssetsFixture
       frame
     end
 
+    # The center of the one element with *test_id*.
+    def center(test_id : String) : Tuple(Float32, Float32)
+      found = frame.accessibility.select(&.test_id.==(test_id))
+      raise "Expected one #{test_id}, found #{found.size}" unless found.size == 1
+      box = found.first.bounds
+      {box.x + box.width / 2, box.y + box.height / 2}
+    end
+
+    # Presses *from* and drags through *via* (each a test ID or a window
+    # point) in small steps, then releases on the last.
+    def drag(from : String, *via : String | Tuple(Float32, Float32)) : Nil
+      x, y = center(from)
+      @router.move(x, y)
+      @router.down
+      via.each do |stop|
+        tx, ty = stop.is_a?(String) ? center(stop) : stop
+        1.upto(8) { |step| @router.move(x + (tx - x) * step / 8, y + (ty - y) * step / 8) }
+        x, y = tx, ty
+        frame
+      end
+      @router.up
+      frame
+      frame
+    end
+
+    # The router's drag in progress, for the host's drag label.
+    def drag_session : Garnet::UI::DragSession?
+      @router.drag
+    end
+
     def text(test_id : String) : String
       node = frame.accessibility.find { |item| item.test_id == test_id } || raise "No #{test_id} on screen"
       node.entity[Garnet::UI::Caption].label.text
@@ -99,6 +129,7 @@ module AssetsFixture
     session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(File.join(root, "garnet.project.json")), factory)
     editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
     driver = Driver.new(editor)
+    editor.drag_session = -> { driver.drag_session }
     driver.frame
     url = editor.start_mcp
     {"paint", "rust"}.each do |name|
@@ -215,6 +246,82 @@ describe "the Assets mode in the Workshop editor" do
       driver.until("the reimport") { !editor.jobs_pending? && !session.refreshing? }
       driver.text("assets-status").should eq("Imported")
       (mode.status_summary || "").should_not contain("failed")
+    end
+  end
+
+  it "drags assets from the Assets mode across the Scenes tab into the viewport, the hierarchy and a reference field" do
+    AssetsFixture.with_project do |driver, url, session, _root|
+      editor = driver.editor
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      before = editor.document.nodes.size
+
+      # A scene tile dragged over the Scenes tab opens the Scenes mode
+      # (spring-loaded) and lands in the viewport, labelled while it moves.
+      x, y = driver.center("assets-tile:beacon.json")
+      driver.drag("assets-tile:beacon.json", {x + 40_f32, y}, "mode:scenes")
+      editor.mode.should eq("scenes")
+      panel = editor.viewport.scene_panel[Garnet::UI::Bounds].rect || raise "The viewport has no bounds"
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      driver.drag("assets-tile:beacon.json", {x + 40_f32, y}, "mode:scenes", {panel.x + panel.width / 2, panel.y + panel.height / 2})
+      editor.mode.should eq("scenes")
+      editor.document.nodes.size.should be > before
+      placed = editor.selection || raise "Nothing placed"
+      placed.should start_with("beacon")
+      editor.document.nodes.find(&.id.==(placed)).try(&.parent).should eq(editor.document.nodes.first.id)
+      editor.run_command("workspace.undo").should be_true
+      driver.frame
+      editor.document.nodes.any?(&.id.==(placed)).should be_false
+
+      # Onto a hierarchy row: placed under that node.
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      row = editor.tree_rows.find { |item| item.key == "crate" } || raise "No crate row"
+      driver.drag("assets-tile:beacon.json", {x + 40_f32, y}, "mode:scenes", row.test_id)
+      child = editor.selection || raise "Nothing placed"
+      editor.document.nodes.find(&.id.==(child)).try(&.parent).should eq("crate")
+
+      # Onto a material field: only a material is taken, and it is an
+      # ordinary property edit.
+      AssetsFixture.call(driver, url, "apply_operations", {"operations" => JSON.parse(
+        %([{"op": "add_component", "node": "crate", "component": "garnet.material3d", "value": {"material": "workshop.paint"}}]))})
+      editor.select_node("crate")
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      driver.drag("assets-tile:materials/rust.material", {x + 40_f32, y}, "mode:scenes", "browse:garnet.material3d:material")
+      driver.frame
+      editor.document.property?("crate", "garnet.material3d", "material").should eq(JSON::Any.new("workshop.rust"))
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      driver.drag("assets-tile:beacon.json", {x + 40_f32, y}, "mode:scenes", "browse:garnet.material3d:material")
+      editor.document.property?("crate", "garnet.material3d", "material").should eq(JSON::Any.new("workshop.rust"))
+      session.database.entry?("workshop.rust").should_not be_nil
+    end
+  end
+
+  it "labels a drag beside the pointer and adds files the OS drops outside any panel to the asset root" do
+    AssetsFixture.with_project do |driver, _url, session, root|
+      editor = driver.editor
+      editor.run_command("workspace.mode.assets").should be_true
+      driver.frame
+      x, y = driver.center("assets-tile:beacon.json")
+      router = driver.@router
+      router.move(x, y)
+      router.down
+      1.upto(8) { |step| router.move(x + step * 6, y + step * 2) }
+      driver.text("drag-label").should eq("beacon.json")
+      router.up
+      driver.frame
+      driver.test_ids.should_not contain("drag-label")
+
+      source = File.join(root, "dropped.txt")
+      File.write(source, "hello")
+      editor.drop_files([source]).should eq(["dropped.txt"])
+      File.exists?(File.join(root, "scenes", "dropped.txt")).should be_true
+      driver.until("the rescan") { !session.refreshing? }
+      editor.run_command("workspace.undo").should be_true
+      File.exists?(File.join(root, "scenes", "dropped.txt")).should be_false
     end
   end
 end

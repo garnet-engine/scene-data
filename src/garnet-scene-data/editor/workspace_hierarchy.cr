@@ -56,6 +56,18 @@ class Garnet::Editor::Workspace
       @workspace.tree_drop(row, target)
     end
 
+    def drop_kinds : Array(String)
+      [E::AssetDrag::ASSETS]
+    end
+
+    def accepts_drop?(row : E::TreeRow, payload : U::DragPayload) : Bool
+      @workspace.tree_accepts_assets?(row, payload)
+    end
+
+    def drop_payload(row : E::TreeRow, payload : U::DragPayload) : Nil
+      @workspace.command { @workspace.drop_assets(payload, row.key) }
+    end
+
     def report(error : Exception) : Nil
       @workspace.report(error)
     end

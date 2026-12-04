@@ -40,6 +40,31 @@ private class ListSource < Garnet::Editor::TreeSource
     @names[row.key.lchop("k").to_i] = name
     @revision += 1
   end
+
+  def drop_kinds : Array(String)
+    ["things"]
+  end
+
+  def accepts_drop?(row : Garnet::Editor::TreeRow, payload : Garnet::UI::DragPayload) : Bool
+    row.key != "k1"
+  end
+
+  def drop_payload(row : Garnet::Editor::TreeRow, payload : Garnet::UI::DragPayload) : Nil
+    @events << "drop #{payload.items.join(",")} on #{row.key}"
+  end
+end
+
+private def drag_between(driver : Garnet::UI::TestDriver, from : String, to : String) : Nil
+  frame = driver.refresh
+  start = (frame.accessibility.find(&.test_id.==(from)) || raise "No #{from}").bounds
+  finish = (frame.accessibility.find(&.test_id.==(to)) || raise "No #{to}").bounds
+  x, y = start.x + start.width / 2, start.y + start.height / 2
+  tx, ty = finish.x + finish.width / 2, finish.y + finish.height / 2
+  driver.router.move(x, y)
+  driver.router.down
+  1.upto(8) { |step| driver.router.move(x + (tx - x) * step / 8, y + (ty - y) * step / 8) }
+  driver.router.up
+  driver.refresh
 end
 
 describe Garnet::Editor::HierarchyTree do
@@ -76,6 +101,32 @@ describe Garnet::Editor::HierarchyTree do
 
     tree.begin_rename("k450").should be_true
     driver.refresh.find(test_id: "rename:k450").size.should eq(1)
+  ensure
+    driver.try &.close
+  end
+end
+
+describe Garnet::Editor::TreeSource do
+  it "lets rows take drags from other panels that the source accepts" do
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+    source = ListSource.new(5)
+    tree = Garnet::Editor::HierarchyTree.new(source, font, Garnet::UI::Theme.dark)
+    root = Garnet::UI::Widgets.panel(Garnet::UI::Style.new(layout: Garnet::Layout::Style.new(grow: 1_f32)))
+    tile = Garnet::UI::Widgets.panel(Garnet::UI::Style.new(layout: Garnet::Layout::Style.new(height: Garnet::Layout::Length.points(30_f32))))
+    tile << Garnet::UI::Interactive.new
+    tile << Garnet::UI::Semantics.new(:button, "Thing", test_id: "thing")
+    tile << Garnet::UI::Draggable.new(-> { Garnet::UI::DragPayload.new("things", ["a", "b"], "2 things").as(Garnet::UI::DragPayload?) })
+    root << tile
+    root << tree.entity
+    driver = Garnet::UI::TestDriver.new(root, 300_f32, 200_f32)
+    driver.refresh
+
+    drag_between(driver, "thing", "row:2")
+    source.events.should eq(["drop a,b on k2"])
+    # A row the source refuses takes nothing.
+    drag_between(driver, "thing", "row:1")
+    source.events.should eq(["drop a,b on k2"])
   ensure
     driver.try &.close
   end

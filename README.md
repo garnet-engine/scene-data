@@ -1129,6 +1129,20 @@ content README):
   (`assets.preview.image`, full size through `Context#load_image`) and
   models and scenes on a sandbox stage with an orbit camera
   (`assets.preview.stage`, through `Context#sandbox_view`).
+- **Dragging assets between panels.** `AssetDrag` names the payloads
+  (`AssetDrag::ASSETS`, GUIDs; `AssetDrag::FOLDER`, an asset folder) a
+  `UI::Draggable` carries, makes one (`AssetDrag.payload`), resolves it
+  (`AssetDrag.entries`) and refines a `UI::Droppable` by kind
+  (`AssetDrag.accepts`). One router routes the whole window, so a drag
+  from the Assets mode lands anywhere: hovering a mode's tab opens that
+  mode; the Scenes viewport places dragged scenes (instances) and models
+  (nodes with `garnet.model3d`) where they land; a hierarchy row places
+  them under its node (`TreeSource#drop_kinds`, `#accepts_drop?` and
+  `#drop_payload` let any tree take drags); and an asset reference field
+  takes one asset of its kind. Each is one undoable edit. The workspace
+  draws the drag's label beside the pointer (`Workspace#drag_session`),
+  and files dropped from the OS where no panel takes them go to the asset
+  root (`Workspace#drop_files`).
 - **`AssetPicker`** (`Context#asset_picker`): a reference field asks for an
   asset with `Context#pick_asset(label, kinds:) { |reference| ... }`; the
   editor switches to the picker's `provider` mode, which answers with

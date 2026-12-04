@@ -1,0 +1,138 @@
+# Assets dragged in from other panels (see `Editor::AssetDrag`): scenes and
+# models dropped on the Scenes viewport or a hierarchy row, an asset dropped
+# on a matching reference field, mode tabs that open under a drag, the drag's
+# label beside the pointer, and files dropped from the OS where no panel
+# takes them.
+class Garnet::Editor::Workspace
+  # The component a dropped model's node gets (see `Editor::StagePreviewer`).
+  MODEL_COMPONENT = E::StagePreviewer::MODEL_COMPONENT
+
+  # The drag in progress, if any; the host passes its router's
+  # (`UI::Router#drag`), and the workspace draws its label beside the pointer.
+  property drag_session : Proc(U::DragSession?)?
+
+  @drag_label : Entity?
+  @drag_shown : Tuple(String, Float32, Float32)?
+
+  # The asset kinds the open scene takes as dropped nodes: scenes, and
+  # models when a model component is registered.
+  def placeable_kinds : Array(String)
+    kinds = ["scene"]
+    kinds << "model" if @registry.schemas.any?(&.id.==(MODEL_COMPONENT))
+    kinds
+  end
+
+  # Places the assets *payload* drags under node *parent* (the scene root
+  # when nil) at *point*, as one undoable edit. Returns the new node ids.
+  def drop_assets(payload : U::DragPayload, parent : String? = nil, point : V = V.new) : Array(String)
+    entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+    kinds = placeable_kinds
+    entries.select! { |entry| kinds.includes?(entry.kind) }
+    return [] of String if entries.empty?
+    under = parent || document.nodes.first.id
+    ids = entries.map { |entry| fresh_id(entry.reference.split('.').last.gsub(/[^a-zA-Z0-9_-]/, "-")) }
+    structure do |draft|
+      entries.zip(ids) { |entry, id| place_dropped(draft, under, id, entry, point) }
+    end
+    select_nodes(ids)
+    log("Placed #{entries.map(&.reference).join(", ")}")
+    ids
+  end
+
+  private def place_dropped(draft : D::Draft, parent : String, id : String, entry : Content::AssetDatabase::Entry, point : V) : Nil
+    if entry.kind == "scene"
+      draft.instantiate(parent, id, entry.reference)
+      if draft.component_types(id).includes?(E::Transform::TYPE) && (source = draft.override_origin(id))
+        E::Transform::POSITION.each_with_index do |key, index|
+          draft.set_override(id, source[1], E::Transform::TYPE, key, JSON::Any.new(point[index].to_f64))
+        end
+      end
+    else
+      draft.append(parent, id)
+      draft.rename(id, File.basename(entry.path))
+      draft.add_component(id, E::Transform::BINDING, E::Transform.new(position: point))
+      draft.add_component(id, MODEL_COMPONENT, {"asset" => JSON::Any.new(entry.reference)})
+    end
+  end
+
+  # Whether hierarchy row *row* takes *payload*: a node of the open scene.
+  protected def tree_accepts_assets?(row : E::TreeRow, payload : U::DragPayload) : Bool
+    return false if row.header || foreign_node(row.key)
+    kinds = placeable_kinds
+    entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+    !entries.empty? && entries.all? { |entry| kinds.includes?(entry.kind) }
+  end
+
+  # Adds files dropped from the OS (*paths*) to the project's asset root,
+  # imported by the next refresh. Returns the new asset paths.
+  def drop_files(paths : Array(String)) : Array(String)
+    return [] of String if paths.empty? || @project_session.nil?
+    operation = JSON::Any.new({"op" => JSON::Any.new("add_files"), "folder" => JSON::Any.new(""),
+                               "files" => JSON::Any.new(paths.map { |path| JSON::Any.new(path) })})
+    label = paths.size == 1 ? File.basename(paths.first) : "#{paths.size} files"
+    added = mode_context.asset_operations.apply([operation], label: "Add #{label}").first["paths"].as_a.map(&.as_s)
+    log("Added #{added.join(", ")}")
+    added
+  end
+
+  # Drops onto the Scenes viewport place dragged scenes and models where
+  # they land.
+  private def wire_viewport_drops : Nil
+    panel = viewport.scene_panel
+    panel << U::Droppable.new([E::AssetDrag::ASSETS], ->(payload : U::DragPayload) {
+      kinds = placeable_kinds
+      entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+      !entries.empty? && entries.all? { |entry| kinds.includes?(entry.kind) }
+    })
+    panel << U::Interactive.new unless panel[U::Interactive]?
+    panel[U::Interactive].state.on(:drop) do |event|
+      payload = event.payload || next
+      point = viewport.drop_point(event.x, event.y) || V.new
+      event.defer { command { drop_assets(payload, nil, point) } }
+    end
+  end
+
+  # A reference field takes one dragged asset of its kind.
+  private def wire_reference_drop(row : Entity, property : E::Property, kind : String) : Nil
+    session = @project_session || return
+    row << U::Droppable.new([E::AssetDrag::ASSETS], E::AssetDrag.accepts(-> { session.database.as(Content::AssetDatabase?) }, [kind], single: true))
+    row << U::Interactive.new unless row[U::Interactive]?
+    row[U::Interactive].state.on(:drop) do |event|
+      payload = event.payload || next
+      entry = E::AssetDrag.entries(session.database, payload).first? || next
+      event.defer { command { submit_property(property, JSON::Any.new(entry.reference)) } }
+    end
+  end
+
+  # A mode's tab opens its mode when a drag enters it, so a drag can cross
+  # modes (spring-loaded tabs). It never takes the drop itself.
+  private def wire_mode_tab_drop(tab : Entity, id : String) : Nil
+    tab << U::Droppable.new([E::AssetDrag::ASSETS, E::AssetDrag::FOLDER, U::DragPayload::FILES], ->(_payload : U::DragPayload) { @mode_id != id })
+    tab[U::Interactive].state.on(:drag_enter) { |event| event.defer { command { set_mode(id) } } }
+  end
+
+  # Shows the drag's label beside the pointer while a drag is in progress.
+  private def refresh_drag_label : Nil
+    session = @drag_session.try(&.call)
+    shown = session.try { |drag| {drag.payload.label, drag.x, drag.y} }
+    return if shown == @drag_shown
+    @drag_shown = shown
+    overlay = @drag_label ||= begin
+      node = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 4_f32, absolute: true)))
+      node << Garnet::Scene::Components::Z.new(-3_f32)
+      node << U::BoxStyle.new(fill: THEME.color(:popover), radius: 4_f32, border: U::Border.new(1_f32, :border))
+      view.entity << node
+      node
+    end
+    overlay.children.to_a.each &.kill!
+    if found = shown
+      text, x, y = found
+      overlay << overlay[U::Style].with_layout(L::Style.new(padding: 4_f32, absolute: true, x: x + 14_f32, y: y + 10_f32))
+      caption = label(text.empty? ? "Dragging" : text, size: 12_f32)
+      caption << U::Semantics.new(:tooltip, caption[U::Caption].label.text, test_id: "drag-label")
+      overlay << caption
+    else
+      overlay << overlay[U::Style].with_display(false)
+    end
+  end
+end
