@@ -933,6 +933,13 @@ With several scenes open, the Hierarchy lists all of them:
 - the scene being edited first, under its own header;
 - then every other open scene with its nodes.
 
+The open scenes also show as tabs over the Scene view, with a `•` on each
+one that has unsaved changes: click a tab to switch, and its × to close the
+scene (a scene with unsaved changes stays open until it is saved). The
+`scene.close`, `scene.next_tab` and `scene.previous_tab` commands do the
+same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
+`DocumentTabSource`, which other modes can use for their own documents.
+
 A trailing `*` marks unsaved changes. Choosing a node in another scene makes
 that scene the one being edited and selects the node, so you can work on two
 scenes without switching tabs; double-clicking a scene's header switches
