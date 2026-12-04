@@ -10,7 +10,7 @@ module Garnet::Editor
   #
   # ```
   # cutoff = DocumentTarget.data_number(session, "mat.crate", "cutoff")
-  # UI.build(inspector, font) { |ui| ui.slider(minimum: 0, maximum: 1, bind: cutoff) }
+  # UI.build(inspector, font) { |gui| gui.slider(minimum: 0, maximum: 1, bind: cutoff) }
   # ```
   #
   # **Reads** take the document's `revision` (mixed with which document

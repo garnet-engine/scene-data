@@ -101,4 +101,27 @@ describe "multi-document transactions in the editor" do
       editor.commands["transaction.undo"].enabled?.should be_false
     end
   end
+  it "undoes and redoes older transactions in order from the editor's Undo" do
+    with_two_scenes do |editor, session|
+      name = ->(scene : String, id : String) { session.scene(scene).document.nodes.find!(&.id.==(id)).name }
+      rename = ->(scene : String, id : String, value : String) do
+        Garnet::Editor::TransactionPart.new(scene, [JSON.parse(Garnet::SceneData::Operation.rename(id, value).to_json)])
+      end
+      before = {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}
+      editor.transact("Link", [rename.call("workshop.main", "crate", "Linked crate"), rename.call("workshop.beacon", "lamp", "Linked lamp")])
+      editor.transact("Relabel", [rename.call("workshop.main", "crate", "Labelled crate"), rename.call("workshop.beacon", "lamp", "Labelled lamp")])
+      editor.history_target.should eq("workshop.main")
+
+      editor.run_command("workspace.undo").should be_true
+      {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq({"Linked crate", "Linked lamp"})
+      editor.run_command("workspace.undo").should be_true
+      {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq(before)
+      session.transactions.last_undo.should be_nil
+
+      editor.run_command("workspace.redo").should be_true
+      editor.run_command("workspace.redo").should be_true
+      {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq({"Labelled crate", "Labelled lamp"})
+      session.transactions.last_redo.should be_nil
+    end
+  end
 end

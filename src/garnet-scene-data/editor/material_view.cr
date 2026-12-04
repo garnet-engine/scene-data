@@ -8,6 +8,10 @@ require "./workspace"
 class Garnet::Editor::Workspace
   @material_library = Garnet::Scene::MaterialLibrary3D.new
   @materials_seen : UInt64?
+  # The registry the library was last published from. Compared by
+  # identity: an `object_id` in the key could match a new registry that
+  # reuses a collected one's address.
+  @materials_registry : D::Registry?
   @pending_material_slots : Tuple(String, String, Array(String))?
 
   # The library the scene view and Preview draw `garnet.material3d` with.
@@ -24,10 +28,11 @@ class Garnet::Editor::Workspace
     session = @project_session || return
     ids = session.database.entries(D::MaterialAssets::KIND).map(&.reference)
     open = session.data_ids
-    key = {session.registry.object_id, ids, ids.map { |id| open.includes?(id) ? session.data(id).document.revision : 0_u64 },
+    key = {ids, ids.map { |id| open.includes?(id) ? session.data(id).document.revision : 0_u64 },
            ids.map { |id| session.artifact(id).revision }}.hash
-    return if key == @materials_seen
+    return if key == @materials_seen && session.registry.same?(@materials_registry)
     @materials_seen = key
+    @materials_registry = session.registry
     sources = ids.to_h { |id| {id, open.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)} }
     D::MaterialAssets.publish(session.registry, sources, @material_library).each do |id, error|
       log("Material #{id} isn't drawn: #{error.message}")

@@ -189,4 +189,61 @@ describe Garnet::Editor::DocumentTarget do
       end
     end
   end
+  it "renders the Materials preview smaller and paced while a slider is held, and in full on release" do
+    DocumentTargetSpec.with_project do |session, plugins|
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, DocumentTargetSpec.font, session.active.path,
+        project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1200_f32, 800_f32)
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        now = 0.seconds
+        mode.clock = -> { now }
+        editor.run_command("workspace.mode.materials")
+        mode.open_material("mat.crate")
+        editor.frame(1200_f32, 800_f32)
+        frame = editor.frame(1200_f32, 800_f32)
+        router.present(frame)
+        mode.preview_image.should_not(be_nil).width.should eq(Garnet::Editor::MaterialsMode::PREVIEW_SIZE)
+        renders = mode.preview_renders
+        editor.frame(1200_f32, 800_f32)
+        mode.preview_renders.should eq(renders) # nothing changed, nothing rendered
+
+        box = frame.accessibility.find! { |node| node.test_id == "materials-slider:cutoff" }.bounds
+        y = box.y + box.height / 2
+        router.move(box.x + box.width * 0.5_f32, y)
+        router.down
+        # Twelve frames of dragging, 30 ms apart: each one edits the document.
+        revisions = [] of UInt64
+        12.times do |step|
+          now += 30.milliseconds
+          router.move(box.x + box.width * (0.48_f32 - step * 0.02_f32), y)
+          router.present(editor.frame(1200_f32, 800_f32))
+          revisions << session.data("mat.crate").document.revision
+          mode.dragging?.should be_true
+        end
+        revisions.uniq.size.should be >= 10
+        dragged = mode.preview_renders - renders
+        dragged.should be >= 2
+        dragged.should be <= 4 # 360 ms at most once per 100 ms
+        mode.preview_image.should_not(be_nil).width.should eq(Garnet::Editor::MaterialsMode::DRAG_PREVIEW_SIZE)
+
+        # The release renders the final material in full, once.
+        router.up
+        now += 10.milliseconds
+        editor.frame(1200_f32, 800_f32)
+        editor.frame(1200_f32, 800_f32)
+        mode.dragging?.should be_false
+        mode.preview_image.should_not(be_nil).width.should eq(Garnet::Editor::MaterialsMode::PREVIEW_SIZE)
+        settled = mode.preview_renders
+        editor.frame(1200_f32, 800_f32)
+        mode.preview_renders.should eq(settled)
+        (DocumentTargetSpec.cutoff(session) || fail "No cutoff").should be_close(0.26, 0.03)
+        session.transactions.undo_entries.size.should eq(1)
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
 end
