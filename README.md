@@ -962,9 +962,11 @@ With several scenes open, the Hierarchy lists all of them:
 
 The open scenes also show as tabs over the Scene view, with a `•` on each
 one that has unsaved changes: click a tab to switch, and its × to close the
-scene (a scene with unsaved changes stays open until it is saved). The
-`scene.close`, `scene.next_tab` and `scene.previous_tab` commands do the
-same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
+scene. Closing a scene with unsaved changes asks first: Save, Don't Save
+or Cancel. Scenes that place a scene closed without saving show it as
+saved again, and a scene saved and closed reopens from its file before
+the next import. The `scene.close`, `scene.close_discard` (no question),
+`scene.next_tab` and `scene.previous_tab` commands do the same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
 `DocumentTabSource`, which other modes can use for their own documents.
 
 A trailing `*` marks unsaved changes. Choosing a node in another scene makes

@@ -29,6 +29,8 @@ module Garnet::Editor
     @data_files = {} of String => DataFile
     @asset_files = {} of String => AssetFile
     @sidecar_files = {} of String => SidecarFile
+    # The file revisions of scenes closed since the last import.
+    @closed_revisions = {} of String => String
     @reimport_requested = false
     # Why the last background import failed outright, until one publishes.
     getter import_error : Exception?
@@ -132,10 +134,19 @@ module Garnet::Editor
       @database.entry(id).path
     end
 
-    # Closes a saved scene. The last open scene stays open.
-    def close_scene(id : String) : Nil
+    # Closes scene *id*. One with unsaved changes stays open (and this
+    # raises) unless *discard* is set, which drops them and their recovery
+    # draft. The last open scene stays open.
+    def close_scene(id : String, *, discard : Bool = false) : Nil
       return if @scenes.size == 1
-      raise IO::Error.new("Save #{id} before closing it") if @scenes[id].dirty?
+      scene = @scenes[id]
+      if scene.dirty?
+        raise IO::Error.new("Save #{id} before closing it") unless discard
+        scene.discard_recovery
+      end
+      # Its file may be newer than the last import if it was saved; it can
+      # reopen from the file until the next import.
+      @closed_revisions[id] = scene.disk_revision
       @scenes.delete(id)
       @active_id = @scenes.first_key if @active_id == id
     end
@@ -434,6 +445,7 @@ module Garnet::Editor
         @added = nil
       end
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
+      @closed_revisions.clear
       @data_files = data_files
       @asset_files = asset_files
       # Import settings reopen from the new sidecars when next asked for.
@@ -524,7 +536,7 @@ module Garnet::Editor
     end
 
     private def open(reference : String) : SceneFile
-      @project.open_scene(reference, @registry, @database, @artifacts)
+      @project.open_scene(reference, @registry, @database, @artifacts, saved_revision: @closed_revisions[reference]?)
     end
 
     # Whether every open scene and document is saved.

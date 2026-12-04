@@ -58,10 +58,12 @@ describe "scene tabs" do
       editor.run_command("scene.next_tab").should be_true
       session.active_id.should eq("workshop.beacon")
 
-      # Closing a scene with unsaved changes keeps it open and says why.
+      # Closing a scene with unsaved changes asks; Cancel keeps it open.
       SceneTabsFixture.click(editor, router, "close-tab:workshop.beacon")
+      editor.close_prompt_open?.should be_true
+      SceneTabsFixture.click(editor, router, "close-cancel")
+      editor.close_prompt_open?.should be_false
       session.scene_ids.should contain("workshop.beacon")
-      editor.log_buffer.entries.last.message.should contain("Save workshop.beacon")
 
       editor.run_command("workspace.save_all").should be_true
       session["workshop.beacon"].dirty?.should be_false
@@ -72,6 +74,41 @@ describe "scene tabs" do
       session.active_id.should eq("workshop.main")
       editor.document.nodes.map(&.id).should contain("signal")
       editor.frame(1260_f32, 820_f32).find(test_id: "document-tab:workshop.beacon").should be_empty
+      router.close
+    end
+  end
+
+  it "saves or discards an unsaved scene's changes when it is closed" do
+    SceneTabsFixture.with_project do |editor, session|
+      router = Garnet::UI::Router.new
+      editor.open_scene("workshop.beacon")
+      beacon = session["workshop.beacon"].path
+      editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Bright lamp"))
+      editor.run_command("scene.close").should be_true
+      editor.close_prompt_open?.should be_true
+      SceneTabsFixture.click(editor, router, "close-save")
+      session.scene_ids.should eq(["workshop.main"])
+      File.read(beacon).should contain("Bright lamp")
+
+      # Don't Save drops the edits, and the scenes placing the closed one
+      # show it as saved again.
+      editor.open_scene("workshop.beacon")
+      editor.document.apply(Garnet::SceneData::Operation.set("lamp", "garnet.transform3d", "y", JSON::Any.new(9.0)))
+      editor.open_scene("workshop.main")
+      editor.document.property?("signal/lamp", "garnet.transform3d", "y").should eq(JSON::Any.new(9.0))
+      editor.close_scene("workshop.beacon")
+      SceneTabsFixture.click(editor, router, "close-discard")
+      session.scene_ids.should eq(["workshop.main"])
+      File.read(beacon).should_not contain("9.0")
+      editor.document.property?("signal/lamp", "garnet.transform3d", "y").should_not eq(JSON::Any.new(9.0))
+
+      # The palette (and MCP) close without asking.
+      editor.open_scene("workshop.beacon")
+      editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Dim lamp"))
+      editor.run_command("scene.close_discard").should be_true
+      editor.close_prompt_open?.should be_false
+      session.scene_ids.should eq(["workshop.main"])
+      File.read(beacon).should_not contain("Dim lamp")
       router.close
     end
   end
