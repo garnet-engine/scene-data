@@ -1,17 +1,29 @@
+require "garnet-ui-graph"
+require "garnet-code-editor"
 require "./modes"
 require "./workspace"
 require "./document_target"
+require "./material_plugins"
 
 module Garnet::Editor
-  # Contributes "Open with Materials" for material assets (`kind: "material"`).
+  # Contributes "Open with Materials" for material, graph, function and shader assets.
   @[Plugin(id: "garnet.materials.contributions")]
   class MaterialsContributionsPlugin < WorkbenchPlugin
+    MATERIAL_KINDS = {
+      SceneData::MaterialAssets::KIND,
+      SceneData::MaterialGraphDocument::KIND,
+      SceneData::MaterialFunctionDocument::KIND,
+      SceneData::ShaderDocument::KIND,
+    }
+
     def contribute(context : Context) : Nil
-      context.contributions.open_with(SceneData::MaterialAssets::KIND, "Materials") do |asset_id|
-        if mode = context.plugins.mode?("materials").try(&.mode.as?(MaterialsMode))
-          mode.open_material(asset_id)
+      MATERIAL_KINDS.each do |asset_kind|
+        context.contributions.open_with(asset_kind, "Materials") do |asset_id|
+          if mode = context.plugins.mode?("materials").try(&.mode.as?(MaterialsMode))
+            mode.open_asset(asset_id)
+          end
+          context.switch_mode("materials")
         end
-        context.switch_mode("materials")
       end
       context.contributions.status("materials") do
         mode = context.plugins.mode?("materials").try(&.mode.as?(MaterialsMode))
@@ -20,85 +32,128 @@ module Garnet::Editor
     end
   end
 
-  # Dedicated Materials workspace mode: lists `.material` / `.material.json`
-  # assets, renders a live lit 3D preview (sphere or quad), shows the `base`
-  # inheritance chain and per-property override origins, and edits fields
-  # through `DataDocument` / `AssetDocument` operations so GUI, CLI and MCP
-  # share one validation, undo and live-preview path.
-  #
-  # The inspector's sliders and checkboxes are bound (`UI::Bind`) to the
-  # material document through `DocumentTarget`: dragging the alpha cutoff
-  # writes the document through `ProjectSession#transact` (one undo step
-  # per drag), the workspace republishes the material into the
-  # `Scene::MaterialLibrary3D` the scene view's and Preview's Worlds draw
-  # with, and an undo, an MCP edit or a reset shows in the widgets on the
-  # next frame. The inspector is rebuilt only when another material or
-  # schema opens; values follow the document revision.
-  #
-  # The CPU preview follows the resolved material, not every revision:
-  # while an inspector slider is held it renders at `DRAG_PREVIEW_SIZE`, at
-  # most once per `PREVIEW_INTERVAL`, and the full-size render follows the
-  # release.
-  @[Mode(id: "materials", title: "Materials", order: 16)]
+  # Complete surface & shader authoring workbench:
+  # - Left: searchable categorized library of Materials (`.material.json`),
+  #   Material Graphs (`.matgraph.json`), Material Functions (`.matfn.json`),
+  #   and Shaders (`.slang`), with "+ New" creators, thumbnails, and "Used by N".
+  # - Center: `UIGraph::GraphEditor` for graphs & functions (with 90+ node
+  #   palette, per-node 2D previews, collapse-to-function, create instance),
+  #   `CodeEditor::CodePane` for `.slang` with line-mapped diagnostics, or a
+  #   PBR surface overview & inheritance chain for `.material.json`.
+  # - Right top: drag-to-orbit 3D preview (Sphere, Cube, Plane/Quad, Cylinder,
+  #   plugin shapes, custom mesh), lighting rigs (`Studio`, `Outdoor Sun`,
+  #   `Dusk`, `Unlit`), and `DebugView3D` modes (`Lit`, `Albedo`, `Normals`,
+  #   `Roughness`, `Metallic`, `UVs`, `Complexity`).
+  # - Right bottom: bound PBR & uniform inspector with override markers/reset
+  #   for instances, or domain/blend/exposed-params/node-inputs/4-backend status
+  #   for graphs & shaders.
+  # - Bottom strip: live Shader Stats (`ALU`, `Tex`, `Uniforms`, `Variants`),
+  #   toggleable Generated Slang viewer, and clickable diagnostics.
+  @[Mode(id: "materials", title: "Materials & Shaders", order: 16)]
   class MaterialsMode < EditorMode
     private alias U = Garnet::UI
     private alias L = Garnet::Layout
     private alias G = Garnet::Graphics
     private alias D = Garnet::SceneData
 
-    PREVIEW_SIZE = 160
-    # The preview's size while a slider is held.
-    DRAG_PREVIEW_SIZE = 64
-    # The least time between two previews while a slider is held.
-    PREVIEW_INTERVAL = 100.milliseconds
+    PREVIEW_SIZE      = 160
+    DRAG_PREVIEW_SIZE =  64
+    PREVIEW_INTERVAL  = 100.milliseconds
+    NODE_PREVIEW_H    = 48.0
 
-    # Where `#clock` counts from.
     private START = Time.instant
 
+    FOREGROUND = Garnet::Color.srgb(0.92_f32, 0.94_f32, 0.96_f32)
+    MUTED      = Garnet::Color.srgb(0.62_f32, 0.67_f32, 0.74_f32)
+    ACCENT     = Garnet::Color.srgb(0.28_f32, 0.56_f32, 0.96_f32)
+    SUCCESS    = Garnet::Color.srgb(0.32_f32, 0.80_f32, 0.48_f32)
+    DANGER     = Garnet::Color.srgb(0.92_f32, 0.34_f32, 0.34_f32)
+    WARNING    = Garnet::Color.srgb(0.94_f32, 0.72_f32, 0.28_f32)
+    CARD_BG    = Garnet::Color.srgb(0.14_f32, 0.16_f32, 0.20_f32)
+
     getter open_reference : String? = nil
+    getter open_kind : String? = nil
     getter preview_shape : Symbol = :sphere
+    getter preview_lighting : Symbol = :studio
+    getter preview_debug_view : Symbol = :lit
+    getter preview_yaw : Float32 = 0.6_f32
+    getter preview_pitch : Float32 = 0.45_f32
+    property custom_preview_mesh : G::Mesh3D? = nil
     getter preview_image : G::Image? = nil
     getter last_chain : Array(String) = [] of String
     getter last_origins : Hash(String, String) = {} of String => String
-    # How many preview images have been rendered.
+    getter last_compile : D::MaterialGraphCompiler::CompileResult? = nil
     getter preview_renders = 0
-    # The time since an arbitrary start, which paces previews during a drag.
+    getter search_query : String = ""
+    getter palette_query : String = ""
+    getter? show_generated : Bool = false
+    getter? show_palette : Bool = false
+    getter? show_node_previews : Bool = true
+    getter selected_node_id : String? = nil
+    getter graph_editor : UIGraph::GraphEditor? = nil
+    getter shader_code_pane : CodeEditor::CodePane? = nil
+    getter node_registry : D::MaterialGraphNodes::Registry = D::MaterialGraphNodes::Registry.new
     property clock : Proc(Time::Span) = -> { Time.instant - START }
 
     @root : Entity?
     @assets_panel : Entity?
     @center_panel : Entity?
+    @preview_panel : Entity?
     @inspector_panel : Entity?
+    @bottom_panel : Entity?
     @seen : UInt64?
-    # The material and schema the inspector's controls are bound to.
-    @inspected : {String, String}?
-    # Advances whenever the resolved values and origins change.
+    @inspected : Tuple(String, String, UInt64)?
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
-    # The center panel's material, shape and inheritance chain, and the
-    # header it shows.
-    @center : {String, Symbol, Array(String)}?
+    @center_key : Tuple(String, String, Array(String), Bool, Bool, String)?
+    @preview_panel_key : Tuple(Symbol, Symbol, Symbol, Array(Symbol))?
     @header = ""
     @picture : Entity?
-    # The resolved material the preview shows, and its identity.
     @material : G::Material3D?
     @material_key = 0_u64
-    # The identity and size of the shown preview, and when it rendered.
-    @rendered : {UInt64, Int32}?
+    @rendered : Tuple(UInt64, Int32)?
     @rendered_at : Time::Span?
-    # Whether each inspector slider is held: an edit gesture is under way.
     @gestures = [] of -> Bool
+    @orbit_dragging = false
+    @orbit_last : Tuple(Float32, Float32)? = nil
+    @node_preview_cache = {} of Tuple(String, UInt64) => G::Drawing
+    @plugin_shapes = {} of Symbol => PreviewShape::Entry
+    @graph_selection_rev = 0_u64
+    @shader_synced_rev = 0_u64
+    @shader_loaded_ref : String? = nil
 
     def setup : Nil
-      context.commands.register("materials.save", "Save Material Assets", category: "Materials", mode: "materials") { save }
-      context.commands.register("materials.undo", "Undo Material Edit", category: "Materials", mode: "materials") { history(true) }
-      context.commands.register("materials.redo", "Redo Material Edit", category: "Materials", mode: "materials") { history(false) }
-      context.commands.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: "materials") do
-        self.preview_shape = :sphere
+      load_material_plugins
+      register_commands
+    end
+
+    private def load_material_plugins : Nil
+      context.plugins.plugins(MaterialNode).each do |plugin|
+        plugin.nodes.each { |spec| @node_registry.register_node(spec) }
       end
-      context.commands.register("materials.preview_quad", "Preview Material on Quad", category: "Materials", mode: "materials") do
-        self.preview_shape = :quad
+      context.plugins.plugins(MaterialDomain).each do |plugin|
+        plugin.domains.each { |spec| @node_registry.register_domain(spec) }
       end
+      context.plugins.plugins(PreviewShape).each do |plugin|
+        plugin.shapes.each { |entry| @plugin_shapes[entry.id] = entry }
+      end
+    end
+
+    private def register_commands : Nil
+      c = context.commands
+      m = "materials"
+      c.register("materials.save", "Save Material Assets", category: "Materials", mode: m) { save }
+      c.register("materials.undo", "Undo Material Edit", category: "Materials", mode: m) { history(true) }
+      c.register("materials.redo", "Redo Material Edit", category: "Materials", mode: m) { history(false) }
+      c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
+      c.register("materials.create_instance", "Create Material Instance", category: "Materials", mode: m) { create_instance }
+      c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
+      c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
+      c.register("materials.preview_plane", "Preview Material on Plane", category: "Materials", mode: m) { self.preview_shape = :plane }
+      c.register("materials.preview_quad", "Preview Material on Quad", category: "Materials", mode: m) { self.preview_shape = :quad }
+      c.register("materials.preview_cylinder", "Preview Material on Cylinder", category: "Materials", mode: m) { self.preview_shape = :cylinder }
+      c.register("materials.show_generated", "Toggle Generated Slang Panel", category: "Materials", mode: m) { toggle_generated }
+      c.register("materials.batch_edit", "Batch Edit Materials by Base", category: "Materials", mode: m) { batch_edit_current }
     end
 
     def view : Entity
@@ -112,44 +167,116 @@ module Garnet::Editor
     end
 
     def preview_shape=(shape : Symbol) : Symbol
-      return @preview_shape if shape != :sphere && shape != :quad
+      return @preview_shape unless valid_shape?(shape)
       @preview_shape = shape
       invalidate
       @preview_shape
     end
 
+    def preview_lighting=(rig : Symbol) : Symbol
+      return @preview_lighting unless D::MaterialAssets::LIGHTING_RIGS.includes?(rig)
+      @preview_lighting = rig
+      invalidate
+      @preview_lighting
+    end
+
+    def preview_debug_view=(view_mode : Symbol) : Symbol
+      return @preview_debug_view unless D::MaterialAssets::DEBUG_VIEWS.includes?(view_mode)
+      @preview_debug_view = view_mode
+      invalidate
+      @preview_debug_view
+    end
+
+    def orbit(dyaw : Float32, dpitch : Float32) : Nil
+      @preview_yaw += dyaw
+      @preview_pitch = (@preview_pitch + dpitch).clamp(-1.45_f32, 1.45_f32)
+      @material_key &+= 1
+      @rendered = nil
+    end
+
+    def search_query=(query : String) : String
+      @search_query = query
+      if field = @search_field
+        buf = field.buffer
+        buf.replace_all(query)
+        @search_field_rev = buf.revision
+      end
+      invalidate
+      query
+    end
+
+    def palette_query=(query : String) : String
+      @palette_query = query
+      invalidate
+      query
+    end
+
+    def toggle_generated : Bool
+      @show_generated = !@show_generated
+      invalidate
+      @show_generated
+    end
+
+    def toggle_palette : Bool
+      @show_palette = !@show_palette
+      invalidate
+      @show_palette
+    end
+
+    def toggle_node_previews : Bool
+      @show_node_previews = !@show_node_previews
+      @graph_editor.try { |editor| editor.preview_height = @show_node_previews ? NODE_PREVIEW_H : 0.0 }
+      invalidate
+      @show_node_previews
+    end
+
+    def plugin_shapes : Array(PreviewShape::Entry)
+      @plugin_shapes.values
+    end
+
     def refresh : Nil
       view
       ensure_default_open if @open_reference.nil?
-      file = current_file
-      @open_reference = nil if file.nil?
+      sync_search_input
+      sync_shader_buffer_edits
+      sync_graph_selection
+      file = current_editable
+      if file.nil?
+        @open_reference = nil
+        @open_kind = nil
+      end
       signature = compute_signature(file)
       unless signature == @seen
         @seen = signature
         rebuild_assets_panel
-        rebuild_center_and_inspector(file)
+        rebuild_preview_panel
+        rebuild_active_workspace(file)
+        rebuild_bottom_panel
       end
       update_preview
     end
 
-    # Whether an inspector slider is held.
     def dragging? : Bool
       @gestures.any?(&.call)
     end
 
     def save : Bool
-      file = current_file || return false
+      if @open_kind == D::ShaderDocument::KIND
+        sync_shader_buffer_edits
+      end
+      file = current_editable || return false
       return false unless file.dirty?
       file.save
-      context.log("Saved material #{file.reference}")
+      context.log("Saved #{file.kind} #{file.reference}")
       invalidate
       context.workspace.refresh_toolbar
       true
     end
 
     def history(undo : Bool) : Bool
-      if file = current_file
-        undo ? file.document.undo : file.document.redo
+      if file = current_editable
+        undo ? file.asset_document.undo : file.asset_document.redo
+        sync_graph_editor_from_doc
         invalidate
         context.workspace.refresh_toolbar
       end
@@ -157,190 +284,363 @@ module Garnet::Editor
     end
 
     def history_state : {Bool, Bool}?
-      doc = current_file.try(&.document)
+      doc = current_editable.try(&.asset_document)
       {doc.try(&.can_undo?) || false, doc.try(&.can_redo?) || false}
     end
 
     def history_document : String?
-      current_file.try(&.reference)
+      current_editable.try(&.reference)
     end
 
     def open_material(reference : String) : Nil
+      open_asset(reference)
+    end
+
+    def open_asset(reference : String) : Nil
       session = context.session || return
-      file = session.data(reference)
+      entry = session.database.entry(reference)
+      file = session.document(entry.reference)
       @open_reference = file.reference
+      @open_kind = file.kind
+      @selected_node_id = nil
+      @shader_loaded_ref = nil
       invalidate
     end
 
-    # Applies a single field override on the open material as one undoable
-    # session transaction.
     def set_property(key : String, value : JSON::Any) : Nil
-      edit(D::DataOperation.set(nil, key, value), "Set #{key}")
+      edit_data(D::DataOperation.set(nil, key, value), "Set #{key}")
     end
 
-    # Resets an overridden field on the open material back to its inherited or default value.
     def reset_override(key : String) : Nil
-      edit(D::DataOperation.unset(nil, key), "Reset #{key}")
+      edit_data(D::DataOperation.unset(nil, key), "Reset #{key}")
     end
 
-    private def edit(operation : D::DataOperation, label : String) : Nil
-      file = current_file || return
+    def apply_graph_ops(ops : Array(JSON::Any), label : String = "Edit Material Graph") : Nil
+      return if ops.empty?
+      file = current_editable || return
+      session = context.session || return
+      session.transact(label, [TransactionPart.new(file.reference, ops)])
+      sync_graph_editor_from_doc
+      invalidate
+      context.workspace.refresh_toolbar
+    rescue error : D::Error
+      context.report(error)
+    end
+
+    # Compiles the open material graph, shader, or material immediately.
+    def compile_current : D::MaterialGraphCompiler::CompileResult?
+      ref = @open_reference || return
+      compiled = context.workspace.compile_material_asset(ref)
+      @last_compile = compiled
+      push_shader_diagnostics(compiled) if @open_kind == D::ShaderDocument::KIND
+      invalidate
+      compiled
+    rescue error : Exception
+      context.report(error)
+      nil
+    end
+
+    # Creates a new `.material.json` instance backed by the currently open
+    # `.material.json`, `.matgraph.json`, or `.slang` asset (or *base_ref*).
+    def create_instance(base_ref : String? = @open_reference, *, id : String? = nil, path : String? = nil) : String?
+      session = context.session || return
+      source_ref = base_ref || return
+      entry = session.database.entry(source_ref)
+      slug = sanitize_slug(source_ref)
+      new_id = id || unique_asset_id(session, "#{source_ref}_inst")
+      new_path = path || unique_asset_path(session, "materials/#{slug}_inst", ".material.json")
+      schema_id, values = instance_payload(session, entry)
+      envelope = D::DataEnvelope.new(schema_id, 1, value: values)
+      write_and_track(session, new_id, D::MaterialAssets::KIND, new_path, envelope.to_json_any.to_pretty_json + "\n")
+      context.log("Created material instance #{new_id} from #{source_ref}")
+      new_id
+    end
+
+    # Creates a new standard PBR material asset.
+    def create_new_material(name : String = "material") : String?
+      session = context.session || return
+      slug = sanitize_slug(name)
+      id = unique_asset_id(session, "mat.#{slug}")
+      path = unique_asset_path(session, "materials/#{slug}", ".material.json")
+      session.create_data(id, path, D::MaterialAssets::STANDARD, table: false)
+      context.log("Created material #{id}")
+      id
+    end
+
+    # Creates a new Material Graph (`.matgraph.json`) asset.
+    def create_new_graph(name : String = "graph", domain : String = "surface") : String?
+      session = context.session || return
+      slug = sanitize_slug(name)
+      id = unique_asset_id(session, "matgraph.#{slug}")
+      path = unique_asset_path(session, "materials/#{slug}", ".matgraph.json")
+      session.create_document(id, D::MaterialGraphDocument::KIND, path, {"domain" => JSON::Any.new(domain)})
+      context.log("Created material graph #{id}")
+      id
+    end
+
+    # Creates a new Material Function (`.matfn.json`) asset, optionally from a stock template.
+    def create_new_function(name : String = "function", template : String? = nil) : String?
+      session = context.session || return
+      slug = sanitize_slug(template || name)
+      id = unique_asset_id(session, "matfn.#{slug}")
+      path = unique_asset_path(session, "materials/fn/#{slug}", ".matfn.json")
+      opts = {"name" => JSON::Any.new(name)}
+      opts["template"] = JSON::Any.new(template) if template
+      session.create_document(id, D::MaterialFunctionDocument::KIND, path, opts)
+      context.log("Created material function #{id}")
+      id
+    end
+
+    # Creates a new `.slang` shader asset.
+    def create_new_shader(name : String = "shader") : String?
+      session = context.session || return
+      slug = sanitize_slug(name)
+      id = unique_asset_id(session, "shader.#{slug}")
+      path = unique_asset_path(session, "materials/shaders/#{slug}", ".slang")
+      session.create_document(id, D::ShaderDocument::KIND, path)
+      context.log("Created shader #{id}")
+      id
+    end
+
+    # Collapses the selected graph nodes into a `.matfn.json` asset and replaces
+    # them with a `function_call` node.
+    def collapse_selection_to_function(path : String? = nil) : Bool
+      file = current_editable || return false
+      doc = file.asset_document.as?(D::MaterialGraphDocument) || return false
+      selected = @graph_editor.try(&.selection.nodes.to_a) || ((sel = @selected_node_id) ? [sel] : [] of String)
+      return false if selected.empty?
+      target_path = path || "materials/fn/collapsed_#{doc.revision + 1}.matfn.json"
+      op = JSON::Any.new({
+        "op"    => JSON::Any.new("collapse_to_function"),
+        "nodes" => JSON::Any.new(selected.map { |id| JSON::Any.new(id) }),
+        "path"  => JSON::Any.new(target_path),
+      })
+      apply_graph_ops([op], "Collapse to Material Function")
+      if (session = context.session) && (fn_tree = doc.collapsed_functions[target_path]?)
+        full = File.join(session.database.root, target_path)
+        Dir.mkdir_p(File.dirname(full))
+        Editor.write_atomic(full) { |io| io << fn_tree.to_pretty_json << "\n" }
+      end
+      true
+    end
+
+    # Applies a property scale or override across every material whose `base`
+    # chain includes *base_filter* (or all materials when empty) as ONE undoable
+    # multi-document transaction.
+    def batch_edit(base_filter : String, key : String, *, scale : Float64? = nil, value : JSON::Any? = nil) : Int32
+      session = context.session || return 0
+      sources = all_material_sources(session)
+      resolver = D::MaterialAssets::Resolver.new(session.registry, sources)
+      parts = [] of TransactionPart
+      sources.keys.sort!.each do |id|
+        next if !base_filter.empty? && !resolver.inheritance_chain(id).includes?(base_filter)
+        _, resolved, _ = resolver.resolve_with_origins(id)
+        next_val = if v = value
+                     v
+                   elsif sc = scale
+                     cur = D::MaterialGraphNodes.extract_float(resolved[key]?, 0.5)
+                     JSON::Any.new((cur * sc).clamp(0.0, 1.0).round(4))
+                   else
+                     next
+                   end
+        op = D::DataOperation.set(nil, key, next_val)
+        parts << TransactionPart.new(id, [JSON.parse(op.to_json)])
+      end
+      return 0 if parts.empty?
+      session.transact("Batch edit #{key} (#{parts.size} materials)", parts)
+      invalidate
+      context.workspace.refresh_toolbar
+      parts.size
+    end
+
+    # Jumps to the offending node (for graphs) or line (for `.slang`) of a diagnostic.
+    def select_diagnostic(diag : D::MaterialGraphCompiler::CompileDiagnostic) : Nil
+      if (nid = diag.node_id) && (ed = @graph_editor)
+        @selected_node_id = nid
+        ed.selection.replace(nodes: [nid])
+        ed.frame_selection
+        invalidate
+      elsif (line = diag.line) && (pane = @shader_code_pane) && (buf = pane.active_buffer)
+        offset = line_start_byte(buf.text, line)
+        buf.set_cursor(offset)
+      end
+    end
+
+    def status_summary : String?
+      file = current_editable || return
+      case file.kind
+      when D::MaterialAssets::KIND
+        overrides = @last_origins.values.count("override")
+        "Material #{file.reference} (#{file.as(DataFile).document.schema.id} · #{overrides} overrides)"
+      when D::MaterialGraphDocument::KIND
+        stats = @last_compile.try(&.stats)
+        alu = stats.try(&.alu_estimate) || 0
+        "Graph #{file.reference} (ALU #{alu})"
+      when D::MaterialFunctionDocument::KIND
+        "Function #{file.reference}"
+      when D::ShaderDocument::KIND
+        ok = @last_compile.try(&.ok?) != false ? "OK" : "Errors"
+        "Shader #{file.reference} (#{ok})"
+      end
+    end
+
+    private def batch_edit_current : Nil
+      ref = @open_reference || ""
+      batch_edit(ref, "roughness", scale: 0.9)
+    end
+
+    private def instance_payload(session : ProjectSession, entry : Content::AssetDatabase::Entry) : Tuple(String, D::Registry::Values)
+      values = D::Registry::Values.new
+      case entry.kind
+      when D::MaterialAssets::KIND
+        doc = session.data(entry.reference).document
+        values["base"] = JSON::Any.new(entry.reference)
+        {doc.schema.id, values}
+      when D::MaterialGraphDocument::KIND, D::ShaderDocument::KIND
+        compiled = context.workspace.compile_material_asset(entry.reference)
+        schema_id = D::MaterialAssets.register_graph_schema(session.registry, entry.reference, compiled.schema_fields,
+          label: "#{entry.reference} Material")
+        {schema_id, values}
+      else
+        {D::MaterialAssets::STANDARD, values}
+      end
+    end
+
+    private def write_and_track(session : ProjectSession, id : String, kind : String, path : String, content : String) : Nil
+      full = File.join(session.database.root, path)
+      Dir.mkdir_p(File.dirname(full))
+      Editor.write_atomic(full) { |io| io << content }
+      begin
+        session.add_asset(id, kind, path)
+      rescue error
+        File.delete?(full)
+        raise error
+      end
+    end
+
+    private def unique_asset_id(session : ProjectSession, base : String) : String
+      return base unless session.database.entry?(base)
+      i = 2
+      while session.database.entry?("#{base}_#{i}")
+        i += 1
+      end
+      "#{base}_#{i}"
+    end
+
+    private def unique_asset_path(session : ProjectSession, prefix : String, ext : String) : String
+      candidate = "#{prefix}#{ext}"
+      return candidate unless File.exists?(File.join(session.database.root, candidate))
+      i = 2
+      while File.exists?(File.join(session.database.root, "#{prefix}_#{i}#{ext}"))
+        i += 1
+      end
+      "#{prefix}_#{i}#{ext}"
+    end
+
+    private def sanitize_slug(text : String) : String
+      slug = text.gsub(/[^A-Za-z0-9_-]/, "_").downcase
+      slug.empty? ? "asset" : slug
+    end
+
+    private def edit_data(operation : D::DataOperation, label : String) : Nil
+      file = current_data_file || return
       session = context.session || return
       session.transact(label, [TransactionPart.new(file.reference, [JSON.parse(operation.to_json)])])
       invalidate
       context.workspace.refresh_toolbar
     end
 
-    def status_summary : String?
-      file = current_file || return
-      overrides = @last_origins.values.count("override")
-      "Material #{file.reference} (#{file.document.schema.id} · #{overrides} overrides)"
+    private def valid_shape?(shape : Symbol) : Bool
+      D::MaterialAssets::PREVIEW_SHAPES.includes?(shape) || @plugin_shapes.has_key?(shape)
     end
 
     private def invalidate : Nil
       @seen = nil
     end
 
-    private def material_entries : Array(Content::AssetDatabase::Entry)
+    private def all_library_entries : Array(Content::AssetDatabase::Entry)
       session = context.session || return [] of Content::AssetDatabase::Entry
-      session.database.entries(D::MaterialAssets::KIND)
+      MaterialsContributionsPlugin::MATERIAL_KINDS.flat_map { |k| session.database.entries(k) }
     end
 
     private def ensure_default_open : Nil
-      first = material_entries.first? || return
-      open_material(first.reference)
+      first = all_library_entries.first? || return
+      open_asset(first.reference)
     end
 
-    private def current_file : DataFile?
+    private def current_editable : EditableFile?
       ref = @open_reference || return
       session = context.session || return
       return unless session.database.entry?(ref)
-      session.data(ref)
+      session.document(ref)
     rescue
       nil
+    end
+
+    private def current_data_file : DataFile?
+      current_editable.as?(DataFile)
     end
 
     private def all_material_sources(session : ProjectSession) : Hash(String, String)
       open_ids = session.data_ids
       session.database.entries(D::MaterialAssets::KIND).to_h do |entry|
         id = entry.reference
-        source = if open_ids.includes?(id)
-                   session.data(id).document.to_json
-                 else
-                   File.read(session.artifact(id).path)
-                 end
+        source = open_ids.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)
         {id, source}
       end
     end
 
-    private def compute_signature(file : DataFile?) : UInt64
+    private def compute_signature(file : EditableFile?) : UInt64
       session = context.session
-      entries = material_entries
+      entries = all_library_entries
       revisions = if session
-                    open_ids = session.data_ids
                     entries.map do |entry|
-                      id = entry.reference
-                      open_ids.includes?(id) ? session.data(id).document.revision : entry.revision.hash
+                      open = session.open_document?(entry.reference)
+                      open ? open.asset_document.revision : entry.revision.hash
                     end
                   else
                     [] of UInt64
                   end
-      {@open_reference, file.try(&.document.revision) || 0_u64, file.try(&.dirty?) || false,
-       @preview_shape, entries.map(&.reference), revisions}.hash
+      {@open_reference, @open_kind, file.try(&.asset_document.revision) || 0_u64, file.try(&.dirty?) || false,
+       @preview_shape, @preview_lighting, @preview_debug_view, @show_generated, @show_palette,
+       @show_node_previews, @search_query, @palette_query, @selected_node_id,
+       entries.map(&.reference), revisions}.hash
     end
 
     private def build_root : Entity
       U.build(context.font) do |gui|
-        gui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
-          gui.panel(width: 220, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
-            @assets_panel = gui.add(make_scroll)
+        gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+          gui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+            gui.panel(width: 240, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
+              @assets_panel = gui.add(make_scroll)
+            end
+            gui.panel(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+              @center_panel = gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0, padding: 6, gap: 4) { }
+            end
+            gui.column(width: 340, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
+              @preview_panel = gui.column(shrink: 0, padding: 6, gap: 4,
+                box: U::BoxStyle.new(bottom: U::Border.new(1_f32, :border))) { }
+              @inspector_panel = gui.add(make_scroll)
+            end
           end
-          gui.panel(grow: 1, min_width: 0, min_height: 0) { @center_panel = gui.add(make_scroll) }
-          gui.panel(width: 320, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
-            @inspector_panel = gui.add(make_scroll)
-          end
+          @bottom_panel = gui.column(shrink: 0, padding: 6, gap: 4,
+            box: U::BoxStyle.new(fill: :surface, top: U::Border.new(1_f32, :border))) { }
         end
       end
     end
 
-    private def rebuild_assets_panel : Nil
-      panel = @assets_panel || return
-      clear_children(panel)
-      panel << make_label("Materials", size: 14_f32)
-      entries = material_entries
-      if entries.empty?
-        panel << make_label("No material assets in project", size: 12_f32, muted: true)
-        return
-      end
-      entries.each do |entry|
-        panel << make_button(entry.reference, marked: entry.reference == @open_reference,
-          test_id: "materials-asset:#{entry.reference}") { open_material(entry.reference) }
-      end
-    end
-
-    private def rebuild_center_and_inspector(file : DataFile?) : Nil
-      center = @center_panel || return
-      inspector = @inspector_panel || return
-      @last_chain = [] of String
-      @last_origins = {} of String => String
-      @last_resolved = {} of String => JSON::Any
-      @resolution &+= 1
-
-      unless file && (session = context.session)
-        @inspected = nil
-        @gestures.clear
-        clear_children(inspector)
-        clear_preview
-        clear_children(center)
-        center << make_label("Select a material asset to inspect and preview", size: 13_f32, muted: true)
-        inspector << make_label("Inspector", size: 14_f32)
-        return
-      end
-
-      sources = all_material_sources(session)
-      resolver = D::MaterialAssets::Resolver.new(session.registry, sources)
-      @last_chain = resolver.inheritance_chain(file.reference)
-      schema_id, resolved, origins = resolver.resolve_with_origins(file.reference)
-      @last_origins = origins
-      @last_resolved = resolved
-      @material = D::MaterialAssets.build(session.registry, schema_id, resolved)
-      @material_key = {schema_id, resolved.to_json, @preview_shape}.hash
-
-      status = file.dirty? ? "unsaved" : "saved"
-      @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      layout = {file.reference, @preview_shape, @last_chain}
-      unless layout == @center
-        clear_children(center)
-        build_center(center)
-        @center = layout
-      end
-      inspected = {file.reference, schema_id}
-      unless inspected == @inspected
-        @inspected = inspected
-        @gestures.clear
-        clear_children(inspector)
-        build_inspector(inspector, session, file.reference, session.registry.data_schema(schema_id))
-      end
-    rescue error : D::Error
-      clear_preview
-      @center_panel.try do |panel|
-        clear_children(panel)
-        panel << make_label("Material error: #{error.message}", size: 12_f32)
-      end
-    end
-
-    # Renders the preview when the resolved material changed: at full size
-    # right away, or while a slider is held, smaller and at most once per
-    # `PREVIEW_INTERVAL`. The full-size render follows the release.
     private def update_preview : Nil
       material = @material || return
       dragging = dragging?
-      shown = @rendered
-      return if shown == {@material_key, PREVIEW_SIZE} || (dragging && shown.try(&.[0]) == @material_key)
+      return if preview_up_to_date?(dragging)
       now = @clock.call
       return if dragging && (at = @rendered_at) && now - at < PREVIEW_INTERVAL
       size = dragging ? DRAG_PREVIEW_SIZE : PREVIEW_SIZE
-      image = D::MaterialAssets.preview(material, shape: @preview_shape, size: size)
+      custom_mesh = @plugin_shapes[@preview_shape]?.try(&.mesh) || @custom_preview_mesh
+      alu = @last_compile.try(&.stats.alu_estimate) || 18
+      image = D::MaterialAssets.preview(material, shape: @preview_shape, size: size,
+        lighting: @preview_lighting, debug_view: @preview_debug_view,
+        yaw: @preview_yaw, pitch: @preview_pitch, mesh: custom_mesh, alu_estimate: alu)
       @preview_image = image
       @rendered = {@material_key, size}
       @rendered_at = now
@@ -348,7 +648,11 @@ module Garnet::Editor
       show_preview(image)
     end
 
-    # Draws *image* scaled to the preview's full size.
+    private def preview_up_to_date?(dragging : Bool) : Bool
+      shown = @rendered
+      shown == {@material_key, PREVIEW_SIZE} || (dragging && shown.try(&.[0]) == @material_key)
+    end
+
     private def show_preview(image : G::Image) : Nil
       picture = @picture || return
       texture = G::Texture.new(image)
@@ -361,140 +665,65 @@ module Garnet::Editor
       @material = nil
       @preview_image = nil
       @rendered = nil
-      @center = nil
-      @picture = nil
     end
 
-    # The center panel for the open material: its header, the shape
-    # buttons, the preview and the inheritance chain. The header follows the
-    # document; `#update_preview` draws into the preview.
-    private def build_center(center : Entity) : Nil
-      @rendered = nil
-      U.build(center, context.font, text_size: 15, text_color: FOREGROUND) do |gui|
-        gui.label(padding: 2, shrink: 0, revision: -> { @resolution }) { @header }
-      end
-
-      controls = make_row
-      controls << make_button("Sphere", marked: @preview_shape == :sphere, test_id: "materials-shape:sphere") do
-        self.preview_shape = :sphere
-      end
-      controls << make_button("Quad", marked: @preview_shape == :quad, test_id: "materials-shape:quad") do
-        self.preview_shape = :quad
-      end
-      center << controls
-
-      size_f = PREVIEW_SIZE.to_f32
-      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
-      picture = U::Widgets.picture(nil, preview_style)
-      picture << U::Semantics.new(:image, "Material preview (#{@preview_shape})", test_id: "materials-preview")
-      center << picture
-      @picture = picture
-
-      center << make_label("Inheritance chain", size: 13_f32)
-      chain_row = make_row(wrap: true)
-      @last_chain.each_with_index do |id, index|
-        label = index == 0 ? "#{id} (current)" : "-> #{id}"
-        chain_row << make_button(label, marked: index == 0, test_id: "materials-base:#{id}") { open_material(id) }
-      end
-      center << chain_row
+    private def sync_graph_selection : Nil
+      ed = @graph_editor || return
+      rev = ed.selection.revision
+      return if rev == @graph_selection_rev
+      @graph_selection_rev = rev
+      @selected_node_id = ed.selection.nodes.first?
+      invalidate
     end
 
-    # The inspector for *reference*: each field's origin and value, and a
-    # control bound to the document for numbers and switches. Built once
-    # per material; the bindings keep it current.
-    private def build_inspector(inspector : Entity, session : ProjectSession, reference : String, schema : D::Schema) : Nil
-      resolution = -> { @resolution }
-      U.build(inspector, context.font, text_size: 12, text_color: FOREGROUND) do |gui|
-        gui.label("Properties", size: 14)
-        schema.fields.each do |field|
-          key = field.key
-          gui.row(wrap: true, gap: 4, shrink: 0, test_id: "materials-row:#{key}") do
-            gui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 2, shrink: 0,
-              revision: resolution) do
-              "#{field.label} [#{format_origin(origin(key))}]: #{resolved_value(field).to_json}"
-            end
-            field_control(gui, session, reference, field)
-            gui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
-              make_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
-            end
-          end
-        end
+    private def sync_graph_editor_from_doc : Nil
+      ed = @graph_editor || return
+      file = current_editable || return
+      case doc = file.asset_document
+      when D::MaterialGraphDocument    then ed.graph = doc.to_ui_graph
+      when D::MaterialFunctionDocument then ed.graph = doc.to_ui_graph
       end
     end
 
-    # A slider for a bounded number, a checkbox for a boolean: bound both
-    # ways to field *field* of document *reference*. An inherited or
-    # default value shows until the first edit overrides it.
-    private def field_control(gui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil
-      key = field.key
-      if field.kind.boolean?
-        fallback = -> { resolved_value(field).as_bool? || false }
-        target = DocumentTarget.data_flag(session, reference, key, fallback: fallback, label: "Set #{field.label}")
-        gui.checkbox(nil, U::Semantics.new(:checkbox, field.label, test_id: "materials-toggle:#{key}"), bind: target,
-          width: 24, height: 24, padding: 3, shrink: 0)
-      elsif field.kind.number? && (low = field.minimum) && (high = field.maximum) && high > low
-        slider = gui.slider(low, U::Semantics.new(:slider, field.label, test_id: "materials-slider:#{key}"),
-          minimum: low, maximum: high, step: field.step || 0, grow: 1, min_width: 64, height: 20, padding: 2)
-        state = slider[U::Interactive].state
-        fallback = -> { (resolved_value(field).as_f? || resolved_value(field).as_i64?.try(&.to_f64) || low).to_f32 }
-        held = -> { state.pressed? }
-        @gestures << held
-        target = DocumentTarget.data_number(session, reference, key, fallback: fallback,
-          label: "Set #{field.label}", gesture: held)
-        U.bind(slider, U::Bind.value(U::Amount, target))
+    private def sync_shader_buffer_edits : Nil
+      return unless @open_kind == D::ShaderDocument::KIND
+      pane = @shader_code_pane || return
+      buf = pane.active_buffer || return
+      return if buf.revision == @shader_synced_rev
+      @shader_synced_rev = buf.revision
+      file = current_editable || return
+      doc = file.asset_document.as?(D::ShaderDocument) || return
+      return if doc.source == buf.text
+      session = context.session || return
+      op = JSON::Any.new({"op" => JSON::Any.new("set_source"), "source" => JSON::Any.new(buf.text)})
+      session.transact("Edit Shader Source", [TransactionPart.new(file.reference, [op])])
+      invalidate
+    end
+
+    private def push_shader_diagnostics(compiled : D::MaterialGraphCompiler::CompileResult) : Nil
+      pane = @shader_code_pane || return
+      buf = pane.active_buffer || return
+      text = buf.text
+      diags = compiled.diagnostics.map do |diag|
+        ln = (diag.line || 1) - 1
+        start_b = line_start_byte(text, diag.line || 1)
+        end_b = {start_b + 8, text.bytesize}.min
+        sev = diag.error? ? CodeEditor::LSP::Severity::Error : CodeEditor::LSP::Severity::Warning
+        CodeEditor::EditorDiagnostic.new(start_b, end_b, ln, sev, diag.message, diag.backend)
       end
+      pane.editor.diagnostics = diags
     end
 
-    private def origin(key : String) : String
-      @last_origins[key]? || "default"
-    end
-
-    private def resolved_value(field : D::Field) : JSON::Any
-      @last_resolved[field.key]? || field.default || JSON::Any.new(nil)
-    end
-
-    private def format_origin(origin : String) : String
-      return "override" if origin == "override"
-      return "inherited from #{origin.lchop("inherited:")}" if origin.starts_with?("inherited:")
-      "default"
-    end
-
-    private def clear_children(entity : Entity) : Nil
-      entity.children.to_a.each &.kill!
-    end
-
-    private def make_scroll : Entity
-      U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 6_f32))
-    end
-
-    private def make_row(*, wrap : Bool = false) : Entity
-      U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: wrap, gap: 4_f32, shrink: 0_f32)))
-    end
-
-    FOREGROUND = Garnet::Color.srgb(0.92_f32, 0.94_f32, 0.96_f32)
-    MUTED      = Garnet::Color.srgb(0.62_f32, 0.67_f32, 0.74_f32)
-
-    private def make_label(text : String, *, size : Float32 = 13_f32, muted : Bool = false, test_id : String? = nil) : Entity
-      color = muted ? MUTED : FOREGROUND
-      entity = U::Widgets.label(U::Label.new(text, context.font, size, color),
-        U::Style.new(layout: L::Style.new(padding: 2_f32, shrink: 0_f32), clip: true))
-      entity << U::Semantics.new(:text, text, test_id: test_id)
-      entity
-    end
-
-    private def make_button(gui : U::Builder, text : String, *, test_id : String? = nil, &block : ->) : Entity
-      gui.add(make_button(text, test_id: test_id) { block.call })
-    end
-
-    private def make_button(text : String, *, marked : Bool = false, test_id : String? = nil, &block : ->) : Entity
-      entity = U::Widgets.button(U::Label.new(text, context.font, 12_f32, FOREGROUND),
-        U::Style.new(layout: L::Style.new(height: L::Length.points(26_f32), padding: 4_f32, shrink: 0_f32),
-          clip: true, rounded_clip: false))
-      entity << U::Semantics.new(:button, text, test_id: test_id)
-      entity << U::Current.new if marked
-      state = entity[U::Interactive].state
-      state.on(:click) { |event| event.defer { block.call } }
-      entity
+    private def line_start_byte(text : String, one_based_line : Int32) : Int32
+      target = {one_based_line - 1, 0}.max
+      offset = 0
+      text.each_line(chomp: false).with_index do |line, idx|
+        return offset if idx == target
+        offset += line.bytesize
+      end
+      text.bytesize
     end
   end
 end
+
+require "./materials_mode_panels"

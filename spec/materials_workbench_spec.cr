@@ -1,0 +1,358 @@
+require "spec"
+require "file_utils"
+require "http/client"
+require "uuid"
+require "base64"
+require "garnet-text-harfbuzz"
+require "harfbuzz/testing"
+require "garnet-ui/testing"
+require "garnet-ui-graph/testing"
+require "../src/garnet-scene-data/editor/workspace"
+
+module MaterialsWorkbenchFixture
+  alias E = Garnet::Editor
+  alias SD = Garnet::SceneData
+  alias G = Garnet::Graphics
+
+  @[Garnet::Editor::Plugin(id: "spec.materials.custom_node")]
+  class CustomMaterialNode < E::MaterialNode
+    def nodes : Array(SD::MaterialGraphNodes::NodeSpec)
+      [
+        SD::MaterialGraphNodes::NodeSpec.new(
+          "custom_rim", "Custom Rim", "Custom Pack",
+          inputs: [Garnet::UIGraph::PortSpec.input("power", "Float")],
+          outputs: [Garnet::UIGraph::PortSpec.output("out", "Float")],
+          defaults: {"power" => JSON::Any.new(2.0)},
+          slang_template: "float $id_out = pow(1.0 - saturate(dot(worldN, viewDir)), 2.0);",
+          alu_cost: 6
+        ),
+      ]
+    end
+  end
+
+  @[Garnet::Editor::Plugin(id: "spec.materials.custom_domain")]
+  class CustomMaterialDomain < E::MaterialDomain
+    def domains : Array(SD::MaterialGraphNodes::DomainSpec)
+      [
+        SD::MaterialGraphNodes::DomainSpec.new(
+          "water_surface", "Water Surface", "surface_output", "GarnetWaterSurface",
+          ["garnet.lighting"], "Water3D", "Custom water domain"
+        ),
+      ]
+    end
+  end
+
+  @[Garnet::Editor::Plugin(id: "spec.materials.custom_shape")]
+  class CustomPreviewShape < E::PreviewShape
+    def shapes : Array(Entry)
+      [Entry.new(:diamond, "Diamond", SD::MaterialAssets.preview_mesh(:cube))]
+    end
+  end
+
+  def self.font : Garnet::Text::FontFamily
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+  end
+
+  def self.call_mcp(editor : E::Workspace, url : String, tool : String,
+                    arguments = {} of String => JSON::Any) : JSON::Any
+    token = editor.mcp.try(&.token) || raise "MCP not started"
+    body = {
+      "jsonrpc" => "2.0",
+      "id"      => 1,
+      "method"  => "tools/call",
+      "params"  => {"name" => tool, "arguments" => arguments},
+    }.to_json
+    done = Channel(JSON::Any).new(1)
+    spawn do
+      response = HTTP::Client.post(url,
+        headers: HTTP::Headers{"Content-Type" => "application/json", "Authorization" => "Bearer #{token}"},
+        body: body)
+      done.send(JSON.parse(response.body))
+    end
+    deadline = Time.instant + 10.seconds
+    loop do
+      editor.frame(1280_f32, 840_f32)
+      select
+      when payload = done.receive
+        return payload["result"]
+      else
+        raise "MCP call #{tool} timed out" if Time.instant > deadline
+        sleep 2.milliseconds
+      end
+    end
+  end
+
+  def self.wait_import(editor : E::Workspace, session : E::ProjectSession) : Nil
+    deadline = Time.instant + 10.seconds
+    while session.refreshing?
+      raise "import timed out" if Time.instant > deadline
+      editor.frame(1280_f32, 840_f32)
+      sleep 2.milliseconds
+    end
+    editor.frame(1280_f32, 840_f32)
+  end
+
+  def self.with_project(&)
+    root = File.join(Dir.tempdir, "garnet-matwb-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(File.join(root, "assets", "materials", "fn"))
+    Dir.mkdir_p(File.join(root, "assets", "materials", "shaders"))
+    File.write(File.join(root, "garnet.project.json"), <<-JSON)
+      {
+        "schema": 1,
+        "name": "Materials Workbench Test",
+        "app_id": "org.example.matwb",
+        "executable": "MatWB",
+        "entry": "game.cr",
+        "assets": {"roots": ["assets"]},
+        "scenes": {"paths": [], "start": "level"},
+        "targets": {"desktop": {"platform": "desktop", "backend": "gl"}}
+      }
+      JSON
+    File.write(File.join(root, "game.cr"), %q(puts "ok"))
+    File.write(File.join(root, "assets", "level.json"), <<-JSON)
+      {"version": 1, "root": {"id": "level", "children": [
+        {"id": "box", "components": [{"type": "garnet.material3d", "version": 1, "values": {"material": "mat.wood"}}]}
+      ]}}
+      JSON
+    File.write(File.join(root, "assets", "level.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "scene", id: "level", settings: {} of String => String}.to_json)
+
+    wood = %({"version":1,"schema":"garnet.material_asset","schema_version":1,"value":{"tint":[0.55,0.36,0.2,1],"roughness":0.8,"metallic":0.0}})
+    wood_child = %({"version":1,"schema":"garnet.material_asset","schema_version":1,"value":{"base":"mat.wood","roughness":0.6}})
+    File.write(File.join(root, "assets", "materials", "wood.material.json"), wood)
+    File.write(File.join(root, "assets", "materials", "wood.material.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "material", id: "mat.wood", settings: {} of String => String}.to_json)
+    File.write(File.join(root, "assets", "materials", "wood_dark.material.json"), wood_child)
+    File.write(File.join(root, "assets", "materials", "wood_dark.material.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "material", id: "mat.wood_dark", settings: {} of String => String}.to_json)
+
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op": "add_node", "id": "col", "type": "color", "position": [80, 120], "inputs": {"value": [0.2, 0.7, 0.4, 1.0]}},
+        {"op": "add_node", "id": "n", "type": "noise_value", "position": [80, 260], "inputs": {"scale": 4.0}},
+        {"op": "connect", "from": ["col", "rgb"], "to": ["out", "base_color"]},
+        {"op": "connect", "from": ["n", "out"], "to": ["out", "roughness"]},
+        {"op": "expose_parameter", "node": "n", "port": "scale", "name": "moss_scale", "range": [0.5, 16.0], "group": "Moss"}
+      ]
+      JSON
+    File.write(File.join(root, "assets", "materials", "moss.matgraph.json"), graph.to_json)
+    File.write(File.join(root, "assets", "materials", "moss.matgraph.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "material_graph", id: "matgraph.moss", settings: {} of String => String}.to_json)
+
+    fn_doc = SD::MaterialFunctionDocument.stock("wind_sway")
+    File.write(File.join(root, "assets", "materials", "fn", "wind.matfn.json"), fn_doc.to_json)
+    File.write(File.join(root, "assets", "materials", "fn", "wind.matfn.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "material_function", id: "matfn.wind", settings: {} of String => String}.to_json)
+
+    File.write(File.join(root, "assets", "materials", "shaders", "glow.slang"), SD::ShaderDocument::DEFAULT_SOURCE)
+    File.write(File.join(root, "assets", "materials", "shaders", "glow.slang#{Garnet::Content::AssetDatabase::SIDECAR}"),
+      {guid: UUID.random.to_s, kind: "shader", id: "shader.glow", settings: {} of String => String}.to_json)
+
+    factory = ->(_project : E::Project) do
+      registry = SD::Registry.new
+      SD::MaterialAssets.register(registry)
+      registry
+    end
+    yield root, factory
+  ensure
+    FileUtils.rm_rf(root) if root
+  end
+end
+
+describe "Materials & Shaders Workbench Mode" do
+  it "browses categorized library with Used-by counts, edits graphs interactively via UI, creates instances, and edits .slang" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+
+        # Plugin registries were loaded into MaterialsMode.
+        mode.node_registry.node?("custom_rim").should_not be_nil
+        mode.node_registry.domain?("water_surface").should_not be_nil
+        mode.plugin_shapes.map(&.id).should contain(:diamond)
+
+        # Left library lists all 4 categories + Used-by counts.
+        ids = frame.accessibility.compact_map(&.test_id)
+        %w[materials-search materials-new:material materials-new:material_graph
+          materials-new:material_function materials-new:shader
+          materials-asset:mat.wood materials-asset:matgraph.moss
+          materials-asset:matfn.wind materials-asset:shader.glow
+          materials-used-by:mat.wood].each do |tid|
+          ids.should contain(tid)
+        end
+        used_label = frame.accessibility.find! { |item| item.test_id == "materials-used-by:mat.wood" }.label
+        used_label.should eq("Used by 1")
+
+        # Search filters the library.
+        mode.search_query = "moss"
+        filtered_ids = editor.frame(1280_f32, 840_f32).accessibility.compact_map(&.test_id)
+        filtered_ids.should contain("materials-asset:matgraph.moss")
+        filtered_ids.should_not contain("materials-asset:shader.glow")
+        mode.search_query = ""
+        editor.frame(1280_f32, 840_f32)
+
+        # Open Material Graph -> interactive UIGraph::GraphEditor canvas + 4-backend status + stats + generated Slang.
+        mode.open_asset("matgraph.moss")
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        mode.graph_editor.should_not be_nil
+        mode.last_compile.should_not(be_nil).ok?.should be_true
+        gids = frame.accessibility.compact_map(&.test_id)
+        %w[graph-canvas materials-palette-toggle materials-node-previews materials-collapse-fn
+          materials-create-instance materials-compile materials-stats materials-toggle-generated
+          materials-backend:SPIR-V materials-backend:MSL materials-backend:GLSL materials-backend:HLSL
+          materials-param:moss_scale].each do |tid|
+          gids.should contain(tid)
+        end
+
+        # Click "+ Add Node" palette via UI router, filter palette, and add a `fresnel` node interactively.
+        router.activate(frame.accessibility.find! { |item| item.test_id == "materials-palette-toggle" }.entity).should be_true
+        mode.palette_query = "fresnel"
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        mode.show_palette?.should be_true
+        add_btn = frame.accessibility.find! { |item| item.test_id == "materials-add-node:fresnel" }
+        router.activate(add_btn.entity).should be_true
+        mode.palette_query = ""
+        editor.frame(1280_f32, 840_f32)
+        graph_doc = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        graph_doc.nodes.values.any?(&.type.==("fresnel")).should be_true
+
+        # Also test interactive UI::TestDriver pointer selection & port wiring on UIGraph::GraphEditor.
+        standalone_ed = Garnet::UIGraph::GraphEditor.new(graph_doc.to_ui_graph, MaterialsWorkbenchFixture.font)
+        standalone_ed.on_edit = ->(ops : Array(Garnet::UIGraph::Operation)) do
+          mode.apply_graph_ops(Garnet::SceneData::MaterialGraphOps.ui_operations_to_json(ops))
+          standalone_ed.graph = graph_doc.to_ui_graph
+          nil
+        end
+        gdriver = Garnet::UIGraph::GraphTestDriver.new(standalone_ed, 700, 480)
+        gdriver.find("graph-node:col").should_not be_nil
+        gdriver.find("graph-port:col:rgb").should_not be_nil
+        gdriver.click("graph-node:col")
+        standalone_ed.selection.nodes.should contain("col")
+        gdriver.drag("graph-port:n:out", "graph-port:out:metallic")
+        graph_doc.edges.any? { |e| e.from_node == "n" && e.to_node == "out" && e.to_port == "metallic" }.should be_true
+
+        # Toggle Generated Slang strip via command palette.
+        editor.run_command("materials.show_generated")
+        frame = editor.frame(1280_f32, 840_f32)
+        mode.show_generated?.should be_true
+        slang_node = frame.accessibility.find! { |item| item.test_id == "materials-generated-slang" }
+        slang_node.label.to_s.should contain("import garnet.lighting;")
+
+        # Save dirty graph so create_instance can import a new material asset.
+        mode.save.should be_true
+        inst_id = mode.create_instance("matgraph.moss") || fail "No instance created"
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        inst_doc = session.data(inst_id).document
+        inst_doc.schema.id.should eq("garnet.material_asset.matgraph.moss")
+        inst_doc.schema.field?("moss_scale").should_not be_nil
+
+        # Open Material Function and verify inspector.
+        mode.open_asset("matfn.wind")
+        frame = editor.frame(1280_f32, 840_f32)
+        frame.accessibility.compact_map(&.test_id).should contain("materials-stock-fn:parallax_pom")
+
+        # Open .slang Shader -> CodePane + live reflection.
+        mode.open_asset("shader.glow")
+        frame = editor.frame(1280_f32, 840_f32)
+        mode.shader_code_pane.should_not be_nil
+        sids = frame.accessibility.compact_map(&.test_id)
+        sids.should contain("code-editor-surface")
+        sids.should contain("materials-reflected:tint")
+        sids.should contain("materials-reflected:roughness")
+        sids.should contain("materials-reflected:doubleBright")
+
+        # Multi-shape commands, lighting rig, debug view, and drag-to-orbit.
+        editor.run_command("materials.preview_cube")
+        mode.preview_shape.should eq(:cube)
+        editor.run_command("materials.preview_cylinder")
+        mode.preview_shape.should eq(:cylinder)
+        editor.run_command("materials.preview_plane")
+        mode.preview_shape.should eq(:plane)
+        mode.preview_lighting = :dusk
+        mode.preview_debug_view = :normals
+        before_yaw = mode.preview_yaw
+        mode.orbit(0.4_f32, -0.1_f32)
+        mode.preview_yaw.should be_close(before_yaw + 0.4_f32, 0.001_f32)
+
+        # Batch edit scales roughness across mat.wood and its child mat.wood_dark in 1 undoable transaction.
+        count = mode.batch_edit("mat.wood", "roughness", scale: 0.9)
+        count.should eq(2)
+        session.data("mat.wood").document.values["roughness"].as_f.should be_close(0.72, 0.001)
+        session.data("mat.wood_dark").document.values["roughness"].as_f.should be_close(0.54, 0.001)
+        session.transactions.undo.should_not be_nil
+        session.data("mat.wood").document.values["roughness"].as_f.should be_close(0.8, 0.001)
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
+  it "exposes compile_material and render_material_preview over MCP" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        editor.frame(1280_f32, 840_f32)
+        url = editor.start_mcp
+
+        compiled = MaterialsWorkbenchFixture.call_mcp(editor, url, "compile_material", {
+          "asset" => JSON::Any.new("matgraph.moss"),
+        })
+        compiled["isError"].as_bool.should be_false
+        body = compiled["structuredContent"]
+        body["ok"].as_bool.should be_true
+        body["domain"].as_s.should eq("surface")
+        body["slang"].as_s.should contain("import garnet.lighting;")
+        body["backends"].as_a.map(&.["backend"].as_s).should eq(%w[SPIR-V MSL GLSL HLSL])
+        body["backends"].as_a.all?(&.["ok"].as_bool).should be_true
+        body["stats"]["alu_estimate"].as_i.should be > 10
+        body["uniforms"].as_a.map(&.["name"].as_s).should eq(["moss_scale"])
+
+        slang_res = MaterialsWorkbenchFixture.call_mcp(editor, url, "compile_material", {
+          "asset" => JSON::Any.new("shader.glow"),
+        })["structuredContent"]
+        slang_res["ok"].as_bool.should be_true
+        slang_res["uniforms"].as_a.map(&.["name"].as_s).should contain("doubleBright")
+
+        preview = MaterialsWorkbenchFixture.call_mcp(editor, url, "render_material_preview", {
+          "asset"      => JSON::Any.new("matgraph.moss"),
+          "shape"      => JSON::Any.new("cube"),
+          "lighting"   => JSON::Any.new("outdoor_sun"),
+          "debug_view" => JSON::Any.new("lit"),
+          "size"       => JSON::Any.new(64_i64),
+        })
+        preview["isError"].as_bool.should be_false
+        meta = preview["structuredContent"]
+        meta["width"].as_i.should eq(64)
+        meta["height"].as_i.should eq(64)
+        meta["shape"].as_s.should eq("cube")
+        meta["lighting"].as_s.should eq("outdoor_sun")
+        image_item = preview["content"][0]
+        image_item["type"].as_s.should eq("image")
+        image_item["mimeType"].as_s.should eq("image/png")
+        png_bytes = Base64.decode(image_item["data"].as_s)
+        png_bytes[0, 8].should eq(Bytes[137, 80, 78, 71, 13, 10, 26, 10])
+      ensure
+        editor.close
+      end
+    end
+  end
+end

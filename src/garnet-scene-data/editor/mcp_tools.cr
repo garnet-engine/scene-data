@@ -84,7 +84,53 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools + material_tools
+  end
+
+  private def material_tools : Array(MCP::Tool)
+    [
+      tool("compile_material", "Compiles a material graph (.matgraph.json), shader (.slang), or material (.material.json) " \
+                               "and returns per-backend status (SPIR-V, MSL, GLSL, HLSL), diagnostics, shader stats " \
+                               "(ALU, texture samples, uniform bytes, variants), reflected parameters, and generated Slang.",
+        {"asset" => {"type" => "string", "description" => "Asset id, GUID, or path of the material, graph, or shader"}}, ["asset"]) do |args, reply|
+        compiled = compile_material_asset(args["asset"].as_s)
+        reply.call(MCP::Reply.json(JSON.parse(compiled.to_json)))
+      end,
+      tool("render_material_preview", "Renders a 3D preview PNG of a material, material graph, or shader on a chosen shape " \
+                                      "(sphere, cube, plane, quad, cylinder) with a lighting rig (studio, outdoor_sun, dusk, unlit) " \
+                                      "and debug view (lit, albedo, normals, roughness, metallic, uvs, complexity).",
+        {"asset"      => {"type" => "string", "description" => "Asset id, GUID, or path"},
+         "shape"      => {"type" => "string", "enum" => ["sphere", "cube", "plane", "quad", "cylinder"]},
+         "lighting"   => {"type" => "string", "enum" => ["studio", "outdoor_sun", "dusk", "unlit"]},
+         "debug_view" => {"type" => "string", "enum" => ["lit", "albedo", "normals", "roughness", "metallic", "uvs", "complexity"]},
+         "size"       => {"type" => "integer", "minimum" => 16, "maximum" => 1024}}, ["asset"]) do |args, reply|
+        asset = args["asset"].as_s
+        shape = parse_preview_symbol(args["shape"]?.try(&.as_s?), D::MaterialAssets::PREVIEW_SHAPES, :sphere)
+        lighting = parse_preview_symbol(args["lighting"]?.try(&.as_s?), D::MaterialAssets::LIGHTING_RIGS, :studio)
+        debug_view = parse_preview_symbol(args["debug_view"]?.try(&.as_s?), D::MaterialAssets::DEBUG_VIEWS, :lit)
+        size = args["size"]?.try(&.as_i?) || 160
+        png, width, height = render_material_preview_asset(asset, shape: shape, lighting: lighting, debug_view: debug_view, size: size)
+        note = "Material preview of #{asset} (#{width}x#{height}, shape=#{shape}, lighting=#{lighting}, view=#{debug_view})"
+        meta = JSON::Any.new({
+          "asset"      => JSON::Any.new(asset),
+          "shape"      => JSON::Any.new(shape.to_s),
+          "lighting"   => JSON::Any.new(lighting.to_s),
+          "debug_view" => JSON::Any.new(debug_view.to_s),
+          "width"      => JSON::Any.new(width.to_i64),
+          "height"     => JSON::Any.new(height.to_i64),
+          "byte_size"  => JSON::Any.new(png.size.to_i64),
+        })
+        reply.call(MCP::Reply.new([
+          JSON::Any.new({"type" => JSON::Any.new("image"), "data" => JSON::Any.new(Base64.strict_encode(png)), "mimeType" => JSON::Any.new("image/png")}),
+          JSON::Any.new({"type" => JSON::Any.new("text"), "text" => JSON::Any.new(note)}),
+        ], meta))
+      end,
+    ]
+  end
+
+  private def parse_preview_symbol(raw : String?, allowed, default : Symbol) : Symbol
+    return default unless raw
+    allowed.find { |sym| sym.to_s == raw } || default
   end
 
   private def profile_tools : Array(MCP::Tool)
