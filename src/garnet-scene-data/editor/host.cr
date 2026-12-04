@@ -99,7 +99,7 @@ module Garnet::Editor
         getter frame_profiler : G::FrameProfiler?
 
         def initialize(@window : ::GLFW::Window)
-          @thread = Thread.new("garnet-editor-render") { run_loop }
+          @thread = Garnet::Editor.owner_thread("garnet-editor-render") { run_loop }
           @queue_mutex.synchronize do
             until @ready || @init_error
               @ready_cond.wait(@queue_mutex)

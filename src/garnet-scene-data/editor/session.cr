@@ -1,6 +1,7 @@
 require "./project"
 require "./transactions"
 require "./import_settings"
+require "./jobs"
 
 module Garnet::Editor
   # Holds the open scenes of a project and publishes asset imports to them together.
@@ -497,7 +498,7 @@ module Garnet::Editor
     end
 
     private def import(candidate : Candidate, add : Tuple(String, String, String)? = nil) : Nil
-      @worker = Thread.new("garnet-editor-import") do
+      @worker = Garnet::Editor.owner_thread("garnet-editor-import") do
         result = begin
           if add
             id, kind, path = add

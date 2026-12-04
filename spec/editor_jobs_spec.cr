@@ -13,7 +13,40 @@ module EditorJobsSpec
   end
 end
 
+describe "Garnet::Editor.owner_thread" do
+  it "runs the block and retires the thread's release queue as it exits" do
+    released = Atomic(Int32).new(0)
+    thread = Garnet::Editor.owner_thread("spec-owner") do
+      Garnet::ReleaseQueue.current.enqueue { released.add(1); nil }
+    end
+    thread.join
+    released.get.should eq(1)
+    Garnet::ReleaseQueue.for(thread).retired?.should be_true
+  end
+
+  it "retires the thread when the block raises" do
+    thread = Garnet::Editor.owner_thread("spec-owner-raises") { raise "boom" }
+    expect_raises(Exception, "boom") { thread.join }
+    Garnet::ReleaseQueue.for(thread).retired?.should be_true
+  end
+end
+
 describe Garnet::Editor::JobRunner do
+  it "retires a job thread's release queue once the job ends" do
+    runner = Garnet::Editor::JobRunner.new(pool: Garnet::Jobs.new(0))
+    worker = nil.as(Thread?)
+    runner.submit("Own", category: "bake") do |_progress|
+      worker = Thread.current
+      Garnet::ReleaseQueue.current.enqueue { nil }
+      1
+    end
+    runner.wait.should be_true
+    runner.close
+    thread = worker.should_not be_nil
+    thread.should_not be(Thread.current)
+    Garnet::ReleaseQueue.for(thread).retired?.should be_true
+  end
+
   it "runs work off the editor thread and delivers its result on poll" do
     runner = Garnet::Editor::JobRunner.new
     caller = Thread.current
