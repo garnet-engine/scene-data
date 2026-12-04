@@ -1,5 +1,8 @@
+require "compress/zlib"
+require "digest/crc32"
 require "garnet-scene"
 require "./shader_materials"
+require "./material_graph_preview"
 
 module Garnet::SceneData
   # Material assets: shared `Graphics::Material3D`s stored as data assets
@@ -7,16 +10,18 @@ module Garnet::SceneData
   # `garnet.material3d` component (`Scene::Components::MaterialRef3D`).
   #
   # A material is one record of a material schema:
-  # - `garnet.material_asset` is the standard material (tint, texture and
-  #   the UV set it samples, alpha, cutoff, unlit, double sided, casts
-  #   shadows);
+  # - `garnet.material_asset` is the standard PBR material (tint, texture,
+  #   UV sets, alpha, cutoff, unlit, double sided, casts shadows, plus full
+  #   `PhysicalMaterial3D` fields: metallic, roughness, emission, normal,
+  #   ORM, occlusion and emissive maps);
   # - `garnet.material_asset.<program>` adds the parameters a fragment
-  #   program reflects from Slang (see `ShaderMaterials`), registered with
-  #   `MaterialAssets.register_program`.
+  #   program or material graph reflects from Slang (see `ShaderMaterials`),
+  #   registered with `MaterialAssets.register_program` or
+  #   `MaterialAssets.register_graph_schema`.
   #
   # ```json
   # {"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
-  #  "value": {"tint": [0.55, 0.36, 0.2, 1], "double_sided": false}}
+  #  "value": {"tint": [0.55, 0.36, 0.2, 1], "metallic": 0.2, "roughness": 0.4}}
   # ```
   #
   # A material whose `base` names another is an instance: it stores only
@@ -29,19 +34,47 @@ module Garnet::SceneData
     KIND = "material"
     # The standard material schema.
     STANDARD = "garnet.material_asset"
-    # The prefix of program material schemas.
+    # The prefix of program and material graph schemas.
     PREFIX = "garnet.material_asset."
     # Alpha modes by their stored names.
     ALPHA = {"opaque" => G::Alpha3D::Opaque, "cutout" => G::Alpha3D::Cutout,
              "blend" => G::Alpha3D::Blend, "additive" => G::Alpha3D::Additive}
 
-    # The settings every material schema has.
+    # Built-in preview shapes.
+    PREVIEW_SHAPES = {:sphere, :cube, :plane, :quad, :cylinder}
+
+    # Built-in preview lighting rigs.
+    LIGHTING_RIGS = {:studio, :outdoor_sun, :dusk, :unlit}
+
+    # Built-in preview debug views.
+    DEBUG_VIEWS = {:lit, :albedo, :normals, :roughness, :metallic, :uvs, :complexity}
+
+    # Wraps an image decoder so data maps (normal, ORM, occlusion) are always
+    # read in linear color space, matching `PhysicalMaterial3D` requirements.
+    private class LinearColorSpaceDecoder < G::ImageDecoder
+      def initialize(@inner : G::ImageDecoder)
+      end
+
+      def info(io : IO) : G::ImageInfo
+        base = @inner.info(io)
+        G::ImageInfo.new(base.width, base.height, base.row_stride, G::ColorSpace::Linear, base.alpha_mode, format: base.format)
+      end
+
+      def decode(io : IO) : G::Image
+        img = @inner.decode(io)
+        return img if img.color_space.linear?
+        G::Image.new(img.width, img.height, img.bytes, img.row_stride, G::ColorSpace::Linear, img.alpha_mode)
+      end
+    end
+
+    # The settings every material schema has, including full `PhysicalMaterial3D` PBR fields.
     def self.common_fields : Array(Field)
+      max_uv = (G::Mesh3D::MAX_UV_SETS - 1).to_f64
       [
         Field.asset("base", KIND, required: false, label: "Base material"),
         Field.color("tint", required: false, default: JSON.parse("[1, 1, 1, 1]"), label: "Tint"),
         Field.asset("texture", "texture", required: false, label: "Texture"),
-        Field.new("uv_set", :number, false, 0.0, (G::Mesh3D::MAX_UV_SETS - 1).to_f64, default: JSON::Any.new(0_i64),
+        Field.new("uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
           label: "Texture UV set").describe(step: 1,
           doc: "The mesh UV set the texture samples: 0 for the primary UVs, 1-3 for TEXCOORD_1-3. Meshes without it use set 0."),
         Field.choice("alpha", ALPHA.keys, required: false, default: JSON::Any.new("opaque"), label: "Alpha"),
@@ -49,6 +82,35 @@ module Garnet::SceneData
         Field.new("unlit", :boolean, false, default: JSON::Any.new(false), label: "Unlit"),
         Field.new("double_sided", :boolean, false, default: JSON::Any.new(true), label: "Double sided"),
         Field.new("casts_shadow", :boolean, false, default: JSON::Any.new(true), label: "Casts shadows"),
+      ] + pbr_fields(max_uv)
+    end
+
+    # The `PhysicalMaterial3D` PBR fields exposed on standard and program materials.
+    def self.pbr_fields(max_uv : Float64 = (G::Mesh3D::MAX_UV_SETS - 1).to_f64) : Array(Field)
+      [
+        Field.new("metallic", :number, false, 0.0, 1.0, default: JSON::Any.new(0.0), label: "Metallic")
+          .describe(step: 0.01, doc: "Metalness factor (0 = dielectric, 1 = metal)."),
+        Field.new("roughness", :number, false, 0.0, 1.0, default: JSON::Any.new(0.5), label: "Roughness")
+          .describe(step: 0.01, doc: "Surface microfacet roughness (0 = mirror smooth, 1 = fully rough)."),
+        Field.color("emission", required: false, default: JSON.parse("[0, 0, 0, 1]"), label: "Emission"),
+        Field.new("emission_strength", :number, false, 0.0, 16.0, default: JSON::Any.new(1.0), label: "Emission strength")
+          .describe(step: 0.05, doc: "HDR multiplier applied to the emission color."),
+        Field.asset("normal_map", "texture", required: false, label: "Normal map"),
+        Field.new("normal_scale", :number, false, 0.0, 4.0, default: JSON::Any.new(1.0), label: "Normal scale")
+          .describe(step: 0.05, doc: "Tangent-space normal perturbation strength."),
+        Field.new("normal_uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
+          label: "Normal UV set").describe(step: 1),
+        Field.asset("orm_map", "texture", required: false, label: "ORM map"),
+        Field.new("orm_uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
+          label: "ORM UV set").describe(step: 1),
+        Field.asset("occlusion_map", "texture", required: false, label: "Occlusion map"),
+        Field.new("occlusion_strength", :number, false, 0.0, 1.0, default: JSON::Any.new(1.0), label: "Occlusion strength")
+          .describe(step: 0.01, doc: "Ambient occlusion strength (0..1)."),
+        Field.new("occlusion_uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
+          label: "Occlusion UV set").describe(step: 1),
+        Field.asset("emissive_map", "texture", required: false, label: "Emissive map"),
+        Field.new("emissive_uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
+          label: "Emissive UV set").describe(step: 1),
       ]
     end
 
@@ -58,7 +120,7 @@ module Garnet::SceneData
       registry.material_textures = texture_resolver if texture_resolver
       unless registry.data_schema?(STANDARD)
         registry.register_data(Schema.new(STANDARD, 1, common_fields, label: "Material", category: "Materials",
-          description: "A shared 3D material: tint, texture, alpha and lighting"))
+          description: "A shared 3D PBR material: tint, metallic, roughness, emission, PBR maps, alpha and lighting"))
       end
       registry.register(MaterialComponent, Garnet::Scene::Components::MaterialRef3D, live: true) { |ref| ref.component } unless registry.schema?(MaterialComponent::ID)
       ShaderMaterials.builtins.each do |name, label, program, defaults|
@@ -82,6 +144,22 @@ module Garnet::SceneData
       registry.register_data(Schema.new(schema_id, 1, common + parameters, label: label || "#{program.name} Material",
         category: "Materials", description: "A shared 3D material drawn by the #{program.name} program"))
       registry.material_programs[schema_id] = {program, defaults || program.default_parameters}
+    end
+
+    # Registers (or updates) a dynamic material schema for a Material Graph or
+    # `.slang` shader under `garnet.material_asset.<id>`, exposing its
+    # reflected/graph parameters so `.material.json` instances inherit them
+    # identically to code-registered programs.
+    def self.register_graph_schema(registry : Registry, id : String, fields : Array(Field), *,
+                                   label : String? = nil, description : String? = nil) : String
+      schema_id = id.starts_with?(PREFIX) ? id : PREFIX + id
+      common = common_fields
+      common_keys = common.map(&.key).to_set
+      extra = fields.reject { |field| common_keys.includes?(field.key) }
+      schema = Schema.new(schema_id, 1, common + extra, label: label || "#{id} Material",
+        category: "Materials", description: description || "A shared 3D material backed by graph #{id}")
+      registry.register_or_replace_data(schema)
+      schema_id
     end
 
     # Whether *schema* is a material schema.
@@ -206,26 +284,82 @@ module Garnet::SceneData
 
     # The material of schema *schema* with resolved *values*.
     def self.build(registry : Registry, schema : String, values : Registry::Values) : G::Material3D
-      tint = tint(values["tint"]?)
-      texture = values["texture"]?.try(&.as_s?).try { |id| registry.material_textures.try(&.call(id)) unless id.empty? }
+      tint = color_value(values["tint"]?, Garnet::Color::WHITE)
+      texture = resolve_texture(registry, values["texture"]?)
       alpha = ALPHA[values["alpha"]?.try(&.as_s?) || "opaque"]? || G::Alpha3D::Opaque
       program, parameters = program_parameters(registry, schema, values)
-      G::Material3D.new(tint, texture, alpha: alpha, cutoff: values["cutoff"]?.try(&.as_f?) || 0.5,
+      physical = build_physical(registry, values)
+      G::Material3D.new(tint, texture, alpha: alpha, cutoff: float_value(values["cutoff"]?, 0.5),
         unlit: values["unlit"]?.try(&.as_bool?) || false, double_sided: values["double_sided"]?.try(&.as_bool?) != false,
         casts_shadow: values["casts_shadow"]?.try(&.as_bool?) != false, program: program, parameters: parameters,
-        uv_set: uv_set(values["uv_set"]?))
+        physical: physical, uv_set: uv_set(values["uv_set"]?))
+    end
+
+    private def self.build_physical(registry : Registry, values : Registry::Values) : G::PhysicalMaterial3D
+      metallic = float_value(values["metallic"]?, 0.0).clamp(0.0, 1.0)
+      roughness = float_value(values["roughness"]?, 0.5).clamp(0.0, 1.0)
+      base_emission = color_value(values["emission"]?, Garnet::Color::BLACK)
+      strength = float_value(values["emission_strength"]?, 1.0).clamp(0.0, 16.0).to_f32
+      emission = Garnet::Color.new(
+        (base_emission.red * strength).clamp(0_f32, 64_f32),
+        (base_emission.green * strength).clamp(0_f32, 64_f32),
+        (base_emission.blue * strength).clamp(0_f32, 64_f32),
+        1_f32
+      )
+      normal_scale = float_value(values["normal_scale"]?, 1.0).clamp(0.0, 4.0)
+      occlusion_strength = float_value(values["occlusion_strength"]?, 1.0).clamp(0.0, 1.0)
+      normal_map = resolve_map(registry, values["normal_map"]?, uv_set(values["normal_uv_set"]?), linear: true)
+      orm_map = resolve_map(registry, values["orm_map"]?, uv_set(values["orm_uv_set"]?), linear: true)
+      occlusion_map = resolve_map(registry, values["occlusion_map"]?, uv_set(values["occlusion_uv_set"]?), linear: true)
+      emissive_map = resolve_map(registry, values["emissive_map"]?, uv_set(values["emissive_uv_set"]?), linear: false)
+      G::PhysicalMaterial3D.new(metallic, roughness, emission,
+        metallic_roughness_map: orm_map, normal_map: normal_map,
+        occlusion_map: occlusion_map, emissive_map: emissive_map,
+        normal_scale: normal_scale, occlusion_strength: occlusion_strength)
+    end
+
+    private def self.resolve_texture(registry : Registry, value : JSON::Any?) : G::Texture?
+      id = value.try(&.as_s?)
+      return if id.nil? || id.empty?
+      registry.material_textures.try(&.call(id))
+    end
+
+    private def self.resolve_map(registry : Registry, value : JSON::Any?, set : Int32, *, linear : Bool) : G::MaterialMap3D?
+      texture = resolve_texture(registry, value) || return
+      texture = ensure_linear(texture) if linear
+      G::MaterialMap3D.new(texture, uv_set: set)
+    end
+
+    private def self.ensure_linear(texture : G::Texture) : G::Texture
+      res = texture.resource
+      return texture if res.info.color_space.linear?
+      source = res.source
+      decoder = res.decoder
+      if source.is_a?(Content::Source) && decoder
+        info = G::ImageInfo.new(res.info.width, res.info.height, res.info.row_stride,
+          G::ColorSpace::Linear, res.info.alpha_mode, format: res.info.format)
+        return G::Texture.new(G::TextureResource.new(info, source, LinearColorSpaceDecoder.new(decoder),
+          mipmaps: res.mipmaps?, layout: res.layout))
+      end
+      texture
+    end
+
+    private def self.float_value(value : JSON::Any?, default : Float64) : Float64
+      number = value.try { |stored| stored.as_f? || stored.as_i64?.try(&.to_f64) } || default
+      number.finite? ? number : default
     end
 
     # The stored UV set, rounded and clamped to the sets meshes can carry.
     private def self.uv_set(value : JSON::Any?) : Int32
-      number = value.try { |stored| stored.as_f? || stored.as_i64?.try(&.to_f64) } || 0.0
-      return 0 unless number.finite?
+      number = float_value(value, 0.0)
       number.round.to_i.clamp(0, G::Mesh3D::MAX_UV_SETS - 1)
     end
 
-    private def self.tint(value : JSON::Any?) : Garnet::Color
-      color = value.try(&.as_a?).try(&.map { |item| (item.as_f? || item.as_i64?.try(&.to_f64) || 1.0).to_f32 }) || [] of Float32
-      Garnet::Color.new(color[0]? || 1_f32, color[1]? || 1_f32, color[2]? || 1_f32, color[3]? || 1_f32)
+    private def self.color_value(value : JSON::Any?, default : Garnet::Color) : Garnet::Color
+      list = value.try(&.as_a?)
+      return default if list.nil? || list.empty?
+      c = list.map { |item| (item.as_f? || item.as_i64?.try(&.to_f64) || 0.0).to_f32 }
+      Garnet::Color.new(c[0]? || default.red, c[1]? || default.green, c[2]? || default.blue, c[3]? || default.alpha)
     end
 
     private def self.program_parameters(registry : Registry, schema : String, values : Registry::Values) : Tuple(G::Fragment3D?, G::ShaderParameters?)
@@ -234,20 +368,282 @@ module Garnet::SceneData
       {program, parameters}
     end
 
-    # A small preview of *material*: a lit sphere in its tint.
+    # A small preview of *material*: a lit sphere in its tint and PBR appearance.
     def self.thumbnail(material : G::Material3D) : Bytes
-      G::Thumbnail.render([G::Draw3D.new(sphere, material: material)])
+      G::Thumbnail.encode(preview(material, shape: :sphere, size: G::Thumbnail::SIZE))
     end
 
-    # Renders a live lit preview image of *material* on a `:sphere` or `:quad`.
-    def self.preview(material : G::Material3D, *, shape : Symbol = :sphere, size : Int32 = 160) : G::Image
-      mesh = shape == :quad ? quad : sphere
-      bytes = G::Thumbnail.render([G::Draw3D.new(mesh, material: material)], size: size)
-      G::Thumbnail.decode(bytes) || G::Image.new(size, size, Bytes.new(size * size * 4, 0_u8))
+    # Renders a live preview image of *material* on `:sphere`, `:cube`,
+    # `:plane` / `:quad`, `:cylinder`, or custom *mesh*, with selectable
+    # *lighting* rig (`:studio`, `:outdoor_sun`, `:dusk`, `:unlit`),
+    # *debug_view* (`:lit`, `:albedo`, `:normals`, `:roughness`, `:metallic`,
+    # `:uvs`, `:complexity`), orbit angles (*yaw*, *pitch*), and optional
+    # *alu_estimate* for the complexity heatmap.
+    def self.preview(material : G::Material3D, *, shape : Symbol = :sphere, size : Int32 = 160,
+                     lighting : Symbol = :studio, debug_view : Symbol = :lit,
+                     yaw : Float32 = 0.6_f32, pitch : Float32 = 0.45_f32,
+                     mesh : G::Mesh3D? = nil, alu_estimate : Int32 = 0) : G::Image
+      target_mesh = mesh || preview_mesh(shape)
+      render_pbr_preview(target_mesh, material, size: size, lighting: lighting,
+        debug_view: debug_view, yaw: yaw, pitch: pitch, alu_estimate: alu_estimate)
+    end
+
+    # Encodes an RGBA8 `Graphics::Image` to standard PNG bytes (zlib-compressed,
+    # pure Crystal stdlib — no native libpng needed).
+    def self.encode_png(image : G::Image) : Bytes
+      io = IO::Memory.new
+      io.write(Bytes[137, 80, 78, 71, 13, 10, 26, 10])
+      ihdr = IO::Memory.new
+      ihdr.write_bytes(image.width.to_u32, IO::ByteFormat::BigEndian)
+      ihdr.write_bytes(image.height.to_u32, IO::ByteFormat::BigEndian)
+      ihdr.write_byte(8_u8) # bit depth
+      ihdr.write_byte(6_u8) # RGBA
+      ihdr.write_byte(0_u8) # deflate
+      ihdr.write_byte(0_u8) # filter
+      ihdr.write_byte(0_u8) # non-interlaced
+      write_png_chunk(io, "IHDR", ihdr.to_slice)
+
+      raw = IO::Memory.new
+      bytes = image.bytes
+      stride = image.row_stride
+      row_bytes = image.width * 4
+      image.height.times do |y|
+        raw.write_byte(0_u8) # filter: None
+        raw.write(bytes[y * stride, row_bytes])
+      end
+      compressed = IO::Memory.new
+      Compress::Zlib::Writer.open(compressed, &.write(raw.to_slice))
+      write_png_chunk(io, "IDAT", compressed.to_slice)
+      write_png_chunk(io, "IEND", Bytes.empty)
+      io.to_slice
+    end
+
+    private def self.write_png_chunk(io : IO, type : String, data : Bytes) : Nil
+      io.write_bytes(data.size.to_u32, IO::ByteFormat::BigEndian)
+      type_bytes = type.to_slice
+      io.write(type_bytes)
+      io.write(data)
+      crc = Digest::CRC32.update(data, Digest::CRC32.checksum(type_bytes))
+      io.write_bytes(crc, IO::ByteFormat::BigEndian)
+    end
+
+    # Returns a built-in preview mesh for *shape*.
+    def self.preview_mesh(shape : Symbol) : G::Mesh3D
+      case shape
+      when :cube         then cube
+      when :plane, :quad then quad
+      when :cylinder     then cylinder
+      else                    sphere
+      end
+    end
+
+    private record PreviewLight, dir : Garnet::Math::Vec3, color : Tuple(Float32, Float32, Float32)
+    private record LightingRig, key : PreviewLight, fill : PreviewLight, rim : PreviewLight,
+      sky : Tuple(Float32, Float32, Float32), ground : Tuple(Float32, Float32, Float32), unlit : Bool
+
+    private def self.lighting_rig(preset : Symbol) : LightingRig
+      case preset
+      when :outdoor_sun
+        LightingRig.new(
+          PreviewLight.new(Garnet::Math::Vec3.new(0.55_f32, 0.78_f32, 0.30_f32).normalized, {1.15_f32, 1.05_f32, 0.88_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(-0.5_f32, 0.35_f32, 0.5_f32).normalized, {0.28_f32, 0.38_f32, 0.55_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(0.0_f32, 0.3_f32, -0.9_f32).normalized, {0.22_f32, 0.28_f32, 0.35_f32}),
+          {0.30_f32, 0.42_f32, 0.58_f32}, {0.22_f32, 0.19_f32, 0.14_f32}, false)
+      when :dusk
+        LightingRig.new(
+          PreviewLight.new(Garnet::Math::Vec3.new(0.85_f32, 0.25_f32, 0.45_f32).normalized, {1.10_f32, 0.52_f32, 0.26_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(-0.6_f32, 0.5_f32, 0.3_f32).normalized, {0.18_f32, 0.24_f32, 0.48_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(-0.2_f32, 0.2_f32, -0.9_f32).normalized, {0.42_f32, 0.26_f32, 0.52_f32}),
+          {0.16_f32, 0.18_f32, 0.34_f32}, {0.12_f32, 0.08_f32, 0.10_f32}, false)
+      when :unlit
+        LightingRig.new(
+          PreviewLight.new(Garnet::Math::Vec3.new(0_f32, 0_f32, 1_f32), {0_f32, 0_f32, 0_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(0_f32, 0_f32, 1_f32), {0_f32, 0_f32, 0_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(0_f32, 0_f32, 1_f32), {0_f32, 0_f32, 0_f32}),
+          {1_f32, 1_f32, 1_f32}, {1_f32, 1_f32, 1_f32}, true)
+      else # :studio
+        LightingRig.new(
+          PreviewLight.new(Garnet::Math::Vec3.new(0.42_f32, 0.78_f32, 0.48_f32).normalized, {0.95_f32, 0.94_f32, 0.92_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(-0.65_f32, 0.25_f32, 0.55_f32).normalized, {0.32_f32, 0.36_f32, 0.44_f32}),
+          PreviewLight.new(Garnet::Math::Vec3.new(-0.2_f32, 0.55_f32, -0.8_f32).normalized, {0.35_f32, 0.38_f32, 0.42_f32}),
+          {0.26_f32, 0.29_f32, 0.34_f32}, {0.16_f32, 0.15_f32, 0.14_f32}, false)
+      end
+    end
+
+    private record ScreenVertex, x : Float32, y : Float32, z : Float32,
+      nx : Float32, ny : Float32, nz : Float32, u : Float32, v : Float32
+
+    private def self.render_pbr_preview(mesh : G::Mesh3D, material : G::Material3D, *, size : Int32,
+                                        lighting : Symbol, debug_view : Symbol,
+                                        yaw : Float32, pitch : Float32, alu_estimate : Int32) : G::Image
+      pixels = Bytes.new(size * size * 4)
+      depth = Array(Float32).new(size * size, Float32::INFINITY)
+      positions = mesh.positions
+      indices = mesh.indices
+      normals = mesh.normals
+      uvs = mesh.uvs
+      vertex_count = positions.size // 3
+      return G::Image.new(size, size, pixels) if vertex_count == 0 || indices.size < 3
+
+      cy, sy = ::Math.cos(yaw).to_f32, ::Math.sin(yaw).to_f32
+      cp, sp = ::Math.cos(pitch).to_f32, ::Math.sin(pitch).to_f32
+      verts = Array(ScreenVertex).new(vertex_count) do |i|
+        px, py, pz = positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]
+        vx, vy, vz = rotate_vec(px, py, pz, cy, sy, cp, sp)
+        nx, ny, nz = normals ? {normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]} : {0_f32, 0_f32, 1_f32}
+        rnx, rny, rnz = rotate_vec(nx, ny, nz, cy, sy, cp, sp)
+        u, v = uvs ? {uvs[i * 2], uvs[i * 2 + 1]} : {px * 0.5_f32 + 0.5_f32, py * 0.5_f32 + 0.5_f32}
+        ScreenVertex.new(vx, vy, vz, rnx, rny, rnz, u, v)
+      end
+
+      min_x, max_x = verts.min_of(&.x), verts.max_of(&.x)
+      min_y, max_y = verts.min_of(&.y), verts.max_of(&.y)
+      extent = {max_x - min_x, max_y - min_y, 1e-6_f32}.max
+      scale = (size - 6).to_f32 / extent
+      cx = (max_x + min_x) * 0.5_f32
+      mid_y = (max_y + min_y) * 0.5_f32
+      half = size * 0.5_f32
+      projected = verts.map do |v|
+        ScreenVertex.new((v.x - cx) * scale + half, (mid_y - v.y) * scale + half, v.z,
+          v.nx, v.ny, v.nz, v.u, v.v)
+      end
+
+      rig = lighting_rig(lighting)
+      (indices.size // 3).times do |tri|
+        a = projected[indices[tri * 3]]
+        b = projected[indices[tri * 3 + 1]]
+        c = projected[indices[tri * 3 + 2]]
+        raster_pbr_tri(a, b, c, size, pixels, depth, material, rig, debug_view, alu_estimate)
+      end
+      G::Image.new(size, size, pixels)
+    end
+
+    private def self.rotate_vec(x : Float32, y : Float32, z : Float32,
+                                cy : Float32, sy : Float32, cp : Float32, sp : Float32) : Tuple(Float32, Float32, Float32)
+      x1 = x * cy - z * sy
+      z1 = x * sy + z * cy
+      y2 = y * cp - z1 * sp
+      z2 = y * sp + z1 * cp
+      {x1, y2, z2}
+    end
+
+    private def self.raster_pbr_tri(a : ScreenVertex, b : ScreenVertex, c : ScreenVertex,
+                                    size : Int32, pixels : Bytes, depth : Array(Float32),
+                                    material : G::Material3D, rig : LightingRig,
+                                    debug_view : Symbol, alu_estimate : Int32) : Nil
+      area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+      return if area.abs < 1e-6_f32
+      left = {a.x, b.x, c.x}.min.floor.to_i.clamp(0, size - 1)
+      right = {a.x, b.x, c.x}.max.ceil.to_i.clamp(0, size - 1)
+      top = {a.y, b.y, c.y}.min.floor.to_i.clamp(0, size - 1)
+      bottom = {a.y, b.y, c.y}.max.ceil.to_i.clamp(0, size - 1)
+      inv_area = 1_f32 / area
+
+      (top..bottom).each do |y|
+        py = y + 0.5_f32
+        (left..right).each do |x|
+          px = x + 0.5_f32
+          w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * inv_area
+          w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inv_area
+          w2 = 1_f32 - w0 - w1
+          next if w0 < 0_f32 || w1 < 0_f32 || w2 < 0_f32
+          z = -(w0 * a.z + w1 * b.z + w2 * c.z)
+          index = y * size + x
+          next if z >= depth[index]
+          depth[index] = z
+
+          nx = w0 * a.nx + w1 * b.nx + w2 * c.nx
+          ny = w0 * a.ny + w1 * b.ny + w2 * c.ny
+          nz = w0 * a.nz + w1 * b.nz + w2 * c.nz
+          nlen = ::Math.sqrt(nx * nx + ny * ny + nz * nz).to_f32
+          nlen = 1_f32 if nlen < 1e-6_f32
+          normal = Garnet::Math::Vec3.new(nx / nlen, ny / nlen, nz / nlen)
+          u = w0 * a.u + w1 * b.u + w2 * c.u
+          v = w0 * a.v + w1 * b.v + w2 * c.v
+          r, g, bl = shade_pixel(material, rig, normal, u, v, debug_view, alu_estimate)
+          offset = index * 4
+          pixels[offset] = (Garnet::Color.linear_to_srgb(r.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
+          pixels[offset + 1] = (Garnet::Color.linear_to_srgb(g.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
+          pixels[offset + 2] = (Garnet::Color.linear_to_srgb(bl.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
+          pixels[offset + 3] = (material.tint.alpha * 255).round.clamp(0, 255).to_u8
+        end
+      end
+    end
+
+    private def self.shade_pixel(material : G::Material3D, rig : LightingRig, normal : Garnet::Math::Vec3,
+                                 u : Float32, v : Float32, debug_view : Symbol, alu_estimate : Int32) : Tuple(Float32, Float32, Float32)
+      phys = material.physical
+      metallic = phys.try(&.metallic) || 0_f32
+      roughness = phys.try(&.roughness) || 0.5_f32
+      tint = material.tint
+      if debug_color = shade_debug_view(debug_view, tint, normal, roughness, metallic, u, v, alu_estimate)
+        return debug_color
+      end
+      return {tint.red, tint.green, tint.blue} if material.unlit? || rig.unlit
+      shade_lit(tint, metallic, roughness, phys.try(&.emission) || Garnet::Color::BLACK, rig, normal)
+    end
+
+    private def self.shade_debug_view(debug_view : Symbol, tint : Garnet::Color, normal : Garnet::Math::Vec3,
+                                      roughness : Float32, metallic : Float32, u : Float32, v : Float32,
+                                      alu_estimate : Int32) : Tuple(Float32, Float32, Float32)?
+      case debug_view
+      when :albedo     then {tint.red, tint.green, tint.blue}
+      when :normals    then {normal.x * 0.5_f32 + 0.5_f32, normal.y * 0.5_f32 + 0.5_f32, normal.z * 0.5_f32 + 0.5_f32}
+      when :roughness  then {roughness, roughness, roughness}
+      when :metallic   then {metallic, metallic, metallic}
+      when :uvs        then {u - u.floor, v - v.floor, 0.2_f32}
+      when :complexity then complexity_color(alu_estimate)
+      end
+    end
+
+    private def self.shade_lit(tint : Garnet::Color, metallic : Float32, roughness : Float32,
+                               emission : Garnet::Color, rig : LightingRig,
+                               normal : Garnet::Math::Vec3) : Tuple(Float32, Float32, Float32)
+      view_dir = Garnet::Math::Vec3.new(0_f32, 0_f32, 1_f32)
+      hemi = (normal.y * 0.5_f32 + 0.5_f32).clamp(0_f32, 1_f32)
+      amb_r = rig.ground[0] + (rig.sky[0] - rig.ground[0]) * hemi
+      amb_g = rig.ground[1] + (rig.sky[1] - rig.ground[1]) * hemi
+      amb_b = rig.ground[2] + (rig.sky[2] - rig.ground[2]) * hemi
+
+      diff_scale = 1_f32 - metallic
+      f0_r = 0.04_f32 + (tint.red - 0.04_f32) * metallic
+      f0_g = 0.04_f32 + (tint.green - 0.04_f32) * metallic
+      f0_b = 0.04_f32 + (tint.blue - 0.04_f32) * metallic
+      shininess = (2_f32 / ({roughness, 0.05_f32}.max ** 2)).clamp(2_f32, 256_f32)
+      spec_norm = (1_f32 - roughness * 0.7_f32) * 0.45_f32
+
+      r = tint.red * amb_r * (0.35_f32 + 0.65_f32 * diff_scale) + f0_r * amb_r * metallic + emission.red
+      g = tint.green * amb_g * (0.35_f32 + 0.65_f32 * diff_scale) + f0_g * amb_g * metallic + emission.green
+      b = tint.blue * amb_b * (0.35_f32 + 0.65_f32 * diff_scale) + f0_b * amb_b * metallic + emission.blue
+
+      {rig.key, rig.fill, rig.rim}.each do |light|
+        ndotl = normal.dot(light.dir).clamp(0_f32, 1_f32)
+        next if ndotl <= 0_f32
+        half_v = (light.dir + view_dir).normalized? || view_dir
+        ndoth = normal.dot(half_v).clamp(0_f32, 1_f32)
+        spec = (ndoth ** shininess) * spec_norm * ndotl
+        r += (tint.red * diff_scale * ndotl + f0_r * spec) * light.color[0]
+        g += (tint.green * diff_scale * ndotl + f0_g * spec) * light.color[1]
+        b += (tint.blue * diff_scale * ndotl + f0_b * spec) * light.color[2]
+      end
+      {r, g, b}
+    end
+
+    private def self.complexity_color(alu : Int32) : Tuple(Float32, Float32, Float32)
+      t = (alu.to_f32 / 120_f32).clamp(0_f32, 1_f32)
+      if t < 0.5_f32
+        u = t * 2_f32
+        {u, 0.75_f32, 1_f32 - u}
+      else
+        u = (t - 0.5_f32) * 2_f32
+        {1_f32, 0.75_f32 * (1_f32 - u), 0.1_f32}
+      end
     end
 
     @@sphere : G::Mesh3D?
     @@quad : G::Mesh3D?
+    @@cube : G::Mesh3D?
+    @@cylinder : G::Mesh3D?
 
     private def self.quad : G::Mesh3D
       @@quad ||= G::Mesh3D.new(
@@ -264,19 +660,101 @@ module Garnet::SceneData
           0_f32, 0_f32, 1_f32,
           0_f32, 0_f32, 1_f32,
         ]),
+        uvs: G::Stream(Float32).new([
+          0_f32, 0_f32,
+          1_f32, 0_f32,
+          1_f32, 1_f32,
+          0_f32, 1_f32,
+        ]),
       )
+    end
+
+    private def self.cube : G::Mesh3D
+      @@cube ||= begin
+        positions = [] of Float32
+        normals = [] of Float32
+        uvs = [] of Float32
+        indices = [] of UInt32
+        faces = [
+          { {0_f32, 0_f32, 1_f32}, { {-1_f32, -1_f32, 1_f32}, {1_f32, -1_f32, 1_f32}, {1_f32, 1_f32, 1_f32}, {-1_f32, 1_f32, 1_f32} } },
+          { {0_f32, 0_f32, -1_f32}, { {1_f32, -1_f32, -1_f32}, {-1_f32, -1_f32, -1_f32}, {-1_f32, 1_f32, -1_f32}, {1_f32, 1_f32, -1_f32} } },
+          { {1_f32, 0_f32, 0_f32}, { {1_f32, -1_f32, 1_f32}, {1_f32, -1_f32, -1_f32}, {1_f32, 1_f32, -1_f32}, {1_f32, 1_f32, 1_f32} } },
+          { {-1_f32, 0_f32, 0_f32}, { {-1_f32, -1_f32, -1_f32}, {-1_f32, -1_f32, 1_f32}, {-1_f32, 1_f32, 1_f32}, {-1_f32, 1_f32, -1_f32} } },
+          { {0_f32, 1_f32, 0_f32}, { {-1_f32, 1_f32, 1_f32}, {1_f32, 1_f32, 1_f32}, {1_f32, 1_f32, -1_f32}, {-1_f32, 1_f32, -1_f32} } },
+          { {0_f32, -1_f32, 0_f32}, { {-1_f32, -1_f32, -1_f32}, {1_f32, -1_f32, -1_f32}, {1_f32, -1_f32, 1_f32}, {-1_f32, -1_f32, 1_f32} } },
+        ]
+        face_uvs = { {0_f32, 0_f32}, {1_f32, 0_f32}, {1_f32, 1_f32}, {0_f32, 1_f32} }
+        faces.each_with_index do |(normal, corners), face_index|
+          base = (face_index * 4).to_u32
+          4.times do |corner_index|
+            positions << corners[corner_index][0] << corners[corner_index][1] << corners[corner_index][2]
+            normals << normal[0] << normal[1] << normal[2]
+            uvs << face_uvs[corner_index][0] << face_uvs[corner_index][1]
+          end
+          indices << base << base + 1 << base + 2 << base << base + 2 << base + 3
+        end
+        G::Mesh3D.new(G::Stream(Float32).new(positions), G::Stream(UInt32).new(indices),
+          normals: G::Stream(Float32).new(normals), uvs: G::Stream(Float32).new(uvs))
+      end
+    end
+
+    private def self.cylinder : G::Mesh3D
+      @@cylinder ||= begin
+        positions = [] of Float32
+        normals = [] of Float32
+        uvs = [] of Float32
+        indices = [] of UInt32
+        segments = 20
+        (0..segments).each do |i|
+          u = i.to_f32 / segments
+          a = 2_f32 * ::Math::PI.to_f32 * u
+          cx, cz = ::Math.cos(a).to_f32, ::Math.sin(a).to_f32
+          positions << cx << -1_f32 << cz
+          normals << cx << 0_f32 << cz
+          uvs << u << 0_f32
+          positions << cx << 1_f32 << cz
+          normals << cx << 0_f32 << cz
+          uvs << u << 1_f32
+        end
+        segments.times do |i|
+          b = (i * 2).to_u32
+          indices << b << b + 1 << b + 2 << b + 1 << b + 3 << b + 2
+        end
+        top_center = (positions.size // 3).to_u32
+        positions << 0_f32 << 1_f32 << 0_f32
+        normals << 0_f32 << 1_f32 << 0_f32
+        uvs << 0.5_f32 << 0.5_f32
+        segments.times do |i|
+          a = 2_f32 * ::Math::PI.to_f32 * i / segments
+          cx, cz = ::Math.cos(a).to_f32, ::Math.sin(a).to_f32
+          positions << cx << 1_f32 << cz
+          normals << 0_f32 << 1_f32 << 0_f32
+          uvs << (cx * 0.5_f32 + 0.5_f32) << (cz * 0.5_f32 + 0.5_f32)
+        end
+        segments.times do |i|
+          v1 = top_center + 1_u32 + i.to_u32
+          v2 = top_center + 1_u32 + ((i + 1) % segments).to_u32
+          indices << top_center << v2 << v1
+        end
+        G::Mesh3D.new(G::Stream(Float32).new(positions), G::Stream(UInt32).new(indices),
+          normals: G::Stream(Float32).new(normals), uvs: G::Stream(Float32).new(uvs))
+      end
     end
 
     private def self.sphere : G::Mesh3D
       @@sphere ||= begin
         positions = [] of Float32
+        uvs = [] of Float32
         indices = [] of UInt32
-        rings, segments = 12, 18
+        rings, segments = 14, 22
         (0..rings).each do |ring|
+          v = ring.to_f32 / rings
           theta = ::Math::PI * ring / rings
           (0..segments).each do |segment|
+            u = segment.to_f32 / segments
             phi = 2 * ::Math::PI * segment / segments
             positions << (::Math.sin(theta) * ::Math.cos(phi)).to_f32 << ::Math.cos(theta).to_f32 << (::Math.sin(theta) * ::Math.sin(phi)).to_f32
+            uvs << u << v
           end
         end
         rings.times do |ring|
@@ -286,7 +764,8 @@ module Garnet::SceneData
             indices << a << b << a + 1 << b << b + 1 << a + 1
           end
         end
-        G::Mesh3D.new(G::Stream(Float32).new(positions), G::Stream(UInt32).new(indices), normals: G::Stream(Float32).new(positions))
+        G::Mesh3D.new(G::Stream(Float32).new(positions), G::Stream(UInt32).new(indices),
+          normals: G::Stream(Float32).new(positions), uvs: G::Stream(Float32).new(uvs))
       end
     end
 
@@ -318,6 +797,13 @@ module Garnet::SceneData
     property material_textures : Proc(String, Graphics::Texture?)?
     # Fragment programs of material schemas, with their default parameters.
     getter material_programs = {} of String => Tuple(Graphics::Fragment3D, Graphics::ShaderParameters?)
+
+    # Registers or replaces a data schema (used by live Material Graphs and
+    # `.slang` shaders as exposed parameters change).
+    def register_or_replace_data(schema : Schema) : Nil
+      schema.fields.each { |field| check_data_field(field, schema.id) }
+      @data[schema.id] = DataRegistration.new(schema)
+    end
   end
 
   # Tracks material assets (kind `"material"`) and gives each a thumbnail of

@@ -1,0 +1,518 @@
+require "garnet-graphics"
+require "./material_graph"
+
+module Garnet::SceneData
+  # Per-node 2D CPU preview renderer and graph-to-material preview evaluator.
+  # Evaluates any node's subgraph over a 2D UV grid (`DEFAULT_SIZE = 32`) so
+  # `UIGraph::GraphEditor#node_preview` displays live per-node thumbnails.
+  module MaterialGraphPreview
+    alias G = Garnet::Graphics
+    DEFAULT_SIZE = 32
+
+    private alias Sample = StaticArray(Float64, 4)
+
+    # Renders a 2D UV preview thumbnail for *node_id* in *doc*.
+    def self.render_node(doc : MaterialGraphDocument, node_id : String, *,
+                         size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0) : G::Image
+      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
+      render_with(evaluator, node_id, size, port)
+    end
+
+    # Renders a 2D UV preview thumbnail for *node_id* in a `MaterialFunctionDocument`.
+    def self.render_node(doc : MaterialFunctionDocument, node_id : String, *,
+                         size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0) : G::Image
+      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
+      render_with(evaluator, node_id, size, port)
+    end
+
+    # Builds a `Graphics::Drawing` suitable for `UIGraph::GraphEditor#node_preview`.
+    def self.node_drawing(image : G::Image, width : Float32 = 148_f32, height : Float32 = 52_f32) : G::Drawing
+      texture = G::Texture.new(image)
+      G::Drawing.record { |canvas| canvas.draw_image(G::TextureRegion.new(texture), width, height) }
+    end
+
+    # Evaluates the domain output node of *doc* at the center UV `(0.5, 0.5)` to
+    # produce a representative `Graphics::Material3D` for live 3D previews.
+    def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0) : G::Material3D
+      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
+      out_node = doc.nodes.values.find(&.type.ends_with?("_output"))
+      return G::Material3D.new unless out_node
+      color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
+      base = evaluator.eval_input(out_node, color_port, 0.5, 0.5, 0)
+      metallic = evaluator.eval_input(out_node, "metallic", 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
+      roughness = evaluator.eval_input(out_node, "roughness", 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
+      em = evaluator.eval_input(out_node, "emission", 0.5, 0.5, 0)
+      alpha_port = out_node.type == "decal_output" ? "opacity" : "alpha"
+      alpha_val = evaluator.eval_input(out_node, alpha_port, 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
+      tint = Garnet::Color.new(base[0].clamp(0.0, 1.0).to_f32, base[1].clamp(0.0, 1.0).to_f32, base[2].clamp(0.0, 1.0).to_f32, alpha_val)
+      emission = Garnet::Color.new(em[0].clamp(0.0, 8.0).to_f32, em[1].clamp(0.0, 8.0).to_f32, em[2].clamp(0.0, 8.0).to_f32, 1_f32)
+      alpha_mode = MaterialAssets::ALPHA[doc.settings.blend]? || G::Alpha3D::Opaque
+      unlit = doc.settings.domain.in?("unlit", "post")
+      phys = G::PhysicalMaterial3D.new(metallic, roughness, emission)
+      G::Material3D.new(tint, alpha: alpha_mode, unlit: unlit, double_sided: doc.settings.double_sided?,
+        casts_shadow: doc.settings.casts_shadow?, physical: phys)
+    end
+
+    private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?) : G::Image
+      pixels = Bytes.new(size * size * 4)
+      inv = size > 1 ? 1.0 / (size - 1) : 1.0
+      size.times do |y|
+        v = y * inv
+        size.times do |x|
+          u = x * inv
+          s = evaluator.eval_node(node_id, port, u, v, 0)
+          off = (y * size + x) * 4
+          pixels[off] = to_u8(s[0])
+          pixels[off + 1] = to_u8(s[1])
+          pixels[off + 2] = to_u8(s[2])
+          pixels[off + 3] = 255_u8
+        end
+      end
+      G::Image.new(size, size, pixels)
+    end
+
+    private def self.to_u8(v : Float64) : UInt8
+      clamped = v.finite? ? v.clamp(0.0, 1.0) : 0.0
+      (Garnet::Color.linear_to_srgb(clamped.to_f32) * 255.0).round.clamp(0.0, 255.0).to_u8
+    end
+
+    # CPU subgraph evaluator at a single `(u, v)` coordinate.
+    private class Evaluator
+      MAX_DEPTH = 32
+      @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
+
+      def initialize(@nodes : Hash(String, MaterialGraphNode), edges : Array(MaterialGraphEdge),
+                     @registry : MaterialGraphNodes::Registry, @time : Float64)
+        edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
+      end
+
+      def eval_node(node_id : String, port : String?, u : Float64, v : Float64, depth : Int32) : Sample
+        return vec(0.0) if depth > MAX_DEPTH
+        node = @nodes[node_id]? || return vec(0.0)
+        eval_const(node, port, u, v, depth) ||
+          eval_math(node, u, v, depth) ||
+          eval_vector(node, port, u, v, depth) ||
+          eval_uv_scene(node, port, u, v, depth) ||
+          eval_noise_blend(node, port, u, v, depth) ||
+          eval_output(node, u, v, depth)
+      end
+
+      def eval_input(node : MaterialGraphNode, port : String, u : Float64, v : Float64, depth : Int32) : Sample
+        if edge = @edge_by_to[{node.id, port}]?
+          return eval_node(edge.from_node, edge.from_port, u, v, depth + 1)
+        end
+        spec = @registry.node?(node.type)
+        raw = node.inputs[port]? || spec.try(&.defaults[port]?)
+        json_to_sample(raw)
+      end
+
+      private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "float", "vec2", "vec3", "vec4", "bool" then json_to_sample(node.inputs["value"]?)
+        when "color"
+          sample = json_to_sample(node.inputs["value"]?, [1.0, 1.0, 1.0, 1.0])
+          port == "a" ? vec(sample[3]) : sample
+        when "static_switch"
+          eval_input(node, (node.inputs["default"]?.try(&.as_bool?) || false) ? "true_val" : "false_val", u, v, depth)
+        when "texture_param" then checker_sample(u, v, 4.0, 4.0)
+        else                      eval_fn_node(node, u, v, depth)
+        end
+      end
+
+      private def eval_fn_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "function_input"  then json_to_sample(node.inputs["default"]?)
+        when "function_output" then eval_input(node, "value", u, v, depth)
+        when "function_call"   then eval_input(node, "in_0", u, v, depth)
+        end
+      end
+
+      private def eval_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        eval_binary_math(node, u, v, depth) ||
+          eval_unary_math_a(node, u, v, depth) ||
+          eval_unary_math_b(node, u, v, depth) ||
+          eval_interp(node, u, v, depth)
+      end
+
+      private def eval_binary_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "add" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs + rhs }
+        when "sub" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs - rhs }
+        when "mul" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs * rhs }
+        when "div" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs / (rhs.abs < 1e-6 ? 1e-6 : rhs) }
+        when "pow" then binary(node, "base", "exp", u, v, depth) { |lhs, rhs| {lhs, 0.0}.max ** rhs }
+        else            eval_binary_math_ext(node, u, v, depth)
+        end
+      end
+
+      private def eval_binary_math_ext(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "min" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.min }
+        when "max" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.max }
+        when "mod" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| rhs.abs < 1e-6 ? 0.0 : lhs % rhs }
+        when "atan2"
+          y_val = eval_input(node, "y", u, v, depth)[0]
+          x_val = eval_input(node, "x", u, v, depth)[0]
+          vec(::Math.atan2(y_val, x_val) / (2.0 * ::Math::PI) + 0.5)
+        end
+      end
+
+      private def eval_unary_math_a(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "sqrt"  then unary(node, "x", u, v, depth) { |val| ::Math.sqrt({val, 0.0}.max) }
+        when "abs"   then unary(node, "x", u, v, depth, &.abs)
+        when "neg"   then unary(node, "x", u, v, depth) { |val| -val }
+        when "floor" then unary(node, "x", u, v, depth, &.floor)
+        when "ceil"  then unary(node, "x", u, v, depth, &.ceil)
+        when "fract" then unary(node, "x", u, v, depth) { |val| val - val.floor }
+        end
+      end
+
+      private def eval_unary_math_b(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "sin"       then unary(node, "x", u, v, depth) { |val| ::Math.sin(val) * 0.5 + 0.5 }
+        when "cos"       then unary(node, "x", u, v, depth) { |val| ::Math.cos(val) * 0.5 + 0.5 }
+        when "tan"       then unary(node, "x", u, v, depth) { |val| ::Math.tan(val).clamp(-1.0, 1.0) * 0.5 + 0.5 }
+        when "saturate"  then unary(node, "x", u, v, depth, &.clamp(0.0, 1.0))
+        when "one_minus" then unary(node, "x", u, v, depth) { |val| 1.0 - val }
+        when "exp"       then unary(node, "x", u, v, depth) { |val| ::Math.exp(val.clamp(-10.0, 10.0)) }
+        when "log"       then unary(node, "x", u, v, depth) { |val| ::Math.log({val, 1e-6}.max) }
+        end
+      end
+
+      private def eval_interp(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "clamp"
+          val = eval_input(node, "x", u, v, depth)[0]
+          lo = eval_input(node, "min", u, v, depth)[0]
+          hi = eval_input(node, "max", u, v, depth)[0]
+          vec(val.clamp(lo, hi))
+        when "lerp"
+          a = eval_input(node, "a", u, v, depth)
+          b = eval_input(node, "b", u, v, depth)
+          t = eval_input(node, "t", u, v, depth)[0]
+          Sample.new { |i| a[i] + (b[i] - a[i]) * t }
+        when "smoothstep"
+          e0 = eval_input(node, "edge0", u, v, depth)[0]
+          e1 = eval_input(node, "edge1", u, v, depth)[0]
+          val = eval_input(node, "x", u, v, depth)[0]
+          t = ((val - e0) / {(e1 - e0).abs, 1e-6}.max).clamp(0.0, 1.0)
+          vec(t * t * (3.0 - 2.0 * t))
+        when "step"
+          e = eval_input(node, "edge", u, v, depth)[0]
+          val = eval_input(node, "x", u, v, depth)[0]
+          vec(val < e ? 0.0 : 1.0)
+        when "remap"
+          val = eval_input(node, "x", u, v, depth)[0]
+          i0 = eval_input(node, "in_min", u, v, depth)[0]
+          i1 = eval_input(node, "in_max", u, v, depth)[0]
+          o0 = eval_input(node, "out_min", u, v, depth)[0]
+          o1 = eval_input(node, "out_max", u, v, depth)[0]
+          t = (val - i0) / {(i1 - i0).abs, 1e-6}.max
+          vec(o0 + (o1 - o0) * t)
+        end
+      end
+
+      private def eval_vector(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        eval_vector_construct(node, port, u, v, depth) || eval_vector_math(node, u, v, depth)
+      end
+
+      private def eval_vector_construct(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "make_vec2"
+          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0], 0.0, 1.0]
+        when "make_vec3"
+          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0], eval_input(node, "z", u, v, depth)[0], 1.0]
+        when "make_vec4"
+          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0],
+            eval_input(node, "z", u, v, depth)[0], eval_input(node, "w", u, v, depth)[0]]
+        when "split_vec"
+          s = eval_input(node, "in", u, v, depth)
+          idx = {"x" => 0, "y" => 1, "z" => 2, "w" => 3}[port || "x"]? || 0
+          vec(s[idx])
+        when "swizzle"
+          eval_input(node, "in", u, v, depth)
+        end
+      end
+
+      private def eval_vector_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "dot"
+          a = eval_input(node, "a", u, v, depth)
+          b = eval_input(node, "b", u, v, depth)
+          vec(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+        when "cross"
+          a = eval_input(node, "a", u, v, depth)
+          b = eval_input(node, "b", u, v, depth)
+          Sample[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1.0]
+        when "normalize", "transform_dir"
+          a = eval_input(node, node.type == "normalize" ? "in" : "dir", u, v, depth)
+          l = ::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+          l = 1.0 if l < 1e-6
+          Sample[a[0] / l * 0.5 + 0.5, a[1] / l * 0.5 + 0.5, a[2] / l * 0.5 + 0.5, 1.0]
+        when "length"
+          a = eval_input(node, "in", u, v, depth)
+          vec(::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
+        when "distance"
+          a = eval_input(node, "a", u, v, depth)
+          b = eval_input(node, "b", u, v, depth)
+          dx, dy, dz = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+          vec(::Math.sqrt(dx * dx + dy * dy + dz * dz))
+        when "reflect", "refract"
+          eval_input(node, "i", u, v, depth)
+        end
+      end
+
+      private def eval_uv_input(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
+        @edge_by_to.has_key?({node.id, "uv"}) ? eval_input(node, "uv", u, v, depth) : Sample[u, v, 0.0, 1.0]
+      end
+
+      private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        eval_uv_node(node, u, v, depth) || eval_scene_node(node, port, u, v, depth)
+      end
+
+      private def eval_uv_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "uv_coords", "screen_uv", "uv_parallax", "panner"
+          Sample[u, v, 0.0, 1.0]
+        when "uv_tiling_offset"
+          uv = eval_uv_input(node, u, v, depth)
+          t = eval_input(node, "tiling", u, v, depth)
+          o = eval_input(node, "offset", u, v, depth)
+          nu, nv = uv[0] * t[0] + o[0], uv[1] * t[1] + o[1]
+          Sample[nu - nu.floor, nv - nv.floor, 0.0, 1.0]
+        when "uv_rotate"
+          uv = eval_uv_input(node, u, v, depth)
+          ang = eval_input(node, "angle", u, v, depth)[0]
+          cen = eval_input(node, "center", u, v, depth)
+          dx, dy = uv[0] - cen[0], uv[1] - cen[1]
+          ca, sa = ::Math.cos(ang), ::Math.sin(ang)
+          Sample[(dx * ca - dy * sa + cen[0]).clamp(0.0, 1.0), (dx * sa + dy * ca + cen[1]).clamp(0.0, 1.0), 0.0, 1.0]
+        when "texture_sample", "triplanar_sample", "scene_color"
+          uv = eval_uv_input(node, u, v, depth)
+          checker_sample(uv[0], uv[1], 6.0, 6.0)
+        when "normal_sample"
+          Sample[0.5, 0.5, 1.0, 1.0]
+        end
+      end
+
+      private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "time"                    then eval_time_port(port)
+        when "world_pos", "object_pos" then Sample[u, v, 0.5, 1.0]
+        when "view_pos", "view_dir"    then Sample[0.5, 0.5, 1.0, 1.0]
+        when "world_normal"            then Sample[u, v, 1.0, 1.0]
+        when "vertex_color"            then Sample[1.0, 1.0, 1.0, 1.0]
+        when "fresnel"                 then eval_fresnel(node, u, v, depth)
+        when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
+        when "facing"                  then vec(1.0)
+        when "quality_branch"          then eval_input(node, "high", u, v, depth)
+        end
+      end
+
+      private def eval_time_port(port : String?) : Sample
+        val = case port
+              when "sin_time" then ::Math.sin(@time) * 0.5 + 0.5
+              when "cos_time" then ::Math.cos(@time) * 0.5 + 0.5
+              else                 @time % 1.0
+              end
+        vec(val)
+      end
+
+      private def eval_fresnel(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
+        dx, dy = u - 0.5, v - 0.5
+        ndotv = ::Math.sqrt({1.0 - 4.0 * (dx * dx + dy * dy), 0.0}.max)
+        vec((1.0 - ndotv) ** {eval_input(node, "power", u, v, depth)[0], 0.1}.max)
+      end
+
+      private def eval_noise_blend(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        eval_noise_node(node, port, u, v, depth) || eval_blend_node(node, u, v, depth) || eval_color_op(node, port, u, v, depth)
+      end
+
+      private def eval_noise_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "noise_value", "noise_perlin"
+          uv = eval_uv_input(node, u, v, depth)
+          sc = eval_input(node, "scale", u, v, depth)[0]
+          vec(value_noise(uv[0] * sc, uv[1] * sc))
+        when "noise_voronoi"
+          uv = eval_uv_input(node, u, v, depth)
+          sc = eval_input(node, "scale", u, v, depth)[0]
+          jit = eval_input(node, "jitter", u, v, depth)[0]
+          dist, cell = voronoi(uv[0] * sc, uv[1] * sc, jit)
+          vec(port == "cell" ? cell : dist)
+        when "checker"
+          uv = eval_uv_input(node, u, v, depth)
+          sc = eval_input(node, "scale", u, v, depth)
+          checker_sample(uv[0], uv[1], sc[0], sc[1])
+        when "gradient_linear"
+          uv = eval_uv_input(node, u, v, depth)
+          ang = eval_input(node, "angle", u, v, depth)[0]
+          vec((uv[0] * ::Math.cos(ang) + uv[1] * ::Math.sin(ang)).clamp(0.0, 1.0))
+        when "gradient_radial"
+          uv = eval_uv_input(node, u, v, depth)
+          cen = eval_input(node, "center", u, v, depth)
+          rad = {eval_input(node, "radius", u, v, depth)[0], 1e-5}.max
+          d = ::Math.sqrt((uv[0] - cen[0]) ** 2 + (uv[1] - cen[1]) ** 2)
+          vec((1.0 - d / rad).clamp(0.0, 1.0))
+        end
+      end
+
+      private def eval_blend_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "blend_multiply"
+          a = eval_input(node, "base", u, v, depth)
+          b = eval_input(node, "blend", u, v, depth)
+          op = eval_input(node, "opacity", u, v, depth)[0]
+          Sample.new { |i| i == 3 ? a[3] : a[i] + (a[i] * b[i] - a[i]) * op }
+        when "blend_screen"
+          a = eval_input(node, "base", u, v, depth)
+          b = eval_input(node, "blend", u, v, depth)
+          op = eval_input(node, "opacity", u, v, depth)[0]
+          Sample.new { |i| i == 3 ? a[3] : a[i] + ((1.0 - (1.0 - a[i]) * (1.0 - b[i])) - a[i]) * op }
+        when "blend_overlay"
+          a = eval_input(node, "base", u, v, depth)
+          b = eval_input(node, "blend", u, v, depth)
+          op = eval_input(node, "opacity", u, v, depth)[0]
+          Sample.new do |i|
+            next a[3] if i == 3
+            ov = a[i] < 0.5 ? 2.0 * a[i] * b[i] : 1.0 - 2.0 * (1.0 - a[i]) * (1.0 - b[i])
+            a[i] + (ov - a[i]) * op
+          end
+        end
+      end
+
+      private def eval_color_op(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        case node.type
+        when "desaturate"
+          c = eval_input(node, "rgb", u, v, depth)
+          amt = eval_input(node, "amount", u, v, depth)[0]
+          luma = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+          Sample[c[0] + (luma - c[0]) * amt, c[1] + (luma - c[1]) * amt, c[2] + (luma - c[2]) * amt, 1.0]
+        when "contrast"
+          c = eval_input(node, "rgb", u, v, depth)
+          amt = eval_input(node, "amount", u, v, depth)[0]
+          Sample[((c[0] - 0.5) * amt + 0.5).clamp(0.0, 1.0), ((c[1] - 0.5) * amt + 0.5).clamp(0.0, 1.0),
+            ((c[2] - 0.5) * amt + 0.5).clamp(0.0, 1.0), 1.0]
+        when "hsv_to_rgb"
+          hsv = eval_input(node, "hsv", u, v, depth)
+          hsv_to_rgb(hsv[0], hsv[1], hsv[2])
+        when "rgb_to_hsv"
+          eval_input(node, "rgb", u, v, depth)
+        when "layer_blend"
+          m = eval_input(node, "mask", u, v, depth)[0]
+          if port == "roughness"
+            ra = eval_input(node, "roughness_a", u, v, depth)[0]
+            rb = eval_input(node, "roughness_b", u, v, depth)[0]
+            vec(ra + (rb - ra) * m)
+          else
+            a = eval_input(node, "base_color_a", u, v, depth)
+            b = eval_input(node, "base_color_b", u, v, depth)
+            Sample[a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m, 1.0]
+          end
+        end
+      end
+
+      private def eval_output(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
+        port = node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
+        eval_input(node, port, u, v, depth)
+      end
+
+      private def binary(node : MaterialGraphNode, pa : String, pb : String, u : Float64, v : Float64, depth : Int32, & : Float64, Float64 -> Float64) : Sample
+        a = eval_input(node, pa, u, v, depth)
+        b = eval_input(node, pb, u, v, depth)
+        Sample.new { |i| yield a[i], b[i] }
+      end
+
+      private def unary(node : MaterialGraphNode, px : String, u : Float64, v : Float64, depth : Int32, & : Float64 -> Float64) : Sample
+        x = eval_input(node, px, u, v, depth)
+        Sample.new { |i| yield x[i] }
+      end
+
+      private def vec(x : Float64) : Sample
+        Sample[x, x, x, 1.0]
+      end
+
+      private def json_to_sample(raw : JSON::Any?, defaults : Array(Float64) = [0.0, 0.0, 0.0, 1.0]) : Sample
+        return Sample[defaults[0], defaults[1], defaults[2], defaults[3]] unless raw
+        if arr = raw.as_a?
+          Sample[
+            MaterialGraphNodes.extract_float(arr[0]?, defaults[0]),
+            MaterialGraphNodes.extract_float(arr[1]?, defaults[1]),
+            MaterialGraphNodes.extract_float(arr[2]?, defaults[2]),
+            MaterialGraphNodes.extract_float(arr[3]?, defaults[3]),
+          ]
+        elsif !raw.as_f?.nil? || !raw.as_i64?.nil? || !raw.as_bool?.nil?
+          s = MaterialGraphNodes.extract_float(raw, defaults[0])
+          Sample[s, s, s, 1.0]
+        else
+          Sample[defaults[0], defaults[1], defaults[2], defaults[3]]
+        end
+      end
+
+      private def hash21(x : Float64, y : Float64) : Float64
+        s = ::Math.sin(x * 127.1 + y * 311.7) * 43758.5453
+        s - s.floor
+      end
+
+      private def value_noise(x : Float64, y : Float64) : Float64
+        ix, iy = x.floor, y.floor
+        fx, fy = x - ix, y - iy
+        ux = fx * fx * (3.0 - 2.0 * fx)
+        uy = fy * fy * (3.0 - 2.0 * fy)
+        a = hash21(ix, iy)
+        b = hash21(ix + 1.0, iy)
+        c = hash21(ix, iy + 1.0)
+        d = hash21(ix + 1.0, iy + 1.0)
+        (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+      end
+
+      private def voronoi(x : Float64, y : Float64, jitter : Float64) : Tuple(Float64, Float64)
+        nx, ny = x.floor, y.floor
+        fx, fy = x - nx, y - ny
+        min_d = 8.0
+        cid = 0.0
+        (-1..1).each do |j|
+          (-1..1).each do |i|
+            h = hash21(nx + i, ny + j)
+            ox = h * jitter
+            oy = ((h * 17.3) - (h * 17.3).floor) * jitter
+            dx = i + ox - fx
+            dy = j + oy - fy
+            d = ::Math.sqrt(dx * dx + dy * dy)
+            if d < min_d
+              min_d = d
+              cid = h
+            end
+          end
+        end
+        {min_d.clamp(0.0, 1.0), cid}
+      end
+
+      private def checker_sample(u : Float64, v : Float64, sx : Float64, sy : Float64) : Sample
+        cx = (u * {sx, 1.0}.max).floor.to_i
+        cy = (v * {sy, 1.0}.max).floor.to_i
+        c = (cx + cy).odd? ? 0.85 : 0.25
+        Sample[c, c, c, 1.0]
+      end
+
+      private def hsv_to_rgb(h : Float64, s : Float64, v : Float64) : Sample
+        hh = (h - h.floor) * 6.0
+        sector = hh.floor.to_i % 6
+        f = hh - hh.floor
+        p = v * (1.0 - s)
+        q = v * (1.0 - s * f)
+        t = v * (1.0 - s * (1.0 - f))
+        r, g, b = case sector
+                  when 0 then {v, t, p}
+                  when 1 then {q, v, p}
+                  when 2 then {p, v, t}
+                  when 3 then {p, q, v}
+                  when 4 then {t, p, v}
+                  else        {v, p, q}
+                  end
+        Sample[r, g, b, 1.0]
+      end
+    end
+  end
+end
