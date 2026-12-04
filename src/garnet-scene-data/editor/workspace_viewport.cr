@@ -377,6 +377,9 @@ class Garnet::Editor::WorkshopViewport
     found ? {low, high} : nil
   end
 
+  # The gizmo and handle under the pointer, if any (see `GizmoContext#hovered`).
+  getter hover_handle : Tuple(String, String)?
+
   # How far the 3D editor camera is from its focus.
   def camera_distance : Float32
     @distance
@@ -889,7 +892,8 @@ class Garnet::Editor::WorkshopViewport
       matrix = entity[S::Transform]? ? @scene.world_transform(entity) : M.identity
       center = pivot.center? ? shape_center(id) : nil
       return E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
-        snap: snap_settings, matrix: matrix, center: center, scale: 70_f32 / @zoom2d, canvas: canvas, view2d: true, ids: ids)
+        snap: snap_settings, matrix: matrix, center: center, scale: 70_f32 / @zoom2d, canvas: canvas, view2d: true, ids: ids,
+        hovered: @hover_handle)
     end
     matrix = entity[S::Transform3D]? ? @scene.world_transform_3d(entity) : M.identity
     center = pivot.center? ? bounds_center(draws, ids.to_set) : nil
@@ -898,7 +902,7 @@ class Garnet::Editor::WorkshopViewport
     vertex = ->(point : Point) { nearest_vertex(projection, others, point) }
     E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
       snap: snap_settings, matrix: matrix, center: center, scale: @distance * 0.11_f32,
-      surface: surface, vertex: vertex, canvas: canvas, ids: ids)
+      surface: surface, vertex: vertex, canvas: canvas, ids: ids, hovered: @hover_handle)
   end
 
   # The center of the world bounds of the draws of nodes *ids*, or nil
@@ -962,6 +966,22 @@ class Garnet::Editor::WorkshopViewport
       end
     end
     handles.concat(context.handles)
+    ring_hovered(canvas, context.handles)
+  end
+
+  # The handle under *point* when nothing is being dragged.
+  private def hovered_handle(point : Point) : Tuple(String, String)?
+    return if @drag || @marquee || @motion
+    view = @presented.try(&.scene) || return
+    handle_at(view, point).try { |found| {found.gizmo, found.id} }
+  end
+
+  private def ring_hovered(canvas : G::Recorder, handles : Array(E::GizmoHandle)) : Nil
+    hovered = @hover_handle || return
+    handle = handles.find { |item| {item.gizmo, item.id} == hovered } || return
+    radius = {handle.radius * 0.75_f32, 6_f32}.max
+    canvas.stroke(Garnet::Vector::Path.circle(handle.point[0], handle.point[1], radius), Garnet::Color::WHITE,
+      Garnet::Vector::Stroke.new(width: 1.5_f32))
   end
 
   private def motion(point : Point) : Nil
@@ -974,6 +994,7 @@ class Garnet::Editor::WorkshopViewport
       return
     end
     @hover_point = nil
+    @hover_handle = hovered_handle(point)
     if drag = @drag
       drag.move(point)
     elsif marquee = @marquee

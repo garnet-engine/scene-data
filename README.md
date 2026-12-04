@@ -530,7 +530,9 @@ nearest mesh vertex. The snap menu also sets the grid size (as do the
 `scene.grid.finer` and `scene.grid.coarser` commands); the grid doubles its
 spacing as the camera backs away. These settings are saved with the dock
 layout. Gizmos act on `GizmoContext#ids` (the whole selection), so
-contributed gizmos can edit several nodes at once too.
+contributed gizmos can edit several nodes at once too. The Scene view rings
+the handle under the pointer, and `GizmoContext#hovered?` lets a gizmo draw
+its hovered handle its own way.
 Rotation follows the pointer around the gizmo's center.
 
 **2D View** in the Scene view menu shows nodes with a `garnet.transform2d`

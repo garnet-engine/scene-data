@@ -38,13 +38,15 @@ module Garnet::Editor
     getter handles = [] of GizmoHandle
     # Whether the viewport shows the 2D view (nodes with a 2D transform).
     getter? view2d : Bool
+    # The gizmo and handle under the pointer, if any.
+    getter hovered : Tuple(String, String)?
     # :nodoc:
     property gizmo = ""
 
     def initialize(@document, @id, @entity, @projection, *, @tool = TransformTool::Move, @space = TransformSpace::World,
                    @pivot = PivotMode::Pivot, @snap = SnapSettings.new, @matrix = Matrix.identity, center : Vector? = nil,
                    @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil, @view2d = false,
-                   ids : Enumerable(String)? = nil)
+                   ids : Enumerable(String)? = nil, @hovered = nil)
       @center = center || origin
       @ids = ids.try(&.to_a) || [@id]
     end
@@ -66,6 +68,12 @@ module Garnet::Editor
     # The authored value of field *key* of component *type* on the node.
     def value(type : String, key : String) : JSON::Any?
       document.property?(id, type, key)
+    end
+
+    # Whether this gizmo's handle *handle* is under the pointer, so it can
+    # draw it highlighted. The viewport also rings a hovered handle.
+    def hovered?(handle : String) : Bool
+      @hovered == {gizmo, handle}
     end
 
     # Registers draggable handle *handle* at viewport *point*.
@@ -257,7 +265,7 @@ module Garnet::Editor
         if endpoint = context.projection.project(center + axes[axis] * size)
           next if distance(anchor, endpoint) < 3.8_f32
           context.handle(AXES[axis], endpoint, 13_f32)
-          context.dot(endpoint, COLORS[axis], 4.5_f32)
+          context.dot(endpoint, COLORS[axis], context.hovered?(AXES[axis]) ? 6_f32 : 4.5_f32)
         end
       end
       context.dot(anchor, Garnet::Color::WHITE, 3_f32)
