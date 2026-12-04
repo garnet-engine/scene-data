@@ -29,10 +29,10 @@ class Garnet::Editor::Workspace
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview;
-    list_profile_sessions, open_profile_session, get_profile_summary and
-    get_profile_timeline read profiling sessions recorded by player builds,
-    and pull_profile_sessions copies them off an Android or iOS device or
-    simulator; list_build_profiles, create_build_profile,
+    list_profile_sessions, open_profile_session, get_profile_summary,
+    get_profile_timeline, find_hitches, get_frame_capture and
+    pull_profile_sessions analyze live or recorded profiling sessions,
+    frame hitches, budgets and frame draw captures; list_build_profiles, create_build_profile,
     check_build_profile, build_profile, list_builds, get_build, run_build,
     run_build_with_profiling and cancel_build drive saved build profiles
     (edit them as documents with get_document and apply_document_operations)
@@ -100,16 +100,27 @@ class Garnet::Editor::Workspace
         profile_errors { open_profile_session(path) }
         reply.call(MCP::Reply.json(profile_summary_json))
       end,
-      tool("get_profile_summary", "Statistics of a recorded profiling session: frame-time percentiles and histogram, hitches, " \
+      tool("get_profile_summary", "Statistics of a recorded or live profiling session: frame-time percentiles (p50/p95/p99) and histogram, hitches, " \
                                   "per-system and per-phase times, render passes and draws, GC pauses, heap and allocation, " \
-                                  "jobs, markers and counters. Defaults to the session open in the Profiler.",
-        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session"},
+                                  "jobs, markers, counters and budget violations. Defaults to the open session or live Preview buffer.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
          "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
          "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
-         "hitch_ms"   => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+         "range"      => {"type" => "object", "description" => "Optional frame range {start_frame, end_frame}",
+                     "properties" => {
+                       "start_frame" => {"type" => "integer", "minimum" => 0},
+                       "end_frame"   => {"type" => "integer", "minimum" => 0},
+                     }},
+         "platform" => {"type" => "string", "enum" => ["desktop", "ios", "android", "web", "*"],
+                        "description" => "Platform budget target to evaluate against"},
+         "hitch_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+        range = args["range"]?.try(&.as_h?)
+        from_frame = args["from_frame"]?.try(&.as_i?) || range.try(&.["start_frame"]?).try(&.as_i?)
+        to_frame = args["to_frame"]?.try(&.as_i?) || range.try(&.["end_frame"]?).try(&.as_i?)
         summary = profile_errors do
-          profile_summary_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?),
-            args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
+          profile_summary_json(args["path"]?.try(&.as_s?), from_frame, to_frame,
+            args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) },
+            args["platform"]?.try(&.as_s?))
         end
         reply.call(MCP::Reply.json(summary))
       end,
@@ -120,6 +131,25 @@ class Garnet::Editor::Workspace
          "path"  => {"type" => "string", "description" => "Session file; defaults to the open session"}}) do |args, reply|
         timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
         reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("find_hitches", "Ranks frames exceeding threshold_ms (slowest first) with root-cause top spans, GC pauses, and markers.",
+        {"threshold_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Minimum frame interval in ms"},
+         "limit"        => {"type" => "integer", "minimum" => 1, "description" => "Maximum number of hitches to return (default 20)"},
+         "path"         => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "from_frame"   => {"type" => "integer", "minimum" => 0, "description" => "First frame index to inspect"},
+         "to_frame"     => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to inspect"}}) do |args, reply|
+        threshold = args["threshold_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) }
+        limit = args["limit"]?.try(&.as_i?) || 20
+        result = profile_errors do
+          find_hitches_json(threshold, limit, args["path"]?.try(&.as_s?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_frame_capture", "Returns the Frame Debugger capture (.gframe model): ordered draw submission list, passes, " \
+                                "pipelines, shaders, bound textures, uniforms, and vertex/triangle counts for a frame.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Optional frame number to capture or inspect"}}) do |args, reply|
+        reply.call(MCP::Reply.json(frame_capture_json(args["frame"]?.try(&.as_i?))))
       end,
       tool("pull_profile_sessions", "Copies the profiling sessions a profiling build (garnet build --profiling) recorded on a " \
                                     "device into .garnet/profiles, as garnet profile pull does, and opens the newest in the " \
