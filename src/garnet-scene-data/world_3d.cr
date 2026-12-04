@@ -555,12 +555,17 @@ module Garnet::SceneData
       @[Property(label: "Input Enabled")]
       getter? input_enabled : Bool = true
 
+      # Standing height, feet to head: the character's capsule for
+      # height-aware movement once `CollisionWorld3D#step_clearance` is set.
+      @[Property(min: 0.2, max: 10.0, label: "Height")]
+      getter height : Float32 = 1.8_f32
+
       def initialize(@move_speed = 7.5_f32, @sprint_speed = 11.5_f32, @radius = 0.45_f32,
-                     @acceleration = 18.0_f32, @input_enabled = true)
+                     @acceleration = 18.0_f32, @input_enabled = true, @height = 1.8_f32)
       end
 
       def component : S::CharacterController3D
-        S::CharacterController3D.new(move_speed, sprint_speed, radius, acceleration, input_enabled?)
+        S::CharacterController3D.new(move_speed, sprint_speed, radius, acceleration, input_enabled?, height: height)
       end
     end
 

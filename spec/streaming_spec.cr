@@ -37,7 +37,6 @@ module StreamingSpec
     world.add_plugin(Garnet::Input::Plugin.new)
     world.add_plugin(Garnet::SceneData::SchemaPlugin.new)
     world.add_plugin(Garnet::SceneData::LoaderPlugin.new(project_dir: tmp))
-    world.add_plugin(Garnet::SceneData::TriggersPlugin.new)
     yield world, world.resource(Garnet::SceneData::SceneManager)
   ensure
     FileUtils.rm_rf(tmp) if tmp

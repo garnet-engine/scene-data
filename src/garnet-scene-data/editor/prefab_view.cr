@@ -152,6 +152,7 @@ class Garnet::Editor::Workspace
     actions = inline
     if @project_session && asset
       actions << button("Open Source Scene", test_id: "open-source") { open_scene(asset) }
+      actions << button("Edit in Context", test_id: "edit-in-context") { edit_in_context(placement) }
     end
     if root ? !document.instance_overrides(id).try(&.as_h.empty?) : modified
       actions << button(root ? "Apply All" : "Apply", variant: :primary, test_id: "apply-overrides") { apply_to_source(id) }
@@ -161,12 +162,75 @@ class Garnet::Editor::Workspace
     document.removed_components(id).each do |type|
       removed_row("Removed #{component_name(type)}", "restore:#{type}") { revert_overrides(id, type) }
     end
-    return unless root
+    placement_inspector(id, asset) if root
+  end
+
+  # The parts of the inspector only a placement's root has.
+  private def placement_inspector(id : String, asset : String?) : Nil
     document.removed_nodes(id).each do |removed|
       removed_row("Removed node #{removed}", "restore-node:#{removed}") { revert_overrides(removed) }
     end
     changes_list(id)
+    placements_list(asset) if asset
     variant_form(id) if @project_session
+  end
+
+  # The other scenes that place source scene *asset*, each a button that
+  # opens it.
+  private def placements_list(asset : String) : Nil
+    session = @project_session || return
+    others = session.scenes_placing(asset).reject(&.==(session.active_id))
+    return if others.empty?
+    @inspector << label("Also placed in", muted: true, size: 12_f32)
+    row = bar
+    others.each do |scene|
+      row << button(scene, variant: :quiet, test_id: "placed-in:#{scene}") { open_scene(scene) }
+    end
+    @inspector << row
+  end
+
+  # The scene and placement a source scene is being edited in the
+  # context of (see `#edit_in_context`).
+  getter editing_context : Tuple(String, String)?
+
+  # Opens the source scene of placement *placement* for editing in the
+  # context of the scene being edited: the Scene view draws that scene,
+  # dimmed and without the placement, around the source, lined up where
+  # the placement puts it. Edits go to the source scene;
+  # `#exit_context` returns to the placing scene.
+  def edit_in_context(placement : String) : Nil
+    session = @project_session || raise ArgumentError.new("Editing a scene in context needs a project")
+    asset = document.instance_asset(placement) || raise ArgumentError.new("#{placement} is not a placed scene")
+    scene = session.active_id
+    context = session[scene].document
+    open_scene(asset)
+    @editing_context = {scene, placement}
+    viewport.backdrop = WorkshopViewport::Backdrop.new(context.preview, placement)
+    build_scene_tools
+    log("Editing #{asset} in the context of #{scene}")
+  end
+
+  # Leaves `#edit_in_context`: returns to the placing scene with the
+  # placement selected.
+  def exit_context : Nil
+    scene, placement = @editing_context || return
+    clear_context
+    open_scene(scene)
+    select_node(placement) if document.preview[placement]?
+  end
+
+  # Drops the context once another scene is being edited.
+  protected def sync_context : Nil
+    scene, placement = @editing_context || return
+    session = @project_session
+    source = session.try { |open| open.scene_ids.includes?(scene) ? open[scene].document.instance_asset(placement) : nil }
+    clear_context unless session && source == session.active_id
+  end
+
+  private def clear_context : Nil
+    @editing_context = nil
+    viewport.backdrop = nil
+    build_scene_tools
   end
 
   # Every field and component override of placement *id*, each with its

@@ -37,12 +37,22 @@ module Phase2Spec
   end
 end
 
-describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlugin" do
+describe "Phase 2 SceneData runtime, @[Action], prop templates, and trigger actions" do
   it "leaves colliders to the physics schemas" do
     registry = Garnet::SceneData::Registry.new
     Garnet::SceneData::World3D.register(registry)
     registry.schema?("garnet.walk_surface3d").should_not be_nil
     registry.schema?("garnet.collider3d").should be_nil
+  end
+
+  it "authors a character controller's height" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::World3D.register(registry)
+    instance = registry.build({"version" => 1, "root" => {"id" => "hero", "components" => [
+      {"type" => "garnet.character_controller3d", "version" => 1, "values" => {"height" => 1.2}},
+    ]}}.to_json)
+    instance.root[Garnet::Scene::Components::CharacterController3D].height.should eq(1.2_f32)
+    Garnet::SceneData::World3D::CharacterController3D.new.component.height.should eq(1.8_f32)
   end
 
   it "register_all skips annotated types the editor's standard sets already registered" do
@@ -107,32 +117,19 @@ describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlug
     }.to_json
 
     world = Garnet::World.new
-    world.add_plugin(Garnet::Input::Plugin.new)
-    world.add_plugin(Garnet::SceneData::TriggersPlugin.new)
-
     instance = registry.build(source)
     world.adopt(instance.root)
 
-    # Frame 1: hero outside zone
-    world.frame(0.016_f32)
-    Phase2Spec::Recorder.events.should be_empty
-
-    # Move hero into zone
-    instance["hero"] << Garnet::Scene::Components::Transform3D.new(0.5_f32, 0.0_f32, 0.0_f32)
-    world.frame(0.016_f32)
-    Phase2Spec::Recorder.events.should eq(["Enter:door_zone:entered:world=true"])
-
-    # Press E to interact
-    world.resource(Garnet::Input::Devices).key(Garnet::Input::Key::E, Garnet::Input::Transition::Press)
-    world.frame(0.016_f32)
-    Phase2Spec::Recorder.events.should eq([
-      "Enter:door_zone:entered:world=true",
-      "Interact:door_zone:used:world=true",
-    ])
-
-    # Move hero out of zone
-    instance["hero"] << Garnet::Scene::Components::Transform3D.new(6.0_f32, 0.0_f32, 0.0_f32)
-    world.frame(0.016_f32)
+    # The physics trigger plugin (garnet-physics3d-scene) fires these links;
+    # here they're called the way it calls them.
+    door = instance["door_zone"]
+    zone = door[Garnet::SceneData::TriggerZone]
+    [{zone.on_enter, Garnet::SceneData::TriggerPhase::Enter},
+     {zone.on_interact, Garnet::SceneData::TriggerPhase::Interact},
+     {zone.on_exit, Garnet::SceneData::TriggerPhase::Exit}].each do |(link, phase)|
+      (link || raise "unbound #{phase}").call(Garnet::SceneData::TriggerEvent.new(phase, door, "door_zone",
+        Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32), actor: instance["hero"], instance: instance, world: world))
+    end
     Phase2Spec::Recorder.events.should eq([
       "Enter:door_zone:entered:world=true",
       "Interact:door_zone:used:world=true",
@@ -290,7 +287,6 @@ describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlug
       world.add_plugin(Garnet::Input::Plugin.new)
       world.add_plugin(Garnet::SceneData::SchemaPlugin.new)
       world.add_plugin(Garnet::SceneData::LoaderPlugin.new(project_dir: tmp))
-      world.add_plugin(Garnet::SceneData::TriggersPlugin.new)
 
       manager = world.resource(Garnet::SceneData::SceneManager)
       manager.on_load { |_inst, _doc, id| loaded_ids << id }
@@ -302,8 +298,11 @@ describe "Phase 2 SceneData runtime, @[Action], prop templates, and TriggersPlug
       cove.root.has_component?(Garnet::Scene::Components::Scene3DRoot).should be_true
       cove["cam"].has_component?(Garnet::Scene::Components::ScreenCamera3D).should be_true
 
-      # Walk player into ferry_zone -> triggers garnet.load_scene -> swaps to harbor!
-      cove["player"] << Garnet::Scene::Components::Transform3D.new(0.0_f32, 0.0_f32, 0.0_f32)
+      # ferry_zone's garnet.load_scene, fired as the physics trigger plugin
+      # fires it when the player walks in, swaps to the harbor.
+      ferry = cove["ferry_zone"]
+      (ferry[Garnet::SceneData::TriggerZone].on_enter || raise "unbound").call(Garnet::SceneData::TriggerEvent.new(
+        :enter, ferry, "ferry_zone", Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32), actor: cove["player"], instance: cove, world: world))
       world.frame(0.016_f32)
 
       manager.active_id.should eq("scenes/harbor.scene.json")

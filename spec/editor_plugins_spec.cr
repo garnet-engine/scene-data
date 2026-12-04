@@ -91,7 +91,11 @@ describe Garnet::Editor::PluginSet do
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"fixture.commands", "Garnet::Editor::CommandPlugin", nil})
     # Without the Scenes mode its plugins are skipped like the animation plugin.
     expected_skipped = set.modes.any?(&.id.==("scenes")) ? ["curves"] : ["curves", "fixture.waypoints"]
-    set.skipped.map(&.id).sort!.should eq(expected_skipped)
+    # The built-in asset previewers belong to the Assets mode, which this program lacks.
+    expected_skipped.concat(["assets.preview.image", "assets.preview.stage"]) unless set.mode?("assets")
+    set.skipped.map(&.id).sort!.should eq(expected_skipped.sort!)
+    # Validators belong to the editor itself, so the built-in ones are always in use.
+    set.plugin_infos.select(&.kind.==("Garnet::Editor::Validator")).map(&.id).should contain("assets.references")
     set.plugins(PluginFixture::TrackEditor).should be_empty
   end
 

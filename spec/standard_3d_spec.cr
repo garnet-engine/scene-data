@@ -126,7 +126,7 @@ describe "Garnet::SceneData::Standard3D and Triggers" do
     registry.schema("garnet.light3d").label.should eq("Light 3D")
   end
 
-  it "dispatches typed Crystal actions from TriggerZone on enter, interact, and exit" do
+  it "binds typed Crystal actions onto a TriggerZone's enter, interact and exit links" do
     registry = SD::Registry.new
     S3.register(registry)
     log = [] of String
@@ -161,29 +161,17 @@ describe "Garnet::SceneData::Standard3D and Triggers" do
     }.to_json
 
     instance = registry.build(source)
-    world = Garnet::World.new
-    world.adopt(instance.root)
-    runtime = SD::TriggerRuntime.new
-
-    runtime.update(instance, V3.new(0_f32, 0_f32, 0_f32))
-    log.should be_empty
-
-    runtime.update(instance, V3.new(4.5_f32, 0_f32, 2.0_f32))
-    log.should eq(["enter:campfire_zone:dusk:campfire"])
-    runtime.inside?("campfire_zone").should be_true
-
-    # Staying inside does not re-fire enter
-    runtime.update(instance, V3.new(4.2_f32, 0_f32, 2.1_f32))
-    log.size.should eq(1)
-
-    # Interact fires nearest active zone
-    runtime.interact(instance, V3.new(4.2_f32, 0_f32, 2.1_f32)).should eq("campfire_zone")
-    log.should eq(["enter:campfire_zone:dusk:campfire", "interact:campfire_zone:hearth"])
-
-    # Leaving fires exit
-    runtime.update(instance, V3.new(12.0_f32, 0_f32, 2.0_f32))
+    zone = instance["campfire_zone"]
+    data = zone[SD::TriggerZone]
+    fire = ->(link : SD::ActionLink(SD::TriggerEvent)?, phase : SD::TriggerPhase) do
+      (link || raise "unbound #{phase}").call(SD::TriggerEvent.new(phase, zone, "campfire_zone",
+        V3.new(4_f32, 0_f32, 2_f32), instance: instance, tag: data.tag))
+    end
+    fire.call(data.on_enter, SD::TriggerPhase::Enter)
+    fire.call(data.on_interact, SD::TriggerPhase::Interact)
+    fire.call(data.on_exit, SD::TriggerPhase::Exit)
     log.should eq(["enter:campfire_zone:dusk:campfire", "interact:campfire_zone:hearth", "exit:campfire_zone:morning"])
-    runtime.inside?("campfire_zone").should be_false
+    data.matches_actor?("anyone").should be_true
   end
 
   it "returns exact 3D surface hit coordinates from ViewportProjection#pick_hit" do

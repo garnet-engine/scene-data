@@ -2,6 +2,7 @@ require "./mcp"
 require "./headless"
 require "./workspace"
 require "./profile_sessions"
+require "./release_tools"
 
 class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
@@ -28,8 +29,14 @@ class Garnet::Editor::Workspace
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview;
-    list_profile_sessions, open_profile_session and get_profile_summary read
-    profiling sessions recorded by player builds; get_logs reads the console;
+    list_profile_sessions, open_profile_session, get_profile_summary and
+    get_profile_timeline read profiling sessions recorded by player builds,
+    and pull_profile_sessions copies them off an Android or iOS device or
+    simulator; list_build_profiles, create_build_profile,
+    check_build_profile, build_profile, list_builds, get_build, run_build,
+    run_build_with_profiling and cancel_build drive saved build profiles
+    (edit them as documents with get_document and apply_document_operations)
+    and the build history; get_logs reads the console;
     get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
@@ -77,7 +84,7 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -105,6 +112,29 @@ class Garnet::Editor::Workspace
             args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
         end
         reply.call(MCP::Reply.json(summary))
+      end,
+      tool("get_profile_timeline", "One frame of a recorded profiling session laid out in time: a lane per thread (the World " \
+                                   "thread and each Jobs worker) with every system and Profile.measure span at its start, a GC " \
+                                   "lane, markers and the frame's render passes. Defaults to the slowest frame of the open session.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
+         "path"  => {"type" => "string", "description" => "Session file; defaults to the open session"}}) do |args, reply|
+        timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
+        reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("pull_profile_sessions", "Copies the profiling sessions a profiling build (garnet build --profiling) recorded on a " \
+                                    "device into .garnet/profiles, as garnet profile pull does, and opens the newest in the " \
+                                    "Profiler. Uses adb (Android), devicectl (iOS devices) or simctl (simulators); runs as a job.",
+        {"platform" => {"type" => "string", "enum" => ["android", "ios", "ios-simulator"],
+                        "description" => "Defaults to the one platform with a connected device or booted simulator"},
+         "device" => {"type" => "string", "description" => "adb serial, device UDID or simulator UDID"},
+         "latest" => {"type" => "boolean", "description" => "Copy only the newest session"}}) do |args, reply|
+        pull_profile_sessions(args["platform"]?.try(&.as_s?), args["device"]?.try(&.as_s?),
+          latest: args["latest"]?.try(&.as_bool?) || false) do |result|
+          case result
+          in JSON::Any then reply.call(MCP::Reply.json(result))
+          in Exception then reply.call(MCP::Reply.failure(result.message || "Pulling profile sessions failed"))
+          end
+        end
       end,
     ]
   end
@@ -150,7 +180,9 @@ class Garnet::Editor::Workspace
   private def library_tools : Array(MCP::Tool)
     operations_schema = {"type" => "array", "items" => {"type" => "object"},
                          "description" => "Asset operations: set_settings, set_platform_override, replace_settings, move, " \
-                                          "rename, trash, restore, reimport (see Garnet::Editor::AssetOperations)"}
+                                          "rename, trash, restore, reimport, move_folder, rename_folder, set_labels, " \
+                                          "replace_labels, apply_preset, compact_settings, add_files, remove_files " \
+                                          "(see Garnet::Editor::AssetOperations)"}
     [
       tool("find_assets", "Searches the project's assets: bare words match the path or logical ID; kind:, ext:, in: (folder), " \
                           "id:, uses:, usedby: and is:used|named|failed|stale|missing filter, and a leading - negates a term.",
@@ -212,6 +244,26 @@ class Garnet::Editor::Workspace
         trashed = JSON.parse(asset_session.database.trashed(library.trash_directory).to_json)
         reply.call(MCP::Reply.json(JSON::Any.new({"trashed" => trashed})))
       end,
+      tool("validate_assets", "Problems the project's validators find in its assets (unresolved references, failed imports, " \
+                              "sidecars repeating defaults or without an asset, and plugin rules), errors first. Each has a " \
+                              "domain and code and may carry fixes: asset operations to pass to apply_asset_operations.",
+        {"query" => {"type" => "string", "description" => "Words to match, and severity:error|warning|note, code: or validator: fields"},
+         "limit" => {"type" => "integer", "description" => "At most this many problems (default 200)"}}) do |args, reply|
+        asset_session
+        problems = mode_context.asset_problems
+        problems = E::AssetValidation.filter(problems, args["query"]?.try(&.as_s?) || "")
+        limit = args["limit"]?.try(&.as_i?) || 200
+        reply.call(MCP::Reply.json(JSON.parse({total: problems.size, problems: problems.first(limit)}.to_json)))
+      end,
+      tool("get_asset_library", "The project's import presets (settings to apply to assets of one kind with the apply_preset " \
+                                "operation) and saved searches (collections). Change them with apply_document_operations on " \
+                                "document #{E::AssetLibraryDocument::FILE} (ops set_preset, remove_preset, set_collection, remove_collection).") do |_args, reply|
+        document = asset_session.asset_library.document
+        sections = {"presets", "collections"}.to_h { |key| {key, document.tree[key]? || JSON::Any.new({} of String => JSON::Any)} }
+        reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(E::AssetLibraryDocument::FILE),
+                                                  "revision" => JSON::Any.new(document.revision.to_i64),
+                                                  "library"  => JSON::Any.new(sections)})))
+      end,
     ]
   end
 
@@ -247,7 +299,7 @@ class Garnet::Editor::Workspace
     [
       tool("get_overrides", "How a placed scene instance differs from its source: the placement's stored overrides " \
                             "(field overrides, removed and added nodes and components), and the scene operations that " \
-                            "apply_to_source would make to the source scene.", scope, ["node"]) do |args, reply|
+                            "apply_to_source would make to the source scene, and the scenes that place the same source (placed_in).", scope, ["node"]) do |args, reply|
         reply.call(MCP::Reply.json(overrides_json(args["node"].as_s, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))))
       end,
       tool("apply_to_source", "Applies a placed instance's overrides to its source scene (saving it) and reverts them in the " \
@@ -300,7 +352,11 @@ class Garnet::Editor::Workspace
     if origin
       placement = origin[0]
       result["placement"] = JSON::Any.new(placement)
-      result["source"] = JSON::Any.new(document.instance_asset(placement))
+      source = document.instance_asset(placement)
+      result["source"] = JSON::Any.new(source)
+      if source && (session = @project_session)
+        result["placed_in"] = JSON.parse(session.scenes_placing(source).to_json)
+      end
       result["overrides"] = document.instance_overrides(placement) || JSON::Any.new({} of String => JSON::Any)
       result["modified"] = JSON::Any.new(document.modified?(node))
       result["changes"] = JSON::Any.new(document.instance_changes(placement).map do |change|
@@ -383,7 +439,8 @@ class Garnet::Editor::Workspace
                              "together with the registered document kinds.",
         {"kind" => {"type" => "string", "description" => "Filter by asset kind (see kinds in the response)"}}) do |args, reply|
         session = asset_session
-        entries = session.editable_assets(args["kind"]?.try(&.as_s?))
+        wanted = args["kind"]?.try(&.as_s?)
+        entries = wanted == E::BuildProfileDocument::KIND ? [] of Content::AssetDatabase::Entry : session.editable_assets(wanted)
         docs = entries.map do |entry|
           open_file = session.open_document?(entry.reference)
           item = {
@@ -398,8 +455,21 @@ class Garnet::Editor::Workspace
           end
           JSON::Any.new(item)
         end
+        if wanted.nil? || wanted == E::BuildProfileDocument::KIND
+          CLI::BuildProfile.ids(session.project.definition).each do |id|
+            reference = CLI::BuildProfile.reference(id)
+            open_file = session.open_document?(reference)
+            item = {"id" => JSON::Any.new(reference), "kind" => JSON::Any.new(E::BuildProfileDocument::KIND),
+                    "path" => JSON::Any.new(reference), "open" => JSON::Any.new(!open_file.nil?)}
+            if open_file
+              item["dirty"] = JSON::Any.new(open_file.dirty?)
+              item["revision"] = JSON::Any.new(open_file.asset_document.revision.to_i64)
+            end
+            docs << JSON::Any.new(item)
+          end
+        end
         reply.call(MCP::Reply.json(JSON::Any.new({
-          "kinds"     => JSON.parse(session.documents.kinds.to_json),
+          "kinds"     => JSON.parse((session.documents.kinds + [E::BuildProfileDocument::KIND]).to_json),
           "documents" => JSON::Any.new(docs),
         })))
       end,
@@ -459,7 +529,8 @@ class Garnet::Editor::Workspace
          "errors"     => {"type" => "boolean", "description" => "Return the kind's error codes instead of a schema"},
          "schema"     => {"type" => "string", "description" => "Optional sub-schema id (required for kind data)"}}, ["kind"]) do |args, reply|
         session = asset_session
-        type = session.documents[args["kind"].as_s]
+        kind = args["kind"].as_s
+        type = kind == E::BuildProfileDocument::KIND ? E::BuildProfileType.new(session.project.definition) : session.documents[kind]
         schema = if args["errors"]?.try(&.as_bool?)
                    type.error_catalog
                  elsif args["operations"]?.try(&.as_bool?)
@@ -586,6 +657,11 @@ class Garnet::Editor::Workspace
         end
         select_nodes(ids)
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@nodes.ids.to_json)})))
+      end,
+      tool("find_nodes", "IDs of the open scene's nodes matching a hierarchy search: words match IDs and names, " \
+                         "t:word a component type or label (t:light), and -term negates.",
+        {"query" => {"type" => "string"}}, ["query"]) do |args, reply|
+        reply.call(MCP::Reply.json(JSON::Any.new({"ids" => JSON.parse(document.find_nodes(args["query"].as_s).to_json)})))
       end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
                          "data assets of one data schema (data, with schema) or data operations (data_operations).",

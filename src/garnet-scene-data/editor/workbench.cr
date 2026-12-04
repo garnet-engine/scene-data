@@ -10,6 +10,17 @@ class Garnet::Editor::Workspace
     @registry
   end
 
+  # Loads image files for `#load_image`; the host sets it when the build
+  # has an image decoder.
+  property image_loader : Proc(String, G::Texture?)?
+
+  # The image file at *path* as a texture, or nil.
+  def load_image(path : String) : G::Texture?
+    @image_loader.try(&.call(path))
+  rescue
+    nil
+  end
+
   # The open project, or nil for a single-scene editor.
   def session : E::ProjectSession?
     @project_session

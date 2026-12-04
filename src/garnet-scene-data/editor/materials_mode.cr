@@ -434,7 +434,7 @@ module Garnet::Editor
           width: 24, height: 24, padding: 3, shrink: 0)
       elsif field.kind.number? && (low = field.minimum) && (high = field.maximum) && high > low
         slider = gui.slider(low, U::Semantics.new(:slider, field.label, test_id: "materials-slider:#{key}"),
-          minimum: low, maximum: high, grow: 1, min_width: 64, height: 20, padding: 2)
+          minimum: low, maximum: high, step: field.step || 0, grow: 1, min_width: 64, height: 20, padding: 2)
         state = slider[U::Interactive].state
         fallback = -> { (resolved_value(field).as_f? || resolved_value(field).as_i64?.try(&.to_f64) || low).to_f32 }
         held = -> { state.pressed? }

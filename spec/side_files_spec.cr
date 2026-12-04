@@ -116,10 +116,109 @@ module SideFilesSpec
     end
   end
 
+  # A sample kind whose recorded takes live in a folder of side files,
+  # `<main>.takes/<name>.flac`. Its type declares no side files: a mode
+  # shard adds the pattern with `DocumentRegistry#register_side_files`.
+  class Recording < Data::AssetDocument
+    getter revision : UInt64 = 0_u64
+    getter takes = {} of String => Bytes
+
+    def initialize(source : String | JSON::Any)
+    end
+
+    def kind : String
+      "recording"
+    end
+
+    def tree : JSON::Any
+      JSON::Any.new({"takes" => JSON::Any.new(@takes.keys.sort!.map { |name| JSON::Any.new(name) })})
+    end
+
+    def side_files : Hash(String, Bytes)
+      @takes.to_h { |name, bytes| {".takes/#{name}.flac", bytes} }
+    end
+
+    def load_side_files(files : Hash(String, Bytes)) : Nil
+      files.each { |suffix, bytes| @takes[suffix.lchop(".takes/").rchop(".flac")] = bytes }
+    end
+
+    # `{"op":"record","take":N,"bytes":[...]}` and `{"op":"drop","take":N}`.
+    def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
+      operations.each do |operation|
+        take = operation["take"].as_s
+        case operation["op"].as_s
+        when "record" then @takes[take] = Bytes.new(operation["bytes"].as_a.size) { |i| operation["bytes"][i].as_i.to_u8 }
+        else               @takes.delete(take)
+        end
+      end
+      @revision += 1
+      [] of JSON::Any
+    end
+
+    def validate : Nil
+    end
+
+    def undo : Bool
+      false
+    end
+
+    def redo : Bool
+      false
+    end
+
+    def can_undo? : Bool
+      false
+    end
+
+    def can_redo? : Bool
+      false
+    end
+  end
+
+  class RecordingType < Data::DocumentType
+    def kind : String
+      "recording"
+    end
+
+    def open(registry : Data::Registry, source : String | JSON::Any) : Data::AssetDocument
+      Recording.new(source)
+    end
+
+    def document_schema(registry : Data::Registry, subschema : String? = nil) : JSON::Any
+      JSON.parse(%({"type":"object"}))
+    end
+
+    def operations_schema(registry : Data::Registry) : JSON::Any
+      JSON.parse(%({"type":"array"}))
+    end
+  end
+
+  # Claims `.flac` files, as an audio format shard would.
+  class FlacImporter < Garnet::Content::Importer
+    def kind : String
+      "audio"
+    end
+
+    def extensions : Array(String)
+      [".flac"]
+    end
+
+    def version : Int32
+      1
+    end
+
+    def import(source : Garnet::Content::Source, settings : JSON::Any, output : IO) : Nil
+      output << source.open(&.gets_to_end)
+    end
+  end
+
   FACTORY = ->(_project : E::Project) { Data::Registry.new }
 
   def self.documents : Data::DocumentRegistry
-    Data::DocumentRegistry.default.register(HeightFieldType.new)
+    Data::DocumentRegistry.default
+      .register(HeightFieldType.new)
+      .register(RecordingType.new)
+      .register_side_files("recording", [".takes/*.flac"])
   end
 
   def self.with_project(&)
@@ -134,7 +233,8 @@ module SideFilesSpec
     File.write(File.join(root, "game.cr"), %q(puts "ok"))
     File.write(File.join(assets, "level.json"), %({"version":1,"root":{"id":"level","children":[{"id":"hill","name":"Hill"}]}}))
     File.write(File.join(assets, "hills.json"), %({"name":"Hills","size":4}\n))
-    {"level.json" => {"level", "scene"}, "hills.json" => {"hills", "heightfield"}}.each do |file, (id, kind)|
+    File.write(File.join(assets, "voice.json"), %({"takes":[]}\n))
+    {"level.json" => {"level", "scene"}, "hills.json" => {"hills", "heightfield"}, "voice.json" => {"voice", "recording"}}.each do |file, (id, kind)|
       File.write(File.join(assets, file + Garnet::Content::AssetDatabase::SIDECAR),
         {guid: UUID.random.to_s, kind: kind, id: id, settings: {} of String => String}.to_json)
     end
@@ -144,7 +244,12 @@ module SideFilesSpec
   end
 
   def self.session(root : String) : E::ProjectSession
-    E::ProjectSession.new(E::Project.open(File.join(root, "garnet.project.json")), FACTORY, documents: documents)
+    E::ProjectSession.new(E::Project.open(File.join(root, "garnet.project.json")), FACTORY,
+      importers: [FlacImporter.new] of Garnet::Content::Importer, documents: documents)
+  end
+
+  def self.record(take : String, bytes : Array(Int32)) : Array(JSON::Any)
+    [JSON.parse({op: "record", take: take, bytes: bytes}.to_json)]
   end
 
   def self.raise_by(by : Int32) : Array(JSON::Any)
@@ -332,6 +437,129 @@ describe "document side files" do
       _, payload = Garnet::SceneData::SideFile.read(File.open(File.join(assets, "hills.json.heights.bin"), "rb", &.getb_to_end))
       payload.should eq(Bytes[2, 2, 2, 2])
       SideFilesSpec.leftovers(assets).should be_empty
+    end
+  end
+end
+
+describe Garnet::SceneData::SideFile::Pattern do
+  it "checks patterns and matches the side files they name" do
+    pattern = Garnet::SceneData::SideFile::Pattern
+    [".heights.bin", ".takes/*.flac", ".lods/lod*.glb", ".v*", ".a/b/*.png"].each { |source| pattern.new(source) }
+    ["heights.bin", "../escape", ".takes/../x", ".*/a.png", ".a//b", ".a/./b", ".bad name",
+     Garnet::Content::AssetDatabase::SIDECAR, ".x/*.garnet.json", ".a\\b"].each do |source|
+      expect_raises(ArgumentError) { pattern.new(source) }
+    end
+
+    takes = pattern.new(".takes/*.flac")
+    takes.wildcard?.should be_true
+    takes.matches?(".takes/intro.flac").should be_true
+    takes.matches?(".takes/.hidden.flac").should be_false
+    takes.matches?(".takes/../x.flac").should be_false
+    takes.matches?(".takes/a/b.flac").should be_false
+    takes.matches?(".takes/intro.wav").should be_false
+    takes.main_path("audio/voice.json.takes/intro.flac").should eq("audio/voice.json")
+    takes.main_path(".takes/intro.flac").should be_nil
+    takes.main_path("audio/intro.flac").should be_nil
+
+    exact = pattern.new(".heights.bin")
+    exact.wildcard?.should be_false
+    exact.matches?(".heights.bin").should be_true
+    exact.main_path("hills.json.heights.bin").should eq("hills.json")
+    pattern.new(".v*.bin").main_path("hills.json.v2.bin").should eq("hills.json")
+
+    Garnet::SceneData::SideFile.check_suffix(".takes/intro.flac")
+    expect_raises(ArgumentError) { Garnet::SceneData::SideFile.check_suffix(".takes/*.flac") }
+  end
+
+  it "lists the side files on disk beside a main file" do
+    dir = File.join(Dir.tempdir, "garnet-patterns-#{Random::Secure.hex(8)}")
+    Dir.mkdir_p(File.join(dir, "voice.json.takes"))
+    begin
+      main = File.join(dir, "voice.json")
+      File.write(main, "{}")
+      %w[b.flac a.flac notes.txt .hidden.flac].each { |name| File.write(File.join(dir, "voice.json.takes", name), "x") }
+      Dir.mkdir_p(File.join(dir, "voice.json.takes", "nested.flac"))
+      File.write(main + ".v1.bin", "x")
+      File.write(File.join(dir, "other.json.v2.bin"), "x")
+      pattern = Garnet::SceneData::SideFile::Pattern
+      pattern.new(".takes/*.flac").existing(main).should eq([".takes/a.flac", ".takes/b.flac"])
+      pattern.new(".v*.bin").existing(main).should eq([".v1.bin"])
+      pattern.new(".v1.bin").existing(main).should eq([".v1.bin"])
+      pattern.new(".missing/*.png").existing(main).should be_empty
+      pattern.new(".heights.bin").existing(main).should be_empty
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end
+
+describe "side-file patterns registered per document kind" do
+  it "joins a kind's declared patterns with those other shards register" do
+    documents = Garnet::SceneData::DocumentRegistry.default.register(SideFilesSpec::HeightFieldType.new)
+    documents.side_files("heightfield").map(&.source).should eq([".heights.bin"])
+    documents.register_side_files("heightfield", [".erosion/*.bin", ".heights.bin"])
+    documents.register_side_files("heightfield", [".erosion/*.bin"])
+    documents.side_files("heightfield").map(&.source).should eq([".heights.bin", ".erosion/*.bin"])
+    # Patterns can come before the kind's own registration.
+    documents.register_side_files("recording", [".takes/*.flac"])
+    documents.side_files("recording").map(&.source).should eq([".takes/*.flac"])
+    documents.register(SideFilesSpec::RecordingType.new)
+    documents.side_files("recording").map(&.source).should eq([".takes/*.flac"])
+    documents.side_files("data").should be_empty
+    expect_raises(ArgumentError) { documents.register_side_files("recording", ["../escape"]) }
+  end
+
+  it "saves, reloads and removes a folder of side files, which importers never claim" do
+    SideFilesSpec.with_project do |root, assets|
+      folder = File.join(assets, "voice.json.takes")
+      session = SideFilesSpec.session(root)
+      begin
+        file = session.document("voice")
+        file.as(Garnet::Editor::AssetFile).side_suffixes.should eq([".takes/*.flac"])
+        file.asset_document.apply_json(SideFilesSpec.record("intro", [1, 2]) + SideFilesSpec.record("outro", [3]))
+        session.save_document("voice")
+        main = File.read(File.join(assets, "voice.json"))
+        stamped, payload = Garnet::SceneData::SideFile.read(File.open(File.join(folder, "intro.flac"), "rb", &.getb_to_end))
+        stamped.should eq(Garnet::Content.sha256(main))
+        payload.should eq(Bytes[1, 2])
+        Dir.children(folder).sort.should eq(["intro.flac", "outro.flac"])
+        SideFilesSpec.leftovers(folder).should be_empty
+
+        # The asset database leaves the takes out though `.flac` has an importer.
+        File.write(File.join(assets, "music.flac"), "not a side file")
+        session.database.scan
+        session.database.entries.map(&.path).sort!.should eq(["hills.json", "level.json", "music.flac", "voice.json"])
+        File.exists?(File.join(folder, "intro.flac" + Garnet::Content::AssetDatabase::SIDECAR)).should be_false
+      ensure
+        session.close
+      end
+
+      reopened = SideFilesSpec.session(root)
+      begin
+        recording = reopened.document("voice").asset_document.as(SideFilesSpec::Recording)
+        recording.takes.should eq({"intro" => Bytes[1, 2], "outro" => Bytes[3]})
+        recording.apply_json([JSON.parse(%({"op":"drop","take":"intro"}))])
+        reopened.save_all
+        Dir.children(folder).should eq(["outro.flac"])
+        recording.apply_json([JSON.parse(%({"op":"drop","take":"outro"}))])
+        reopened.save_all
+        Dir.exists?(folder).should be_false
+      ensure
+        reopened.close
+      end
+    end
+  end
+
+  it "refuses a side file no pattern of the kind names" do
+    SideFilesSpec.with_project do |root, assets|
+      session = SideFilesSpec.session(root)
+      begin
+        session.document("voice").asset_document.apply_json(SideFilesSpec.record("../escape", [1]))
+        expect_raises(ArgumentError, /do not declare side file/) { session.save_document("voice") }
+        Dir.exists?(File.join(assets, "voice.json.takes")).should be_false
+      ensure
+        session.close
+      end
     end
   end
 end

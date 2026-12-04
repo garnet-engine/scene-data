@@ -123,7 +123,9 @@ describe Garnet::Editor::Headless do
       notes.size.should eq(1)
       note = notes.first
       note["path"].should eq("hello.note")
-      note["settings"].should eq(JSON.parse(%({"loud":false,"repeat":1})))
+      note["settings"].should eq(JSON.parse(%({})))
+      note["effective_settings"].should eq(JSON.parse(%({"loud":false,"repeat":1})))
+      note["labels"].should eq(JSON.parse(%([])))
       note["fields"].as_a.map(&.["key"].as_s).should eq(["loud", "repeat"])
       id = note["id"].as_s
 

@@ -6,6 +6,7 @@ require "./contributions"
 require "./jobs"
 require "./asset_picker"
 require "./asset_operations"
+require "./releases"
 require "./thumbnail_cache"
 
 module Garnet::Editor
@@ -145,6 +146,35 @@ module Garnet::Editor
       editor.close_sandbox(stage)
     end
 
+    # A panel showing *stage* through its camera, for a mode's own layout
+    # (see `Workspace#sandbox_view`).
+    def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
+      editor.sandbox_view(stage, gizmo)
+    end
+
+    # The image file at *path* as a texture, if this editor can decode it.
+    def load_image(path : String) : Graphics::Texture?
+      editor.load_image(path)
+    end
+
+    # The problems the discovered `Validator`s find in the open project's
+    # assets (see `AssetValidation`), after the session's own: while the
+    # latest refresh of the project failed (an asset names one that doesn't
+    # exist, a scene no longer builds), the session keeps the last good
+    # library, and that failure leads the list (domain `"assets"`, code
+    # `import_blocked`). Raises `ArgumentError` without a project.
+    def asset_problems : Array(AssetProblem)
+      database = assets || raise ArgumentError.new("Validating assets needs an open project")
+      problems = AssetValidation.run(database, @plugins)
+      session.try(&.import_error).try do |error|
+        failure = error.as?(ImportFailure)
+        message = "The project's assets didn't refresh: #{error.message}"
+        problems.unshift(AssetProblem.new("editor.session", "assets", "import_blocked", :error, message,
+          failure.try(&.path) || "", asset: failure.try(&.reference)))
+      end
+      problems
+    end
+
     # The value of *key* on settings page *page*, or the field's default.
     def setting(page : String, key : String) : JSON::Any?
       @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|
@@ -165,6 +195,35 @@ module Garnet::Editor
       operations = @asset_operations
       return operations if operations && operations.session.same?(current)
       @asset_operations = AssetOperations.new(current)
+    end
+
+    # The build profiles service, if anything used it yet.
+    @releases : Releases?
+
+    def releases? : Releases?
+      @releases
+    end
+
+    # The open project's build profiles, builds and build history (see
+    # `Releases`), one per project session. Raises `ArgumentError` without
+    # a project.
+    def releases : Releases
+      current = session || raise ArgumentError.new("Build profiles need an open project")
+      releases = @releases
+      return releases if releases && releases.session.same?(current)
+      releases.try(&.close)
+      @releases = Releases.new(current, @jobs)
+    end
+
+    # Opens source file *path* at *line* in the Code mode (see
+    # `Workbench#open_source`), as a compiler diagnostic links to it.
+    def open_source(path : String, line : Int32? = nil) : Bool
+      @workbench.try(&.open_source(path, line)) || false
+    end
+
+    # Opens profiling session *path* in the Profiler mode.
+    def show_profile_session(path : String) : Bool
+      @workbench.try(&.show_profile_session(path)) || false
     end
 
     # Asks for an asset for *label* (accepting only *kinds* when given):
@@ -439,7 +498,8 @@ module Garnet::Editor
     end
 
     # Builds a `SceneData::DocumentRegistry` with the built-in kinds (`"data"`,
-    # `"material"`) plus every kind registered by discovered `DocumentPlugin`s.
+    # `"material"`, `"anim"`, `"animgraph"`) plus every kind registered by
+    # discovered `DocumentPlugin`s.
     def document_registry : SceneData::DocumentRegistry
       registry = SceneData::DocumentRegistry.default
       plugins(DocumentPlugin).each(&.register(registry))
@@ -471,3 +531,7 @@ module Garnet::Editor
     end
   end
 end
+
+require "./asset_validation"
+require "./asset_previewers"
+require "./asset_drag"

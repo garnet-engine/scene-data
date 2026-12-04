@@ -306,9 +306,11 @@ adopting a scene.
 Shared 3D materials are assets of kind `material`: a data document (see
 [data assets](#data-assets-and-tables)) of a material schema, edited like
 any data asset (Data mode, `get_data`, `apply_operations`).
-- `garnet.material_asset` is the standard material: tint, texture, alpha
+- `garnet.material_asset` is the standard material: tint, texture, the UV
+  set the texture samples (`uv_set`, 0-3: 0 for the primary UVs, 1-3 for
+  `TEXCOORD_1`-`TEXCOORD_3`; a mesh without the set uses 0), alpha
   (`opaque`, `cutout`, `blend`, `additive`), cutoff, unlit, double sided and
-  casts shadows.
+  casts shadows. Materials mode steps `uv_set` through whole sets.
 - `garnet.material_asset.<program>` adds a fragment program's reflected
   Slang parameters (see `ShaderMaterials`). The built-in programs are
   registered by `Standard3D`; register your own with
@@ -530,7 +532,9 @@ nearest mesh vertex. The snap menu also sets the grid size (as do the
 `scene.grid.finer` and `scene.grid.coarser` commands); the grid doubles its
 spacing as the camera backs away. These settings are saved with the dock
 layout. Gizmos act on `GizmoContext#ids` (the whole selection), so
-contributed gizmos can edit several nodes at once too.
+contributed gizmos can edit several nodes at once too. The Scene view rings
+the handle under the pointer, and `GizmoContext#hovered?` lets a gizmo draw
+its hovered handle its own way.
 Rotation follows the pointer around the gizmo's center.
 
 **2D View** in the Scene view menu shows nodes with a `garnet.transform2d`
@@ -541,14 +545,21 @@ the marker at its frame's corner), dragging a node moves it, and a drag
 over empty space box-selects every node it touches. Move, Rotate and Scale
 use 2D handles (`Transform2DGizmo`) with the same space, pivot and snap
 settings, and drag the whole selection like the 3D ones. A scene with 2D nodes and no 3D ones opens in the 2D view, and
-each scene remembers the view it was last shown in. Reusable-scene
+each scene remembers the view it was last shown in. A scene mixing 2D and
+3D nodes keeps them in separate views, as Godot does: selecting a 2D node
+(in the Hierarchy, say) switches to the 2D view and a 3D node back to 3D.
+Reusable-scene
 instances support [field and structural overrides](#instance-overrides-nesting-and-variants):
 the inspector of a placed node adds and removes its components and the
 hierarchy adds and deletes its children. The hierarchy marks nodes an
 instance added with `+` and overridden source nodes with `*`. The inspector
 says where a node comes from, with **Apply** and **Revert** for the node and
 for each overridden component, **Restore** for removed components and nodes,
-**Open Source Scene**, and on the placement **Apply All**, **Revert All** and
+**Open Source Scene**, **Edit in Context** (`scene.edit_in_context`: the
+source scene opens with the placing scene drawn dimmed around it, lined up
+where the placement puts it and left out of picking; **Exit Context** or
+`scene.exit_context` goes back with the placement selected), and on the
+placement **Apply All**, **Revert All** and
 **Create Variant** (a variant of the placed scene that keeps its current
 overrides, written next to it). Applying saves the source scene. Edits of an
 open source scene show in the scenes that place it when you switch back to
@@ -556,7 +567,10 @@ them. The `scene.apply_to_source` and `scene.revert_overrides` commands act
 on the selection. An overridden field has its own **Apply** and **Reset**,
 and a placement lists every override (`Document#instance_changes`), each
 with **Apply** and **Revert**; MCP's `get_overrides` returns the same list
-as `changes`.
+as `changes`. A placement also lists the other scenes that place its
+source, and a scene asset's inspector lists every scene placing it
+(`ProjectSession#scenes_placing`, from the import's dependencies; MCP's
+`get_overrides` returns them as `placed_in`).
 
 **Make Reusable Scene from Selection** (`scene.create_prefab`, or MCP's
 `create_prefab` with an ID) turns sibling nodes and their children into a
@@ -579,8 +593,28 @@ support to decide whether to update the component in place or rebuild the
 preview. Entity references use scene IDs. Configure an action in the
 Inspector to edit its typed arguments. Shift-click selects a hierarchy range
 and Command-click (Control-click elsewhere) toggles an entity; the click's
-own modifiers decide, so hosts don't report key state. The Inspector marks
-mixed values and can set a field on the whole selection in one undoable edit.
+own modifiers decide, so hosts don't report key state. With several nodes
+selected the Inspector shows each shared field, marked **Mixed** when the
+values differ (a vector shows the axes the nodes share and leaves the rest
+blank, and Set All keeps each node's value on a blank axis), with
+**Set All** and **Reset All** (to the default, or the
+inherited value on a placed scene's node), each one undoable edit through a
+`Garnet::Editor::PropertySet`; entity fields included. **Pick Entity** and
+the **Choose** list of a long asset field are a searchable
+`Garnet::Editor::ReferencePicker` (type to narrow by name, ID or type), which
+other modes can show over their own `ReferenceChoice`s. Dropping a
+Hierarchy row on an entity field (one node's or the multi-object one)
+points it at that node, as one undo.
+An asset field names its asset by file name; **Show** reveals the asset in
+the Project dock (its folder opened, its tile marked) without changing the
+selection, and dropping a Project asset of the field's kind on the field
+sets it, as one undo.
+
+The Hierarchy's search box filters by `SceneData::NodeQuery`
+(`Document#find_nodes`, MCP `find_nodes`): words match node IDs and
+names, `t:word` a component type or label (`t:light`, `t:mesh`), and `-`
+negates a term (`t:mesh -crate`); matches show in place under their
+ancestors, in every open scene.
 
 The Hierarchy is a virtualized `Garnet::Editor::HierarchyTree`: it keeps
 entities only for the rows on screen, so scenes of thousands of nodes stay
@@ -598,7 +632,9 @@ and are saved with the dock layout. These are the `scene.select_all`,
 `scene.copy`, `scene.cut`, `scene.paste`, `scene.hide`, `scene.lock` and
 `scene.show_all` commands.
 
-Drag hierarchy items onto another to reparent every selected node, or drag a beacon from
+Drag hierarchy items onto another to reparent every selected node (onto a
+row's top or bottom edge to place them before or after it instead; a
+`TreeSource` gets the `DropPlace`), or drag a beacon from
 Project into Scene to place an instance. The Console can reveal the entity
 involved in a validation error. The chevron at the right of each Hierarchy,
 Inspector, and lower panel header collapses that panel to a strip. Use the
@@ -867,7 +903,7 @@ stage = context.open_sandbox(pawn: true)
 crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
 stage.frame(crate) # point the camera at it
 stage.start        # simulate
-panel << context.workspace.sandbox_view(stage)
+panel << context.sandbox_view(stage)
 # later
 context.close_sandbox(stage)
 ```
@@ -896,7 +932,8 @@ context.close_sandbox(stage)
 - **Camera.** `orbit(yaw, pitch)`, `pan(right, up, forward:)`,
   `zoom(factor)`, `look_at(point, distance)`, `frame(id)` and `frame` (the
   newest placed asset, else the pawn) steer the camera around its `focus`.
-- **Drawing and input.** `Workspace#sandbox_view(stage)` is a panel that
+- **Drawing and input.** `Context#sandbox_view(stage)` (and
+  `Workspace#sandbox_view`) is a panel that
   draws the running stage through its camera with the viewport's renderer
   (`WorkshopViewport#render`), the way the game view draws Preview, and
   steers the camera from its UI events (`SandboxInput`): drag (or Alt-drag)
@@ -935,9 +972,11 @@ With several scenes open, the Hierarchy lists all of them:
 
 The open scenes also show as tabs over the Scene view, with a `•` on each
 one that has unsaved changes: click a tab to switch, and its × to close the
-scene (a scene with unsaved changes stays open until it is saved). The
-`scene.close`, `scene.next_tab` and `scene.previous_tab` commands do the
-same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
+scene. Closing a scene with unsaved changes asks first: Save, Don't Save
+or Cancel. Scenes that place a scene closed without saving show it as
+saved again, and a scene saved and closed reopens from its file before
+the next import. The `scene.close`, `scene.close_discard` (no question),
+`scene.next_tab` and `scene.previous_tab` commands do the same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
 `DocumentTabSource`, which other modes can use for their own documents.
 
 A trailing `*` marks unsaved changes. Choosing a node in another scene makes
@@ -1055,9 +1094,16 @@ CI covers this end to end on a GPU-less runner with Mesa llvmpipe.
 
 With a project open, the Project dock browses its assets: folders from the
 asset paths (with a path bar back up), a kind filter, and a thumbnail grid
-or a list (search shows matches from every folder). Thumbnails come from
-each importer (`AssetDatabase#thumbnail`) in the `Graphics::Thumbnail`
-format; linked format shards make them for textures and for models.
+or a list. Search shows matches from every folder and takes the asset
+library's query language (`AssetDatabase#find`: words, `kind:`, `ext:`,
+`in:`, `uses:`, `usedby:`, `is:used|named|failed|stale|missing`, `-` to
+negate), as the Assets mode does; an invalid query says why. Thumbnails
+come from each importer (`AssetDatabase#thumbnail`) in the
+`Graphics::Thumbnail` format, made in the background by the
+`ThumbnailCache` every mode shares (`Context#thumbnails`); a tile shows
+its kind's initial until its thumbnail is ready. Linked format shards
+make them for textures and for models. Thumbnail jobs are routine
+(`Workspace#routine_job?`): the status bar and console leave them out.
 Selecting an asset shows its thumbnail and, under **Import Settings**, the
 fields its importer declares (`Content::SettingField`); changing one writes
 the sidecar and reimports in the background (`ProjectSession#update_asset_settings`).
@@ -1088,16 +1134,68 @@ content README):
   no longer blocks a refresh. `ProjectSession#import_failures` lists the
   assets whose latest import failed; an asset that never imported still
   fails the import with an `ImportFailure` naming it (`#import_error`).
+- **Sparse sidecars.** Sidecars keep only settings that differ from their
+  importer's defaults, and editing one value never pins the rest:
+  `ImportSettingsDocument` checks every edit with the importer, which drops
+  default values. `garnet asset list` and `list_assets` report `settings`
+  (the sidecar's) and `effective_settings` (what the asset imports with),
+  plus its `labels`.
 - **`AssetOperations`** (`Context#asset_operations`): batches of
   `set_settings`, `set_platform_override`, `replace_settings`, `move`,
-  `rename`, `trash`, `restore` and `reimport`, applied all or nothing as one
-  undo step (`#undo`, `#redo`, `#revision`). Moves keep GUIDs and IDs and
-  rewrite references by path; `#plan` lists what a batch would change, for
-  confirmations; trash refuses while other assets depend on the asset
-  unless `force`. `#details` and `#status` describe an asset for tools, and
+  `rename`, `trash`, `restore`, `reimport`, `move_folder`, `rename_folder`,
+  `set_labels`, `replace_labels`, `apply_preset`, `compact_settings`,
+  `add_files` and `remove_files`, applied all or nothing as one undo step
+  (`#undo`, `#redo`, `#revision`). Moves (of assets or whole folders) keep
+  GUIDs and IDs and rewrite references by path; `#plan` lists what a batch
+  would change, for confirmations; trash refuses while other assets depend
+  on the asset unless `force`. Labels live in sidecars and are searchable
+  with `label:`. `add_files` copies files or folders from outside the
+  project (an OS drop) into an asset folder and imports them in the
+  background; undoing it moves the copies to `.garnet/trash/removed`.
+  `#details` and `#status` describe an asset for tools, and
   `#reimport_in_background` reimports on the job runner. Errors carry
   domain `assets` codes (`AssetOperations::ERROR_CODES`). Headless:
   `garnet asset find QUERY` and `garnet asset operations FILE [--dry-run]`.
+- **Presets and collections.** `ProjectSession#asset_library` opens
+  `garnet.assets.json` at the project root (not shipped) as an
+  `AssetLibraryDocument` (`set_preset`, `remove_preset`, `set_collection`,
+  `remove_collection`, `replace`): import presets are named settings for
+  one importer kind, checked by it, which `apply_preset` copies into
+  sidecars; collections are saved searches. It is an ordinary document
+  reference, so transactions, `DocumentTarget` and the MCP document tools
+  edit it.
+- **Validators and problems.** A `Validator` plugin (editor-wide, so the
+  CLI runs it too) reports `AssetProblem`s: a severity, a stable code in
+  its domain, the asset and quick fixes made of asset operations.
+  `AssetValidation.run` runs them all (`Context#asset_problems`), and
+  `AssetValidation.filter` narrows them (`severity:`, `code:`,
+  `validator:` and words). Built in: `assets.references`
+  (`unresolved_reference`), `assets.imports` (`import_failed`, fix:
+  reimport) and `assets.sidecars` (`pinned_defaults`, fix:
+  `compact_settings`; `orphan_sidecar`, fix: delete it). Headless:
+  `garnet asset problems [QUERY]`; `garnet asset migrate` compacts every
+  sidecar that repeats defaults.
+- **Asset previewers.** An `AssetPreviewer` plugin (Assets mode) shows one
+  kind of asset in the Preview panel: `#previews?` claims it, `#open`
+  returns an `AssetPreview` (view, per-frame refresh, close), and
+  `AssetPreviewer.for` picks the highest `#priority`. Built in: images
+  (`assets.preview.image`, full size through `Context#load_image`) and
+  models and scenes on a sandbox stage with an orbit camera
+  (`assets.preview.stage`, through `Context#sandbox_view`).
+- **Dragging assets between panels.** `AssetDrag` names the payloads
+  (`AssetDrag::ASSETS`, GUIDs; `AssetDrag::FOLDER`, an asset folder) a
+  `UI::Draggable` carries, makes one (`AssetDrag.payload`), resolves it
+  (`AssetDrag.entries`) and refines a `UI::Droppable` by kind
+  (`AssetDrag.accepts`). One router routes the whole window, so a drag
+  from the Assets mode lands anywhere: hovering a mode's tab opens that
+  mode; the Scenes viewport places dragged scenes (instances) and models
+  (nodes with `garnet.model3d`) where they land; a hierarchy row places
+  them under its node (`TreeSource#drop_kinds`, `#accepts_drop?` and
+  `#drop_payload` let any tree take drags); and an asset reference field
+  takes one asset of its kind. Each is one undoable edit. The workspace
+  draws the drag's label beside the pointer (`Workspace#drag_session`),
+  and files dropped from the OS where no panel takes them go to the asset
+  root (`Workspace#drop_files`).
 - **`AssetPicker`** (`Context#asset_picker`): a reference field asks for an
   asset with `Context#pick_asset(label, kinds:) { |reference| ... }`; the
   editor switches to the picker's `provider` mode, which answers with
@@ -1181,6 +1279,32 @@ garnet asset apply ID edits.json [--dry-run] [--revision N]
 garnet asset schema spritesheet --errors
 ```
 
+#### Animation clips and graphs
+
+`"anim"` (`.anim.json`, `AnimClipDocument` over `Animation::PropertyClip`)
+and `"animgraph"` (`.animgraph.json`, `AnimGraphDocument` over
+`Animation::AnimationGraph`) are built in, like `"data"` and `"material"`,
+so the Animation mode, Cinematics, `garnet asset` and MCP agents share one
+operation set. Every batch is atomic and one undo step; failures name the
+operation (`operations.N`) and carry domain codes (`unknown_track`,
+`unknown_key`, `unknown_marker`, `unknown_state`, `unknown_layer`, …).
+
+- Clips: `set_name`, `set_duration`, `set_loop`; tracks (`add_track`,
+  `set_track`, `rename_track`, `remove_track`); keys (`set_keyframe`,
+  `remove_keyframe`, `set_pose_key` to key several tracks at one time,
+  and `remove_keys`, `move_keys`, `scale_keys`, `set_easing`,
+  `set_tangents`, `paste_keys` over `[{path, time}]` key lists, built on
+  `Animation::ClipEdits`); events (`add_event`, `remove_event`,
+  `set_events`) and named markers (`add_marker`, `set_marker`,
+  `remove_marker`, `set_markers`). `AnimClipDocument.operations(from, to)`
+  turns an edited copy of a clip into the batch that stores it.
+- Graphs: parameters (`set_parameter`, `rename_parameter`, which
+  conditions and blend spaces follow, `remove_parameter`); layers
+  (`add_layer`, `set_layer`, `set_layer_mask`, `remove_layer`); states
+  (`set_state`, `rename_state`, `set_initial_state`,
+  `set_graph_node_position`, `remove_state`); transitions
+  (`add_transition`, `set_transition` by index, `remove_transition`).
+
 #### Domain error codes
 
 Errors keep one of the stable `SceneData::Error::CODES` (`invalid_value`,
@@ -1240,8 +1364,8 @@ Heavy-data documents keep their payloads in side files (see below).
 
 A kind whose documents carry heavy binary payloads (pixels, samples,
 meshes) keeps them in side files beside the JSON rather than in the tree.
-The `DocumentType` declares their suffixes and the document hands over and
-takes back the bytes:
+The `DocumentType` declares their patterns and the document hands over and
+takes back the bytes, keyed by each file's suffix:
 
 ```crystal
 class PaintDocumentType < Garnet::SceneData::DocumentType
@@ -1261,18 +1385,32 @@ class PaintDocument < Garnet::SceneData::AssetDocument
 end
 ```
 
+A pattern (`SceneData::SideFile::Pattern`) is a suffix appended to the main
+file's path. Its last segment may use `*` for one file name, so
+`".takes/*.flac"` names every FLAC file in `voice.audio.json.takes/`, and
+the document's keys are then `".takes/intro.flac"` and so on. Other shards
+add patterns to a kind they don't own, such as a mode that keeps a
+heavy-data format of its own beside another shard's documents:
+
+```crystal
+documents.register_side_files("terrain", [".erosion/*.bin"]) # in a DocumentPlugin
+documents.side_files("terrain") # the type's patterns, then registered ones
+```
+
 `AssetFile` loads them when the document opens and writes them when it
 saves, in one `FileCommit` with the main file: side files first, the main
 file last. Each side file starts with a one-line stamp holding the SHA-256
 of the main file it was saved with (`SceneData::SideFile`), so a side file
 left by an interrupted save or edited outside the editor fails to open
 with `revision_conflict` instead of pairing the JSON with the wrong
-payload. A declared side file the document leaves out is removed on save.
-Edits that change a payload must advance the document's `revision`; the
-editor compares payload digests to tell whether it is unsaved. Pick
-suffixes no importer claims, or the asset database tracks the side files
-as assets of their own. Importers that read side files strip the stamp
-with `SceneData::SideFile.read`.
+payload. A side file on disk the document no longer lists is removed on
+save, along with a side-file folder that leaves empty, and a key no pattern
+names is refused. Edits that change a payload must advance the document's
+`revision`; the editor compares payload digests to tell whether it is
+unsaved. The editor's asset database ignores side files
+(`DocumentRegistry#side_file?`, through `Content::AssetDatabase#ignore`), so
+an importer of their extension never claims them. Importers that read side
+files strip the stamp with `SceneData::SideFile.read`.
 
 #### Saving several files
 
@@ -1319,11 +1457,16 @@ session.transactions.redo
   `session.transactions` (a `TransactionHistory`) records one step that
   undoes and redoes the parts together, last document first.
 - **Revision guards on undo.** The step stays whole while every document is
-  the same open object at the revision the transaction left it at. Once one
-  changes on its own, or is closed or reloaded, undoing the whole step fails
-  with `revision_conflict` naming that document and the step is dropped;
-  each part can still be undone in its own document. Reloading after an
-  import clears the history.
+  the same open object with the contents the transaction left it at. An
+  outside change that was itself reverted (an edit and then the document's
+  own Undo) doesn't count, even though the revision moved on: undo and redo
+  then check that each document lands on the tree its part recorded, and
+  put the document back and refuse when its own history held another edit
+  on top (say, an edit reverted by hand, or an edit that dropped the
+  document's own redo). Once a document's contents differ, or it is closed
+  or reloaded, undoing the whole step fails with `revision_conflict` naming
+  that document and the step is dropped; each part can still be undone in
+  its own document. Reloading after an import clears the history.
 
 **Binding widgets to documents.** `Editor::DocumentTarget(T)` is a
 `UI::Target` for a value inside an open asset document, so an inspector
@@ -1346,6 +1489,9 @@ writes made while it holds (a drag) collapse into one undo step.
 (`row:` for tables, `fallback:` for an unset field); `DocumentTarget.path`
 reads any JSON path and takes the kind's operations for writes. The
 Materials inspector binds its sliders and checkboxes this way.
+`DocumentsTarget(T)` binds one value across several documents (one import
+setting of every selected asset): it reads the first, `#mixed?` says
+whether they differ, and a write is one transaction over all of them.
 
 **Undo routing in the editor.** A mode says which document its Undo acts on
 with `EditorMode#history_document` (Data and Materials return the open
@@ -1378,14 +1524,66 @@ Profile Session** opens the newest. With a session open the Profiler shows:
 
 - the session's frames, duration, average fps, frame-time percentiles,
   draws, triangles, GPU time and GC summary;
+- a timeline of one frame (the slowest, or a hitch you click): a lane per
+  thread (the World thread and each Jobs worker) with every system and
+  `Profile.measure` span placed at its start, a GC lane, the frame's
+  markers and its render passes with CPU and GPU times. Pipelined
+  renderers submit a frame later on their own thread, so passes are listed
+  rather than placed. **Slowest Frame** goes back;
 - a frame-time histogram, the slowest hitches with their GC pauses and
   markers, and per-pass CPU/GPU statistics;
 - per-system and per-phase statistics, jobs, markers and counters.
 
+Sessions recorded on phones stay on the device. **Pull Profile Sessions
+from Device** (`profiler.pull_from_device`, also a button in the Profiler)
+copies them into `.garnet/profiles/` in a background job, as `garnet profile
+pull` does (adb for Android, devicectl for iPhones and iPads, simctl for a
+booted simulator; see the garnet-cli README), then opens the newest.
+
 **Close Profile Session** returns to the Preview. The editor only reads the
 file: games never talk to the editor. `Workspace#open_profile_session`,
-`#profile_session_files` and `#profile_summary_json` are the same features
-as API.
+`#profile_session_files`, `#profile_summary_json`, `#profile_timeline_json`
+and `#pull_profile_sessions` are the same features as API.
+
+### Build profiles and releases
+
+`Editor::Releases` (`Context#releases`, one per project session) is the
+editor side of the CLI's saved build profiles
+(`release/profiles/<id>.profile.json`, see the garnet-cli README). The
+Release mode (garnet-editor-release), its palette commands and the MCP tools
+all go through it:
+
+- **Documents.** `ProjectSession#build_profile(reference)` opens a profile
+  as a `BuildProfileDocument` (kind `build_profile`) with `set {path,
+  value}`, `unset {path}` and `replace {profile}` operations. They are
+  validated by the CLI's own parser, so `Editor::DocumentTarget`,
+  `ProjectSession#transact` and undo work on profiles like any document.
+  Problems that only build profiles have carry `domain: "build_profile"`
+  and a `domain_code` (`unknown_target`, `invalid_backend`,
+  `unsupported_version`).
+- **Builds and runs are the CLI.** `build(id, validate:, profiling:)`,
+  `run(build)`, `run_with_profiling(id)` and `check(id)` run `garnet build
+  --profile`, `garnet run --build`, `garnet run --profile --profiling` and
+  `garnet release check` as child processes on `Context#jobs`, so a profile
+  builds the same way from the editor, the command line and CI. A build
+  saves the profile's unsaved edits first. Each job shows the build log's
+  last line as progress, and cancelling it stops the process and records
+  the build as cancelled.
+- **Processes live on the editor thread.** Job threads can't wait for a
+  child process without `-Dpreview_mt`, so `Releases#poll` (called every
+  frame by the workspace) starts and reaps the `garnet` processes and the
+  jobs only watch them. Headless tools and specs call `Releases#wait`.
+- **History.** `history(id?)`, `report?(build)`, `log(build)`,
+  `run_log(build)` and `forget(build)` read `.garnet/release/builds/`.
+
+`Workbench#open_source(path, line)` opens a compiler problem's file and line
+in the Code mode, and `Workbench#show_profile_session(path)` opens a
+recorded session in the Profiler; `Context` forwards both to modes.
+
+At run time, `LoaderPlugin.startup_scene` picks the plugin's scene, else
+`GARNET_SCENE`, else the scene a profile compiled in (`GARNET_BUILD_SCENE`).
+`LoaderPlugin.resolve_project_dir` also finds the `garnet.project.json`
+beside the executable of a Windows or Linux package.
 
 ### Agents (MCP)
 
@@ -1408,12 +1606,16 @@ tools:
 | `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
 | `apply_transaction`, `undo_transaction`, `redo_transaction`, `list_transactions` | Apply operations to several scenes and documents as one all-or-nothing [transaction](#multi-document-transactions) (optionally `dry_run`), and step or list transactions |
 | `find_assets`, `get_asset` | Search the asset library (`kind:texture in:ui -is:used`) and describe an asset: settings, sidecar document, import status, uses and used-by |
-| `plan_asset_operations`, `apply_asset_operations`, `undo_asset_operations`, `redo_asset_operations`, `list_trashed_assets` | [Asset library](#asset-library-services) changes: settings, moves and renames that keep references, trash and restore, reimport |
+| `plan_asset_operations`, `apply_asset_operations`, `undo_asset_operations`, `redo_asset_operations`, `list_trashed_assets` | [Asset library](#asset-library-services) changes: settings, presets, labels, moves and renames of assets and folders that keep references, adding files, trash and restore, reimport |
+| `validate_assets`, `get_asset_library` | Problems the [validators](#asset-library-services) find, with quick fixes, and the project's import presets and collections |
 | `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
 | `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
+| `get_profile_timeline` | One frame of a session (default: the slowest) laid out in time: lanes per thread with each span's start and duration, GC, markers and passes |
+| `pull_profile_sessions` | Copy sessions off an Android device, iPhone/iPad or booted simulator into `.garnet/profiles/` and open the newest (answers when the job finishes) |
+| `list_build_profiles`, `create_build_profile`, `check_build_profile`, `build_profile`, `run_build`, `run_build_with_profiling`, `cancel_build`, `list_builds`, `get_build` | [Build profiles and releases](#build-profiles-and-releases): saved profiles (edit them with `get_document` / `apply_document_operations`, kind `build_profile`), prerequisite checks with fix-it hints, builds as jobs, the build history and reports |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 

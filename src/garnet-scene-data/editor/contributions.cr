@@ -4,6 +4,7 @@ require "./session"
 require "./gizmos"
 require "./gizmos_2d"
 require "./sandbox"
+require "./sandbox_gizmo"
 
 module Garnet::Editor
   # The editor state a mode or plugin may read and change through its
@@ -39,6 +40,27 @@ module Garnet::Editor
 
     # Stops and forgets a sandbox stage.
     abstract def close_sandbox(stage : SandboxStage) : Nil
+
+    # A panel that draws *stage* through its orbit camera, steered by
+    # dragging, the wheel and keys while it has focus, with *gizmo* on its
+    # target node.
+    abstract def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
+
+    # The image file at *path* as a texture, or nil when this editor build
+    # has no image decoder or the file isn't an image.
+    abstract def load_image(path : String) : Graphics::Texture?
+
+    # Opens source file *path* in the Code mode at *line* (1-based) and
+    # shows that mode. Returns false when the editor can't show it.
+    def open_source(path : String, line : Int32? = nil) : Bool
+      false
+    end
+
+    # Opens profiling session *path* (a `.gprof` file) in the Profiler mode
+    # and shows that mode. Returns false when it can't be read.
+    def show_profile_session(path : String) : Bool
+      false
+    end
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top

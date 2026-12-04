@@ -571,6 +571,7 @@ module Garnet::Editor
 rescue
   nil
         end
+        editor.image_loader = editor.code_pane.image_loader
       {% end %}
 
       router = U::Router.new(on_error: ->(error : Exception) { editor.report(error) })
@@ -764,7 +765,12 @@ rescue
           on_unhandled_scroll: ->(x : Float32, y : Float32, delta : Float32) {
             last_interact_at = Time.instant if editor.viewport.inside_scene?(x, y)
             editor.viewport.scroll(x, y, delta)
+          },
+          on_unhandled_drop: ->(paths : Array(String), _x : Float32, _y : Float32) {
+            editor.command { editor.drop_files(paths) }
+            nil
           })
+        editor.drag_session = -> { router.drag }
 
         begin
           Dir.mkdir_p(capture_dir) if capture_dir

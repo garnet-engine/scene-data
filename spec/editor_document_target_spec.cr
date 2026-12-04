@@ -189,6 +189,49 @@ describe Garnet::Editor::DocumentTarget do
       end
     end
   end
+  it "steps the Materials inspector's texture UV set through whole sets" do
+    DocumentTargetSpec.with_project do |session, plugins|
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, DocumentTargetSpec.font, session.active.path,
+        project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1200_f32, 800_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_material("mat.crate")
+        editor.frame(1200_f32, 800_f32)
+        frame = editor.frame(1200_f32, 800_f32)
+        router.present(frame)
+        slider = DocumentTargetSpec.find(mode.view, "materials-slider:uv_set") || fail "No UV set slider"
+        slider[Garnet::UI::Amount].value.should eq(0_f32)
+        box = frame.accessibility.find! { |node| node.test_id == "materials-slider:uv_set" }.bounds
+
+        # Dragging part way lands on the nearest whole set.
+        y = box.y + box.height / 2
+        router.move(box.x + 2, y)
+        router.down
+        router.move(box.x + box.width * 0.62_f32, y)
+        router.present(editor.frame(1200_f32, 800_f32))
+        router.up
+        editor.frame(1200_f32, 800_f32)
+        editor.frame(1200_f32, 800_f32)
+
+        stored = session.data("mat.crate").document.values["uv_set"]? || fail "No UV set"
+        (stored.as_f? || stored.as_i64?.try(&.to_f64)).should eq(2.0)
+        mode.last_origins["uv_set"].should eq("override")
+        editor.material_library["mat.crate"]?.should_not(be_nil).uv_set.should eq(2)
+
+        # Extracted materials keep the set they sample.
+        values = Garnet::Editor::Workspace.material_values(Garnet::Graphics::Material3D.new(uv_set: 1))
+        values["uv_set"]?.should eq(JSON::Any.new(1_i64))
+        Garnet::Editor::Workspace.material_values(Garnet::Graphics::Material3D.new).has_key?("uv_set").should be_false
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "renders the Materials preview smaller and paced while a slider is held, and in full on release" do
     DocumentTargetSpec.with_project do |session, plugins|
       editor = Garnet::Editor::Workspace.new(session.active.document.to_json, DocumentTargetSpec.font, session.active.path,
