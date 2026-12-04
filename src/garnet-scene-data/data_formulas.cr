@@ -72,7 +72,7 @@ module Garnet::SceneData
     # when the field kind is not directly representable as a scalar/vector/list.
     def self.expression_type(field : Field) : Expr::Type?
       base = SCALAR_EXPR_TYPES[field.kind]? || complex_expression_type(field)
-      return nil unless base
+      return unless base
       (!field.required? && field.default.nil?) ? base.or_null : base
     end
 
@@ -241,7 +241,7 @@ module Garnet::SceneData
 
     # Converts a JSON cell value of *field* into an `Expression::Value`.
     def self.to_expression_value(field : Field, raw : JSON::Any?) : Expr::Value
-      return nil if raw.nil? || raw.raw.nil?
+      return if raw.nil? || raw.raw.nil?
       case field.kind
       when .boolean?        then raw.as_bool?
       when .number?         then Properties.number(raw)
@@ -252,13 +252,11 @@ module Garnet::SceneData
         vector_to_expression(field.kind, raw)
       when .array?
         array_to_expression(field, raw)
-      else
-        nil
       end
     end
 
     private def self.vector_to_expression(kind : FieldKind, raw : JSON::Any) : Expr::Value
-      arr = raw.as_a? || return nil
+      arr = raw.as_a? || return
       nums = Array(Float32).new(4) { |idx| (arr[idx]?.try { |item| Properties.number(item) } || (idx == 3 ? 1.0 : 0.0)).to_f32 }
       case kind
       when .vector2? then Garnet::Math::Vec2.new(nums[0], nums[1])
@@ -268,8 +266,8 @@ module Garnet::SceneData
     end
 
     private def self.array_to_expression(field : Field, raw : JSON::Any) : Expr::Value
-      arr = raw.as_a? || return nil
-      elem = field.element || return nil
+      arr = raw.as_a? || return
+      elem = field.element || return
       arr.map { |item| to_expression_value(elem, item).as(Expr::Value) }
     end
 
@@ -407,7 +405,7 @@ module Garnet::SceneData
     private def self.coerce_lookup_value(field : Field, raw : JSON::Any?, expected : Expr::Type, path : String) : Expr::Value
       val = to_expression_value(field, raw)
       if val.nil?
-        return nil if expected.optional?
+        return if expected.optional?
         raise Expr::Error.new("Lookup #{path} returned null", code: "null_value", path: path, expected: expected.to_s, actual: "null")
       end
       case expected.non_null.kind
@@ -472,7 +470,7 @@ module Garnet::SceneData
       def fetch(path : Expr::Path) : Expr::Value
         segments = path.segments
         return @row_id if segments.size == 1 && segments[0] == "id"
-        field = @schema.field?(segments[0]) || return nil
+        field = @schema.field?(segments[0]) || return
         raw = @values[field.key]? || field.default
         if segments.size == 1
           return DataFormulas.to_expression_value(field, raw)
@@ -487,8 +485,8 @@ module Garnet::SceneData
       end
 
       private def fetch_record(field : Field, raw : JSON::Any?, segments : Array(String), index : Int32) : Expr::Value
-        map = raw.try(&.as_h?) || return nil
-        child = field.fields.find(&.key.==(segments[index])) || return nil
+        map = raw.try(&.as_h?) || return
+        child = field.fields.find(&.key.==(segments[index])) || return
         child_raw = map[child.key]? || child.default
         if index == segments.size - 1
           DataFormulas.to_expression_value(child, child_raw)

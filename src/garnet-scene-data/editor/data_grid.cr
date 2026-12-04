@@ -295,8 +295,8 @@ class Garnet::Editor::Workspace
   private def build_custom_plugin_cell(doc : D::DataDocument, row_id : String, key : String, info : D::Field?,
                                        val : JSON::Any?, width : Float32, selected : Bool, focused : Bool,
                                        has_err : Bool, editing : Bool) : Entity?
-    return nil unless editing && info
-    plugin = data_plugins.cell_editor_for(doc.schema, info, @plugins) || return nil
+    return unless editing && info
+    plugin = data_plugins.cell_editor_for(doc.schema, info, @plugins) || return
     wrap = cell_shell(width, selected, focused, has_err, false)
     wrap << plugin.build(val, info, @font, ->(updated : JSON::Any) do
       apply_data([D::DataOperation.set(row_id, key, updated)])
@@ -323,15 +323,11 @@ class Garnet::Editor::Workspace
              DATA_SEL_FILL
            elsif computed
              DATA_COMPUTED_FILL
-           else
-             nil
            end
     border = if has_err
                U::Border.new(1.5_f32, DATA_ERROR_BORDER)
              elsif focused
                U::Border.new(1.5_f32, DATA_FOCUS_BORDER)
-             else
-               nil
              end
     entity << U::BoxStyle.new(fill: fill, radius: 2_f32, border: border) if fill || border
   end
@@ -507,8 +503,8 @@ class Garnet::Editor::Workspace
   # non-scalar kinds: enums, enum tables, colors, DataReference pickers, and
   # nested sub-grids for arrays & records (never raw JSON!).
   private def build_inline_expanded_editor(doc : D::DataDocument, row_id : String, key : String) : Entity?
-    return nil if doc.computed?(key)
-    info = doc.schema.field?(key) || return nil
+    return if doc.computed?(key)
+    info = doc.schema.field?(key) || return
     current = doc.values(row_id)[key]? || info.default
     if enum_table = info.enum_table
       return build_inline_enum_table_editor(row_id, key, enum_table, @registry.enum_table_options(enum_table), current.try(&.as_s?))
@@ -519,8 +515,6 @@ class Garnet::Editor::Workspace
     when .color?          then build_inline_color_editor(row_id, info, current)
     when .array?, .record?
       build_inline_nested_subgrid(row_id, info, current)
-    else
-      nil
     end
   end
 

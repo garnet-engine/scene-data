@@ -251,7 +251,7 @@ class Garnet::Editor::Workspace
   # Returns the rectangular `{r_min..r_max, c_min..c_max}` index bounds of the
   # current multi-cell selection, or nil when nothing is selected.
   def data_selection_bounds : Tuple(Range(Int32, Int32), Range(Int32, Int32))?
-    anchor = @data_anchor || return nil
+    anchor = @data_anchor || return
     focus = @data_focus || anchor
     r_lo, r_hi = {anchor[0], focus[0]}.minmax
     c_lo, c_hi = {anchor[1], focus[1]}.minmax

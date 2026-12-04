@@ -306,7 +306,7 @@ module Garnet::SceneData
 
     # Whether *key* names an editor-only note column (`"notes.<name>"`).
     def self.note_key?(key : String) : String?
-      return nil unless key.starts_with?(NOTE_PREFIX)
+      return unless key.starts_with?(NOTE_PREFIX)
       name = key.lchop(NOTE_PREFIX)
       name.empty? ? nil : name
     end
@@ -385,7 +385,7 @@ module Garnet::SceneData
     end
 
     private def compile_formulas_for_problems(found : Array(DataProblem)) : DataFormulas::CompiledFormulas?
-      return nil if @computed.empty?
+      return if @computed.empty?
       DataFormulas.compile_all(@registry, schema, @computed, extra: @extra_functions)
     rescue ex : Error
       col = ex.path.try(&.lchop("computed."))
@@ -455,7 +455,7 @@ module Garnet::SceneData
     end
 
     private def resolve_saved_view(name : String?) : DataView?
-      return nil unless name
+      return unless name
       view?(name) || raise Error.new("Unknown view #{name}", code: "invalid_value", path: "view", actual: name)
     end
 
@@ -635,12 +635,12 @@ module Garnet::SceneData
     end
 
     private def build_paste_edit(target_row : String, col_key : String, cell : String) : DataOperation::CellEdit?
-      return nil if col_key == "id" || computed?(col_key)
+      return if col_key == "id" || computed?(col_key)
       if DataDocument.note_key?(col_key)
         return cell.empty? ? DataOperation::CellEdit.new(col_key, row: target_row, unset: true) : DataOperation::CellEdit.new(col_key, JSON::Any.new(cell), row: target_row)
       end
-      field = schema.field?(col_key) || return nil
-      return nil if field.read_only?
+      field = schema.field?(col_key) || return
+      return if field.read_only?
       return DataOperation::CellEdit.new(col_key, row: target_row, unset: true) if cell.empty?
       DataOperation::CellEdit.new(col_key, csv_value(field, cell, "#{target_row}.#{col_key}"), row: target_row)
     end
@@ -684,12 +684,12 @@ module Garnet::SceneData
     end
 
     private def build_replace_edit(match : SearchMatch, regex : Regex, replacement : String) : DataOperation::CellEdit?
-      return nil if match.key == "id" || computed?(match.key)
+      return if match.key == "id" || computed?(match.key)
       replaced = match.value.gsub(regex, replacement)
-      return nil if replaced == match.value
+      return if replaced == match.value
       return build_note_replace_edit(match.row, match.key, replaced) if DataDocument.note_key?(match.key)
-      field = schema.field?(match.key) || return nil
-      return nil if field.read_only?
+      field = schema.field?(match.key) || return
+      return if field.read_only?
       build_field_replace_edit(match.row, field, replaced)
     end
 
@@ -741,7 +741,7 @@ module Garnet::SceneData
       rows.size
     end
 
-    private def parse_delimited_columns(header : Array(String), id_column : Int32, format_name : String) : Array(Field | String | Nil)
+    private def parse_delimited_columns(header : Array(String), id_column : Int32, format_name : String) : Array((Field | String)?)
       header.map_with_index do |name, position|
         if position == id_column
           nil
@@ -765,7 +765,7 @@ module Garnet::SceneData
       ops
     end
 
-    private def delimited_row(cells : Array(String), columns : Array(Field | String | Nil), id : String,
+    private def delimited_row(cells : Array(String), columns : Array((Field | String)?), id : String,
                               values : Values, note_edits : Array(DataOperation::CellEdit)) : Values
       columns.each_with_index do |col, position|
         next unless col

@@ -62,7 +62,7 @@ module Garnet::SceneData
     end
 
     private def self.parse_filter(raw : JSON::Any?, name : String) : String?
-      return nil if raw.nil? || raw.raw.nil?
+      return if raw.nil? || raw.raw.nil?
       text = raw.as_s? || raise Error.new("View filter must be a string", code: "invalid_value", path: "views.#{name}.filter")
       text.strip.presence
     end
@@ -385,24 +385,20 @@ module Garnet::SceneData
 
     # Lists known data table references matching *schema_id* (all tables when nil).
     def data_table_ids(schema_id : String? = nil) : Array(String)
-      ids = [] of String
+      filter = schema_id.presence
+      ids = Set(String).new
       @data_tables.each do |id, doc|
-        next unless doc.table?
-        next if schema_id && !schema_id.empty? && doc.schema_id != schema_id
-        ids << id unless ids.includes?(id)
+        ids << id if doc.table? && (!filter || doc.schema_id == filter)
       end
       if database = @asset_database
         database.entries("data").each do |entry|
           ref = entry.reference
           next if ids.includes?(ref)
-          if envelope = find_data_envelope(ref)
-            next unless envelope.table?
-            next if schema_id && !schema_id.empty? && envelope.schema != schema_id
-            ids << ref
-          end
+          envelope = find_data_envelope(ref)
+          ids << ref if envelope && envelope.table? && (!filter || envelope.schema == filter)
         end
       end
-      ids.sort!
+      ids.to_a.sort!
     end
 
     private def check_data_field(field : Field, location : String) : Nil

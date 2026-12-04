@@ -145,7 +145,7 @@ module Garnet::Editor
         return D::DataEnvelope.parse(open_file.asset_document.tree)
       end
       path = File.join(session.database.root, entry.path)
-      return nil unless File.file?(path)
+      return unless File.file?(path)
       D::DataEnvelope.parse(File.read(path))
     rescue D::Error | IO::Error
       nil
@@ -156,7 +156,7 @@ module Garnet::Editor
         return session[entry.reference].document.tree
       end
       path = File.join(session.database.root, entry.path)
-      return nil unless File.file?(path)
+      return unless File.file?(path)
       JSON.parse(File.read(path))
     rescue JSON::ParseException | IO::Error
       nil
