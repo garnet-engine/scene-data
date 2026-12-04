@@ -134,7 +134,6 @@ class Garnet::Editor::Workspace
       @language_client = client
       log("Language server ready")
     end
-    @code_pane.editor.definition_modifier = selection_modifiers.call[1]
     @code_pane.poll
     debug_panel.refresh if @code_pane.debug_session
     if (session = @code_pane.debug_session) && session.ended?

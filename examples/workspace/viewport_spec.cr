@@ -103,6 +103,28 @@ ensure
   editor.try &.close
 end
 
+it "extends the hierarchy selection with the modifiers a row click carries" do
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
+  router = Garnet::UI::Router.new
+  click = ->(id : String, modifiers : Garnet::Input::Modifiers) do
+    frame = editor.frame(1260_f32, 820_f32)
+    router.present(frame)
+    router.modifiers = modifiers
+    router.activate(frame.find(test_id: "node:#{id}").first).should be_true
+    router.modifiers = Garnet::Input::Modifiers::None
+    # Several selected nodes show the shared (batch) fields.
+    !editor.frame(1260_f32, 820_f32).find(test_id: "field:batch:garnet.transform3d:x").empty?
+  end
+  click.call("rotor", Garnet::Input::Modifiers::None).should be_false
+  click.call("crate", Garnet::UI.primary_modifier).should be_true
+  click.call("crate", Garnet::UI.primary_modifier).should be_false
+  click.call("crate", Garnet::Input::Modifiers::Shift).should be_true
+  click.call("crate", Garnet::Input::Modifiers::None).should be_false
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
 it "applies a shared component field to several entities in one undoable edit" do
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
   editor.select_nodes(%w(rotor crate))

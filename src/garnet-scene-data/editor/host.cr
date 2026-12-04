@@ -579,12 +579,6 @@ rescue
 
       Garnet::Platform::GLFWHost.open(win_w, win_h, win_title, visible: capture_dir.nil?) do |host|
         window = host.window
-        editor.selection_modifiers = -> do
-          shift = window.key(GLFW::Key::LeftShift).press? || window.key(GLFW::Key::RightShift).press?
-          toggle = window.key(GLFW::Key::LeftSuper).press? || window.key(GLFW::Key::RightSuper).press? ||
-                   window.key(GLFW::Key::LeftControl).press? || window.key(GLFW::Key::RightControl).press?
-          {shift, toggle}
-        end
 
         {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
           use_render_thread = capture_dir.nil?

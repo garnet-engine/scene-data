@@ -550,7 +550,8 @@ builds its controls from those schemas and uses the registration's live-edit
 support to decide whether to update the component in place or rebuild the
 preview. Entity references use scene IDs. Configure an action in the
 Inspector to edit its typed arguments. Shift-click selects a hierarchy range
-and Command-click or Control-click toggles an entity. The Inspector marks
+and Command-click (Control-click elsewhere) toggles an entity; the click's
+own modifiers decide, so hosts don't report key state. The Inspector marks
 mixed values and can set a field on the whole selection in one undoable edit.
 
 Drag a hierarchy item onto another to reparent it, or drag a beacon from
@@ -848,12 +849,19 @@ context.close_sandbox(stage)
   the frame's time (at most `MAX_STEP`) unless `paused?`. `step` runs one
   fixed step, `restart` starts over from the document, `stop` throws the
   World away.
-- **Camera.** `orbit(yaw, pitch)`, `pan(right, up)`, `zoom(factor)`,
-  `look_at(point, distance)` and `frame(id)` steer the camera around its
-  `focus`. Modes map their own input to these.
-- **Drawing.** `Workspace#sandbox_view(stage)` is a panel that draws the
-  running stage through its camera with the viewport's renderer
-  (`WorkshopViewport#render`), the way the game view draws Preview.
+- **Camera.** `orbit(yaw, pitch)`, `pan(right, up, forward:)`,
+  `zoom(factor)`, `look_at(point, distance)`, `frame(id)` and `frame` (the
+  newest placed asset, else the pawn) steer the camera around its `focus`.
+- **Drawing and input.** `Workspace#sandbox_view(stage)` is a panel that
+  draws the running stage through its camera with the viewport's renderer
+  (`WorkshopViewport#render`), the way the game view draws Preview, and
+  steers the camera from its UI events (`SandboxInput`): drag (or Alt-drag)
+  orbits, Shift-drag pans, Command-drag (Control-drag elsewhere) dollies,
+  the wheel zooms, F frames, the arrow keys pan along the ground (Alt to
+  orbit) and `=`/`-` zoom, at the scene viewport's rates. Keys reach it
+  while it has focus; others, and chords with Command or Control, fall
+  through to the editor's shortcuts. `SandboxInput#attach` gives any panel
+  the same bindings.
 - Closing the editor stops every stage. Outside the editor, create a
   `SandboxStage` with a registry and call `advance` yourself.
 

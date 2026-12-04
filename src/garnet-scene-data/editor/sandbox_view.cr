@@ -1,4 +1,5 @@
 require "./workspace"
+require "./sandbox_input"
 
 # Sandbox stages in the editor (see `Editor::SandboxStage`): modes open
 # them through `Context#open_sandbox`, the editor advances each one every
@@ -31,16 +32,20 @@ class Garnet::Editor::Workspace
   end
 
   # A panel that draws *stage* through its camera, the way the game view
-  # draws Preview; empty until the stage is started.
+  # draws Preview; empty until the stage is started. Dragging, the wheel
+  # and keys steer the camera while it has focus (see `E::SandboxInput`);
+  # other keys fall through to the editor's shortcuts.
   def sandbox_view(stage : E::SandboxStage) : Entity
     view = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
     view << U::Semantics.new(:image, "Sandbox", test_id: "sandbox-view")
+    input = E::SandboxInput.new(stage)
     view << U::ContentPaint.new do |canvas, width, height|
+      input.view_height = height
       instance = stage.instance
       camera = stage.camera
       viewport.render(canvas, instance, camera, width, height) if instance && camera
     end
-    view
+    input.attach(view)
   end
 
   # Advances every running sandbox stage; called every frame.
