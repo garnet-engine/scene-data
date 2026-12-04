@@ -619,16 +619,33 @@ module Garnet::SceneData
                    @auto_scene3d_root : Bool = true, @auto_screen_camera : Bool = true)
     end
 
+    # The startup scene a build profile chose (`"scene"` in
+    # `release/profiles/<id>.profile.json`): `garnet build --profile`
+    # compiles with `GARNET_BUILD_SCENE` set, and it applies when neither
+    # the plugin's *scene* nor `GARNET_SCENE` names one. Empty otherwise.
+    BUILD_SCENE = {{ env("GARNET_BUILD_SCENE") || "" }}
+
+    # The scene to start with: *explicit* (the plugin's *scene*), else
+    # *environment* (`GARNET_SCENE`), else *built* (`BUILD_SCENE`); nil
+    # means the project's start scene.
+    def self.startup_scene(explicit : String?, environment : String? = ENV["GARNET_SCENE"]?, built : String = BUILD_SCENE) : String?
+      explicit || environment.presence || built.presence
+    end
+
     # Resolves the project directory from an explicit argument, `GARNET_PROJECT`,
-    # a macOS `.app/Contents/Resources` bundle, or upward search from `Dir.current`.
-    def self.resolve_project_dir(explicit : String? = nil) : String?
+    # a macOS `.app/Contents/Resources` bundle, a Windows or Linux package
+    # (the project file beside the executable), or upward search from
+    # `Dir.current`.
+    def self.resolve_project_dir(explicit : String? = nil, executable : String? = Process.executable_path) : String?
       return File.expand_path(explicit) if explicit && !explicit.empty?
       if env = ENV["GARNET_PROJECT"]?
         return File.expand_path(env) unless env.empty?
       end
-      if exe = Process.executable_path
+      if exe = executable
         resources = File.expand_path("../Resources", File.dirname(exe))
         return resources if File.file?(File.join(resources, CLI::Project::FILENAME))
+        beside = File.dirname(exe)
+        return beside if File.file?(File.join(beside, CLI::Project::FILENAME))
       end
       CLI::Project.find(Dir.current)
     end
@@ -668,7 +685,7 @@ module Garnet::SceneData
           end
           next
         end
-        target_scene = @scene || ENV["GARNET_SCENE"]?
+        target_scene = LoaderPlugin.startup_scene(@scene)
         if target_scene.nil? || target_scene.empty?
           if (proj = manager.project) && (db = manager.database)
             target_scene = begin

@@ -6,6 +6,7 @@ require "./contributions"
 require "./jobs"
 require "./asset_picker"
 require "./asset_operations"
+require "./releases"
 require "./thumbnail_cache"
 
 module Garnet::Editor
@@ -165,6 +166,35 @@ module Garnet::Editor
       operations = @asset_operations
       return operations if operations && operations.session.same?(current)
       @asset_operations = AssetOperations.new(current)
+    end
+
+    # The build profiles service, if anything used it yet.
+    @releases : Releases?
+
+    def releases? : Releases?
+      @releases
+    end
+
+    # The open project's build profiles, builds and build history (see
+    # `Releases`), one per project session. Raises `ArgumentError` without
+    # a project.
+    def releases : Releases
+      current = session || raise ArgumentError.new("Build profiles need an open project")
+      releases = @releases
+      return releases if releases && releases.session.same?(current)
+      releases.try(&.close)
+      @releases = Releases.new(current, @jobs)
+    end
+
+    # Opens source file *path* at *line* in the Code mode (see
+    # `Workbench#open_source`), as a compiler diagnostic links to it.
+    def open_source(path : String, line : Int32? = nil) : Bool
+      @workbench.try(&.open_source(path, line)) || false
+    end
+
+    # Opens profiling session *path* in the Profiler mode.
+    def show_profile_session(path : String) : Bool
+      @workbench.try(&.show_profile_session(path)) || false
     end
 
     # Asks for an asset for *label* (accepting only *kinds* when given):
