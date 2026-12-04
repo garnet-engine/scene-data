@@ -543,6 +543,7 @@ class Garnet::Editor::Workspace
     end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
+    advance_sandboxes(delta.total_seconds)
     view.advance(delta)
     diagnostics.measure(:panel_update) do
       refresh
@@ -662,6 +663,7 @@ class Garnet::Editor::Workspace
   def close : Nil
     stop_mcp
     @job_runner.try &.close
+    close_sandboxes
     detach_debugger
     stop_language_server
     @build.try &.close
@@ -3073,3 +3075,4 @@ require "./materials_mode"
 require "./profiler_mode"
 require "./transaction_view"
 require "./jobs_view"
+require "./sandbox_view"

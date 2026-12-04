@@ -625,25 +625,36 @@ rescue
         pending_game_job : ViewportJob? = nil
         last_interact_at : Time::Instant? = nil
 
+        # The World plugins 3D scenes need, for the scene view's worlds and
+        # the sandbox stages modes open. Only sandboxes simulate physics; the
+        # scene view keeps colliders for queries and foliage footprints but
+        # shows the authored state.
+        install_world3d = ->(pw : Garnet::World, simulate : Bool) do
+          {% if Garnet.has_constant?(:Physics3D) && Garnet::Physics3D.has_constant?(:Scene) %}
+            pw.add_plugin(Garnet::Physics3D::Scene::Plugin.new(simulate: simulate))
+          {% end %}
+          pw.add_plugin(Garnet::Scene::Terrain3DPlugin.new(texture_resolver: resolved_tex))
+          pw.add_plugin(Garnet::Scene::WaterPlane3DPlugin.new)
+          pw.add_plugin(Garnet::Scene::Foliage3DPlugin.new(texture_resolver: resolved_tex))
+          pw.add_plugin(Garnet::Scene::Particles3DPlugin.new)
+          pw.add_plugin(Garnet::Scene::LightShafts3DPlugin.new)
+          pw.add_plugin(Garnet::Scene::Flipbook3DPlugin.new(texture_resolver: resolved_tex))
+          pw.add_plugin(Garnet::Scene::Atmosphere3DPlugin.new(texture_resolver: resolved_tex))
+          pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model))
+          nil
+        end
+        editor.sandbox_world_setup = ->(pw : Garnet::World) { install_world3d.call(pw, true) }
+
         sync_world3d = ->(instance : SceneData::Instance, scene_time : Float32) do
           root = instance.root
           return if root.dead?
+          # A sandbox stage runs and advances its own World.
+          return if editor.sandboxes.any? { |stage| stage.instance.try(&.root.same?(root)) }
           rid = root.object_id
           pw = preview_worlds[rid]?
           unless pw
             pw = Garnet::World.new
-            {% if Garnet.has_constant?(:Physics3D) && Garnet::Physics3D.has_constant?(:Scene) %}
-              # Colliders for queries and foliage footprints; the preview shows the authored state.
-              pw.add_plugin(Garnet::Physics3D::Scene::Plugin.new(simulate: false))
-            {% end %}
-            pw.add_plugin(Garnet::Scene::Terrain3DPlugin.new(texture_resolver: resolved_tex))
-            pw.add_plugin(Garnet::Scene::WaterPlane3DPlugin.new)
-            pw.add_plugin(Garnet::Scene::Foliage3DPlugin.new(texture_resolver: resolved_tex))
-            pw.add_plugin(Garnet::Scene::Particles3DPlugin.new)
-            pw.add_plugin(Garnet::Scene::LightShafts3DPlugin.new)
-            pw.add_plugin(Garnet::Scene::Flipbook3DPlugin.new(texture_resolver: resolved_tex))
-            pw.add_plugin(Garnet::Scene::Atmosphere3DPlugin.new(texture_resolver: resolved_tex))
-            pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model))
+            install_world3d.call(pw, false)
             pw.adopt(root) if root.world.nil?
             preview_worlds[rid] = pw
             preview_times[rid] = scene_time

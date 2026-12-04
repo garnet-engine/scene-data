@@ -120,6 +120,18 @@ module Garnet::Editor
       editor.select_nodes(ids)
     end
 
+    # Opens a throwaway Preview World with a floor, sky, sun, orbit camera
+    # and optional test pawn, which the editor advances every frame (see
+    # `SandboxStage`). Close it with `#close_sandbox`.
+    def open_sandbox(*, floor : Bool = true, lighting : Bool = true, pawn : Bool = false,
+                     pawn_model : String? = nil, floor_size : Float64 = 40.0) : SandboxStage
+      editor.open_sandbox(floor: floor, lighting: lighting, pawn: pawn, pawn_model: pawn_model, floor_size: floor_size)
+    end
+
+    def close_sandbox(stage : SandboxStage) : Nil
+      editor.close_sandbox(stage)
+    end
+
     # The value of *key* on settings page *page*, or the field's default.
     def setting(page : String, key : String) : JSON::Any?
       @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|

@@ -868,6 +868,20 @@ class Garnet::Editor::WorkshopViewport
     end
   end
 
+  # Renders *instance* through *camera* into a *width* by *height* area of
+  # *canvas*, the way the game view does (with the host's renderer when it
+  # set one), such as a sandbox stage in a mode's view.
+  def render(canvas : G::Recorder, instance : D::Instance, camera : Garnet::Entity, width : Float32, height : Float32) : Nil
+    return unless width > 1 && height > 1 && camera[S::Camera3D]?
+    rect = Garnet::Math::Rect.new(0_f32, 0_f32, width, height)
+    target = target_for(width, height)
+    if custom = @scene_renderer
+      custom.call(canvas, instance, camera, target, rect, nil, [] of Tuple(String, G::Draw3D), false)
+    else
+      @scene.draw_3d(canvas, instance.root, camera, target, rect, CLEAR)
+    end
+  end
+
   private def find_camera(entity : Garnet::Entity) : Garnet::Entity?
     return nil if entity.dead?
     return entity if entity[S::Camera3D]?
