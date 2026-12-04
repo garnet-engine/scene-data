@@ -370,11 +370,26 @@ module Garnet::Editor
         if log && File.file?(log)
           progress.message = File.read(log).scrub.lines.reverse!.find(&.presence).try(&.strip)
         end
-        sleep 100.milliseconds
+        watch_pause
       end
       return unless stopped || progress.cancelled?
       cancelled.call
       progress.check!
+    end
+
+    # Pauses the watch loop for 100 ms. In non-`-Dpreview_mt` builds, `JobRunner`
+    # executes jobs on raw OS threads (`Editor.owner_thread`) that have no fiber
+    # scheduler; calling fiber `sleep` there corrupts the global event loop and
+    # crashes Windows IOCP (`Scheduler#validate_resumable`).
+    private def watch_pause : Nil
+      {% if flag?(:preview_mt) %}
+        sleep 100.milliseconds
+      {% elsif flag?(:win32) %}
+        LibC.Sleep(100_u32)
+      {% else %}
+        req = LibC::Timespec.new(tv_sec: 0, tv_nsec: 100_000_000)
+        LibC.nanosleep(pointerof(req), nil)
+      {% end %}
     end
 
     private def watch(run : Run, progress : JobProgress) : Nil
