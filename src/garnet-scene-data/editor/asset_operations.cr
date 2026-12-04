@@ -128,14 +128,17 @@ module Garnet::Editor
 
     # What *operations* would change, without changing anything: for a
     # move or rename its `Content::MovePlan`, for a trash the assets that
-    # depend on it, for settings the settings each asset would get.
+    # depend on it, for settings the settings each asset would get. Raises
+    # the `SceneData::Error` (with its domain code) `#apply` would.
     def plan(operations : Array(JSON::Any)) : Array(JSON::Any)
       operations.map_with_index do |operation, index|
         object = parse(operation, index)
         case op = object["op"].as_s
         when "move", "rename"
           entry = asset(object, "asset", index)
-          JSON.parse(database.plan_move(entry.guid, target_path(op, entry, object, index)).to_json)
+          target = target_path(op, entry, object, index)
+          check_free(entry, target, index)
+          JSON.parse(database.plan_move(entry.guid, target).to_json)
         when "trash"
           entry = asset(object, "asset", index)
           JSON::Any.new({"asset" => summary(entry), "dependents" => JSON::Any.new(dependents(entry).map { |item| summary(item) })})
@@ -148,6 +151,8 @@ module Garnet::Editor
         else
           JSON::Any.new({"op" => JSON::Any.new(op)})
         end
+      rescue error
+        raise wrap(error, index)
       end
     end
 

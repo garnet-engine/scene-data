@@ -251,6 +251,14 @@ describe Garnet::Editor::AssetOperations do
       guid = session.database.entry("note.a").guid
       plan = library.plan([AssetLibrarySpec.json(%({"op":"move","asset":"note.a","to":"archive/a.gnote"}))])
       plan[0]["fixes"].as_a.map { |fix| {fix["owner_path"].as_s, fix["to"].as_s} }.should eq([{"menu.glinks", "archive/a.gnote"}])
+      # Planning reports the same domain errors applying would.
+      taken = expect_raises(Garnet::SceneData::Error, /already exists/) do
+        library.plan([AssetLibrarySpec.json(%({"op":"move","asset":"note.a","to":"menu.glinks"}))])
+      end
+      taken.domain_code.should eq("path_taken")
+      expect_raises(Garnet::SceneData::Error) do
+        library.plan([AssetLibrarySpec.json(%({"op":"move","asset":"nothing","to":"x.gnote"}))])
+      end.domain_code.should eq("unknown_asset")
 
       results = library.apply([AssetLibrarySpec.json(%({"op":"move","asset":"note.a","to":"archive/a.gnote"}))])
       results[0]["path"].should eq("archive/a.gnote")
