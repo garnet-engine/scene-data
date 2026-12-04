@@ -42,6 +42,21 @@ module InspectorFixture
     end
   end
 
+  @[D::Component(id: "spec.aim", version: 1, label: "Aim")]
+  struct Aim < Garnet::Component
+    include D::Authored
+
+    @[D::Property]
+    getter target : D::EntityReference(Garnet::Scene::Components::Transform3D)? = nil
+    @[D::Property]
+    getter range : Float64 = 5.0
+    @[D::Property]
+    getter offset : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32)
+
+    def initialize(@target = nil, @range = 5.0, @offset = Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32))
+    end
+  end
+
   def self.font : Garnet::Text::FontFamily
     face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
     Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
@@ -50,7 +65,7 @@ module InspectorFixture
   def self.editor : WorkshopEditor
     font = self.font
     registry = WorkshopProject.registry(font)
-    registry.register(Patrol)
+    registry.register(Patrol, Aim)
     editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, "workshop-unused.json", registry: registry)
     editor.document.apply([D::Operation.add_component("rotor", "spec.patrol", {} of String => JSON::Any)])
     editor.select_node("rotor")
@@ -153,6 +168,83 @@ describe "turning entities off" do
     editor.document.nodes.find!(&.id.==("rotor")).active.should be_true
     editor.run_command("workspace.undo")
     editor.document.nodes.find!(&.id.==("rotor")).active.should be_false
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+end
+
+private def type_into(editor, test_id : String, text : String) : Garnet::UI::Frame
+  field = frame(editor).find(test_id: test_id)
+  field.size.should eq(1)
+  field.first[Garnet::UI::Editable].field.buffer.replace_all(text)
+  frame(editor)
+end
+
+private def aims(editor) : Array(String?)
+  %w[rotor crate].map { |id| editor.document.property?(id, "spec.aim", "target").try(&.as_s?) }
+end
+
+describe "inspecting references and several nodes" do
+  it "searches the nodes an entity field may point at" do
+    editor = InspectorFixture.editor
+    router = Garnet::UI::Router.new
+    editor.document.apply([D::Operation.add_component("rotor", "spec.aim", {} of String => JSON::Any)])
+    shown = frame(editor)
+    router.present(shown)
+    router.activate(shown.find(label: "Pick Entity").first).should be_true
+    shown = type_into(editor, "pick:spec.aim:target:search", "floor")
+    shown.find(test_id: "pick:spec.aim:target:floor").size.should eq(1)
+    shown.find(test_id: "pick:spec.aim:target:crate").should be_empty
+    press(editor, router, "pick:spec.aim:target:floor")
+    editor.document.property?("rotor", "spec.aim", "target").should eq(JSON::Any.new("floor"))
+    editor.document.undo.should be_true
+    editor.document.property?("rotor", "spec.aim", "target").should be_nil
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
+  it "shows mixed values, sets a reference on every node and resets them all, one undo each" do
+    editor = InspectorFixture.editor
+    router = Garnet::UI::Router.new
+    editor.document.apply([
+      D::Operation.add_component("rotor", "spec.aim", {"target" => JSON::Any.new("floor")}),
+      D::Operation.add_component("crate", "spec.aim", {"range" => JSON::Any.new(8.0)}),
+    ])
+    editor.select_nodes(%w[rotor crate])
+    shown = frame(editor)
+    shown.find(test_id: "mixed:spec.aim:target").size.should eq(1)
+    shown.find(test_id: "mixed:spec.aim:range").size.should eq(1)
+
+    type_into(editor, "batch-pick:spec.aim:target:search", "base")
+    press(editor, router, "batch-pick:spec.aim:target:base")
+    aims(editor).should eq(%w[base base])
+    frame(editor).find(test_id: "mixed:spec.aim:target").should be_empty
+    editor.document.undo.should be_true
+    aims(editor).should eq(["floor", nil])
+
+    press(editor, router, "batch-reset:spec.aim:range")
+    %w[rotor crate].each { |id| editor.document.property?(id, "spec.aim", "range").should eq(JSON::Any.new(5.0)) }
+    editor.document.undo.should be_true
+    editor.document.property?("crate", "spec.aim", "range").should eq(JSON::Any.new(8.0))
+    press(editor, router, "batch-reset:spec.aim:target")
+    aims(editor).should eq([nil, nil])
+
+    # Nodes that differ on one axis of a vector show the shared axes, and
+    # Set All keeps each node's value on an axis left blank.
+    editor.document.apply([
+      D::Operation.set("rotor", "spec.aim", "offset", JSON.parse("[1, 2, 3]")),
+      D::Operation.set("crate", "spec.aim", "offset", JSON.parse("[1, 5, 3]")),
+    ])
+    shown = frame(editor)
+    axes = (0..2).map { |axis| shown.find(test_id: "field:batch:spec.aim:offset:#{axis}").first[Garnet::UI::Editable].field.buffer.text }
+    axes.should eq(["1.0", "", "3.0"])
+    shown.find(test_id: "field:batch:spec.aim:offset:2").first[Garnet::UI::Editable].field.buffer.replace_all("7")
+    press(editor, router, "batch:spec.aim:offset")
+    %w[rotor crate].map { |id| editor.document.property?(id, "spec.aim", "offset") }.should eq([JSON.parse("[1.0, 2.0, 7.0]"), JSON.parse("[1.0, 5.0, 7.0]")])
+    editor.document.undo.should be_true
+    editor.document.property?("crate", "spec.aim", "offset").should eq(JSON.parse("[1.0, 5.0, 3.0]"))
   ensure
     router.try &.close
     editor.try &.close

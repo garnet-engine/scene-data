@@ -1718,6 +1718,23 @@ class Garnet::Editor::Workspace
     end
   end
 
+  # A searchable picker of the nodes entity field *info* may point at:
+  # those with a component of its reference type, or any node.
+  private def entity_picker(info : D::Field, test_id : String, current : Proc(String?), &choose : String? ->) : Entity
+    expected = info.reference_type
+    choices = document.nodes.compact_map do |node|
+      next if expected && document.component_types(node.id).none? { |type| @registry.component_type(type) == expected }
+      E::ReferenceChoice.new(node.id, node.name || node.id, node.name ? node.id : nil)
+    end
+    E::ReferencePicker.new(-> { choices }, current, @font, test_id: test_id, none: !info.required?) do |chosen|
+      command do
+        viewport.cancel
+        @inspector_dirty = true
+        choose.call(chosen)
+      end
+    end.entity
+  end
+
   private def build_batch_inspector(ids : Array(String)) : Nil
     @inspector << label("#{ids.size} entities selected", size: 16_f32)
     revision = document.revision
@@ -1730,23 +1747,54 @@ class Garnet::Editor::Workspace
       section = component_section
       section << label(component_name(type))
       @registry.schema(type).fields.each do |info|
-        next if info.kind.action? || info.kind.entity?
-        properties = ids.map { |id| E::Property.new(document, id, type, info.key) }
-        current = properties.map(&.value).uniq
-        row = inline
-        row << label("Mixed", muted: true, size: 11_f32) if current.size > 1
-        read = value_control(row, info, current.size == 1 ? current.first : nil, "batch:#{type}", info.key)
-        row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
-          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-          viewport.cancel
-          document.edit_component(type, expected_revision: revision) do |draft|
-            properties.each { |property| property.assign(draft, value) }
-          end
-        end
-        section << row
+        next if info.kind.action? || info.read_only?
+        batch_field(section, ids, type, info)
       end
       @inspector << section
     end
+  end
+
+  # One field of the batch inspector: its value or "Mixed", a control that
+  # sets it on every selected node, and Reset All; each is one undo.
+  private def batch_field(section : Entity, ids : Array(String), type : String, info : D::Field) : Nil
+    set = E::PropertySet.new(document, ids, type, info.key)
+    mixed = set.mixed?
+    row = inline
+    row << field_name(info) if info.kind.entity?
+    row << label("Mixed", muted: true, size: 11_f32).tap { |text| text << U::Semantics.new(:text, "Mixed", test_id: "mixed:#{type}:#{info.key}") } if mixed
+    if info.kind.entity?
+      row << spacer
+      row << label(set.common.try(&.as_s?) || (mixed ? "—" : "None"), size: 12_f32)
+      row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+      section << row
+      section << entity_picker(info, "batch-pick:#{type}:#{info.key}", -> { set.common.try(&.as_s?) }) do |chosen|
+        chosen ? set.submit(JSON::Any.new(chosen)) : set.reset
+      end
+      return
+    end
+    if (count = info.kind.components) && mixed
+      # Axes the nodes share show their value; the others are blank and
+      # keep each node's own value unless one is typed.
+      merged = JSON::Any.new(set.common_components(count).map { |item| item || JSON::Any.new(nil) })
+      read = vector_control(row, info, merged, "batch:#{type}", info.key, "field:batch:#{type}:#{info.key}", count, partial: true)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        typed = read.call.try(&.as_a) || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.update do |old|
+          before = old.try(&.as_a?) || [] of JSON::Any
+          JSON::Any.new(typed.map_with_index { |item, index| item.raw.nil? ? (before[index]? || JSON::Any.new(0.0)) : item })
+        end
+      end
+    else
+      read = value_control(row, info, set.common, "batch:#{type}", info.key)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.submit(value)
+      end
+    end
+    row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+    section << row
   end
 
   private def batch_component_picker(ids : Array(String), revision : UInt64) : Nil
@@ -2031,30 +2079,34 @@ class Garnet::Editor::Workspace
       end
       section << ent_bar
       if @open_entity_picker == picker_key
-        candidates = bar
-        expected = info.reference_type
-        document.nodes.each do |node|
-          next if expected && !document.component_types(node.id).any? { |t| @registry.component_type(t) == expected }
-          candidates << button(node.name || node.id, marked: current.try(&.as_s?) == node.id, variant: :quiet) do
-            @open_entity_picker = nil
-            submit_property(property, JSON::Any.new(node.id))
-          end
+        section << entity_picker(info, "pick:#{type}:#{info.key}", -> { current.try(&.as_s?) }) do |chosen|
+          @open_entity_picker = nil
+          chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
         end
-        section << candidates
       end
     end
     if asset_type
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
-      if assets.size <= 6 || @open_asset_picker == picker_key
+      if assets.size <= 6
         options = bar
         assets.each do |asset|
           options << button(asset, marked: current.try(&.as_s?) == asset) do
-            @open_asset_picker = nil
             submit_property(property, JSON::Any.new(asset))
           end
         end
         section << options unless options.children.empty?
+      elsif @open_asset_picker == picker_key
+        choices = assets.map { |asset| E::ReferenceChoice.new(asset, asset) }
+        picker = E::ReferencePicker.new(-> { choices }, -> { current.try(&.as_s?) }, @font,
+          test_id: "pick:#{type}:#{info.key}", none: !info.required?) do |chosen|
+          command do
+            @open_asset_picker = nil
+            @inspector_dirty = true
+            chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
+          end
+        end
+        section << picker.entity
       end
     end
     action_choices(section, id, info, property) if info.kind.action?
@@ -2187,9 +2239,12 @@ class Garnet::Editor::Workspace
   end
 
   # Edits a vector, color or quaternion as one number field per component.
+  # A field per component of a vector or color. With *partial*, a blank
+  # component reads as null (a multi-object edit keeps each node's value
+  # there) instead of being an error.
   private def vector_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
                              test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil,
-                             hooks : FieldHooks? = nil) : Proc(JSON::Any?)
+                             hooks : FieldHooks? = nil, partial : Bool = false) : Proc(JSON::Any?)
     values = current.try(&.as_a?) || [] of JSON::Any
     if info.kind.color?
       swatch = values.map { |item| item.as_f? || item.as_i64?.try(&.to_f64) || 0.0 }
@@ -2210,7 +2265,7 @@ class Garnet::Editor::Workspace
     inputs = Array(U::TextField).new
     controls = Array(Entity).new
     count.times do |index|
-      raw_v = values[index]?.try { |v| D::Properties.number(v).try(&.round(3).to_s) || v.to_json } || ""
+      raw_v = values[index]?.try { |v| v.raw.nil? ? "" : (D::Properties.number(v).try(&.round(3).to_s) || v.to_json) } || ""
       input = U::TextField.new(raw_v, @font, 12_f32)
       control = field(input, "#{name}[#{index}]", test_id: "#{test_id}:#{index}")
       row << control
@@ -2237,6 +2292,7 @@ class Garnet::Editor::Workspace
         nil
       else
         JSON::Any.new(texts.map_with_index do |text, index|
+          next JSON::Any.new(nil) if partial && text.empty?
           number = text.to_f64? || raise D::Error.new("Enter a number for #{info.key}[#{index}]")
           JSON::Any.new(number)
         end)
@@ -2950,6 +3006,7 @@ require "./code_tools"
 require "./multi_scene"
 require "./workspace_hierarchy"
 require "./workspace_tabs"
+require "./reference_picker"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"

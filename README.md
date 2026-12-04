@@ -579,8 +579,16 @@ support to decide whether to update the component in place or rebuild the
 preview. Entity references use scene IDs. Configure an action in the
 Inspector to edit its typed arguments. Shift-click selects a hierarchy range
 and Command-click (Control-click elsewhere) toggles an entity; the click's
-own modifiers decide, so hosts don't report key state. The Inspector marks
-mixed values and can set a field on the whole selection in one undoable edit.
+own modifiers decide, so hosts don't report key state. With several nodes
+selected the Inspector shows each shared field, marked **Mixed** when the
+values differ (a vector shows the axes the nodes share and leaves the rest
+blank, and Set All keeps each node's value on a blank axis), with
+**Set All** and **Reset All** (to the default, or the
+inherited value on a placed scene's node), each one undoable edit through a
+`Garnet::Editor::PropertySet`; entity fields included. **Pick Entity** and
+the **Choose** list of a long asset field are a searchable
+`Garnet::Editor::ReferencePicker` (type to narrow by name, ID or type), which
+other modes can show over their own `ReferenceChoice`s.
 
 The Hierarchy is a virtualized `Garnet::Editor::HierarchyTree`: it keeps
 entities only for the rows on screen, so scenes of thousands of nodes stay
