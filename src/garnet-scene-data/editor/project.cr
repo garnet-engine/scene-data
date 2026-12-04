@@ -234,7 +234,7 @@ module Garnet::Editor
         raise IO::Error.new("#{entry.path} changed during import")
       end
       DataFile.new(entry.reference, source, artifact.source_revision,
-        SceneData::DataDocument.new(registry, File.read(artifact.path), kind: entry.kind))
+        SceneData::DataDocument.new(registry, File.read(source), kind: entry.kind))
     end
 
     # Opens any editable asset *reference* whose kind is registered in *documents*.

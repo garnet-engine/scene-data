@@ -4,6 +4,7 @@ require "./import_settings"
 require "./jobs"
 require "./asset_library"
 require "./build_profile_document"
+require "./data_references"
 
 module Garnet::Editor
   # Holds the open scenes of a project and publishes asset imports to them together.
@@ -63,6 +64,7 @@ module Garnet::Editor
       @active_id = @database.entry(scene || @project.startup(@database)).reference
       @scenes[@active_id] = open(@active_id)
       @transactions = TransactionHistory.new { |reference| open_target?(reference) }
+      bind_data_table_lookup(@registry)
     end
 
     def active : SceneFile
@@ -524,6 +526,7 @@ module Garnet::Editor
       @closed_revisions.clear
       @data_files = data_files
       @asset_files = asset_files
+      bind_data_table_lookup(@registry)
       # Import settings reopen from the new sidecars when next asked for.
       @sidecar_files.clear
       @import_error = nil
@@ -584,6 +587,57 @@ module Garnet::Editor
         SceneTarget.new(scene)
       elsif file = open_document?(reference)
         @documents[file.kind]?.try { |type| AssetTarget.new(file, type, @registry) }
+      end
+    end
+
+    # Lists every scene node and data table row referencing row *row_id* of *table*.
+    def row_used_by(table : String, row_id : String) : Array(RowReferenceUsage)
+      DataReferences.used_by(self, table, row_id)
+    end
+
+    # Renames *old_row* to *new_row* in data table *table* and rewrites every
+    # referencing scene and data table in the project as one atomic transaction.
+    def rename_data_row(table : String, old_row : String, new_row : String) : Transaction
+      DataReferences.rename_row(self, table, old_row, new_row)
+    end
+
+    # Temporarily overlays *tables* (reference => live/scratch DataDocument) on
+    # `@registry.data_table_lookup` for the duration of the block.
+    protected def with_data_overlay(tables : Hash(String, SceneData::DataDocument), &)
+      previous = @registry.data_table_lookup
+      @registry.data_table_lookup = ->(table_ref : String) do
+        canonical = @database.entry?(table_ref).try(&.reference) || table_ref
+        tables[canonical]? || tables[table_ref]? || previous.try(&.call(table_ref))
+      end
+      begin
+        yield
+      ensure
+        @registry.data_table_lookup = previous
+      end
+    end
+
+    private def bind_data_table_lookup(registry : SceneData::Registry) : Nil
+      registry.data_table_lookup = ->(table_ref : String) do
+        canonical = @database.entry?(table_ref).try(&.reference) || table_ref
+        @data_files[canonical]?.try(&.document)
+      end
+      @transactions.wrap_step = ->(transaction : Transaction, undo : Bool, body : Proc(Nil)) do
+        overlay = {} of String => SceneData::DataDocument
+        transaction.steps.each do |step|
+          next unless step.target.kind == "data"
+          target_tree = undo ? step.before : step.after
+          begin
+            overlay[step.target.reference] = SceneData::DataDocument.new(@registry, target_tree)
+          rescue SceneData::Error
+            # Ignore if target tree cannot be instantiated independently.
+          end
+        end
+        if overlay.empty?
+          body.call
+        else
+          with_data_overlay(overlay) { body.call }
+        end
+        nil
       end
     end
 

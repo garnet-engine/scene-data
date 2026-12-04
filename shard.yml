@@ -16,6 +16,10 @@ dependencies:
   garnet-math:
     github: garnet-engine/math
     branch: main
+  # Typed expression language for Data mode column formulas and view filters.
+  garnet-expression:
+    github: garnet-engine/expression
+    branch: main
   # Clip and graph models of the anim and animgraph document kinds.
   garnet-animation:
     github: garnet-engine/animation

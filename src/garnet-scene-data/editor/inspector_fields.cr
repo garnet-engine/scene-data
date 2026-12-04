@@ -176,20 +176,35 @@ class Garnet::Editor::Workspace
   # A starting value for a new *field* value: its default, or an empty one
   # of its kind.
   private def blank_value(field : D::Field) : JSON::Any
-    if value = field.default
-      return value
-    end
+    return field.default.as(JSON::Any) if field.default
+    blank_scalar(field) || blank_structured(field) || blank_components(field.kind) || JSON::Any.new("")
+  end
+
+  private def blank_scalar(field : D::Field) : JSON::Any?
     case field.kind
     when .boolean? then JSON::Any.new(false)
     when .number?  then JSON::Any.new(field.minimum || 0.0)
     when .enum?    then JSON::Any.new(field.options.try(&.first?) || "")
-    when .array?   then JSON::Any.new([] of JSON::Any)
     when .action?  then JSON::Any.new(nil)
-    when .record?
-      JSON::Any.new(field.fields.to_h { |child| {child.key, blank_value(child)} })
-    else
-      blank_components(field.kind) || JSON::Any.new("")
     end
+  end
+
+  private def blank_structured(field : D::Field) : JSON::Any?
+    case field.kind
+    when .array?          then JSON::Any.new([] of JSON::Any)
+    when .record?         then blank_record(field)
+    when .data_reference? then blank_data_reference(field)
+    end
+  end
+
+  private def blank_record(field : D::Field) : JSON::Any
+    JSON::Any.new(field.fields.to_h { |child| {child.key, blank_value(child)} })
+  end
+
+  private def blank_data_reference(field : D::Field) : JSON::Any
+    table = @registry.data_table_ids(field.reference_type).first? || ""
+    row_id = table.empty? ? "" : (@registry.data_table_rows(table).first?.try(&.[0]) || "")
+    JSON::Any.new({"table" => JSON::Any.new(table), "row" => JSON::Any.new(row_id)})
   end
 
   # An identity quaternion, opaque white, or zeros for other vectors.

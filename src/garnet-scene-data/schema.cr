@@ -32,6 +32,7 @@ module Garnet::SceneData
     Enum
     Array
     Record
+    DataReference
 
     # Returns the fixed component count of a vector-like kind, or `nil`.
     def components : Int32?
@@ -83,6 +84,8 @@ module Garnet::SceneData
     getter? read_only : Bool = false
     # A unit shown after numeric values, such as `"m"` or `"°"`.
     getter units : String?
+    # Optional enum table reference backing a text choice field without rebuild.
+    getter enum_table : String?
     @options : ::Array(String)?
     @children : ::Array(Field)?
 
@@ -184,11 +187,30 @@ module Garnet::SceneData
       new(key, :record, required, default: default, fields: fields, label: label)
     end
 
+    # Creates a typed reference to a row in another data table (`{"table": "...", "row": "..."}`).
+    def self.data_reference(key : String, schema_id : String? = nil, *, required = true, default : JSON::Any? = nil,
+                            label : String? = nil) : self
+      new(key, :data_reference, required, default: default, reference_type: schema_id, label: label)
+    end
+
+    # Creates a typed reference to a row in a data table of `Authored` data type *type*.
+    def self.data_reference_of(key : String, type : T.class, *, required = true, default : JSON::Any? = nil,
+                               label : String? = nil) : self forall T
+      new(key, :data_reference, required, default: default, reference_type: T.scene_binding.schema.id, label: label)
+    end
+
+    # Creates a text field backed by an enum table (a table whose schema is `id` + `label`).
+    def self.enum_table(key : String, table : String, *, required = true, default : JSON::Any? = nil,
+                        label : String? = nil) : self
+      new(key, :text, required, default: default, label: label).describe(enum_table: table)
+    end
+
     # A copy with inspector metadata: *doc*, *group*, *visible_if* (a
     # sibling key and the value it must hold), *step*, *read_only* and
-    # *units*, and a *label*. Arguments left nil keep the current value.
+    # *units*, *enum_table*, and a *label*. Arguments left nil keep the current value.
     def describe(*, doc : String? = nil, group : String? = nil, visible_if : Tuple(String, JSON::Any)? = nil,
-                 step : Number? = nil, read_only : Bool? = nil, units : String? = nil, label : String? = nil) : self
+                 step : Number? = nil, read_only : Bool? = nil, units : String? = nil, label : String? = nil,
+                 enum_table : String? = nil) : self
       if step && !(step.to_f64.finite? && step > 0)
         raise ArgumentError.new("Field #{@key} needs a positive step")
       end
@@ -200,11 +222,12 @@ module Garnet::SceneData
       copy.read_only = read_only unless read_only.nil?
       units.try { |value| copy.units = value }
       label.try { |value| copy.label = value }
+      enum_table.try { |value| copy.enum_table = value }
       copy
     end
 
     protected setter doc : String?, group : String?, visible_if : Tuple(String, JSON::Any)?, step : Float64?,
-      read_only : Bool, units : String?, label : String?
+      read_only : Bool, units : String?, label : String?, enum_table : String?
 
     # Whether the field shows when its sibling values are *values* (see `#visible_if`).
     def visible?(values : Hash(String, JSON::Any)) : Bool
@@ -245,6 +268,7 @@ module Garnet::SceneData
         step.try { |value| json.field "step", value }
         json.field "read_only", true if read_only?
         units.try { |value| json.field "units", value }
+        enum_table.try { |value| json.field "enum_table", value }
         @options.try { |value| json.field "options", value }
         element.try { |value| json.field "element", value }
         json.field "fields", fields if kind.record?
@@ -291,7 +315,7 @@ module Garnet::SceneData
           check_number(number, "#{location}[#{index}]") unless kind.color? || kind.quaternion?
           number
         end
-        if kind.quaternion? && numbers.sum { |number| number * number } <= 0
+        if kind.quaternion? && numbers.sum { |part| part * part } <= 0
           raise invalid(location, "a nonzero quaternion", value)
         end
       when .enum?
@@ -303,6 +327,12 @@ module Garnet::SceneData
         raise invalid(location, "an array", value) unless value.as_a?
       when .record?
         raise invalid(location, "an object", value) unless value.as_h?
+      when .data_reference?
+        entry = value.as_h?
+        unless entry && (entry.keys - %w[table row]).empty? &&
+               entry["table"]?.try(&.as_s?).presence && entry["row"]?.try(&.as_s?).presence
+          raise invalid(location, %(a data reference {"table": "...", "row": "..."}), value)
+        end
       end
     end
 
@@ -346,6 +376,13 @@ module Garnet::SceneData
     # Returns the field with *key*, or `nil`.
     def field?(key : String) : Field?
       @fields.find(&.key.==(key))
+    end
+
+    # Whether this schema defines an enum table (`id` row key + a single `label` text field,
+    # or `id` and `label` text fields), usable to back choice fields without a rebuild.
+    def enum_table? : Bool
+      return true if @fields.size == 1 && @fields[0].key == "label" && @fields[0].kind.text?
+      @fields.size == 2 && @fields.all?(&.kind.text?) && @fields.map(&.key).sort == %w[id label]
     end
 
     # Writes this schema's description for tools and inspection protocols.
