@@ -55,6 +55,9 @@ module Garnet::SceneData
       new
         .register(DataDocumentType.new("data"))
         .register(DataDocumentType.new("material", default_schema: "garnet.material_asset", default_table: false))
+        .register(MaterialGraphDocumentType.new)
+        .register(MaterialFunctionDocumentType.new)
+        .register(ShaderDocumentType.new)
         .register(AnimClipDocumentType.new)
         .register(AnimGraphDocumentType.new)
     end

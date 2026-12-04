@@ -33,6 +33,9 @@ dependencies:
   garnet-ui:
     github: garnet-engine/ui
     branch: main
+  garnet-ui-graph:
+    github: garnet-engine/ui-graph
+    branch: main
   garnet-code-editor:
     github: garnet-engine/code-editor
     branch: main
