@@ -439,7 +439,8 @@ module Garnet::Editor
     end
 
     # Builds a `SceneData::DocumentRegistry` with the built-in kinds (`"data"`,
-    # `"material"`) plus every kind registered by discovered `DocumentPlugin`s.
+    # `"material"`, `"anim"`, `"animgraph"`) plus every kind registered by
+    # discovered `DocumentPlugin`s.
     def document_registry : SceneData::DocumentRegistry
       registry = SceneData::DocumentRegistry.default
       plugins(DocumentPlugin).each(&.register(registry))

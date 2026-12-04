@@ -264,9 +264,9 @@ ensure
 end
 
 describe Garnet::SceneData::DocumentRegistry do
-  it "includes built-in data and material kinds and discovers DocumentPlugins" do
+  it "includes the built-in data, material and animation kinds and discovers DocumentPlugins" do
     defaults = Garnet::SceneData::DocumentRegistry.default
-    defaults.kinds.should eq(["data", "material"])
+    defaults.kinds.should eq(["anim", "animgraph", "data", "material"])
     expect_raises(Garnet::SceneData::Error, /Unknown asset document kind/) { defaults["unknown"] }
 
     discovered = Garnet::Editor::PluginSet.discover.document_registry
