@@ -266,13 +266,15 @@ module Garnet::Editor
       update_camera
     end
 
-    # Moves the camera and `#focus` by *right* and *up*, in multiples of
-    # the distance to the focus.
-    def pan(right : Number, up : Number) : Nil
+    # Moves the camera and `#focus` by *right*, *up* and *forward* (along
+    # the ground, the way the camera faces), in multiples of the distance
+    # to the focus.
+    def pan(right : Number, up : Number, *, forward : Number = 0) : Nil
       step = @distance
       sin_y = ::Math.sin(@yaw).to_f32
       cos_y = ::Math.cos(@yaw).to_f32
-      @focus = V.new(@focus.x + cos_y * right.to_f32 * step, @focus.y + up.to_f32 * step, @focus.z - sin_y * right.to_f32 * step)
+      r, f = right.to_f32 * step, forward.to_f32 * step
+      @focus = V.new(@focus.x + cos_y * r - sin_y * f, @focus.y + up.to_f32 * step, @focus.z - sin_y * r - cos_y * f)
       update_camera
     end
 
@@ -293,6 +295,16 @@ module Garnet::Editor
     def frame(id : String) : Nil
       transform = @document.configuration(id, Transform3D::BINDING)
       look_at(transform.position + V.new(0_f32, 0.8_f32, 0_f32))
+    end
+
+    # Points the camera at the newest placed node, else the pawn, else the
+    # middle of the stage.
+    def frame : Nil
+      if id = subjects.last? || (@document.nodes.any?(&.id.==(PAWN)) ? PAWN : nil)
+        frame(id)
+      else
+        look_at(V.new(0_f32, 0.8_f32, 0_f32))
+      end
     end
 
     # Where the orbit camera is.

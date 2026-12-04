@@ -1,0 +1,133 @@
+require "spec"
+require "garnet-ui/testing"
+require "../src/garnet-scene-data/standard_3d"
+require "../src/garnet-scene-data/world_3d"
+require "../src/garnet-scene-data/editor/sandbox_input"
+
+module EditorSandboxInputSpec
+  alias U = Garnet::UI
+  alias L = Garnet::Layout
+
+  CRATE = <<-JSON
+    {"version":1,"root":{"id":"crate","components":[
+      {"type":"garnet.transform3d","version":1,"values":{"y":0.5}}]}}
+    JSON
+
+  def self.stage : Garnet::Editor::SandboxStage
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+    registry.scene_asset("props.crate", CRATE)
+    Garnet::Editor::SandboxStage.new(registry)
+  end
+
+  # A 300×200 sandbox view filling the driver, plus a button beside it to
+  # take focus away.
+  def self.driver(input : Garnet::Editor::SandboxInput) : U::TestDriver
+    root = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(400), height: L::Length.points(200), direction: :row)))
+    view = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(300), height: L::Length.points(200))))
+    root << input.attach(view)
+    root << U::Widgets.button(style: U::Style.new(layout: L::Style.new(width: L::Length.points(100), height: L::Length.points(200))))
+    U::TestDriver.new(root, 400, 200)
+  end
+
+  def self.drag(driver : U::TestDriver, from : {Float32, Float32}, to : {Float32, Float32},
+                modifiers = Garnet::Input::Modifiers::None) : Nil
+    driver.router.modifiers = modifiers
+    driver.router.move(*from)
+    driver.router.down
+    driver.router.move(*to)
+    driver.router.up
+    driver.router.modifiers = Garnet::Input::Modifiers::None
+  end
+
+  def self.close?(a : Float32, b : Float32) : Bool
+    (a - b).abs < 0.001
+  end
+end
+
+describe Garnet::Editor::SandboxInput do
+  it "orbits on a drag, pans on a Shift-drag and dollies on a primary-modifier drag" do
+    stage = EditorSandboxInputSpec.stage
+    input = Garnet::Editor::SandboxInput.new(stage)
+    driver = EditorSandboxInputSpec.driver(input)
+    yaw, pitch, distance, focus = stage.yaw, stage.pitch, stage.distance, stage.focus
+
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {160_f32, 90_f32})
+    EditorSandboxInputSpec.close?(stage.yaw, yaw - 10 * Garnet::Editor::SandboxInput::ORBIT_PER_PIXEL).should be_true
+    EditorSandboxInputSpec.close?(stage.pitch, pitch - 10 * Garnet::Editor::SandboxInput::ORBIT_PER_PIXEL).should be_true
+    stage.focus.should eq(focus)
+    input.dragging?.should be_false
+
+    input.view_height = 200_f32
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {150_f32, 120_f32}, Garnet::Input::Modifiers::Shift)
+    # Dragging down by a tenth of the view moves the focus up by a tenth of
+    # the view's height at the focus distance.
+    EditorSandboxInputSpec.close?(stage.focus.y - focus.y, distance * Garnet::Editor::SandboxInput::VIEW_HEIGHT * 0.1_f32).should be_true
+    stage.distance.should eq(distance)
+
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {150_f32, 80_f32}, Garnet::UI.primary_modifier)
+    stage.distance.should be < distance
+
+    # The camera entity follows once the stage runs.
+    stage.start
+    before = stage.camera_matrix
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {170_f32, 100_f32}, Garnet::Input::Modifiers::Alt)
+    stage.camera_matrix.should_not eq(before)
+    camera = stage.camera || raise "The running stage has no camera"
+    camera[Garnet::Scene::Components::Transform3D].matrix.should eq(stage.camera_matrix)
+    stage.stop
+  end
+
+  it "zooms with the wheel like the scene viewport" do
+    stage = EditorSandboxInputSpec.stage
+    driver = EditorSandboxInputSpec.driver(Garnet::Editor::SandboxInput.new(stage))
+    distance = stage.distance
+    driver.router.wheel(150, 100, -36).should eq(-36)
+    EditorSandboxInputSpec.close?(stage.distance, distance * Math.exp(-36 * 0.004).to_f32).should be_true
+    driver.router.wheel(350, 100, 36).should eq(0)
+  end
+
+  it "takes camera keys while focused and lets other keys fall through" do
+    stage = EditorSandboxInputSpec.stage
+    driver = EditorSandboxInputSpec.driver(Garnet::Editor::SandboxInput.new(stage))
+    # Unfocused, the view doesn't see keys.
+    driver.press(Garnet::Input::Key::F).should be_false
+
+    driver.pointer_click(150, 100)
+    driver.router.key_focused?.should be_true
+    crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(4_f32, 0_f32, -2_f32))
+    driver.press(Garnet::Input::Key::F).should be_true
+    stage.focus.should eq(stage.document.configuration(crate, Garnet::SceneData::Transform3D::BINDING).position + Garnet::Math::Vec3.new(0_f32, 0.8_f32, 0_f32))
+
+    focus, yaw, distance = stage.focus, stage.yaw, stage.distance
+    driver.press(Garnet::Input::Key::Up).should be_true
+    # Up moves forward along the ground, the way the camera faces.
+    stage.focus.y.should eq(focus.y)
+    (stage.focus - focus).length.should be > 0
+    driver.press(Garnet::Input::Key::Left, Garnet::Input::Modifiers::Alt).should be_true
+    EditorSandboxInputSpec.close?(stage.yaw, yaw + Garnet::Editor::SandboxInput::ORBIT_STEP).should be_true
+    driver.press(Garnet::Input::Key::Equal).should be_true
+    stage.distance.should be < distance
+
+    # Shortcut chords and unused keys reach the editor.
+    driver.press(Garnet::Input::Key::F, Garnet::UI.primary_modifier).should be_false
+    driver.press(Garnet::Input::Key::Up, Garnet::Input::Modifiers::Control).should be_false
+    driver.press(Garnet::Input::Key::Q).should be_false
+  end
+
+  it "frames the pawn, or the middle of an empty stage" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+    stage = Garnet::Editor::SandboxStage.new(registry, pawn: true)
+    stage.orbit(1, 0.2)
+    stage.pan(3, 0)
+    stage.frame
+    stage.focus.should eq(stage.document.configuration(Garnet::Editor::SandboxStage::PAWN, Garnet::SceneData::Transform3D::BINDING).position + Garnet::Math::Vec3.new(0_f32, 0.8_f32, 0_f32))
+    empty = Garnet::Editor::SandboxStage.new(registry)
+    empty.pan(3, 0)
+    empty.frame
+    empty.focus.should eq(Garnet::Math::Vec3.new(0_f32, 0.8_f32, 0_f32))
+  end
+end

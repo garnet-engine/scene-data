@@ -236,13 +236,6 @@ editor = WorkshopEditor.new(source, family, output, layout, project_session: ses
 router = U::Router.new(on_error: ->(error : Exception) { editor.report(error) })
 
 Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture_path || smoke || project_smoke)) do |host|
-  window = host.window
-  editor.selection_modifiers = -> do
-    shift = window.key(GLFW::Key::LeftShift).press? || window.key(GLFW::Key::RightShift).press?
-    toggle = window.key(GLFW::Key::LeftSuper).press? || window.key(GLFW::Key::RightSuper).press? ||
-             window.key(GLFW::Key::LeftControl).press? || window.key(GLFW::Key::RightControl).press?
-    {shift, toggle}
-  end
   renderer = Garnet::OpenGL::Renderer.new
   input = U::GLFWInput.new(host.window, router, escape_closes: false,
     on_unhandled_key: ->(key : GLFW::Key, action : GLFW::Action, mods : GLFW::Modifiers) {

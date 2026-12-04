@@ -104,8 +104,6 @@ class Garnet::Editor::Workspace
   def selection_revision : UInt64
     @nodes.revision
   end
-
-  property selection_modifiers : Proc(Tuple(Bool, Bool)) = -> { {false, false} }
   getter saved : String
   getter diagnostics = Garnet::Diagnostics.new
   @world = Garnet::World.new
@@ -597,8 +595,10 @@ class Garnet::Editor::Workspace
     @inspector_dirty = true
   end
 
-  private def select_hierarchy(id : String) : Nil
-    range, toggle = selection_modifiers.call
+  # Selects hierarchy row *id*: with *range* (Shift) every row from the
+  # selected one to it, with *toggle* (⌘, or Ctrl elsewhere) adding or
+  # removing it, else only it.
+  private def select_hierarchy(id : String, range : Bool = false, toggle : Bool = false) : Nil
     if range && (anchor = selection) && (start = @visible_ids.index(anchor)) && (stop = @visible_ids.index(id))
       first, last = start <= stop ? {start, stop} : {stop, start}
       select_nodes(@visible_ids[first..last].reject { |item| item == id } + [id])
@@ -1450,7 +1450,10 @@ class Garnet::Editor::Workspace
         U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
           height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
       interaction = item[U::Interactive].state
-      interaction.on(:click) { |event| event.defer { select_hierarchy(node.id) } }
+      interaction.on(:click) do |event|
+        range, toggle = event.shift?, event.primary?
+        event.defer { select_hierarchy(node.id, range, toggle) }
+      end
       picked = @nodes
       node_id = node.id
       row << U::Bind.apply(-> { {picked.ids.includes?(node_id), interaction.hovered? || interaction.focused?} }) do |entity, (selected, hover)|
