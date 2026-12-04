@@ -59,8 +59,10 @@ module Garnet::Editor
   #
   # It also opens profiling sessions (`.gprof`) recorded by player builds
   # (`garnet run --profiling`) and shows their statistics instead of the
-  # Preview's: frame times and hitches, render passes, systems, GC and
-  # memory, markers and counters.
+  # Preview's: frame times and hitches, a timeline of one frame (a lane per
+  # thread, systems at their start times), render passes, systems, GC and
+  # memory, markers and counters. Sessions recorded on Android and iOS
+  # devices are pulled off the device first (`profiler.pull_from_device`).
   @[Mode(id: "profiler", title: "Profiler", order: 25)]
   class ProfilerMode < EditorMode
     private alias U = Garnet::UI
@@ -77,6 +79,10 @@ module Garnet::Editor
     @seen : UInt64?
     # Whether the passes panel lists session files to open.
     getter? choosing = false
+    # The session frame the timeline shows; `nil` shows the slowest one.
+    getter timeline_frame : UInt32? = nil
+    # Whether a pull from a device is running.
+    getter? pulling = false
 
     def setup : Nil
       context.commands.register("profiler.refresh", "Refresh Frame Profile", category: "Profiler", mode: "profiler") do
@@ -94,6 +100,11 @@ module Garnet::Editor
         context.switch_mode("profiler")
         open_latest_session
       end
+      context.commands.register("profiler.pull_from_device", "Pull Profile Sessions from Device", category: "Profiler",
+        enabled: -> { !@pulling }) do
+        context.switch_mode("profiler")
+        pull_from_device
+      end
       context.commands.register("profiler.close_session", "Close Profile Session", category: "Profiler", mode: "profiler",
         enabled: -> { !context.workspace.profile_session.nil? }) do
         close_session
@@ -106,10 +117,36 @@ module Garnet::Editor
       invalidate
     end
 
+    # Shows frame *frame* of the open session on the timeline, or the
+    # slowest frame for `nil`.
+    def select_frame(frame : Int?) : Nil
+      @timeline_frame = frame.try(&.to_u32)
+      invalidate
+    end
+
+    # Copies the sessions a profiling build recorded on a connected Android
+    # or iOS device (or a booted simulator) into the project in a job, then
+    # opens the newest; see `Workspace#pull_profile_sessions`. Failures are
+    # logged to the console.
+    def pull_from_device(platform : String? = nil, device : String? = nil) : Nil
+      return if @pulling
+      @pulling = true
+      invalidate
+      context.workspace.pull_profile_sessions(platform, device) do |result|
+        @pulling = false
+        if result.is_a?(JSON::Any) && result["opened"]?.try(&.as_s?)
+          @choosing = false
+          @timeline_frame = nil
+        end
+        invalidate
+      end
+    end
+
     # Opens the session at *path*. Returns whether it could be read; when
     # not, the console says why.
     def open_session(path : String) : Bool
       context.workspace.open_profile_session(path)
+      @timeline_frame = nil
       @choosing = false
       invalidate
       true
@@ -131,6 +168,7 @@ module Garnet::Editor
     # Closes the open session and shows the Preview again.
     def close_session : Nil
       @choosing = false
+      @timeline_frame = nil
       context.workspace.close_profile_session
       invalidate
     end
@@ -154,17 +192,17 @@ module Garnet::Editor
       view
       workspace = context.workspace
       if session = workspace.profile_session
-        sig = {:session, workspace.profile_session_revision}.hash
+        sig = {:session, workspace.profile_session_revision, @timeline_frame, @pulling}.hash
         return if sig == @seen
         @seen = sig
         summary = session.summary
         rebuild_session_summary(summary, workspace.profile_session_path)
-        rebuild_session_passes(summary)
+        rebuild_session_passes(session, summary)
         rebuild_session_systems(summary)
         return
       end
       if @choosing
-        sig = {:choosing, workspace.profile_session_revision}.hash
+        sig = {:choosing, workspace.profile_session_revision, @pulling}.hash
         return if sig == @seen
         @seen = sig
         rebuild_chooser
@@ -236,6 +274,12 @@ module Garnet::Editor
       end
       panel << make_button("Export JSON", test_id: "profiler-export") { export_dump }
       panel << make_button("Open Session…", test_id: "profiler-open-session") { choose_session }
+      panel << pull_button
+    end
+
+    private def pull_button : Entity
+      text = @pulling ? "Pulling from Device…" : "Pull from Device"
+      make_button(text, marked: @pulling, test_id: "profiler-pull-device") { pull_from_device }
     end
 
     private def rebuild_chooser : Nil
@@ -246,13 +290,14 @@ module Garnet::Editor
           @choosing = false
           invalidate
         end
+        summary << pull_button
       end
       if panel = @passes_panel
         clear_children(panel)
         panel << make_label("Profile Sessions", size: 14_f32)
         files = context.workspace.profile_session_files
         if files.empty?
-          panel << make_label("No .gprof files in the project. Record one with `garnet run --profiling`.",
+          panel << make_label("No .gprof files in the project. Record one with `garnet run --profiling`, or pull one from a device.",
             size: 12_f32, muted: true, test_id: "profiler-no-sessions")
         end
         root = context.session.try(&.project.root) || Dir.current
@@ -285,12 +330,14 @@ module Garnet::Editor
                           "#{summary.allocated_kilobytes_per_frame.mean.round(1)} KB/frame",
         size: 12_f32, muted: true, test_id: "profiler-session-gc")
       panel << make_button("Open Session…", test_id: "profiler-open-session") { choose_session }
+      panel << pull_button
       panel << make_button("Close Session", test_id: "profiler-close-session") { close_session }
     end
 
-    private def rebuild_session_passes(summary : Garnet::Profile::Summary) : Nil
+    private def rebuild_session_passes(session : Garnet::Profile::Session, summary : Garnet::Profile::Summary) : Nil
       panel = @passes_panel || return
       clear_children(panel)
+      add_timeline(panel, session)
       panel << make_label("Frame Times", size: 14_f32)
       bounds = Garnet::Profile::Summary::HISTOGRAM_BOUNDS
       summary.histogram.each_with_index do |count, index|
@@ -302,7 +349,8 @@ module Garnet::Editor
       summary.hitches.each do |hitch|
         markers = hitch.markers.empty? ? "" : " · #{hitch.markers.join(", ")}"
         gc = hitch.gc_pause_milliseconds > 0 ? " · GC #{hitch.gc_pause_milliseconds} ms" : ""
-        panel << make_label("Frame #{hitch.frame}: #{hitch.milliseconds} ms#{gc}#{markers}", size: 12_f32, test_id: "profiler-hitch:#{hitch.frame}")
+        panel << make_button("Frame #{hitch.frame}: #{hitch.milliseconds} ms#{gc}#{markers}", marked: @timeline_frame == hitch.frame,
+          test_id: "profiler-hitch:#{hitch.frame}") { select_frame(hitch.frame) }
       end
       panel << make_label("Render Passes", size: 14_f32)
       panel << make_label("No render passes recorded", size: 12_f32, muted: true) if summary.passes.empty?
@@ -312,6 +360,81 @@ module Garnet::Editor
                             "#{pass.triangles.round.to_i64} tris · CPU p50 #{pass.cpu_milliseconds.p50.round(3)} / p95 #{pass.cpu_milliseconds.p95.round(3)} ms#{gpu}",
           size: 12_f32, test_id: "profiler-pass:#{index}:#{pass.name}")
       end
+    end
+
+    # Width of a timeline lane's track, in layout units.
+    TIMELINE_WIDTH = 560_f32
+    LANE_HEIGHT    =  18_f32
+    LANE_LABEL     =  72_f32
+    # Spans narrower than this show no name.
+    SPAN_LABEL_MIN = 44_f32
+    GC_FILL        = Garnet::Color.srgb(0.85_f32, 0.38_f32, 0.32_f32)
+    TRACK_FILL     = Garnet::Color.srgb(0.13_f32, 0.15_f32, 0.18_f32)
+    PHASE_FILLS    = {
+      Garnet::Color.srgb(0.29_f32, 0.52_f32, 0.85_f32),
+      Garnet::Color.srgb(0.36_f32, 0.68_f32, 0.47_f32),
+      Garnet::Color.srgb(0.78_f32, 0.6_f32, 0.28_f32),
+      Garnet::Color.srgb(0.6_f32, 0.45_f32, 0.8_f32),
+      Garnet::Color.srgb(0.3_f32, 0.66_f32, 0.72_f32),
+    }
+
+    # One frame of the session laid out in time: a lane per thread with its
+    # spans placed at their start, then the frame's markers and passes.
+    private def add_timeline(panel : Entity, session : Garnet::Profile::Session) : Nil
+      panel << make_label("Frame Timeline", size: 14_f32)
+      frame = @timeline_frame || Workspace.slowest_profile_frame(session)
+      timeline = frame.try { |index| session.timeline(index) }
+      unless timeline
+        panel << make_label("No frame to show", size: 12_f32, muted: true, test_id: "profiler-timeline")
+        return
+      end
+      which = @timeline_frame ? "" : " (slowest)"
+      estimated = timeline.estimated? ? " · start times estimated (older session format)" : ""
+      header = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, gap: 8_f32, shrink: 0_f32)))
+      header << make_label("Frame #{timeline.frame}#{which} · interval #{timeline.interval_ms.round(2)} ms · work #{timeline.work_ms.round(2)} ms · " \
+                           "span #{timeline.span_ms.round(2)} ms#{estimated}", size: 12_f32, test_id: "profiler-timeline")
+      header << make_button("Slowest Frame", test_id: "profiler-timeline-slowest") { select_frame(nil) } if @timeline_frame
+      panel << header
+      scale = (TIMELINE_WIDTH / timeline.span_ms.clamp(0.001, nil)).to_f32
+      timeline.lanes.each { |lane| panel << timeline_lane(lane, scale) }
+      unless timeline.markers.empty?
+        text = timeline.markers.map { |marker| "#{marker.name} @ #{marker.start_ms.round(2)} ms" }.join(" · ")
+        panel << make_label("Markers: #{text}", size: 12_f32, muted: true, test_id: "profiler-timeline-markers")
+      end
+      timeline.passes.each_with_index do |pass, index|
+        gpu = pass.gpu_ms.try { |value| " · GPU #{value.round(3)} ms" } || ""
+        panel << make_label("Pass #{pass.name} · CPU #{pass.cpu_ms.round(3)} ms#{gpu} · #{pass.draws} draws · #{pass.triangles} tris",
+          size: 12_f32, muted: true, test_id: "profiler-timeline-pass:#{index}:#{pass.name}")
+      end
+    end
+
+    private def timeline_lane(lane : Garnet::Profile::TimelineLane, scale : Float32) : Entity
+      row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, gap: 6_f32, shrink: 0_f32)))
+      name = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(LANE_LABEL), shrink: 0_f32), clip: true))
+      name << make_label(lane.name, size: 11_f32, muted: true, test_id: "profiler-lane:#{lane.lane}")
+      row << name
+      track = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(TIMELINE_WIDTH),
+        height: L::Length.points(LANE_HEIGHT), shrink: 0_f32), clip: true))
+      track << U::BoxStyle.new(fill: TRACK_FILL)
+      lane.spans.each { |span| track << timeline_span(lane, span, scale) }
+      row << track
+      row
+    end
+
+    private def timeline_span(lane : Garnet::Profile::TimelineLane, span : Garnet::Profile::TimelineSpan, scale : Float32) : Entity
+      width = (span.milliseconds * scale).to_f32.clamp(2_f32, nil)
+      block = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(width), height: L::Length.points(LANE_HEIGHT),
+        x: (span.start_ms * scale).to_f32, y: 0_f32, absolute: true), clip: true))
+      fill = lane.lane == Garnet::Profile::Timeline::GC_LANE ? GC_FILL : PHASE_FILLS[span.phase.bytes.sum(&.to_i) % PHASE_FILLS.size]
+      block << U::BoxStyle.new(fill: fill, radius: 2_f32)
+      runs = span.runs > 1 ? " ×#{span.runs}" : ""
+      description = "#{span.name} (#{span.phase}) · #{span.start_ms.round(3)}–#{span.end_ms.round(3)} ms#{runs}"
+      block << U::Semantics.new(:text, description, test_id: "profiler-span:#{lane.lane}:#{span.name}")
+      if width >= SPAN_LABEL_MIN
+        block << U::Widgets.label(U::Label.new(span.name, context.font, 10_f32, FOREGROUND),
+          U::Style.new(layout: L::Style.new(padding: 2_f32), clip: true))
+      end
+      block
     end
 
     private def rebuild_session_systems(summary : Garnet::Profile::Summary) : Nil

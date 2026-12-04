@@ -11,6 +11,29 @@ private def test_font : Garnet::Text::FontFamily
   Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
 end
 
+# Answers `simctl get_app_container` with a directory standing in for a
+# simulator app's data container, and fails every other tool.
+private class SimulatorRunner < Garnet::CLI::ProfilePull::Runner
+  getter calls = [] of Array(String)
+  @lock = Thread::Mutex.new
+
+  def initialize(@container : String)
+  end
+
+  def run(command : String, arguments : Array(String)) : Garnet::CLI::ProfilePull::Result
+    @lock.synchronize { @calls << arguments }
+    if command == "xcrun" && arguments[0, 2] == ["simctl", "get_app_container"]
+      Garnet::CLI::ProfilePull::Result.new(0, "#{@container}\n", "")
+    else
+      Garnet::CLI::ProfilePull::Result.new(1, "", "#{command}: unavailable in specs")
+    end
+  end
+
+  def run_to_file(command : String, arguments : Array(String), path : String) : Garnet::CLI::ProfilePull::Result
+    run(command, arguments)
+  end
+end
+
 private def call_mcp(editor : Garnet::Editor::Workspace, url : String, tool : String,
                      arguments = {} of String => JSON::Any) : JSON::Any
   token = editor.mcp.try(&.token) || raise "MCP not started"
@@ -252,7 +275,7 @@ describe "V3 Materials and Profiler workspaces" do
         end
         update = Garnet::Schedule::Phase::Update.value.to_u8
         recorded = Garnet::Profile::Session.new({"backend" => JSON::Any.new("metal")}, ["game.ai", "scene", "boss_spawn"], frames,
-          frames.map { |frame| Garnet::Profile::SystemSample.new(frame.index, 0_u16, update, 1_u16, 1_000_000_i64) },
+          frames.map { |frame| Garnet::Profile::SystemSample.new(frame.index, 0_u16, update, 1_u16, 1_000_000_i64, frame.start_ns + 500_000, 0_u8) },
           frames.map { |frame| Garnet::Profile::PassSample.new(frame.index, 1_u16, 2_000_000_i64, 3_000_000_i64, 7, 9, 900_i64) },
           [Garnet::Profile::MarkerSample.new(4_u32, 2_u16, 64_000_000_i64)], [] of Garnet::Profile::CounterSample,
           [Garnet::Profile::GCPauseSample.new(4_u32, 65_000_000_i64, 3_000_000_i64, 1_000_000_i64)])
@@ -290,6 +313,34 @@ describe "V3 Materials and Profiler workspaces" do
         ids = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a.compact_map { |node| node["test_id"]?.try(&.as_s?) }
         %w[profiler-summary profiler-session-frames profiler-session-gc profiler-pass:0:scene profiler-system:game.ai
           profiler-hitch:4 profiler-marker:4:boss_spawn profiler-close-session].each { |id| ids.should contain(id) }
+        # The timeline shows the slowest frame: its system at its start on the
+        # World lane, the GC pause on its own lane, and the frame's passes.
+        %w[profiler-timeline profiler-lane:0 profiler-span:0:game.ai profiler-lane:-1 profiler-timeline-pass:0:scene
+          profiler-timeline-markers profiler-pull-device].each { |id| ids.should contain(id) }
+        ids.should_not contain("profiler-timeline-slowest")
+        mode.timeline_frame.should be_nil
+        mode.select_frame(2)
+        editor.frame(1200_f32, 800_f32)
+        nodes = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a
+        ids = nodes.compact_map { |node| node["test_id"]?.try(&.as_s?) }
+        ids.should contain("profiler-timeline-slowest")
+        ids.should_not contain("profiler-lane:-1")
+        mode.select_frame(nil)
+        mode.timeline_frame.should be_nil
+
+        timeline = call_mcp(editor, url, "get_profile_timeline")["structuredContent"]
+        timeline["frame"].should eq(4)
+        timeline["path"].should eq(path)
+        world = timeline["lanes"].as_a.find! { |lane| lane["lane"] == 0 }
+        world["name"].should eq("World thread")
+        world["spans"][0]["name"].should eq("game.ai")
+        world["spans"][0]["start_ms"].as_f.should eq(0.5)
+        world["spans"][0]["milliseconds"].as_f.should eq(1.0)
+        timeline["lanes"].as_a.any? { |lane| lane["lane"] == -1 }.should be_true
+        timeline["passes"][0]["name"].should eq("scene")
+        timeline["markers"][0]["name"].should eq("boss_spawn")
+        call_mcp(editor, url, "get_profile_timeline", {"frame" => JSON::Any.new(1_i64)})["structuredContent"]["frame"].should eq(1)
+        call_mcp(editor, url, "get_profile_timeline", {"frame" => JSON::Any.new(99_i64)})["isError"].as_bool.should be_true
 
         summary = call_mcp(editor, url, "get_profile_summary")["structuredContent"]
         summary["path"].should eq(path)
@@ -313,6 +364,67 @@ describe "V3 Materials and Profiler workspaces" do
         editor.profile_session_path.should eq(path)
       ensure
         editor.close
+      end
+    end
+  end
+
+  it "pulls profile sessions from a device into the project and opens the newest" do
+    with_v3_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, test_font, session.active.path,
+        project_session: session, plugins: plugins)
+      container = File.tempname("garnet-simulator-container")
+      begin
+        documents = File.join(container, "Documents")
+        Dir.mkdir_p(documents)
+        frames = [Garnet::Profile::FrameSample.new(0_u32, 0_i64, 16_000_000_i64, 8_000_000_i64, 0_i64, 0_i64, 0_i64, 0_u32, 0_i64, 0, 0_i64)]
+        empty = Garnet::Profile::Session.new({} of String => JSON::Any, [] of String, frames, [] of Garnet::Profile::SystemSample,
+          [] of Garnet::Profile::PassSample, [] of Garnet::Profile::MarkerSample, [] of Garnet::Profile::CounterSample,
+          [] of Garnet::Profile::GCPauseSample)
+        empty.write(File.join(documents, "ios-1.gprof"))
+        empty.write(File.join(documents, "ios-2.gprof"))
+        File.write(File.join(documents, "notes.txt"), "not a session")
+        runner = SimulatorRunner.new(container)
+        editor.profile_pull_runner = runner
+        editor.frame(1200_f32, 800_f32)
+        url = editor.start_mcp
+
+        pulled = call_mcp(editor, url, "pull_profile_sessions", {"platform" => JSON::Any.new("ios-simulator")})["structuredContent"]
+        destination = File.join(project.root, ".garnet", "profiles")
+        pulled["platform"].should eq("ios-simulator")
+        pulled["sessions"].as_a.map(&.["path"].as_s).should eq([File.join(destination, "ios-1.gprof"), File.join(destination, "ios-2.gprof")])
+        pulled["opened"].should eq(File.join(destination, "ios-2.gprof"))
+        editor.profile_session_path.should eq(File.join(destination, "ios-2.gprof"))
+        runner.calls.should contain(["simctl", "get_app_container", "booted", project.definition.app_id, "data"])
+
+        # Failures come back as tool errors and land in the console.
+        File.delete(File.join(documents, "ios-1.gprof"))
+        File.delete(File.join(documents, "ios-2.gprof"))
+        failed = call_mcp(editor, url, "pull_profile_sessions", {"platform" => JSON::Any.new("ios-simulator")})
+        failed["isError"].as_bool.should be_true
+        failed["content"][0]["text"].as_s.should contain("No profile sessions")
+        bad = call_mcp(editor, url, "pull_profile_sessions", {"platform" => JSON::Any.new("windows-phone")})
+        bad["isError"].as_bool.should be_true
+
+        # The Profiler's command runs the same pull.
+        empty.write(File.join(documents, "ios-3.gprof"))
+        editor.close_profile_session
+        mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.profiler")})
+        mode.pull_from_device("ios-simulator")
+        mode.pulling?.should be_true
+        deadline = Time.instant + 10.seconds
+        while mode.pulling?
+          raise "pull timed out" if Time.instant > deadline
+          editor.frame(1200_f32, 800_f32)
+          sleep 2.milliseconds
+        end
+        editor.profile_session_path.should eq(File.join(destination, "ios-3.gprof"))
+      ensure
+        editor.close
+        FileUtils.rm_rf(container)
       end
     end
   end
