@@ -27,7 +27,7 @@ module Garnet::Editor
   # crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
   # stage.frame(crate)
   # stage.start
-  # panel << context.workspace.sandbox_view(stage) # draws it through its camera
+  # panel << context.sandbox_view(stage) # draws it through its camera
   # ```
   #
   # Outside the editor, call `#advance` yourself every frame.

@@ -867,7 +867,7 @@ stage = context.open_sandbox(pawn: true)
 crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
 stage.frame(crate) # point the camera at it
 stage.start        # simulate
-panel << context.workspace.sandbox_view(stage)
+panel << context.sandbox_view(stage)
 # later
 context.close_sandbox(stage)
 ```
@@ -896,7 +896,8 @@ context.close_sandbox(stage)
 - **Camera.** `orbit(yaw, pitch)`, `pan(right, up, forward:)`,
   `zoom(factor)`, `look_at(point, distance)`, `frame(id)` and `frame` (the
   newest placed asset, else the pawn) steer the camera around its `focus`.
-- **Drawing and input.** `Workspace#sandbox_view(stage)` is a panel that
+- **Drawing and input.** `Context#sandbox_view(stage)` (and
+  `Workspace#sandbox_view`) is a panel that
   draws the running stage through its camera with the viewport's renderer
   (`WorkshopViewport#render`), the way the game view draws Preview, and
   steers the camera from its UI events (`SandboxInput`): drag (or Alt-drag)

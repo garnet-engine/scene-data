@@ -39,6 +39,10 @@ module Garnet::Editor
 
     # Stops and forgets a sandbox stage.
     abstract def close_sandbox(stage : SandboxStage) : Nil
+
+    # A panel that draws *stage* through its orbit camera, steered by
+    # dragging, the wheel and keys while it has focus.
+    abstract def sandbox_view(stage : SandboxStage) : Garnet::Entity
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top
