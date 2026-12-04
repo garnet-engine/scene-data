@@ -41,6 +41,10 @@ class Garnet::Editor::WorkshopViewport
   private SCENE_CLEAR = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 1_f32)
 
   getter scene_panel : Garnet::Entity, game_panel : Garnet::Entity
+  # The scene a source scene is edited in the context of: its preview and
+  # the node placing the source (see `#backdrop`).
+  record Backdrop, instance : D::Instance, placement : String
+
   record SceneView, projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)),
     handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance,
     shapes : Array(Tuple(String, Array(Point))) = [] of Tuple(String, Array(Point))
@@ -69,6 +73,12 @@ class Garnet::Editor::WorkshopViewport
   @painted_hud : U::Frame?
   @painted_game : GameView?
   @presented : Presentation?
+
+  # What the Scene view drew last: its projection, the pickable draws of
+  # the edited scene's nodes and the gizmo handles.
+  def scene_view : SceneView?
+    @presented.try(&.scene)
+  end
 
   def projection : G::ViewportProjection?
     @presented.try(&.scene).try(&.projection)
@@ -126,10 +136,16 @@ class Garnet::Editor::WorkshopViewport
   property game_resolution : Tuple(Int32, Int32)?
   property pixel_scale = {1_f32, 1_f32}
   property scene_renderer : SceneRenderer?
+  # A scene drawn dimmed around the one being edited, lined up so the
+  # edited scene sits where *placement* places it (see
+  # `Workspace#edit_in_context`). The placement itself is left out.
+  property backdrop : Backdrop?
   property on_place : Proc(V, Nil)?
   getter scene_time : Float32 = 0_f32
   @scene = Garnet::Scene.new
   @camera = Garnet::Entity.new
+  # Views the backdrop from where `@camera` stands relative to the edited scene.
+  @backdrop_camera = Garnet::Entity.new
   @view : U::Root?
   @play_view : U::Root?
   @play_input : U::Router?
@@ -239,6 +255,7 @@ class Garnet::Editor::WorkshopViewport
                  @on_error : Proc(Exception, Nil), @on_select : Proc(String?, Nil)? = nil, *,
                  @camera_id = "camera", @hud_id = "hud")
     @world.adopt(@camera)
+    @world.adopt(@backdrop_camera)
     @scene_panel = panel
     @game_panel = panel
     @scene_panel << U::ContentPaint.new { |canvas, w, h| draw_scene(canvas, w, h) }
@@ -376,6 +393,9 @@ class Garnet::Editor::WorkshopViewport
     end
     found ? {low, high} : nil
   end
+
+  # The gizmo and handle under the pointer, if any (see `GizmoContext#hovered`).
+  getter hover_handle : Tuple(String, String)?
 
   # How far the 3D editor camera is from its focus.
   def camera_distance : Float32
@@ -889,7 +909,8 @@ class Garnet::Editor::WorkshopViewport
       matrix = entity[S::Transform]? ? @scene.world_transform(entity) : M.identity
       center = pivot.center? ? shape_center(id) : nil
       return E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
-        snap: snap_settings, matrix: matrix, center: center, scale: 70_f32 / @zoom2d, canvas: canvas, view2d: true, ids: ids)
+        snap: snap_settings, matrix: matrix, center: center, scale: 70_f32 / @zoom2d, canvas: canvas, view2d: true, ids: ids,
+        hovered: @hover_handle)
     end
     matrix = entity[S::Transform3D]? ? @scene.world_transform_3d(entity) : M.identity
     center = pivot.center? ? bounds_center(draws, ids.to_set) : nil
@@ -898,7 +919,7 @@ class Garnet::Editor::WorkshopViewport
     vertex = ->(point : Point) { nearest_vertex(projection, others, point) }
     E::GizmoContext.new(@document, id, entity, projection, tool: tool, space: space, pivot: pivot,
       snap: snap_settings, matrix: matrix, center: center, scale: @distance * 0.11_f32,
-      surface: surface, vertex: vertex, canvas: canvas, ids: ids)
+      surface: surface, vertex: vertex, canvas: canvas, ids: ids, hovered: @hover_handle)
   end
 
   # The center of the world bounds of the draws of nodes *ids*, or nil
@@ -962,6 +983,22 @@ class Garnet::Editor::WorkshopViewport
       end
     end
     handles.concat(context.handles)
+    ring_hovered(canvas, context.handles)
+  end
+
+  # The handle under *point* when nothing is being dragged.
+  private def hovered_handle(point : Point) : Tuple(String, String)?
+    return if @drag || @marquee || @motion
+    view = @presented.try(&.scene) || return
+    handle_at(view, point).try { |found| {found.gizmo, found.id} }
+  end
+
+  private def ring_hovered(canvas : G::Recorder, handles : Array(E::GizmoHandle)) : Nil
+    hovered = @hover_handle || return
+    handle = handles.find { |item| {item.gizmo, item.id} == hovered } || return
+    radius = {handle.radius * 0.75_f32, 6_f32}.max
+    canvas.stroke(Garnet::Vector::Path.circle(handle.point[0], handle.point[1], radius), Garnet::Color::WHITE,
+      Garnet::Vector::Stroke.new(width: 1.5_f32))
   end
 
   private def motion(point : Point) : Nil
@@ -974,6 +1011,7 @@ class Garnet::Editor::WorkshopViewport
       return
     end
     @hover_point = nil
+    @hover_handle = hovered_handle(point)
     if drag = @drag
       drag.move(point)
     elsif marquee = @marquee
@@ -1003,6 +1041,11 @@ class Garnet::Editor::WorkshopViewport
     @camera << S::Transform3D.new(matrix.translate(0_f32, 0_f32, @distance))
     target = target_for(w, h)
     instance = @document.preview
+    clear = SCENE_CLEAR
+    if (backdrop = @backdrop) && draw_backdrop(canvas, backdrop, instance, w, h)
+      # The edited scene draws over the dimmed backdrop.
+      clear = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)
+    end
     draws = [] of Tuple(String, G::Draw3D)
     rect = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
     selected = @selection.current.try { |id| @document.preview[id]? }
@@ -1022,7 +1065,7 @@ class Garnet::Editor::WorkshopViewport
                 custom.call(canvas, instance, active_camera, target, rect, selected, draws, true)
               else
                 ids = @document.nodes.to_h { |node| {instance[node.id], node.id} }
-                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, SCENE_CLEAR, debug_view: debug_view) do |owner, draw|
+                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, clear, debug_view: debug_view) do |owner, draw|
                   if id = ids[owner]?
                     draws << {id, draw}
                   end
@@ -1050,6 +1093,33 @@ class Garnet::Editor::WorkshopViewport
     draw_gizmos(canvas, projection, selected, draws, handles) if selected && !tool.place?
     @painted_scene = SceneView.new(projection, draws, handles, markers, instance)
   end
+
+  # Draws *backdrop* through the editor camera moved into its scene's
+  # space, without its placement, then dims it. Returns whether it drew.
+  private def draw_backdrop(canvas : G::Recorder, backdrop : Backdrop, instance : D::Instance, w : Float32, h : Float32) : Bool
+    context = backdrop.instance
+    return false if context.root.dead? || instance.root.dead?
+    place = context[backdrop.placement]? || return false
+    @world.adopt(context.root) unless context.root.world.same?(@world)
+    # Edited-scene space to backdrop space: where the placement puts the
+    # scene's root, undoing the root's own transform.
+    root = @scene.world_transform_3d(instance.root).inverse? || return false
+    into = @scene.world_transform_3d(place) * root
+    @backdrop_camera << @camera[S::Camera3D]
+    @backdrop_camera << S::Transform3D.new(into * @camera[S::Transform3D].matrix)
+    saved = place[S::Visibility]?
+    place << S::Visibility.new(false)
+    begin
+      rect = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
+      @scene.draw_3d(canvas, context.root, @backdrop_camera, target_for(w, h), rect, SCENE_CLEAR)
+    ensure
+      saved ? (place << saved) : place.delete(S::Visibility)
+    end
+    canvas.fill(Garnet::Vector::Path.rect(0, 0, w, h), BACKDROP_DIM)
+    true
+  end
+
+  private BACKDROP_DIM = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 0.55_f32)
 
   private def draw_game(canvas : G::Recorder, w : Float32, h : Float32) : Nil
     return unless w > 1 && h > 1 && (instance = game)

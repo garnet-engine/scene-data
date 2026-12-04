@@ -530,7 +530,9 @@ nearest mesh vertex. The snap menu also sets the grid size (as do the
 `scene.grid.finer` and `scene.grid.coarser` commands); the grid doubles its
 spacing as the camera backs away. These settings are saved with the dock
 layout. Gizmos act on `GizmoContext#ids` (the whole selection), so
-contributed gizmos can edit several nodes at once too.
+contributed gizmos can edit several nodes at once too. The Scene view rings
+the handle under the pointer, and `GizmoContext#hovered?` lets a gizmo draw
+its hovered handle its own way.
 Rotation follows the pointer around the gizmo's center.
 
 **2D View** in the Scene view menu shows nodes with a `garnet.transform2d`
@@ -541,14 +543,21 @@ the marker at its frame's corner), dragging a node moves it, and a drag
 over empty space box-selects every node it touches. Move, Rotate and Scale
 use 2D handles (`Transform2DGizmo`) with the same space, pivot and snap
 settings, and drag the whole selection like the 3D ones. A scene with 2D nodes and no 3D ones opens in the 2D view, and
-each scene remembers the view it was last shown in. Reusable-scene
+each scene remembers the view it was last shown in. A scene mixing 2D and
+3D nodes keeps them in separate views, as Godot does: selecting a 2D node
+(in the Hierarchy, say) switches to the 2D view and a 3D node back to 3D.
+Reusable-scene
 instances support [field and structural overrides](#instance-overrides-nesting-and-variants):
 the inspector of a placed node adds and removes its components and the
 hierarchy adds and deletes its children. The hierarchy marks nodes an
 instance added with `+` and overridden source nodes with `*`. The inspector
 says where a node comes from, with **Apply** and **Revert** for the node and
 for each overridden component, **Restore** for removed components and nodes,
-**Open Source Scene**, and on the placement **Apply All**, **Revert All** and
+**Open Source Scene**, **Edit in Context** (`scene.edit_in_context`: the
+source scene opens with the placing scene drawn dimmed around it, lined up
+where the placement puts it and left out of picking; **Exit Context** or
+`scene.exit_context` goes back with the placement selected), and on the
+placement **Apply All**, **Revert All** and
 **Create Variant** (a variant of the placed scene that keeps its current
 overrides, written next to it). Applying saves the source scene. Edits of an
 open source scene show in the scenes that place it when you switch back to
@@ -556,7 +565,10 @@ them. The `scene.apply_to_source` and `scene.revert_overrides` commands act
 on the selection. An overridden field has its own **Apply** and **Reset**,
 and a placement lists every override (`Document#instance_changes`), each
 with **Apply** and **Revert**; MCP's `get_overrides` returns the same list
-as `changes`.
+as `changes`. A placement also lists the other scenes that place its
+source, and a scene asset's inspector lists every scene placing it
+(`ProjectSession#scenes_placing`, from the import's dependencies; MCP's
+`get_overrides` returns them as `placed_in`).
 
 **Make Reusable Scene from Selection** (`scene.create_prefab`, or MCP's
 `create_prefab` with an ID) turns sibling nodes and their children into a
@@ -579,8 +591,28 @@ support to decide whether to update the component in place or rebuild the
 preview. Entity references use scene IDs. Configure an action in the
 Inspector to edit its typed arguments. Shift-click selects a hierarchy range
 and Command-click (Control-click elsewhere) toggles an entity; the click's
-own modifiers decide, so hosts don't report key state. The Inspector marks
-mixed values and can set a field on the whole selection in one undoable edit.
+own modifiers decide, so hosts don't report key state. With several nodes
+selected the Inspector shows each shared field, marked **Mixed** when the
+values differ (a vector shows the axes the nodes share and leaves the rest
+blank, and Set All keeps each node's value on a blank axis), with
+**Set All** and **Reset All** (to the default, or the
+inherited value on a placed scene's node), each one undoable edit through a
+`Garnet::Editor::PropertySet`; entity fields included. **Pick Entity** and
+the **Choose** list of a long asset field are a searchable
+`Garnet::Editor::ReferencePicker` (type to narrow by name, ID or type), which
+other modes can show over their own `ReferenceChoice`s. Dropping a
+Hierarchy row on an entity field (one node's or the multi-object one)
+points it at that node, as one undo.
+An asset field names its asset by file name; **Show** reveals the asset in
+the Project dock (its folder opened, its tile marked) without changing the
+selection, and dropping a Project asset of the field's kind on the field
+sets it, as one undo.
+
+The Hierarchy's search box filters by `SceneData::NodeQuery`
+(`Document#find_nodes`, MCP `find_nodes`): words match node IDs and
+names, `t:word` a component type or label (`t:light`, `t:mesh`), and `-`
+negates a term (`t:mesh -crate`); matches show in place under their
+ancestors, in every open scene.
 
 The Hierarchy is a virtualized `Garnet::Editor::HierarchyTree`: it keeps
 entities only for the rows on screen, so scenes of thousands of nodes stay
@@ -598,7 +630,9 @@ and are saved with the dock layout. These are the `scene.select_all`,
 `scene.copy`, `scene.cut`, `scene.paste`, `scene.hide`, `scene.lock` and
 `scene.show_all` commands.
 
-Drag hierarchy items onto another to reparent every selected node, or drag a beacon from
+Drag hierarchy items onto another to reparent every selected node (onto a
+row's top or bottom edge to place them before or after it instead; a
+`TreeSource` gets the `DropPlace`), or drag a beacon from
 Project into Scene to place an instance. The Console can reveal the entity
 involved in a validation error. The chevron at the right of each Hierarchy,
 Inspector, and lower panel header collapses that panel to a strip. Use the
@@ -935,9 +969,11 @@ With several scenes open, the Hierarchy lists all of them:
 
 The open scenes also show as tabs over the Scene view, with a `•` on each
 one that has unsaved changes: click a tab to switch, and its × to close the
-scene (a scene with unsaved changes stays open until it is saved). The
-`scene.close`, `scene.next_tab` and `scene.previous_tab` commands do the
-same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
+scene. Closing a scene with unsaved changes asks first: Save, Don't Save
+or Cancel. Scenes that place a scene closed without saving show it as
+saved again, and a scene saved and closed reopens from its file before
+the next import. The `scene.close`, `scene.close_discard` (no question),
+`scene.next_tab` and `scene.previous_tab` commands do the same. The strip is a `Garnet::Editor::DocumentTabs` fed by a
 `DocumentTabSource`, which other modes can use for their own documents.
 
 A trailing `*` marks unsaved changes. Choosing a node in another scene makes
@@ -1055,9 +1091,16 @@ CI covers this end to end on a GPU-less runner with Mesa llvmpipe.
 
 With a project open, the Project dock browses its assets: folders from the
 asset paths (with a path bar back up), a kind filter, and a thumbnail grid
-or a list (search shows matches from every folder). Thumbnails come from
-each importer (`AssetDatabase#thumbnail`) in the `Graphics::Thumbnail`
-format; linked format shards make them for textures and for models.
+or a list. Search shows matches from every folder and takes the asset
+library's query language (`AssetDatabase#find`: words, `kind:`, `ext:`,
+`in:`, `uses:`, `usedby:`, `is:used|named|failed|stale|missing`, `-` to
+negate), as the Assets mode does; an invalid query says why. Thumbnails
+come from each importer (`AssetDatabase#thumbnail`) in the
+`Graphics::Thumbnail` format, made in the background by the
+`ThumbnailCache` every mode shares (`Context#thumbnails`); a tile shows
+its kind's initial until its thumbnail is ready. Linked format shards
+make them for textures and for models. Thumbnail jobs are routine
+(`Workspace#routine_job?`): the status bar and console leave them out.
 Selecting an asset shows its thumbnail and, under **Import Settings**, the
 fields its importer declares (`Content::SettingField`); changing one writes
 the sidecar and reimports in the background (`ProjectSession#update_asset_settings`).

@@ -136,6 +136,14 @@ class Garnet::Editor::Workspace
   @game_start : Entity
   @toolbar_menus = [] of Entity
   @inspector_menus = [] of Entity
+  # The inspector's entity reference fields a hierarchy row can be
+  # dropped on, with what a drop sets; rebuilt with the inspector.
+  @reference_drops = [] of Tuple(Entity, Proc(String, Nil))
+  # The inspector's asset fields a Project dock asset can be dropped on:
+  # the field, its asset kind and what a drop sets.
+  @asset_drops = [] of Tuple(Entity, String, Proc(String, Nil))
+  # The asset `#reveal_asset` last showed in the Project dock.
+  getter revealed_asset : String?
   @hierarchy_menus = [] of Entity
   @filter : U::TextField
   @filtered = ""
@@ -495,6 +503,11 @@ class Garnet::Editor::Workspace
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && (selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+    c.register("scene.edit_in_context", "Edit Source Scene in Context", category: "Scene", mode: scenes,
+      enabled: -> { !@project_session.nil? && !selection.try { |id| document.override_origin(id) }.nil? }) do
+      selection.try { |id| document.override_origin(id).try { |origin| edit_in_context(origin[0]) } }
+    end
+    c.register("scene.exit_context", "Exit Context", category: "Scene", mode: scenes, enabled: -> { !@editing_context.nil? }) { exit_context }
     c.register("scene.create_prefab", "Make Reusable Scene from Selection", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && !selected_ids.empty? }) do
       create_prefab(unused_asset_id((selection || "prefab").split('/').last))
@@ -609,6 +622,22 @@ class Garnet::Editor::Workspace
     @nodes.ids = selected
     @nodes.current = selected.last?
     @inspector_dirty = true
+    selected.last?.try { |id| follow_view(id) }
+  end
+
+  # Shows the view that draws node *id*: the 2D view for a node with only a
+  # 2D transform, the 3D view for one with only a 3D transform. A scene
+  # mixing both keeps them in separate views, as Godot does, and selecting
+  # a node (in the Hierarchy, say) switches to its view.
+  private def follow_view(id : String) : Nil
+    types = document.component_types(id)
+    two_d = types.includes?(D::Standard2D::Transform2D.scene_binding.schema.id)
+    three_d = types.includes?(E::Transform::TYPE)
+    if two_d && !three_d && !viewport.view2d?
+      set_view_2d
+    elsif three_d && !two_d && viewport.view2d?
+      set_projection(viewport.planar?)
+    end
   end
 
   private def reveal(id : String?) : Nil
@@ -1067,9 +1096,12 @@ class Garnet::Editor::Workspace
       @filtered = @filter.buffer.text
       @hierarchy_dirty = true
     end
+    sync_context
     if @filtered_assets != @asset_filter.buffer.text
       @filtered_assets = @asset_filter.buffer.text
       build_project
+    else
+      sync_thumbnails
     end
     if @filtered_palette != @palette_filter.buffer.text
       @filtered_palette = @palette_filter.buffer.text
@@ -1184,6 +1216,10 @@ class Garnet::Editor::Workspace
 
   private def build_scene_tools : Nil
     @scene_tools.children.to_a.each &.kill!
+    if context = @editing_context
+      @scene_tools << label("In #{context[0]}", muted: true, size: 12_f32)
+      @scene_tools << button("Exit Context", variant: :quiet, test_id: "exit-context") { exit_context }
+    end
     if session = @project_session
       scene_name = document.nodes.first.name || session.active_id
       if session.scene_ids.size == 1
@@ -1477,6 +1513,8 @@ class Garnet::Editor::Workspace
     @inspector.children.to_a.each &.kill!
     @inspector_menus.each &.kill!
     @inspector_menus.clear
+    @reference_drops.clear
+    @asset_drops.clear
     if @show_import && (session = @project_session)
       show_import_form(session)
       return
@@ -1509,6 +1547,11 @@ class Garnet::Editor::Workspace
           users.each { |reference| @inspector << button(reference) { inspect_asset(reference) } }
         end
         if asset.kind == "scene"
+          placing = session.scenes_placing(asset.reference)
+          unless placing.empty?
+            @inspector << label("Placed in", muted: true)
+            placing.each { |scene| @inspector << button(scene, test_id: "placed-in:#{scene}") { open_scene(scene) } }
+          end
           @inspector << button("Open Scene", test_id: "asset-open") { open_scene(asset.reference) }
           @inspector << button("Place Instance", test_id: "asset-place") { place_asset(asset.reference, V.new) }
         end
@@ -1718,6 +1761,23 @@ class Garnet::Editor::Workspace
     end
   end
 
+  # A searchable picker of the nodes entity field *info* may point at:
+  # those with a component of its reference type, or any node.
+  private def entity_picker(info : D::Field, test_id : String, current : Proc(String?), &choose : String? ->) : Entity
+    expected = info.reference_type
+    choices = document.nodes.compact_map do |node|
+      next if expected && document.component_types(node.id).none? { |type| @registry.component_type(type) == expected }
+      E::ReferenceChoice.new(node.id, node.name || node.id, node.name ? node.id : nil)
+    end
+    E::ReferencePicker.new(-> { choices }, current, @font, test_id: test_id, none: !info.required?) do |chosen|
+      command do
+        viewport.cancel
+        @inspector_dirty = true
+        choose.call(chosen)
+      end
+    end.entity
+  end
+
   private def build_batch_inspector(ids : Array(String)) : Nil
     @inspector << label("#{ids.size} entities selected", size: 16_f32)
     revision = document.revision
@@ -1730,23 +1790,55 @@ class Garnet::Editor::Workspace
       section = component_section
       section << label(component_name(type))
       @registry.schema(type).fields.each do |info|
-        next if info.kind.action? || info.kind.entity?
-        properties = ids.map { |id| E::Property.new(document, id, type, info.key) }
-        current = properties.map(&.value).uniq
-        row = inline
-        row << label("Mixed", muted: true, size: 11_f32) if current.size > 1
-        read = value_control(row, info, current.size == 1 ? current.first : nil, "batch:#{type}", info.key)
-        row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
-          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-          viewport.cancel
-          document.edit_component(type, expected_revision: revision) do |draft|
-            properties.each { |property| property.assign(draft, value) }
-          end
-        end
-        section << row
+        next if info.kind.action? || info.read_only?
+        batch_field(section, ids, type, info)
       end
       @inspector << section
     end
+  end
+
+  # One field of the batch inspector: its value or "Mixed", a control that
+  # sets it on every selected node, and Reset All; each is one undo.
+  private def batch_field(section : Entity, ids : Array(String), type : String, info : D::Field) : Nil
+    set = E::PropertySet.new(document, ids, type, info.key)
+    mixed = set.mixed?
+    row = inline
+    row << field_name(info) if info.kind.entity?
+    row << label("Mixed", muted: true, size: 11_f32).tap { |text| text << U::Semantics.new(:text, "Mixed", test_id: "mixed:#{type}:#{info.key}") } if mixed
+    if info.kind.entity?
+      row << spacer
+      row << label(set.common.try(&.as_s?) || (mixed ? "—" : "None"), size: 12_f32)
+      row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+      section << row
+      reference_drop_zone(row) { |target| set.submit(JSON::Any.new(target)) }
+      section << entity_picker(info, "batch-pick:#{type}:#{info.key}", -> { set.common.try(&.as_s?) }) do |chosen|
+        chosen ? set.submit(JSON::Any.new(chosen)) : set.reset
+      end
+      return
+    end
+    if (count = info.kind.components) && mixed
+      # Axes the nodes share show their value; the others are blank and
+      # keep each node's own value unless one is typed.
+      merged = JSON::Any.new(set.common_components(count).map { |item| item || JSON::Any.new(nil) })
+      read = vector_control(row, info, merged, "batch:#{type}", info.key, "field:batch:#{type}:#{info.key}", count, partial: true)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        typed = read.call.try(&.as_a) || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.update do |old|
+          before = old.try(&.as_a?) || [] of JSON::Any
+          JSON::Any.new(typed.map_with_index { |item, index| item.raw.nil? ? (before[index]? || JSON::Any.new(0.0)) : item })
+        end
+      end
+    else
+      read = value_control(row, info, set.common, "batch:#{type}", info.key)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.submit(value)
+      end
+    end
+    row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+    section << row
   end
 
   private def batch_component_picker(ids : Array(String), revision : UInt64) : Nil
@@ -1940,7 +2032,7 @@ class Garnet::Editor::Workspace
     elsif asset_type
       row << field_name(info)
       row << spacer
-      row << label(current.try(&.as_s?) || "None", size: 12_f32)
+      row << label(asset_title(current.try(&.as_s?)), size: 12_f32)
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
@@ -1951,6 +2043,8 @@ class Garnet::Editor::Workspace
         end
       end
       browse_asset(row, id, type, info, asset_type)
+      show_in_project(row, current.try(&.as_s?), "show-asset:#{type}:#{info.key}")
+      asset_drop_zone(row, asset_type) { |asset| submit_property(property, JSON::Any.new(asset)) }
     else
       commit = ->(val : JSON::Any) do
         if bound = binding
@@ -2030,31 +2124,36 @@ class Garnet::Editor::Workspace
         @inspector_dirty = true
       end
       section << ent_bar
+      reference_drop_zone(section) { |target| submit_property(property, JSON::Any.new(target)) }
       if @open_entity_picker == picker_key
-        candidates = bar
-        expected = info.reference_type
-        document.nodes.each do |node|
-          next if expected && !document.component_types(node.id).any? { |t| @registry.component_type(t) == expected }
-          candidates << button(node.name || node.id, marked: current.try(&.as_s?) == node.id, variant: :quiet) do
-            @open_entity_picker = nil
-            submit_property(property, JSON::Any.new(node.id))
-          end
+        section << entity_picker(info, "pick:#{type}:#{info.key}", -> { current.try(&.as_s?) }) do |chosen|
+          @open_entity_picker = nil
+          chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
         end
-        section << candidates
       end
     end
     if asset_type
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
-      if assets.size <= 6 || @open_asset_picker == picker_key
+      if assets.size <= 6
         options = bar
         assets.each do |asset|
           options << button(asset, marked: current.try(&.as_s?) == asset) do
-            @open_asset_picker = nil
             submit_property(property, JSON::Any.new(asset))
           end
         end
         section << options unless options.children.empty?
+      elsif @open_asset_picker == picker_key
+        choices = assets.map { |asset| E::ReferenceChoice.new(asset, asset) }
+        picker = E::ReferencePicker.new(-> { choices }, -> { current.try(&.as_s?) }, @font,
+          test_id: "pick:#{type}:#{info.key}", none: !info.required?) do |chosen|
+          command do
+            @open_asset_picker = nil
+            @inspector_dirty = true
+            chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
+          end
+        end
+        section << picker.entity
       end
     end
     action_choices(section, id, info, property) if info.kind.action?
@@ -2187,9 +2286,12 @@ class Garnet::Editor::Workspace
   end
 
   # Edits a vector, color or quaternion as one number field per component.
+  # A field per component of a vector or color. With *partial*, a blank
+  # component reads as null (a multi-object edit keeps each node's value
+  # there) instead of being an error.
   private def vector_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
                              test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil,
-                             hooks : FieldHooks? = nil) : Proc(JSON::Any?)
+                             hooks : FieldHooks? = nil, partial : Bool = false) : Proc(JSON::Any?)
     values = current.try(&.as_a?) || [] of JSON::Any
     if info.kind.color?
       swatch = values.map { |item| item.as_f? || item.as_i64?.try(&.to_f64) || 0.0 }
@@ -2210,7 +2312,7 @@ class Garnet::Editor::Workspace
     inputs = Array(U::TextField).new
     controls = Array(Entity).new
     count.times do |index|
-      raw_v = values[index]?.try { |v| D::Properties.number(v).try(&.round(3).to_s) || v.to_json } || ""
+      raw_v = values[index]?.try { |v| v.raw.nil? ? "" : (D::Properties.number(v).try(&.round(3).to_s) || v.to_json) } || ""
       input = U::TextField.new(raw_v, @font, 12_f32)
       control = field(input, "#{name}[#{index}]", test_id: "#{test_id}:#{index}")
       row << control
@@ -2237,6 +2339,7 @@ class Garnet::Editor::Workspace
         nil
       else
         JSON::Any.new(texts.map_with_index do |text, index|
+          next JSON::Any.new(nil) if partial && text.empty?
           number = text.to_f64? || raise D::Error.new("Enter a number for #{info.key}[#{index}]")
           JSON::Any.new(number)
         end)
@@ -2297,6 +2400,45 @@ class Garnet::Editor::Workspace
   # How a field shows *value* in a text box.
   private def field_text(value : JSON::Any?) : String
     value.try { |given| given.raw.nil? ? "" : (given.as_s? || given.to_json) } || ""
+  end
+
+  # Lets a hierarchy row dropped on *zone* set an entity reference: the
+  # block gets the dropped node's ID.
+  private def reference_drop_zone(zone : Entity, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @reference_drops << {zone, assign}
+  end
+
+  # Lets a Project dock asset of *kind* dropped on *zone* set an asset
+  # field: the block gets the asset's reference.
+  private def asset_drop_zone(zone : Entity, kind : String, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @asset_drops << {zone, kind, assign}
+  end
+
+  # What dropping an asset of *kind* at window point *x*, *y* sets, if it
+  # is over an asset field of that kind.
+  private def asset_drop_at(x : Float32, y : Float32, kind : String) : Proc(String, Nil)?
+    @asset_drops.each do |(zone, wanted, assign)|
+      next unless wanted == kind
+      rect = zone[U::Bounds]?.try(&.rect) || next
+      return assign if rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+    end
+  end
+
+  # How an asset field shows asset *reference*: its file name when the
+  # project has it (an unnamed asset's reference is its GUID), else the
+  # reference itself.
+  private def asset_title(reference : String?) : String
+    return "None" unless reference
+    @project_session.try(&.database.entry?(reference)).try { |entry| File.basename(entry.path) } || reference
+  end
+
+  # A button that shows asset *reference* in the Project dock, when the
+  # project has it.
+  private def show_in_project(row : Entity, reference : String?, test_id : String) : Nil
+    return unless reference && @project_session.try(&.database.entry?(reference))
+    row << button("Show", variant: :quiet, test_id: test_id) { reveal_asset(reference) }
   end
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
@@ -2592,35 +2734,36 @@ class Garnet::Editor::Workspace
   @asset_kind : String?
   @asset_grid = true
   @project_menus = [] of Entity
-  @thumbnails = {} of String => G::Texture?
+  @project_thumbnails = 0_u64
+  @own_thumbnails : E::ThumbnailCache?
 
   # The asset browser: folders, a kind filter, and the assets of the open
   # folder (or every match while searching) as a thumbnail grid or a list.
+  # The search box takes the library's query language
+  # (`Content::AssetQuery`: words, `kind:`, `ext:`, `in:`, `uses:`,
+  # `usedby:`, `is:`, `-` to negate), as the Assets mode does.
   private def build_project : Nil
     @project_entries.children.to_a.each &.kill!
     @project_menus.each &.kill!
     @project_menus.clear
+    @project_thumbnails = project_thumbnails.revision
     if session = @project_session
       database = session.database
-      query = @filtered_assets.downcase
+      query = @filtered_assets.strip
       entries = database.entries.sort_by(&.path)
       @project_entries << asset_toolbar(entries.map(&.kind).uniq.sort!)
-      if query.empty?
-        asset_folders(entries).each do |folder|
-          @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
-            @asset_folder = folder
-            build_project
-          end
-        end
-      end
-      visible = entries.select do |asset|
-        next false if (kind = @asset_kind) && asset.kind != kind
-        if query.empty?
-          asset_dir(asset.path) == @asset_folder
-        else
-          asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
-        end
-      end
+      visible = if query.empty?
+                  asset_folders(database).each do |folder|
+                    @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
+                      @asset_folder = folder
+                      build_project
+                    end
+                  end
+                  entries.select { |asset| asset_dir(asset.path) == @asset_folder }
+                else
+                  asset_matches(database, query)
+                end
+      visible.select! { |asset| asset.kind == @asset_kind } if @asset_kind
       if @asset_grid
         grid = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
         visible.each { |asset| grid << asset_tile(database, asset) }
@@ -2633,6 +2776,38 @@ class Garnet::Editor::Workspace
     elsif sample = @sample_asset
       @project_entries << asset_row(sample[0], sample[1], true, test_id: "asset:#{sample[0].split('.').last}")
     end
+  end
+
+  # The assets matching search *query*, or none (and why) when the query
+  # is not valid.
+  private def asset_matches(database : Content::AssetDatabase, query : String) : Array(Content::AssetDatabase::Entry)
+    database.find(query)
+  rescue error : ArgumentError
+    message = error.message || "Invalid search"
+    @project_entries << label(message, muted: true, size: 12_f32).tap do |text|
+      text << U::Semantics.new(:text, message, test_id: "asset-search-error")
+    end
+    [] of Content::AssetDatabase::Entry
+  end
+
+  # Searches the Project dock's assets for *query* (see `#build_project`),
+  # as typing in its search box does.
+  def asset_search(query : String) : Nil
+    @asset_filter.buffer.replace_all(query)
+  end
+
+  # Asset thumbnails, made in the background and shared with the other
+  # modes (`Context#thumbnails`).
+  private def project_thumbnails : E::ThumbnailCache
+    @mode_context.try(&.thumbnails) || (@own_thumbnails ||= E::ThumbnailCache.new(job_runner))
+  end
+
+  # Rebuilds the asset browser (and an inspected asset) when thumbnails
+  # it waits for are ready.
+  private def sync_thumbnails : Nil
+    return if project_thumbnails.revision == @project_thumbnails
+    build_project
+    @inspector_dirty = true if @asset_selected
   end
 
   # The open folder's path, the kind filter and the grid/list switch.
@@ -2664,14 +2839,9 @@ class Garnet::Editor::Workspace
   end
 
   # The folders directly inside the open folder.
-  private def asset_folders(entries : Array(Content::AssetDatabase::Entry)) : Array(String)
+  private def asset_folders(database : Content::AssetDatabase) : Array(String)
     prefix = @asset_folder.empty? ? "" : "#{@asset_folder}/"
-    entries.compact_map do |asset|
-      next unless asset.path.starts_with?(prefix)
-      rest = asset.path[prefix.size..]
-      slash = rest.index('/') || next
-      "#{prefix}#{rest[0, slash]}"
-    end.uniq.sort!
+    database.folders.select { |folder| folder.starts_with?(prefix) && !folder.lchop(prefix).includes?('/') }
   end
 
   private def asset_dir(path : String) : String
@@ -2691,14 +2861,8 @@ class Garnet::Editor::Workspace
     caption = label(File.basename(asset.path), size: 11_f32)
     caption << caption[U::Style].with_layout(L::Style.new(width: L::Length.points(THUMBNAIL_SIZE + 14)))
     tile << caption
-    if asset.kind == "scene"
-      tile[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(reference, point) } }
-        end
-      end
-    end
+    tile << U::BoxStyle.new(fill: :accent, radius: 4_f32) if reference == @revealed_asset
+    wire_asset_drag(tile, reference, asset.kind)
     tile
   end
 
@@ -2725,17 +2889,10 @@ class Garnet::Editor::Workspace
     end
   end
 
-  # The decoded thumbnail of *asset*, cached by its revision and settings;
-  # nil when its importer makes none or it fails to import.
+  # The thumbnail of *asset*, or nil while it is being made or when its
+  # importer makes none (see `ThumbnailCache`).
   private def thumbnail(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry) : G::Texture?
-    key = "#{asset.guid}:#{asset.revision}:#{asset.settings.to_json}"
-    return @thumbnails[key] if @thumbnails.has_key?(key)
-    @thumbnails[key] = begin
-      database.thumbnail(asset.reference).try { |bytes| G::Thumbnail.decode(bytes) }.try { |image| G::Texture.new(image) }
-    rescue error
-      log("No thumbnail for #{asset.reference}: #{error.message}")
-      nil
-    end
+    project_thumbnails.texture(database, asset.reference)
   end
 
   # The asset's import settings, from its importer's fields; a change
@@ -2781,6 +2938,21 @@ class Garnet::Editor::Workspace
     report(error)
   end
 
+  # Shows asset *reference* in the Project dock without changing the
+  # selection: opens its folder, clears the search and kind filter, and
+  # marks its tile.
+  def reveal_asset(reference : String) : Nil
+    session = @project_session || return
+    entry = session.database.entry?(reference) || return
+    @asset_folder = asset_dir(entry.path)
+    @asset_kind = nil
+    @revealed_asset = entry.reference
+    @asset_filter.buffer.replace_all("")
+    @filtered_assets = ""
+    docks.select(:project)
+    build_project
+  end
+
   # Shows asset *id* in the inspector.
   def inspect_asset(id : String) : Nil
     select_node(nil)
@@ -2799,15 +2971,23 @@ class Garnet::Editor::Workspace
       entry << spacer
       entry << label(kind.capitalize, muted: true, size: 12_f32)
     end
-    if scene
-      entry[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(id, point) } }
-        end
+    wire_asset_drag(entry, id, kind || (scene ? "scene" : ""))
+    entry
+  end
+
+  # Dragging asset *reference* (of *kind*) out of the Project dock: onto
+  # an inspector asset field of its kind sets the field; a scene dropped on
+  # the Scene view is placed there.
+  private def wire_asset_drag(entity : Entity, reference : String, kind : String) : Nil
+    entity[U::Interactive].state.on(:pointer_up) do |event|
+      if assign = asset_drop_at(event.x, event.y, kind)
+        event.prevent_default
+        event.defer { command { assign.call(reference) } }
+      elsif kind == "scene" && (point = viewport.drop_point(event.x, event.y))
+        event.prevent_default
+        event.defer { command { place_asset(reference, point) } }
       end
     end
-    entry
   end
 
   private def place_asset(asset : String, point : V) : Nil
@@ -2950,6 +3130,7 @@ require "./code_tools"
 require "./multi_scene"
 require "./workspace_hierarchy"
 require "./workspace_tabs"
+require "./reference_picker"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"

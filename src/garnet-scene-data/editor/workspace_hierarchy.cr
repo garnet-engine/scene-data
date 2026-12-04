@@ -56,6 +56,14 @@ class Garnet::Editor::Workspace
       @workspace.tree_drop(row, target)
     end
 
+    def drop(row : E::TreeRow, target : E::TreeRow, place : E::DropPlace) : Nil
+      @workspace.tree_drop(row, target, place)
+    end
+
+    def drop_outside(row : E::TreeRow, x : Float32, y : Float32) : Nil
+      @workspace.reference_drop(row, x, y)
+    end
+
     def report(error : Exception) : Nil
       @workspace.report(error)
     end
@@ -105,13 +113,13 @@ class Garnet::Editor::Workspace
       title = session.active.dirty? ? "#{session.active_id} *" : session.active_id
       rows << E::TreeRow.new("#{SCENE_ROW}#{session.active_id}", title, "scene-section:#{session.active_id}", header: true)
     end
-    query = @filtered.downcase
+    query = D::NodeQuery.parse(@filtered)
     scene_rows(rows, query)
     other_scene_rows(rows, session, query) if session
     rows
   end
 
-  private def scene_rows(rows : Array(E::TreeRow), query : String) : Nil
+  private def scene_rows(rows : Array(E::TreeRow), query : D::NodeQuery) : Nil
     nodes = document.nodes
     child_ids = nodes.compact_map(&.parent).to_set
     matches = tree_matches(nodes, query) unless query.empty?
@@ -142,16 +150,17 @@ class Garnet::Editor::Workspace
       name: node.name || node.id)
   end
 
-  private def other_scene_rows(rows : Array(E::TreeRow), session : E::ProjectSession, query : String) : Nil
+  private def other_scene_rows(rows : Array(E::TreeRow), session : E::ProjectSession, query : D::NodeQuery) : Nil
     other_scene_ids.each do |scene_id|
       file = session[scene_id]
       collapsed = @collapsed_scenes.includes?(scene_id)
       rows << E::TreeRow.new("#{SCENE_ROW}#{scene_id}", file.dirty? ? "#{scene_id} *" : scene_id, "scene-section:#{scene_id}",
         header: true, expandable: true, expanded: !collapsed)
       next if collapsed
-      file.document.nodes.each do |node|
+      other = file.document
+      other.nodes.each do |node|
         name = node.name || node.id
-        next unless query.empty? || name.downcase.includes?(query) || node.id.downcase.includes?(query)
+        next unless query.empty? || query.matches?(other, node)
         rows << E::TreeRow.new("#{SCENE_ROW}#{scene_id}:#{node.id}", name, "scene-node:#{scene_id}:#{node.id}",
           depth: node.depth + 1)
       end
@@ -211,12 +220,46 @@ class Garnet::Editor::Workspace
   # :nodoc:
   # Drops *row* (with the rest of the selection when it is selected) onto
   # *target*, reparenting them there as one edit.
-  def tree_drop(row : E::TreeRow, target : E::TreeRow) : Nil
+  def tree_drop(row : E::TreeRow, target : E::TreeRow, place : E::DropPlace = E::DropPlace::Into) : Nil
     return if row.header || target.header || foreign_node(row.key) || foreign_node(target.key)
     ids = top_level(tree_targets(row)).reject { |id| id == target.key }
     ids.reject! { |id| id.includes?('/') || document.nodes.find(&.id.==(id)).try(&.parent).nil? }
     return if ids.empty?
-    structure { |draft| ids.each { |id| draft.reparent(id, target.key) } }
+    if place.into?
+      structure { |draft| ids.each { |id| draft.reparent(id, target.key) } }
+    else
+      place_beside(ids, target.key, place.after?)
+    end
+  end
+
+  # :nodoc:
+  # Drops scene node *row* onto the inspector's entity reference field at
+  # window point *x*, *y*, if there is one there, pointing it at the node.
+  def reference_drop(row : E::TreeRow, x : Float32, y : Float32) : Nil
+    return if row.header || foreign_node(row.key) || document.nodes.none?(&.id.==(row.key))
+    @reference_drops.each do |(zone, assign)|
+      rect = zone[U::Bounds]?.try(&.rect) || next
+      next unless rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+      viewport.cancel
+      assign.call(row.key)
+      return
+    end
+  end
+
+  # Moves *ids* next to sibling *target*, before or *after* it, as one undo.
+  # Before keeps placing in front of the target; after places each node
+  # behind the one placed before it, so the selection keeps its order.
+  private def place_beside(ids : Array(String), target : String, after : Bool) : Nil
+    parent = document.nodes.find(&.id.==(target)).try(&.parent) || return
+    anchor = target
+    structure do |draft|
+      ids.each do |id|
+        siblings = draft.nodes.select { |node| node.parent == parent && node.id != id }.map(&.id)
+        index = (siblings.index(anchor) || siblings.size) + (after ? 1 : 0)
+        draft.apply(D::Operation.move_node(id, parent, index))
+        anchor = id if after
+      end
+    end
   end
 
   # Renames node *id* to *name* as one undoable edit.
@@ -382,12 +425,19 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def tree_matches(nodes : Array(D::DocumentNode), query : String) : Set(String)
+  # Filters the Hierarchy by *query* (see `SceneData::NodeQuery`), as
+  # typing in its search box does.
+  def hierarchy_search(query : String) : Nil
+    @filter.buffer.replace_all(query)
+  end
+
+  # The nodes matching *query* with their ancestors, so matches show in
+  # place in the tree.
+  private def tree_matches(nodes : Array(D::DocumentNode), query : D::NodeQuery) : Set(String)
     parents = nodes.to_h { |node| {node.id, node.parent} }
     matches = Set(String).new
-    nodes.each do |node|
-      next unless node.id.downcase.includes?(query) || node.name.try(&.downcase.includes?(query))
-      id = node.id.as(String?)
+    document.find_nodes(query).each do |found|
+      id = found.as(String?)
       while id && matches.add?(id)
         id = parents[id]?
       end

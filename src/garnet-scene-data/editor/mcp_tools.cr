@@ -269,7 +269,7 @@ class Garnet::Editor::Workspace
     [
       tool("get_overrides", "How a placed scene instance differs from its source: the placement's stored overrides " \
                             "(field overrides, removed and added nodes and components), and the scene operations that " \
-                            "apply_to_source would make to the source scene.", scope, ["node"]) do |args, reply|
+                            "apply_to_source would make to the source scene, and the scenes that place the same source (placed_in).", scope, ["node"]) do |args, reply|
         reply.call(MCP::Reply.json(overrides_json(args["node"].as_s, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))))
       end,
       tool("apply_to_source", "Applies a placed instance's overrides to its source scene (saving it) and reverts them in the " \
@@ -322,7 +322,11 @@ class Garnet::Editor::Workspace
     if origin
       placement = origin[0]
       result["placement"] = JSON::Any.new(placement)
-      result["source"] = JSON::Any.new(document.instance_asset(placement))
+      source = document.instance_asset(placement)
+      result["source"] = JSON::Any.new(source)
+      if source && (session = @project_session)
+        result["placed_in"] = JSON.parse(session.scenes_placing(source).to_json)
+      end
       result["overrides"] = document.instance_overrides(placement) || JSON::Any.new({} of String => JSON::Any)
       result["modified"] = JSON::Any.new(document.modified?(node))
       result["changes"] = JSON::Any.new(document.instance_changes(placement).map do |change|
@@ -608,6 +612,11 @@ class Garnet::Editor::Workspace
         end
         select_nodes(ids)
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@nodes.ids.to_json)})))
+      end,
+      tool("find_nodes", "IDs of the open scene's nodes matching a hierarchy search: words match IDs and names, " \
+                         "t:word a component type or label (t:light), and -term negates.",
+        {"query" => {"type" => "string"}}, ["query"]) do |args, reply|
+        reply.call(MCP::Reply.json(JSON::Any.new({"ids" => JSON.parse(document.find_nodes(args["query"].as_s).to_json)})))
       end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
                          "data assets of one data schema (data, with schema) or data operations (data_operations).",

@@ -75,6 +75,18 @@ end
 
 Garnet::Content::Importer.register(NoteFixture::IMPORTER)
 
+# A component with a field naming a note asset.
+@[D::Component(id: "fixture.memo", version: 1, label: "Memo")]
+struct MemoFixture < Garnet::Component
+  include D::Authored
+
+  @[D::Property(asset: "note")]
+  getter note : String? = nil
+
+  def initialize(@note = nil)
+  end
+end
+
 private def frame(editor : E::Workspace) : Garnet::UI::Frame
   editor.frame(1260_f32, 820_f32)
 end
@@ -98,7 +110,11 @@ private def with_project(&)
   {"garnet.project.json", "game.cr"}.each { |name| File.copy(File.join(source, name), File.join(root, name)) }
   Dir.each_child(File.join(source, "scenes")) { |name| File.copy(File.join(source, "scenes", name), File.join(root, "scenes", name)) }
   font = ContribFixture.font
-  factory = ->(_project : E::Project) { WorkshopProject.registry(font, embedded_assets: false) }
+  factory = ->(_project : E::Project) do
+    registry = WorkshopProject.registry(font, embedded_assets: false)
+    registry.register(MemoFixture)
+    registry
+  end
   session = E::ProjectSession.new(E::Project.open(File.join(root, "garnet.project.json")), factory)
   editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, session.active.path, project_session: session)
   yield editor, root
@@ -234,7 +250,25 @@ describe Garnet::Editor::Contributions do
       click(editor, router, test_id: "asset-folder:notes")
       shown = frame(editor)
       shown.find(test_id: "asset:#{note.reference}").size.should eq(1)
-      shown.find(test_id: "thumbnail:#{note.reference}").size.should eq(1)
+      # The shared thumbnail cache makes it in the background; the tile
+      # shows the kind's initial until then.
+      deadline = Time.instant + 10.seconds
+      until frame(editor).find(test_id: "thumbnail:#{note.reference}").size == 1
+        raise "The thumbnail was never made" if Time.instant > deadline
+        sleep 5.milliseconds
+      end
+      editor.mode_context.thumbnails.state(session.database, note.reference).ready?.should be_true
+
+      # Search uses the asset library's query language.
+      editor.asset_search("kind:note")
+      shown = frame(editor)
+      shown.find(test_id: "asset:#{note.reference}").size.should eq(1)
+      shown.find(test_id: "asset:workshop.main").should be_empty
+      editor.asset_search("-kind:note in:notes")
+      frame(editor).find(test_id: "asset:#{note.reference}").should be_empty
+      editor.asset_search("colour:red")
+      frame(editor).find(test_id: "asset-search-error").first[Garnet::UI::Semantics].label.to_s.should contain("Unknown search field")
+      editor.asset_search("")
 
       click(editor, router, test_id: "asset-view")
       frame(editor).find(test_id: "thumbnail:#{note.reference}").should be_empty
@@ -254,6 +288,45 @@ describe Garnet::Editor::Contributions do
       NoteFixture.imports.should contain("hello")
       sidecar = JSON.parse(File.read(File.join(root, "scenes", "notes", "hello.note#{Garnet::Content::AssetDatabase::SIDECAR}")))
       sidecar["settings"]["loud"].as_bool.should be_true
+      router.close
+    end
+  end
+
+  it "sets an asset field from a dragged Project asset and shows the field's asset in the Project dock" do
+    with_project do |editor, _root|
+      router = Garnet::UI::Router.new
+      session = editor.session || fail "No project"
+      note = session.database.entries("note").first
+      editor.document.apply([D::Operation.add_component("crate", "fixture.memo", {} of String => JSON::Any)])
+      editor.select_node("crate")
+      # Tall enough to show the crate's whole inspector.
+      press = ->(test_id : String) do
+        shown = editor.frame(1260_f32, 1600_f32)
+        router.present(shown)
+        router.activate(shown.find(test_id: test_id).first).should be_true
+      end
+      press.call("asset-folder:notes")
+      shown = editor.frame(1260_f32, 1600_f32)
+      router.present(shown)
+      from = shown.accessibility.find!(&.test_id.==("asset:#{note.reference}")).bounds
+      field = shown.accessibility.find! { |node| node.label == "Note" }.bounds
+      router.move(from.x + 4, from.y + 4)
+      router.down
+      router.move(field.x + 4, field.y + field.height / 2)
+      router.up
+      editor.frame(1260_f32, 1600_f32)
+      editor.document.property?("crate", "fixture.memo", "note").should eq(JSON::Any.new(note.reference))
+      editor.selection.should eq("crate")
+      # The field names the asset by its file, not its GUID.
+      editor.frame(1260_f32, 1600_f32).find(label: "hello.note").size.should eq(2)
+
+      press.call("asset-folder:")
+      editor.reveal_asset("missing")
+      editor.revealed_asset.should be_nil
+      press.call("show-asset:fixture.memo:note")
+      editor.revealed_asset.should eq(note.reference)
+      editor.selection.should eq("crate")
+      editor.frame(1260_f32, 1600_f32).find(test_id: "asset:#{note.reference}").size.should eq(1)
       router.close
     end
   end
@@ -319,7 +392,7 @@ describe Garnet::Editor::JobRunner do
       frame(editor).find(test_id: "status:editor.jobs").should be_empty
 
       editor.run_command("jobs.clear_finished").should be_true
-      editor.job_runner.jobs.should be_empty
+      editor.job_runner.jobs.reject { |job| editor.routine_job?(job) }.should be_empty
       editor.run_command("jobs.show").should be_true
       editor.jobs_popup_open?.should be_false
       editor.commands["jobs.cancel_all"].enabled?.should be_false
