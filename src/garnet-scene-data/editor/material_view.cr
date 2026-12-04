@@ -129,22 +129,29 @@ class Garnet::Editor::Workspace
   private def self.write_physical_values(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
     values["metallic"] = JSON::Any.new(phys.metallic.to_f64.round(4)) unless phys.metallic == 0_f32
     values["roughness"] = JSON::Any.new(phys.roughness.to_f64.round(4)) unless phys.roughness == 0.5_f32
-    em = phys.emission
-    if em.red > 0_f32 || em.green > 0_f32 || em.blue > 0_f32
-      max_c = {em.red, em.green, em.blue}.max
-      if max_c > 1_f32
-        values["emission"] = JSON::Any.new([em.red / max_c, em.green / max_c, em.blue / max_c, 1_f32].map { |channel| JSON::Any.new(channel.to_f64.round(4)) })
-        values["emission_strength"] = JSON::Any.new(max_c.to_f64.round(4))
-      else
-        values["emission"] = JSON::Any.new([em.red, em.green, em.blue, 1_f32].map { |channel| JSON::Any.new(channel.to_f64.round(4)) })
-      end
-    end
+    write_emission_values(values, phys.emission)
     values["normal_scale"] = JSON::Any.new(phys.normal_scale.to_f64.round(4)) unless phys.normal_scale == 1_f32
     values["occlusion_strength"] = JSON::Any.new(phys.occlusion_strength.to_f64.round(4)) unless phys.occlusion_strength == 1_f32
-    phys.normal_map.try { |map| values["normal_uv_set"] = JSON::Any.new(map.uv_set.to_i64) unless map.uv_set == 0 }
-    phys.metallic_roughness_map.try { |map| values["orm_uv_set"] = JSON::Any.new(map.uv_set.to_i64) unless map.uv_set == 0 }
-    phys.occlusion_map.try { |map| values["occlusion_uv_set"] = JSON::Any.new(map.uv_set.to_i64) unless map.uv_set == 0 }
-    phys.emissive_map.try { |map| values["emissive_uv_set"] = JSON::Any.new(map.uv_set.to_i64) unless map.uv_set == 0 }
+    write_map_uv_sets(values, phys)
+  end
+
+  private def self.write_emission_values(values : D::Registry::Values, em : Garnet::Color) : Nil
+    return unless em.red > 0_f32 || em.green > 0_f32 || em.blue > 0_f32
+    max_c = {em.red, em.green, em.blue}.max
+    scale = max_c > 1_f32 ? max_c : 1_f32
+    values["emission"] = JSON::Any.new([em.red / scale, em.green / scale, em.blue / scale, 1_f32].map { |channel| JSON::Any.new(channel.to_f64.round(4)) })
+    values["emission_strength"] = JSON::Any.new(max_c.to_f64.round(4)) if max_c > 1_f32
+  end
+
+  private def self.write_map_uv_sets(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
+    {
+      {"normal_uv_set", phys.normal_map},
+      {"orm_uv_set", phys.metallic_roughness_map},
+      {"occlusion_uv_set", phys.occlusion_map},
+      {"emissive_uv_set", phys.emissive_map},
+    }.each do |(key, map)|
+      map.try { |m| values[key] = JSON::Any.new(m.uv_set.to_i64) unless m.uv_set == 0 }
+    end
   end
 
   # Keeps dynamic `garnet.material_asset.<graph>` schemas synchronized with

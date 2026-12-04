@@ -204,16 +204,20 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
     end
 
     # Disconnect + unexpose + collapse_to_function + undo/redo
-    doc.apply_json(JSON.parse(%([
-      {"op": "disconnect", "to": ["out", "roughness"]},
-      {"op": "unexpose_parameter", "name": "bark_scale"}
-    ])).as_a)
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op": "disconnect", "to": ["out", "roughness"]},
+        {"op": "unexpose_parameter", "name": "bark_scale"}
+      ]
+      JSON
     doc.parameters.should be_empty
     doc.edges.any? { |e| e.to_node == "out" && e.to_port == "roughness" }.should be_false
 
-    doc.apply_json(JSON.parse(%([
-      {"op": "collapse_to_function", "nodes": ["a", "b"], "path": "materials/fn/math_pair.matfn.json", "id": "fn_math"}
-    ])).as_a)
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op": "collapse_to_function", "nodes": ["a", "b"], "path": "materials/fn/math_pair.matfn.json", "id": "fn_math"}
+      ]
+      JSON
     doc.nodes.has_key?("a").should be_false
     doc.nodes.has_key?("b").should be_false
     doc.nodes["fn_math"].type.should eq("function_call")
