@@ -160,7 +160,11 @@ module Garnet::Editor
     # Applies a transaction file (`{"label": ..., "documents": [{"document":
     # ID, "operations": [...], "revision": N}, ...]}`, see
     # `TransactionPart.parse_batch`) to scenes and editable assets as one
-    # all-or-nothing edit, then saves each document unless *dry_run*.
+    # all-or-nothing edit, then, unless *dry_run*, saves the documents as
+    # one `FileCommit`: every file is written to a temporary file first and
+    # then renamed into place, and a failure rolls back the files already
+    # renamed. Each file is replaced atomically, but the set is not: a crash
+    # during the renames can leave some files new and some old.
     private def self.batch_apply(project : Project, registry_factory : ProjectSession::RegistryFactory,
                                  documents : SceneData::DocumentRegistry, opts : AssetOptions) : JSON::Any
       raise ArgumentError.new("asset apply --batch takes FILE. #{ASSET_USAGE}") unless opts.positional.size == 1
@@ -177,12 +181,10 @@ module Garnet::Editor
                     end
                   else
                     transaction = session.transact(label || "Batch edit", parts)
+                    session.save_transaction(transaction)
+                    reimport_assets(session, transaction)
                     transaction.steps.map do |step|
                       target = step.target
-                      case target
-                      when SceneTarget then target.file.save
-                      when AssetTarget then save_asset(session, target.file)
-                      end
                       batch_json(target.reference, target.kind, target.revision, target.tree)
                     end
                   end
@@ -194,10 +196,15 @@ module Garnet::Editor
       raise SceneData::Error.new("Invalid transaction JSON: #{ex.message}", code: "invalid_json")
     end
 
-    private def self.save_asset(session : ProjectSession, file : EditableFile) : Nil
-      file.save
-      session.database.scan
-      session.database.reimport(file.reference) if session.database.importer?(file.kind)
+    # Rescans after a saved transaction and reimports its editable assets
+    # whose kinds have importers.
+    private def self.reimport_assets(session : ProjectSession, transaction : Transaction) : Nil
+      assets = [] of EditableFile
+      transaction.steps.each { |step| step.target.as?(AssetTarget).try { |target| assets << target.file } }
+      return if assets.empty?
+      database = session.database
+      database.scan
+      assets.each { |file| database.reimport(file.reference) if database.importer?(file.kind) }
     end
 
     private def self.batch_json(reference : String, kind : String, revision : UInt64, tree : JSON::Any) : JSON::Any

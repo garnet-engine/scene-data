@@ -3,6 +3,7 @@ require "garnet-cli/project"
 require "garnet-content"
 require "../../garnet-scene-data"
 require "../material_assets"
+require "./file_commit"
 
 module Garnet::Editor
   # Asset kinds stored as data documents (see `SceneData::DataDocument`).
@@ -216,11 +217,23 @@ module Garnet::Editor
       entry = database.entry(reference)
       type = documents[entry.kind]
       source = File.join(asset_root, entry.path)
-      disk_revision = Content::FileSource.new(source).revision
+      text = File.read(source)
+      disk_revision = Content.sha256(text)
       if (artifact = artifacts.try(&.[entry.reference]?)) && disk_revision != artifact.source_revision
         raise IO::Error.new("#{entry.path} changed during import")
       end
-      AssetFile.new(entry.reference, entry.kind, source, disk_revision, type.open(registry, File.read(source)))
+      suffixes = type.side_files
+      suffixes.each { |suffix| SceneData::SideFile.check_suffix(suffix) }
+      document = type.open(registry, text)
+      unless suffixes.empty?
+        sides = {} of String => Bytes
+        suffixes.each do |suffix|
+          side = source + suffix
+          sides[suffix] = SceneData::SideFile.load(side, disk_revision) if File.file?(side)
+        end
+        document.load_side_files(sides)
+      end
+      AssetFile.new(entry.reference, entry.kind, source, disk_revision, document, suffixes)
     end
 
     # Opens scene *reference* from its prepared artifact.
@@ -281,8 +294,41 @@ module Garnet::Editor
     end
   end
 
+  # An open file the editor saves. `#save` writes it alone; `Editor.save_files`
+  # writes several in one `FileCommit`, so they all change or none does.
+  module SavableFile
+    abstract def reference : String
+    abstract def dirty? : Bool
+
+    # Stages this file's writes in *commit* and returns what records the
+    # save once the commit lands, or nil if there is nothing to save.
+    # Raises, staging nothing, if the file cannot be saved.
+    abstract def stage_save(commit : FileCommit) : Proc(Nil)?
+
+    # Writes the file if it changed.
+    def save : Nil
+      Editor.save_files([self] of SavableFile)
+    end
+  end
+
+  # Saves *files* as one `FileCommit`: every changed file is written, or,
+  # if staging or publishing any of them fails, none is (see `FileCommit`
+  # for how far that holds), and the failure is raised.
+  def self.save_files(files : Enumerable(SavableFile)) : Nil
+    commit = FileCommit.new
+    begin
+      finish = files.compact_map(&.stage_save(commit))
+      commit.commit unless commit.empty?
+    ensure
+      commit.discard
+    end
+    finish.each(&.call)
+  end
+
   # Tracks a scene's saved revision and offers recovery for unsaved content.
   class SceneFile
+    include SavableFile
+
     # Returns the asset reference, the absolute source path and the open document.
     getter reference : String, path : String, document : SceneData::Document
     @saved : JSON::Any
@@ -327,32 +373,36 @@ module Garnet::Editor
       @checkpointed = true
     end
 
-    # Writes the document if it changed. Raises `IO::Error` and keeps a
-    # recovery draft if the file changed on disk since it was opened.
-    def save : Nil
+    # Stages the document if it changed (see `SavableFile`). Raises
+    # `IO::Error` and keeps a recovery draft if the file changed on disk
+    # since it was opened.
+    def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
       checkpoint
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
         raise IO::Error.new("#{path} changed on disk. Unsaved edits are in recovery.")
       end
       value = JSON.parse(document.to_json).to_pretty_json + "\n"
-      Garnet::Editor.write_atomic(path) { |file| file << value }
-      @disk_revision = Content.sha256(value)
-      @saved = document.tree
-      @checked_revision = nil
-      File.delete?(@recovery)
-      @checkpointed = false
+      saved = document.tree
+      commit.write(path) { |file| file << value }
+      -> do
+        @disk_revision = Content.sha256(value)
+        @saved = saved
+        @checked_revision = nil
+        File.delete?(@recovery)
+        @checkpointed = false
+        nil
+      end
     end
   end
 
   # Common interface for open editable asset files (`DataFile` and `AssetFile`).
   module EditableFile
-    abstract def reference : String
+    include SavableFile
+
     abstract def kind : String
     abstract def path : String
     abstract def asset_document : SceneData::AssetDocument
-    abstract def dirty? : Bool
-    abstract def save : Nil
   end
 
   # Tracks a data asset's saved revision (see `SceneData::DataDocument`).
@@ -380,48 +430,109 @@ module Garnet::Editor
       document.tree != @saved
     end
 
-    # Writes the document if it changed. Raises `IO::Error`, keeping the
-    # edits open, if the file changed on disk since it was opened.
-    def save : Nil
+    # Stages the document if it changed (see `SavableFile`). Raises
+    # `IO::Error`, keeping the edits open, if the file changed on disk
+    # since it was opened.
+    def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
         raise IO::Error.new("#{path} changed on disk since it was opened")
       end
       value = document.to_json
-      Garnet::Editor.write_atomic(path) { |file| file << value }
-      @disk_revision = Content.sha256(value)
-      @saved = document.tree
+      saved = document.tree
+      commit.write(path) { |file| file << value }
+      -> do
+        @disk_revision = Content.sha256(value)
+        @saved = saved
+        nil
+      end
     end
   end
 
   # Tracks any registered `SceneData::AssetDocument`'s saved revision on disk.
+  #
+  # A kind with side files (`SceneData::DocumentType#side_files`) has them
+  # loaded on open, after their stamps are checked against the main file,
+  # and saved with the main file in one `FileCommit`: side files first,
+  # each stamped with the new main file's revision, then the main file.
+  # A save interrupted part way, or a side file edited outside the editor,
+  # leaves a stamp that does not match, and opening the document fails
+  # rather than pairing the JSON with the wrong payload.
   class AssetFile
     include EditableFile
 
     getter reference : String, kind : String, path : String, document : SceneData::AssetDocument
+    # Suffixes of the side files the kind keeps beside `#path`.
+    getter side_suffixes : Array(String)
     @saved : JSON::Any
+    @saved_sides : Hash(String, String)
+    @checked_revision : UInt64? = nil
+    @dirty = false
 
-    protected def initialize(@reference, @kind, @path, @disk_revision : String, @document)
+    protected def initialize(@reference, @kind, @path, @disk_revision : String, @document,
+                             @side_suffixes = [] of String)
       @saved = document.tree
+      @saved_sides = side_digests
     end
 
     def asset_document : SceneData::AssetDocument
       @document
     end
 
-    def dirty? : Bool
-      @document.tree != @saved
+    # The path of the side file with *suffix*.
+    def side_path(suffix : String) : String
+      path + suffix
     end
 
-    def save : Nil
+    def dirty? : Bool
+      revision = @document.revision
+      unless @checked_revision == revision
+        @dirty = @document.tree != @saved || (!@side_suffixes.empty? && side_digests != @saved_sides)
+        @checked_revision = revision
+      end
+      @dirty
+    end
+
+    # Stages the document and its side files if it changed (see
+    # `SavableFile`). Raises `IO::Error`, keeping the edits open, if the
+    # file changed on disk since it was opened, and `ArgumentError` for a
+    # side file the kind did not declare.
+    def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
         raise IO::Error.new("#{path} changed on disk since it was opened")
       end
       value = @document.to_json
-      Garnet::Editor.write_atomic(path) { |file| file << value }
-      @disk_revision = Content.sha256(value)
-      @saved = @document.tree
+      revision = Content.sha256(value)
+      sides = @document.side_files
+      sides.each_key do |suffix|
+        raise ArgumentError.new("#{@kind} documents do not declare side file #{suffix}") unless @side_suffixes.includes?(suffix)
+      end
+      saved = @document.tree
+      saved_sides = AssetFile.digests(sides)
+      @side_suffixes.each do |suffix|
+        if payload = sides[suffix]?
+          commit.write(side_path(suffix)) { |io| SceneData::SideFile.write(io, revision, payload) }
+        else
+          commit.delete(side_path(suffix))
+        end
+      end
+      commit.write(path) { |file| file << value }
+      -> do
+        @disk_revision = revision
+        @saved = saved
+        @saved_sides = saved_sides
+        @checked_revision = nil
+        nil
+      end
+    end
+
+    private def side_digests : Hash(String, String)
+      @side_suffixes.empty? ? {} of String => String : AssetFile.digests(@document.side_files)
+    end
+
+    protected def self.digests(sides : Hash(String, Bytes)) : Hash(String, String)
+      sides.transform_values { |payload| Content.sha256(IO::Memory.new(payload, writeable: false)) }
     end
   end
 

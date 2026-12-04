@@ -1131,10 +1131,63 @@ recipe:
    and `error_codes` lists the shard's codes that aren't stable ones.
 4. Register it from a `DocumentPlugin` in the mode's shard.
 
-Heavy-data documents keep their payloads in side files (`hero.paint.json`
-next to `hero.paint/`). `AssetFile#save` writes the JSON tree only, so those
-modes also need a save hook that writes the side files with the JSON; that
-lands with the first of them.
+Heavy-data documents keep their payloads in side files (see below).
+
+#### Side files
+
+A kind whose documents carry heavy binary payloads (pixels, samples,
+meshes) keeps them in side files beside the JSON rather than in the tree.
+The `DocumentType` declares their suffixes and the document hands over and
+takes back the bytes:
+
+```crystal
+class PaintDocumentType < Garnet::SceneData::DocumentType
+  def side_files : Array(String)
+    [".pixels.bin"] # hero.paint.json.pixels.bin
+  end
+end
+
+class PaintDocument < Garnet::SceneData::AssetDocument
+  def side_files : Hash(String, Bytes)
+    {".pixels.bin" => @pixels}
+  end
+
+  def load_side_files(files : Hash(String, Bytes)) : Nil
+    @pixels = files[".pixels.bin"]? || Bytes.new(0)
+  end
+end
+```
+
+`AssetFile` loads them when the document opens and writes them when it
+saves, in one `FileCommit` with the main file: side files first, the main
+file last. Each side file starts with a one-line stamp holding the SHA-256
+of the main file it was saved with (`SceneData::SideFile`), so a side file
+left by an interrupted save or edited outside the editor fails to open
+with `revision_conflict` instead of pairing the JSON with the wrong
+payload. A declared side file the document leaves out is removed on save.
+Edits that change a payload must advance the document's `revision`; the
+editor compares payload digests to tell whether it is unsaved. Pick
+suffixes no importer claims, or the asset database tracks the side files
+as assets of their own. Importers that read side files strip the stamp
+with `SceneData::SideFile.read`.
+
+#### Saving several files
+
+`ProjectSession#save_all`, `#save_transaction` and `garnet asset apply
+--batch` save their documents as one `Editor::FileCommit`
+(`Editor.save_files`). Every file is written to a temporary file beside its
+target first, so a failure while writing (a full disk, a document that
+cannot serialize, a file changed on disk since it was opened) changes
+nothing. Then each target is renamed into place, keeping the previous
+version as a backup until all of them are; if a rename fails, the files
+already replaced are restored from their backups and the error is raised.
+
+That is as atomic as the filesystem allows, not fully atomic. Each file is
+replaced in one rename, so nobody reads a half-written file, but the set
+of files changes one rename at a time: another process can see some new
+and some old during the commit, and a crash or power loss in the middle
+leaves them mixed, with `.garnet-*.bak` backups beside them. Side-file
+stamps exist to catch exactly that for a single document.
 
 ### Multi-document transactions
 
@@ -1179,7 +1232,8 @@ one document, as before. The commands `transaction.undo` and
 mode. `Workspace#transact` applies one and refreshes the panels.
 
 From the CLI, `garnet asset apply --batch FILE [--dry-run]` applies a
-transaction file and saves each document:
+transaction file and saves the documents together (see
+[Saving several files](#saving-several-files)):
 
 ```json
 {"label": "Rename potion", "documents": [
