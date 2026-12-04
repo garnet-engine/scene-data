@@ -4,6 +4,7 @@ require "./session"
 require "./gizmos"
 require "./gizmos_2d"
 require "./sandbox"
+require "./sandbox_gizmo"
 
 module Garnet::Editor
   # The editor state a mode or plugin may read and change through its
@@ -41,8 +42,9 @@ module Garnet::Editor
     abstract def close_sandbox(stage : SandboxStage) : Nil
 
     # A panel that draws *stage* through its orbit camera, steered by
-    # dragging, the wheel and keys while it has focus.
-    abstract def sandbox_view(stage : SandboxStage) : Garnet::Entity
+    # dragging, the wheel and keys while it has focus, with *gizmo* on its
+    # target node.
+    abstract def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top

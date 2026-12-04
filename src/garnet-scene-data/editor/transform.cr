@@ -116,6 +116,7 @@ module Garnet::Editor
     end
 
     @world : World
+    @instance : SceneData::Instance
     @revision : UInt64
     @subjects = [] of Subject
     @origin = Vector.new
@@ -130,13 +131,16 @@ module Garnet::Editor
     # *plane* a move to the plane across that axis (0 the YZ plane, 1 XZ,
     # 2 XY); *center* is the world point rotate and scale turn around (the
     # node's origin when nil). *surface* and *vertex* find the world point a
-    # free move snaps to.
+    # free move snaps to. *instance* is the running build of *document* the
+    # drag previews on (the document's own preview when nil), such as a
+    # sandbox stage's.
     def initialize(@document : SceneData::Document, @id : String, @viewport : ViewportProjection,
                    @start : Point, *, @tool = TransformTool::Move, @axis : Int32? = nil, @plane : Int32? = nil,
                    @space = TransformSpace::World, center : Vector? = nil, @snap = SnapSettings.new,
                    @surface : Proc(Point, Vector?)? = nil, @vertex : Proc(Point, Vector?)? = nil,
-                   followers : Enumerable(String) = [] of String)
-      entity = document.preview[id]
+                   followers : Enumerable(String) = [] of String, instance : SceneData::Instance? = nil)
+      @instance = instance || document.preview
+      entity = @instance[id]
       @world = entity.world || raise SceneData::Error.new("Transform editing requires a live World")
       @revision = document.revision
       validate_constraint
@@ -235,7 +239,7 @@ module Garnet::Editor
       subjects = [lead]
       followers.each do |other|
         next if other == id || subjects.any?(&.id.==(other))
-        node = @document.preview[other]? || next
+        node = @instance[other]? || next
         next unless node[SceneComponents::Transform3D]? && @document.component_types(other).includes?(Transform::TYPE)
         subjects << subject(scene, other, node)
       end
