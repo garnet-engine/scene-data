@@ -145,6 +145,23 @@ module Garnet::Editor
       editor.close_sandbox(stage)
     end
 
+    # A panel showing *stage* through its orbit camera (see `Workbench#sandbox_view`).
+    def sandbox_view(stage : SandboxStage) : Garnet::Entity
+      editor.sandbox_view(stage)
+    end
+
+    # The image file at *path* as a texture, if this editor can decode it.
+    def load_image(path : String) : Graphics::Texture?
+      editor.load_image(path)
+    end
+
+    # The problems the discovered `Validator`s find in the open project's
+    # assets (see `AssetValidation`). Raises `ArgumentError` without a project.
+    def asset_problems : Array(AssetProblem)
+      database = assets || raise ArgumentError.new("Validating assets needs an open project")
+      AssetValidation.run(database, @plugins)
+    end
+
     # The value of *key* on settings page *page*, or the field's default.
     def setting(page : String, key : String) : JSON::Any?
       @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|
@@ -471,3 +488,6 @@ module Garnet::Editor
     end
   end
 end
+
+require "./asset_validation"
+require "./asset_previewers"

@@ -1081,16 +1081,54 @@ content README):
   no longer blocks a refresh. `ProjectSession#import_failures` lists the
   assets whose latest import failed; an asset that never imported still
   fails the import with an `ImportFailure` naming it (`#import_error`).
+- **Sparse sidecars.** Sidecars keep only settings that differ from their
+  importer's defaults, and editing one value never pins the rest:
+  `ImportSettingsDocument` checks every edit with the importer, which drops
+  default values. `garnet asset list` and `list_assets` report `settings`
+  (the sidecar's) and `effective_settings` (what the asset imports with),
+  plus its `labels`.
 - **`AssetOperations`** (`Context#asset_operations`): batches of
   `set_settings`, `set_platform_override`, `replace_settings`, `move`,
-  `rename`, `trash`, `restore` and `reimport`, applied all or nothing as one
-  undo step (`#undo`, `#redo`, `#revision`). Moves keep GUIDs and IDs and
-  rewrite references by path; `#plan` lists what a batch would change, for
-  confirmations; trash refuses while other assets depend on the asset
-  unless `force`. `#details` and `#status` describe an asset for tools, and
+  `rename`, `trash`, `restore`, `reimport`, `move_folder`, `rename_folder`,
+  `set_labels`, `replace_labels`, `apply_preset`, `compact_settings`,
+  `add_files` and `remove_files`, applied all or nothing as one undo step
+  (`#undo`, `#redo`, `#revision`). Moves (of assets or whole folders) keep
+  GUIDs and IDs and rewrite references by path; `#plan` lists what a batch
+  would change, for confirmations; trash refuses while other assets depend
+  on the asset unless `force`. Labels live in sidecars and are searchable
+  with `label:`. `add_files` copies files or folders from outside the
+  project (an OS drop) into an asset folder and imports them in the
+  background; undoing it moves the copies to `.garnet/trash/removed`.
+  `#details` and `#status` describe an asset for tools, and
   `#reimport_in_background` reimports on the job runner. Errors carry
   domain `assets` codes (`AssetOperations::ERROR_CODES`). Headless:
   `garnet asset find QUERY` and `garnet asset operations FILE [--dry-run]`.
+- **Presets and collections.** `ProjectSession#asset_library` opens
+  `garnet.assets.json` at the project root (not shipped) as an
+  `AssetLibraryDocument` (`set_preset`, `remove_preset`, `set_collection`,
+  `remove_collection`, `replace`): import presets are named settings for
+  one importer kind, checked by it, which `apply_preset` copies into
+  sidecars; collections are saved searches. It is an ordinary document
+  reference, so transactions, `DocumentTarget` and the MCP document tools
+  edit it.
+- **Validators and problems.** A `Validator` plugin (editor-wide, so the
+  CLI runs it too) reports `AssetProblem`s: a severity, a stable code in
+  its domain, the asset and quick fixes made of asset operations.
+  `AssetValidation.run` runs them all (`Context#asset_problems`), and
+  `AssetValidation.filter` narrows them (`severity:`, `code:`,
+  `validator:` and words). Built in: `assets.references`
+  (`unresolved_reference`), `assets.imports` (`import_failed`, fix:
+  reimport) and `assets.sidecars` (`pinned_defaults`, fix:
+  `compact_settings`; `orphan_sidecar`, fix: delete it). Headless:
+  `garnet asset problems [QUERY]`; `garnet asset migrate` compacts every
+  sidecar that repeats defaults.
+- **Asset previewers.** An `AssetPreviewer` plugin (Assets mode) shows one
+  kind of asset in the Preview panel: `#previews?` claims it, `#open`
+  returns an `AssetPreview` (view, per-frame refresh, close), and
+  `AssetPreviewer.for` picks the highest `#priority`. Built in: images
+  (`assets.preview.image`, full size through `Context#load_image`) and
+  models and scenes on a sandbox stage with an orbit camera
+  (`assets.preview.stage`, through `Context#sandbox_view`).
 - **`AssetPicker`** (`Context#asset_picker`): a reference field asks for an
   asset with `Context#pick_asset(label, kinds:) { |reference| ... }`; the
   editor switches to the picker's `provider` mode, which answers with
@@ -1339,6 +1377,9 @@ writes made while it holds (a drag) collapse into one undo step.
 (`row:` for tables, `fallback:` for an unset field); `DocumentTarget.path`
 reads any JSON path and takes the kind's operations for writes. The
 Materials inspector binds its sliders and checkboxes this way.
+`DocumentsTarget(T)` binds one value across several documents (one import
+setting of every selected asset): it reads the first, `#mixed?` says
+whether they differ, and a write is one transaction over all of them.
 
 **Undo routing in the editor.** A mode says which document its Undo acts on
 with `EditorMode#history_document` (Data and Materials return the open
@@ -1401,7 +1442,8 @@ tools:
 | `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
 | `apply_transaction`, `undo_transaction`, `redo_transaction`, `list_transactions` | Apply operations to several scenes and documents as one all-or-nothing [transaction](#multi-document-transactions) (optionally `dry_run`), and step or list transactions |
 | `find_assets`, `get_asset` | Search the asset library (`kind:texture in:ui -is:used`) and describe an asset: settings, sidecar document, import status, uses and used-by |
-| `plan_asset_operations`, `apply_asset_operations`, `undo_asset_operations`, `redo_asset_operations`, `list_trashed_assets` | [Asset library](#asset-library-services) changes: settings, moves and renames that keep references, trash and restore, reimport |
+| `plan_asset_operations`, `apply_asset_operations`, `undo_asset_operations`, `redo_asset_operations`, `list_trashed_assets` | [Asset library](#asset-library-services) changes: settings, presets, labels, moves and renames of assets and folders that keep references, adding files, trash and restore, reimport |
+| `validate_assets`, `get_asset_library` | Problems the [validators](#asset-library-services) find, with quick fixes, and the project's import presets and collections |
 | `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |

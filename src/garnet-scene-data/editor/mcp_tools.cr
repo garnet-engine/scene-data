@@ -150,7 +150,9 @@ class Garnet::Editor::Workspace
   private def library_tools : Array(MCP::Tool)
     operations_schema = {"type" => "array", "items" => {"type" => "object"},
                          "description" => "Asset operations: set_settings, set_platform_override, replace_settings, move, " \
-                                          "rename, trash, restore, reimport (see Garnet::Editor::AssetOperations)"}
+                                          "rename, trash, restore, reimport, move_folder, rename_folder, set_labels, " \
+                                          "replace_labels, apply_preset, compact_settings, add_files, remove_files " \
+                                          "(see Garnet::Editor::AssetOperations)"}
     [
       tool("find_assets", "Searches the project's assets: bare words match the path or logical ID; kind:, ext:, in: (folder), " \
                           "id:, uses:, usedby: and is:used|named|failed|stale|missing filter, and a leading - negates a term.",
@@ -211,6 +213,26 @@ class Garnet::Editor::Workspace
         library = mode_context.asset_operations
         trashed = JSON.parse(asset_session.database.trashed(library.trash_directory).to_json)
         reply.call(MCP::Reply.json(JSON::Any.new({"trashed" => trashed})))
+      end,
+      tool("validate_assets", "Problems the project's validators find in its assets (unresolved references, failed imports, " \
+                              "sidecars repeating defaults or without an asset, and plugin rules), errors first. Each has a " \
+                              "domain and code and may carry fixes: asset operations to pass to apply_asset_operations.",
+        {"query" => {"type" => "string", "description" => "Words to match, and severity:error|warning|note, code: or validator: fields"},
+         "limit" => {"type" => "integer", "description" => "At most this many problems (default 200)"}}) do |args, reply|
+        asset_session
+        problems = mode_context.asset_problems
+        problems = E::AssetValidation.filter(problems, args["query"]?.try(&.as_s?) || "")
+        limit = args["limit"]?.try(&.as_i?) || 200
+        reply.call(MCP::Reply.json(JSON.parse({total: problems.size, problems: problems.first(limit)}.to_json)))
+      end,
+      tool("get_asset_library", "The project's import presets (settings to apply to assets of one kind with the apply_preset " \
+                                "operation) and saved searches (collections). Change them with apply_document_operations on " \
+                                "document #{E::AssetLibraryDocument::FILE} (ops set_preset, remove_preset, set_collection, remove_collection).") do |_args, reply|
+        document = asset_session.asset_library.document
+        sections = {"presets", "collections"}.to_h { |key| {key, document.tree[key]? || JSON::Any.new({} of String => JSON::Any)} }
+        reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(E::AssetLibraryDocument::FILE),
+                                                  "revision" => JSON::Any.new(document.revision.to_i64),
+                                                  "library"  => JSON::Any.new(sections)})))
       end,
     ]
   end

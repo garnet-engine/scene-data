@@ -571,6 +571,7 @@ module Garnet::Editor
 rescue
   nil
         end
+        editor.image_loader = editor.code_pane.image_loader
       {% end %}
 
       router = U::Router.new(on_error: ->(error : Exception) { editor.report(error) })
