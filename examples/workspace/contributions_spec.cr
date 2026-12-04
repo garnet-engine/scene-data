@@ -25,7 +25,7 @@ module ContribFixture
     label: "Fixture", description: "Fixture tool settings")
 end
 
-@[E::Plugin(id: "fixture.commands")]
+@[E::Plugin(id: "fixture.contribution_commands")]
 class ContribCommands < E::CommandPlugin
   def register(commands : E::Commands, context : E::Context) : Nil
     commands.register("fixture.ping", "Ping", category: "Fixture") { ContribFixture.pings += 1 }

@@ -40,6 +40,11 @@ jobs:
       - name: Run specs
         run: CRYSTAL_PATH="$(crystal env CRYSTAL_PATH):src" crystal spec
 
+      # The sample editor workspace's specs, as a binary of their own: each
+      # registers fixture editor plugins that every editor it makes discovers.
+      - name: Run workspace example specs
+        run: CRYSTAL_PATH="$(crystal env CRYSTAL_PATH):src" crystal spec examples/workspace
+
   windows:
     # vcpkg is preinstalled on the runner; its binary cache is kept between runs.
     runs-on: windows-latest
@@ -98,6 +103,9 @@ jobs:
 
       - name: Run specs
         run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec
+
+      - name: Run workspace example specs
+        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec examples/workspace
 
   # End to end on Windows: a project made by `garnet new`, the headless
   # editor commands, a Build from the editor, and the editor window itself

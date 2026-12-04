@@ -6,7 +6,10 @@ require "garnet-scene-data/editor/session"
 
 private alias Editor = Garnet::Editor
 private alias SceneData = Garnet::SceneData
-private GARNET_TOOL = File.expand_path("../../../scripts/garnet", __DIR__)
+# The workspace's `scripts/garnet`, or the garnet CLI named by `GARNET`.
+# The build spec needs a Garnet workspace checkout, so a standalone
+# scene-data checkout (CI) leaves it pending.
+private GARNET_TOOL = ENV["GARNET"]? || File.expand_path("../../../scripts/garnet", __DIR__)
 
 private def sidecar(root : String, path : String, id : String, kind = "scene") : Nil
   File.write(File.join(root, "assets", path + Garnet::Content::AssetDatabase::SIDECAR),
@@ -105,6 +108,7 @@ end
 
 describe Editor::BuildJob do
   it "publishes a successful player with the garnet CLI and preserves it after compiler errors" do
+    pending!("needs the garnet CLI in a Garnet workspace (set GARNET)") unless File.exists?(GARNET_TOOL)
     with_editor_project do |root, manifest|
       project = Editor::Project.open(manifest)
       project.profiles.map(&.id).should eq(%w(desktop desktop-release desktop-bundle))
