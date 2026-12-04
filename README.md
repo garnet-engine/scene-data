@@ -1181,6 +1181,32 @@ garnet asset apply ID edits.json [--dry-run] [--revision N]
 garnet asset schema spritesheet --errors
 ```
 
+#### Animation clips and graphs
+
+`"anim"` (`.anim.json`, `AnimClipDocument` over `Animation::PropertyClip`)
+and `"animgraph"` (`.animgraph.json`, `AnimGraphDocument` over
+`Animation::AnimationGraph`) are built in, like `"data"` and `"material"`,
+so the Animation mode, Cinematics, `garnet asset` and MCP agents share one
+operation set. Every batch is atomic and one undo step; failures name the
+operation (`operations.N`) and carry domain codes (`unknown_track`,
+`unknown_key`, `unknown_marker`, `unknown_state`, `unknown_layer`, …).
+
+- Clips: `set_name`, `set_duration`, `set_loop`; tracks (`add_track`,
+  `set_track`, `rename_track`, `remove_track`); keys (`set_keyframe`,
+  `remove_keyframe`, `set_pose_key` to key several tracks at one time,
+  and `remove_keys`, `move_keys`, `scale_keys`, `set_easing`,
+  `set_tangents`, `paste_keys` over `[{path, time}]` key lists, built on
+  `Animation::ClipEdits`); events (`add_event`, `remove_event`,
+  `set_events`) and named markers (`add_marker`, `set_marker`,
+  `remove_marker`, `set_markers`). `AnimClipDocument.operations(from, to)`
+  turns an edited copy of a clip into the batch that stores it.
+- Graphs: parameters (`set_parameter`, `rename_parameter`, which
+  conditions and blend spaces follow, `remove_parameter`); layers
+  (`add_layer`, `set_layer`, `set_layer_mask`, `remove_layer`); states
+  (`set_state`, `rename_state`, `set_initial_state`,
+  `set_graph_node_position`, `remove_state`); transitions
+  (`add_transition`, `set_transition` by index, `remove_transition`).
+
 #### Domain error codes
 
 Errors keep one of the stable `SceneData::Error::CODES` (`invalid_value`,
