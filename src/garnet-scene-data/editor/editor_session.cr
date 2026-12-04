@@ -136,7 +136,7 @@ class Garnet::Editor::Workspace
       session["active"] = JSON::Any.new(project.active_id)
     end
     session["mode"] = JSON::Any.new(@mode_id)
-    session["selection"] = JSON::Any.new(@selected.get.map { |id| JSON::Any.new(id) })
+    session["selection"] = JSON::Any.new(@nodes.ids.map { |id| JSON::Any.new(id) })
     session["files"] = JSON::Any.new(@code_pane.open_paths.map { |path| JSON::Any.new(path) })
     @code_pane.active_path.try { |path| session["file"] = JSON::Any.new(path) }
     JSON::Any.new(session)

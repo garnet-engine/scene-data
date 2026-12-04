@@ -108,7 +108,7 @@ describe "the scene running in Preview" do
       frame = editor.frame(1260_f32, 820_f32)
       router.present(frame)
       router.activate(frame.find(test_id: "runtime-entity:workshop").first).should be_true
-      editor.selection.get.should eq("workshop")
+      editor.selection.should eq("workshop")
       router.close
     end
   end

@@ -216,7 +216,7 @@ describe "the editor's MCP server" do
 
       # The inspector writes: the running rotor and the authored scene both take it.
       column = frame.find(test_id: "field:#{type}:x").first.parent || raise "The x field has no column"
-      column[Garnet::UI::Bound].binding.as(Garnet::UI::ValueBinding(JSON::Any?)).write(JSON::Any.new(2.5))
+      column[Garnet::UI::Bind].bindings.first.as(Garnet::UI::ValueBinding(JSON::Any?)).write(JSON::Any.new(2.5))
       Garnet::SceneData::Transform3D.from(rotor[Garnet::Scene::Components::Transform3D]).position.x.should eq(2.5_f32)
       editor.document.property?("rotor", type, "x").should eq(JSON::Any.new(2.5))
       frame = editor.frame(1260_f32, 820_f32)
@@ -249,7 +249,7 @@ describe "the editor's MCP server" do
       scene = MCPFixture.call(editor, url, "get_scene")["structuredContent"]
       scene["document"]["version"].should eq(1)
       MCPFixture.call(editor, url, "select", {"ids" => JSON::Any.new([JSON::Any.new("rotor")])})
-      editor.selection.get.should eq("rotor")
+      editor.selection.should eq("rotor")
       MCPFixture.call(editor, url, "select", {"ids" => JSON::Any.new([JSON::Any.new("ghost")])})["structuredContent"]["code"].should eq("unknown_entity")
       state = MCPFixture.call(editor, url, "get_state")["structuredContent"]
       {state["mode"], state["selection"].as_a.map(&.as_s), state["can_redo"].as_bool}.should eq({"scenes", ["rotor"], true})

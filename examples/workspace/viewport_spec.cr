@@ -422,7 +422,7 @@ it "routes a click on the Game HUD across presented frames" do
   game = editor.viewport.game.not_nil!
   rotor = game["rotor"]
   original = rotor[ViewportFixture::S::Transform3D].matrix
-  bounds = editor.viewport.game_panel[Garnet::UI::Bounds].rect.get.not_nil!
+  bounds = editor.viewport.game_panel[Garnet::UI::Bounds].rect.not_nil!
   router.move(bounds.x + 58_f32, bounds.y + 28_f32)
   router.down
   router.present(layout.call)
@@ -458,7 +458,7 @@ it "routes scene picks against the presented geometry while a resized frame is p
   router.move(bounds.x + x, bounds.y + y)
   router.down
   router.up
-  editor.selection.get.should eq("rotor")
+  editor.selection.should eq("rotor")
   editor.viewport.present(resized)
   router.present(resized.frame)
   editor.viewport.projection.not_nil!.target.width.should_not eq(camera.target.width)
@@ -492,7 +492,7 @@ it "shows a disclosure icon for branches and toggles their children without chan
   frame = editor.frame(1260_f32, 820_f32)
   router.present(frame)
   frame.find(test_id: "node:rotor").should be_empty
-  editor.selection.get.should eq("rotor")
+  editor.selection.should eq("rotor")
   collapsed = frame.accessibility.find!(&.test_id.==("disclosure:assembly"))
   collapsed.label.should eq("Expand Pump assembly")
   collapsed.entity[Garnet::UI::Icon].path.same?(down_icon).should be_false
@@ -853,7 +853,7 @@ describe "the 2D scene view" do
     router.down
     router.move(x + 40_f32, y)
     router.up
-    editor.selection.get.should eq("light")
+    editor.selection.should eq("light")
     View2DFixture.x(editor, "light").should be_close(10.5, 0.001)
     editor.document.undo.should be_true
     View2DFixture.x(editor, "light").should be_close(8.5, 0.001)
@@ -863,7 +863,7 @@ describe "the 2D scene view" do
     router.move(x, y)
     router.down
     router.up
-    editor.selection.get.should eq("board")
+    editor.selection.should eq("board")
   ensure
     router.try &.close
     editor.try &.close

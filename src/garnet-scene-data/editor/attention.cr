@@ -119,7 +119,7 @@ class Garnet::Editor::Workspace
   private def install_badges : Nil
     docks.badge(:hierarchy) { cached_fingerprint("hierarchy") { document.nodes.map { |node| {node.id, node.name, node.parent} }.hash } }
     docks.badge(:inspector) do
-      selected = selection.get
+      selected = selection
       cached_fingerprint("inspector:#{selected}") { selected.try { |id| authored_entity(id) }.hash }
     end
     docks.badge(:console) { @log_buffer.error_sequence }

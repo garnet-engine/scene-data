@@ -17,7 +17,7 @@ class Garnet::Editor::Workspace
 
   # The selected scene nodes, the active one last.
   def selected_ids : Array(String)
-    @selected.get
+    @nodes.ids
   end
 
   # What modes and plugins contributed, once they are attached.

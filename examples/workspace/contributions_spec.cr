@@ -118,7 +118,7 @@ describe Garnet::Editor::Context do
     context.assets.should be_nil
     context.select(["rotor"])
     context.selection.should eq(["rotor"])
-    editor.selection.get.should eq("rotor")
+    editor.selection.should eq("rotor")
     context.setting("fixture", "speed").should eq(JSON::Any.new(2.0))
 
     headless = E::Context.new(E::Commands.new, E::PluginSet.new, E::Extensions.new, ContribFixture.font)
@@ -215,7 +215,7 @@ describe Garnet::Editor::Contributions do
     after = red.call
     after.should_not eq(before)
     (0.0..1.0).includes?(after).should be_true
-    editor.selection.get.should eq("crate")
+    editor.selection.should eq("crate")
     editor.document.undo.should be_true
     red.call.should eq(before)
     editor.document.can_undo?.should be_false

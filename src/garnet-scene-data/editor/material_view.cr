@@ -41,7 +41,7 @@ class Garnet::Editor::Workspace
   # node, and gives the node a `garnet.material3d` using them, one slot per
   # mesh. Saves the open scenes first, since tracking new assets reimports.
   # Returns the new material IDs.
-  def extract_materials(id : String? = selection.get, folder : String = "materials") : Array(String)
+  def extract_materials(id : String? = selection, folder : String = "materials") : Array(String)
     node = id || raise ArgumentError.new("Select a node with meshes to extract its materials")
     session = @project_session || raise ArgumentError.new("Extracting materials needs a project")
     materials = document.preview[node]?.try { |entity| Workspace.mesh_materials(entity) } || [] of Garnet::Graphics::Material3D
