@@ -84,53 +84,7 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools + material_tools
-  end
-
-  private def material_tools : Array(MCP::Tool)
-    [
-      tool("compile_material", "Compiles a material graph (.matgraph.json), shader (.slang), or material (.material.json) " \
-                               "and returns per-backend status (SPIR-V, MSL, GLSL, HLSL), diagnostics, shader stats " \
-                               "(ALU, texture samples, uniform bytes, variants), reflected parameters, and generated Slang.",
-        {"asset" => {"type" => "string", "description" => "Asset id, GUID, or path of the material, graph, or shader"}}, ["asset"]) do |args, reply|
-        compiled = compile_material_asset(args["asset"].as_s)
-        reply.call(MCP::Reply.json(JSON.parse(compiled.to_json)))
-      end,
-      tool("render_material_preview", "Renders a 3D preview PNG of a material, material graph, or shader on a chosen shape " \
-                                      "(sphere, cube, plane, quad, cylinder) with a lighting rig (studio, outdoor_sun, dusk, unlit) " \
-                                      "and debug view (lit, albedo, normals, roughness, metallic, uvs, complexity).",
-        {"asset"      => {"type" => "string", "description" => "Asset id, GUID, or path"},
-         "shape"      => {"type" => "string", "enum" => ["sphere", "cube", "plane", "quad", "cylinder"]},
-         "lighting"   => {"type" => "string", "enum" => ["studio", "outdoor_sun", "dusk", "unlit"]},
-         "debug_view" => {"type" => "string", "enum" => ["lit", "albedo", "normals", "roughness", "metallic", "uvs", "complexity"]},
-         "size"       => {"type" => "integer", "minimum" => 16, "maximum" => 1024}}, ["asset"]) do |args, reply|
-        asset = args["asset"].as_s
-        shape = parse_preview_symbol(args["shape"]?.try(&.as_s?), D::MaterialAssets::PREVIEW_SHAPES, :sphere)
-        lighting = parse_preview_symbol(args["lighting"]?.try(&.as_s?), D::MaterialAssets::LIGHTING_RIGS, :studio)
-        debug_view = parse_preview_symbol(args["debug_view"]?.try(&.as_s?), D::MaterialAssets::DEBUG_VIEWS, :lit)
-        size = args["size"]?.try(&.as_i?) || 160
-        png, width, height = render_material_preview_asset(asset, shape: shape, lighting: lighting, debug_view: debug_view, size: size)
-        note = "Material preview of #{asset} (#{width}x#{height}, shape=#{shape}, lighting=#{lighting}, view=#{debug_view})"
-        meta = JSON::Any.new({
-          "asset"      => JSON::Any.new(asset),
-          "shape"      => JSON::Any.new(shape.to_s),
-          "lighting"   => JSON::Any.new(lighting.to_s),
-          "debug_view" => JSON::Any.new(debug_view.to_s),
-          "width"      => JSON::Any.new(width.to_i64),
-          "height"     => JSON::Any.new(height.to_i64),
-          "byte_size"  => JSON::Any.new(png.size.to_i64),
-        })
-        reply.call(MCP::Reply.new([
-          JSON::Any.new({"type" => JSON::Any.new("image"), "data" => JSON::Any.new(Base64.strict_encode(png)), "mimeType" => JSON::Any.new("image/png")}),
-          JSON::Any.new({"type" => JSON::Any.new("text"), "text" => JSON::Any.new(note)}),
-        ], meta))
-      end,
-    ]
-  end
-
-  private def parse_preview_symbol(raw : String?, allowed, default : Symbol) : Symbol
-    return default unless raw
-    allowed.find { |sym| sym.to_s == raw } || default
+      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -457,40 +411,12 @@ class Garnet::Editor::Workspace
                raise ArgumentError.new("Pass a CSV path or csv text")
         count = file.document.import_csv(text, replace: replace)
         log("An agent imported #{count} row#{count == 1 ? "" : "s"} into #{file.reference}")
-        @data_seen = nil
         reply.call(MCP::Reply.json(data_json(file).tap { |result| result.as_h["rows_read"] = JSON::Any.new(count.to_i64) }))
       end,
       tool("export_csv", "A data table as CSV: an id column, then one column per field key.",
         {"document" => {"type" => "string", "description" => "A data asset id"}}, ["document"]) do |args, reply|
         file = asset_session.data(args["document"].as_s)
         reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(file.reference), "csv" => JSON::Any.new(file.document.to_csv)})))
-      end,
-      tool("query_table", "Queries rows of a data table with computed formulas resolved, optional expression filter, multi-column sort, " \
-                          "column projection, saved view name, and row limit.",
-        {"asset"   => {"type" => "string", "description" => "A data table asset id"},
-         "filter"  => {"type" => "string", "description" => "Typed filter expression, e.g. `tier >= 2 && price < 500`"},
-         "sort"    => {"type" => "array", "items" => {"type" => "string"}, "description" => "Sort keys, prefix `-` for descending (e.g. [\"-price\", \"id\"])"},
-         "columns" => {"type" => "array", "items" => {"type" => "string"}, "description" => "Ordered column keys to include"},
-         "view"    => {"type" => "string", "description" => "Saved view name to apply as defaults"},
-         "limit"   => {"type" => "integer", "minimum" => 0, "description" => "Maximum number of rows to return"}}, ["asset"]) do |args, reply|
-        file = asset_session.data(args["asset"].as_s)
-        doc = file.document
-        doc.extra_functions = data_plugins.all_functions(@plugins)
-        filter = args["filter"]?.try(&.as_s?)
-        sort = args["sort"]?.try(&.as_a?).try(&.map(&.as_s))
-        columns = args["columns"]?.try(&.as_a?).try(&.map(&.as_s))
-        view = args["view"]?.try(&.as_s?)
-        limit = args["limit"]?.try(&.as_i?)
-        rows = doc.query(filter: filter, sort: sort, columns: columns, limit: limit, view: view)
-        encoded = rows.map do |(id, values)|
-          JSON::Any.new({"id" => JSON::Any.new(id), "values" => JSON::Any.new(values)})
-        end
-        reply.call(MCP::Reply.json(JSON::Any.new({
-          "asset"  => JSON::Any.new(file.reference),
-          "schema" => JSON::Any.new(doc.schema_id),
-          "total"  => JSON::Any.new(encoded.size.to_i64),
-          "rows"   => JSON::Any.new(encoded),
-        })))
       end,
     ]
   end
@@ -563,14 +489,12 @@ class Garnet::Editor::Workspace
         {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
         file = asset_session.document(args["document"].as_s)
         undid = file.asset_document.undo
-        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
         reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["undid"] = JSON::Any.new(undid) }))
       end,
       tool("redo_document", "Redoes the last undone edit on an open editable asset document.",
         {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
         file = asset_session.document(args["document"].as_s)
         redid = file.asset_document.redo
-        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
         reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["redid"] = JSON::Any.new(redid) }))
       end,
       tool("save_document", "Saves an open editable asset document to disk.",
@@ -632,7 +556,6 @@ class Garnet::Editor::Workspace
     ops = args["operations"].as_a
     expected = args["revision"]?.try(&.as_i64?).try(&.to_u64)
     inverse = doc.apply_json(ops, expected_revision: expected)
-    @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
     log("An agent applied #{ops.size} #{file.kind} operation#{ops.size == 1 ? "" : "s"} to #{file.reference}")
     document_json(file, inverse: inverse)
   end

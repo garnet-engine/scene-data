@@ -282,7 +282,7 @@ describe "data JSON Schemas" do
   it "describes data operations and documents of one schema" do
     operations = Garnet::SceneData::JSONSchema.data_operations
     ops = operations["items"]["oneOf"].as_a.map(&.["properties"]["op"]["const"].as_s)
-    ops.should eq(%w[set unset set_row add_row remove_row move_row rename_row replace_document set_many fill set_formula clear_formula set_view remove_view add_note_column remove_note_column])
+    ops.should eq(%w[set unset set_row add_row remove_row move_row rename_row replace_document])
     document = Garnet::SceneData::JSONSchema.data(DataSpec.registry, "spec.item")
     document["title"].should eq("Item")
     values = document["properties"]["rows"]["items"]["properties"]["values"]
