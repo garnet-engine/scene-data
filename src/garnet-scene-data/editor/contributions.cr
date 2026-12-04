@@ -39,6 +39,18 @@ module Garnet::Editor
 
     # Stops and forgets a sandbox stage.
     abstract def close_sandbox(stage : SandboxStage) : Nil
+
+    # Opens source file *path* in the Code mode at *line* (1-based) and
+    # shows that mode. Returns false when the editor can't show it.
+    def open_source(path : String, line : Int32? = nil) : Bool
+      false
+    end
+
+    # Opens profiling session *path* (a `.gprof` file) in the Profiler mode
+    # and shows that mode. Returns false when it can't be read.
+    def show_profile_session(path : String) : Bool
+      false
+    end
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top

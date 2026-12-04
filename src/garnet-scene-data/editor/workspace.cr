@@ -645,6 +645,28 @@ class Garnet::Editor::Workspace
     collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
   end
 
+  # Opens *path* in the Code mode at *line* (see `Workbench#open_source`).
+  def open_source(path : String, line : Int32? = nil) : Bool
+    full = File.expand_path(path, @project_session.try(&.project.root) || Dir.current)
+    return false unless File.file?(full)
+    return open_code_file(full) unless line
+    return false unless @code_pane.reveal_line(full, line)
+    set_mode("code")
+    log("Opened #{File.basename(full)}:#{line}")
+    true
+  end
+
+  # Opens profiling session *path* in the Profiler mode (see
+  # `Workbench#show_profile_session`).
+  def show_profile_session(path : String) : Bool
+    open_profile_session(path)
+    set_mode("profiler") if @plugins.mode?("profiler")
+    true
+  rescue error : Garnet::Profile::FormatError | IO::Error
+    log("Cannot open profile session #{path}: #{error.message}")
+    false
+  end
+
   def open_code_file(path : String) : Bool
     opened = @code_pane.open_file(path)
     return false unless opened
@@ -671,6 +693,7 @@ class Garnet::Editor::Workspace
 
   def close : Nil
     stop_mcp
+    @mode_context.try(&.releases?).try(&.close)
     @job_runner.try &.close
     close_sandboxes
     detach_debugger

@@ -1387,6 +1387,46 @@ file: games never talk to the editor. `Workspace#open_profile_session`,
 `#profile_session_files` and `#profile_summary_json` are the same features
 as API.
 
+### Build profiles and releases
+
+`Editor::Releases` (`Context#releases`, one per project session) is the
+editor side of the CLI's saved build profiles
+(`release/profiles/<id>.profile.json`, see the garnet-cli README). The
+Release mode (garnet-editor-release), its palette commands and the MCP tools
+all go through it:
+
+- **Documents.** `ProjectSession#build_profile(reference)` opens a profile
+  as a `BuildProfileDocument` (kind `build_profile`) with `set {path,
+  value}`, `unset {path}` and `replace {profile}` operations. They are
+  validated by the CLI's own parser, so `Editor::DocumentTarget`,
+  `ProjectSession#transact` and undo work on profiles like any document.
+  Problems that only build profiles have carry `domain: "build_profile"`
+  and a `domain_code` (`unknown_target`, `invalid_backend`,
+  `unsupported_version`).
+- **Builds and runs are the CLI.** `build(id, validate:, profiling:)`,
+  `run(build)`, `run_with_profiling(id)` and `check(id)` run `garnet build
+  --profile`, `garnet run --build`, `garnet run --profile --profiling` and
+  `garnet release check` as child processes on `Context#jobs`, so a profile
+  builds the same way from the editor, the command line and CI. A build
+  saves the profile's unsaved edits first. Each job shows the build log's
+  last line as progress, and cancelling it stops the process and records
+  the build as cancelled.
+- **Processes live on the editor thread.** Job threads can't wait for a
+  child process without `-Dpreview_mt`, so `Releases#poll` (called every
+  frame by the workspace) starts and reaps the `garnet` processes and the
+  jobs only watch them. Headless tools and specs call `Releases#wait`.
+- **History.** `history(id?)`, `report?(build)`, `log(build)`,
+  `run_log(build)` and `forget(build)` read `.garnet/release/builds/`.
+
+`Workbench#open_source(path, line)` opens a compiler problem's file and line
+in the Code mode, and `Workbench#show_profile_session(path)` opens a
+recorded session in the Profiler; `Context` forwards both to modes.
+
+At run time, `LoaderPlugin.startup_scene` picks the plugin's scene, else
+`GARNET_SCENE`, else the scene a profile compiled in (`GARNET_BUILD_SCENE`).
+`LoaderPlugin.resolve_project_dir` also finds the `garnet.project.json`
+beside the executable of a Windows or Linux package.
+
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -1414,6 +1454,7 @@ tools:
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
 | `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
+| `list_build_profiles`, `create_build_profile`, `check_build_profile`, `build_profile`, `run_build`, `run_build_with_profiling`, `cancel_build`, `list_builds`, `get_build` | [Build profiles and releases](#build-profiles-and-releases): saved profiles (edit them with `get_document` / `apply_document_operations`, kind `build_profile`), prerequisite checks with fix-it hints, builds as jobs, the build history and reports |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 
