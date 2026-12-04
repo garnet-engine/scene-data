@@ -3,6 +3,18 @@ require "garnet-jobs"
 require "../../garnet-scene-data"
 
 module Garnet::Editor
+  # Starts a thread named *name* that runs the block and then retires its
+  # `Garnet::ReleaseQueue`, so native resources created on it (and released
+  # by GC finalizers later) don't leave a registry entry behind once it
+  # exits. The editor's own threads (render, import, jobs) start this way.
+  def self.owner_thread(name : String, &block : ->) : Thread
+    Thread.new(name) do
+      block.call
+    ensure
+      Garnet::ReleaseQueue.retire
+    end
+  end
+
   # Raised inside a job's work by `JobProgress#check!` once the job is cancelled.
   class JobCancelled < Exception
     def initialize(message = "The job was cancelled")
@@ -435,7 +447,7 @@ module Garnet::Editor
         future = pool.try_submit { job.run; nil } || return false
         @futures[job.id] = future
       else
-        @threads[job.id] = Thread.new("garnet-editor-job-#{job.id}") { job.run }
+        @threads[job.id] = Editor.owner_thread("garnet-editor-job-#{job.id}") { job.run }
       end
       job.started
       @revision += 1
