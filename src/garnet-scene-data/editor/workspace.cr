@@ -92,9 +92,19 @@ class Garnet::Editor::Workspace
   @mode_views = {} of String => Entity
   # The mode a remote command acts in (see `#run_remote_command`).
   @acting_mode : String?
-  @palette_shown = Garnet::Signals::State(Bool).new(false)
   @command_palette : Entity?
-  getter selection = Garnet::Signals::State(String?).new(nil)
+  @nodes = NodeSelection.new
+
+  # The current node: the last selected, which the inspector shows.
+  def selection : String?
+    @nodes.current
+  end
+
+  # Increments whenever the selection changes.
+  def selection_revision : UInt64
+    @nodes.revision
+  end
+
   property selection_modifiers : Proc(Tuple(Bool, Bool)) = -> { {false, false} }
   getter saved : String
   getter diagnostics = Garnet::Diagnostics.new
@@ -107,8 +117,6 @@ class Garnet::Editor::Workspace
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
   @code_workspace : Entity
-  @code_split_ratio = Garnet::Signals::State(Float32).new(0.19_f32)
-  @files_collapsed = Garnet::Signals::State(Bool).new(false)
   @hierarchy : Entity
   @inspector : Entity
   @palette : Entity
@@ -132,9 +140,8 @@ class Garnet::Editor::Workspace
   @filtered = ""
   @collapsed = Set(String).new
   @collapsed_components = Set(Tuple(String, String)).new
-  @selected = Garnet::Signals::State(Array(String)).new([] of String)
   @visible_ids = [] of String
-  @rows = {} of String => U::Bounds
+  @rows = {} of String => Entity
   @hierarchy_dirty = true
   @inspector_dirty = true
   @palette_dirty = true
@@ -203,12 +210,12 @@ class Garnet::Editor::Workspace
     placeables.each { |item| @placeables << item }
     @extensions.placeables.each { |item| @placeables << item }
     if selected && @document.preview[selected]?
-      @selection.set(selected)
-      @selected.set([selected])
+      @nodes.current = selected
+      @nodes.ids = [selected]
     end
     @profile = @project_session.try(&.project.profiles.first?).try(&.id)
     @saved = @document.to_json
-    @viewport = WorkshopViewport.new(@document, @selection, @world,
+    @viewport = WorkshopViewport.new(@document, @nodes, @world,
       ->(error : Exception) { report(error) }, ->(id : String?) { select_node(id) },
       camera_id: camera_id, hud_id: hud_id)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
@@ -220,10 +227,9 @@ class Garnet::Editor::Workspace
     @component_search = U::TextField.new("", @font, 13_f32)
     code_root = workspace_root || @project_session.try(&.project.root) || File.dirname(File.expand_path(@output))
     @code_root = code_root
+    @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font, collapsible: true)
     @code_pane = Garnet::CodeEditor::CodePane.new(code_font || @font, @font,
-      workspace_root: code_root, sidebar_collapsed: @files_collapsed)
-    @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font,
-      sidebar_collapsed: @files_collapsed)
+      workspace_root: code_root, sidebar: @file_navigator.entity)
     # The code pane, with the debug panel under it while a debugger is attached.
     code_column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, gap: 4_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
     code_column << @code_pane.entity
@@ -231,9 +237,9 @@ class Garnet::Editor::Workspace
     debug_view << debug_view[U::Style].with_display(false)
     code_column << debug_view
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, code_column, @code_split_ratio,
+      @file_navigator.entity, code_column, 0.19_f32,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
-      collapsed_first: @files_collapsed, collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
     @hierarchy = list
@@ -438,13 +444,14 @@ class Garnet::Editor::Workspace
       shortcut = @keymap.keys(entry.id).first?.try { |chord| "   #{E::Chord.display(chord)}" } || ""
       U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil })
     end
-    @command_palette = U::Widgets.command_palette(view.entity, @palette_shown, actions, @font)
-    @palette_shown.set(true)
+    palette = U::Widgets.command_palette(view.entity, actions, @font)
+    palette << U::Shown.new(true)
+    @command_palette = palette
   end
 
   # Whether the command palette is open.
   def command_palette_open? : Bool
-    @palette_shown.get
+    @command_palette.try { |palette| !palette.dead? && palette[U::Shown].shown? } || false
   end
 
   # Rebuilds the top bar, after a mode changes what it shows there.
@@ -482,9 +489,9 @@ class Garnet::Editor::Workspace
     c.register("scene.rename", "Rename", category: "Scene", keys: ["f2"], mode: scenes) { begin_rename }
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
-      enabled: -> { !@project_session.nil? && (selection.get.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+      enabled: -> { !@project_session.nil? && (selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
     c.register("scene.revert_overrides", "Revert Overrides", category: "Scene", mode: scenes,
-      enabled: -> { selection.get.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false }) { revert_overrides }
+      enabled: -> { selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false }) { revert_overrides }
     c.register("scene.preview", "Preview Scene", category: "Scene", mode: scenes) { play }
     c.register("scene.stop_preview", "Stop Preview", category: "Scene", mode: scenes) { stop }
     c.register("scene.tool.select", "Select Tool", category: "Tools", keys: ["q"], mode: scenes) { set_tool(:select) }
@@ -585,18 +592,18 @@ class Garnet::Editor::Workspace
     @show_settings = false
     @editing_name = nil
     @action_form = nil
-    @selected.set(selected)
-    @selection.set(selected.last?)
+    @nodes.ids = selected
+    @nodes.current = selected.last?
     @inspector_dirty = true
   end
 
   private def select_hierarchy(id : String) : Nil
     range, toggle = selection_modifiers.call
-    if range && (anchor = selection.get) && (start = @visible_ids.index(anchor)) && (stop = @visible_ids.index(id))
+    if range && (anchor = selection) && (start = @visible_ids.index(anchor)) && (stop = @visible_ids.index(id))
       first, last = start <= stop ? {start, stop} : {stop, start}
       select_nodes(@visible_ids[first..last].reject { |item| item == id } + [id])
     elsif toggle
-      ids = @selected.get
+      ids = @nodes.ids
       select_nodes(ids.includes?(id) ? ids.reject { |item| item == id } : ids + [id])
     else
       select_node(id)
@@ -633,7 +640,8 @@ class Garnet::Editor::Workspace
   end
 
   def collapse_files(collapsed : Bool) : Nil
-    @files_collapsed.set(collapsed)
+    files = @file_navigator.entity
+    collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
   end
 
   def open_code_file(path : String) : Bool
@@ -736,7 +744,7 @@ class Garnet::Editor::Workspace
 
   private def load_scene(scene : E::SceneFile) : Nil
     session = @project_session.not_nil!
-    selected = selection.get
+    selected = selection
     @seen_revision = nil
     @document, @registry, @saved = scene.document, session.registry, scene.document.to_json
     @collapsed.clear
@@ -823,7 +831,7 @@ class Garnet::Editor::Workspace
     stop_build
   end
 
-  def report(error : Exception, entity = selection.get) : Nil
+  def report(error : Exception, entity = selection) : Nil
     @log.error(exception: error, &.emit(error.message || "Edit failed", entity: entity || ""))
     @console_dirty = true
   end
@@ -992,11 +1000,10 @@ class Garnet::Editor::Workspace
         padding: 4_f32, grow: grow, shrink: grow == 0_f32 ? 0_f32 : 1_f32),
       background: THEME.color(:background), rounded_clip: false))
     entity << U::Semantics.new(:text_field, name, test_id: test_id)
-    scope = U::Scope.new
-    entity << U::Retained.new(scope)
-    scope.bind(entity[U::Interactive].state.focused) do |focused|
-      entity << U::BoxStyle.new(fill: :background, radius: 4_f32,
-        border: U::Border.new(1_f32, focused ? :primary : :border)) unless entity.dead?
+    interaction = entity[U::Interactive].state
+    entity << U::Bind.apply(-> { interaction.focused? }, -> { interaction.revision }) do |node, focused|
+      node << U::BoxStyle.new(fill: :background, radius: 4_f32,
+        border: U::Border.new(1_f32, focused ? :primary : :border))
     end
     entity
   end
@@ -1039,18 +1046,18 @@ class Garnet::Editor::Workspace
     if @seen_revision != document.revision
       @seen_revision = document.revision
       @hierarchy_dirty = @inspector_dirty = true
-      valid = @selected.get.select { |id| document.preview[id]? }
-      if valid != @selected.get
+      valid = @nodes.ids.select { |id| document.preview[id]? }
+      if valid != @nodes.ids
         select_nodes(valid)
       end
       @project_session.try &.active.checkpoint
       build_toolbar
     end
-    if @seen_selection != selection.get
-      @seen_selection = selection.get
-      close_component_picker unless @component_picker == selection.get
+    if @seen_selection != selection
+      @seen_selection = selection
+      close_component_picker unless @component_picker == selection
       @inspector_dirty = true
-      reveal(selection.get)
+      reveal(selection)
     end
     if @filtered != @filter.buffer.text
       @filtered = @filter.buffer.text
@@ -1444,22 +1451,17 @@ class Garnet::Editor::Workspace
           height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
       interaction = item[U::Interactive].state
       interaction.on(:click) { |event| event.defer { select_hierarchy(node.id) } }
-      scope = U::Scope.new
-      item << U::Retained.new(scope)
-      highlight = Garnet::Signals::Computed(Tuple(Bool, Bool)).new do
-        {@selected.get.includes?(node.id), interaction.hovered.get || interaction.focused.get}
-      end
-      scope.bind(highlight) do |state|
-        selected, hover = state
-        row << U::BoxStyle.new(fill: selected ? :accent : (hover ? :background : nil),
-          left: selected ? U::Border.new(2_f32, :primary) : nil) unless row.dead?
+      picked = @nodes
+      node_id = node.id
+      row << U::Bind.apply(-> { {picked.ids.includes?(node_id), interaction.hovered? || interaction.focused?} }) do |entity, (selected, hover)|
+        entity << U::BoxStyle.new(fill: selected ? :accent : (hover ? :background : nil),
+          left: selected ? U::Border.new(2_f32, :primary) : nil)
       end
       item << U::Semantics.new(:tree_item, shown, test_id: "node:#{node.id}")
       row << Garnet::Name.new(Workspace.node_element(node.id))
       row << U::Fingerprint.of({shown, off})
-      bounds = U::Bounds.new
-      item << bounds
-      @rows[node.id] = bounds
+      item << U::Bounds.new
+      @rows[node.id] = item
       bind_reparent(item, node)
       row << item
       @hierarchy << row
@@ -1488,11 +1490,8 @@ class Garnet::Editor::Workspace
     control << U::CursorHint.new(:hand)
     path = expanded ? DISCLOSURE_DOWN : DISCLOSURE_RIGHT
     interaction = control[U::Interactive].state
-    scope = U::Scope.new
-    control << U::Retained.new(scope)
-    highlighted = Garnet::Signals::Computed(Bool).new { interaction.hovered.get || interaction.focused.get }
-    scope.bind(highlighted) do |active|
-      control << U::Icon.new(path, active ? :foreground : :muted) unless control.dead?
+    control << U::Bind.apply(-> { interaction.hovered? || interaction.focused? }, -> { interaction.revision }) do |entity, active|
+      entity << U::Icon.new(path, active ? :foreground : :muted)
     end
     interaction.on(:click) do |event|
       event.defer do
@@ -1511,8 +1510,8 @@ class Garnet::Editor::Workspace
     state.on(:pointer_cancel) { |_event| start = nil }
     state.on(:pointer_up) do |event|
       if (origin = start) && ((event.x - origin[0]).abs + (event.y - origin[1]).abs > 8_f32)
-        target = @rows.find do |id, bounds|
-          rect = bounds.rect.get
+        target = @rows.find do |id, row_item|
+          rect = row_item.dead? ? nil : row_item[U::Bounds]?.try(&.rect)
           id != node.id && rect && rect.x <= event.x < rect.x + rect.width && rect.y <= event.y < rect.y + rect.height
         end
         if target
@@ -1525,7 +1524,7 @@ class Garnet::Editor::Workspace
   end
 
   private def create_node : Nil
-    parent = selection.get || document.nodes.first.id
+    parent = selection || document.nodes.first.id
     id = fresh_id("entity")
     structure do |draft|
       draft.append(parent, id)
@@ -1540,7 +1539,7 @@ class Garnet::Editor::Workspace
 
   # Turns the selected nodes off, or on if they are all off, as one edit.
   def toggle_active : Nil
-    ids = @selected.get
+    ids = @nodes.ids
     return if ids.empty?
     turn_on = ids.all? { |id| document.nodes.find(&.id.==(id)).try(&.active) == false }
     structure { |draft| ids.each { |id| draft.set_active(id, turn_on) } }
@@ -1554,20 +1553,20 @@ class Garnet::Editor::Workspace
   end
 
   def duplicate_node : Nil
-    return unless selected = selection.get
+    return unless selected = selection
     id = fresh_id("#{selected}-copy")
     structure { |draft| draft.duplicate(selected, id) }
     select_node(id)
   end
 
   def delete_node : Nil
-    return unless id = selection.get
+    return unless id = selection
     structure { |draft| draft.remove(id) }
     select_node(nil)
   end
 
   private def reorder(offset : Int32) : Nil
-    if id = selection.get
+    if id = selection
       structure { |draft| draft.reorder(id, offset) }
     end
   end
@@ -1645,13 +1644,13 @@ class Garnet::Editor::Workspace
       end
       return
     end
-    unless id = selection.get
+    unless id = selection
       @inspector << label("No selection", size: 16_f32)
       @inspector << label("Select an entity in the scene or hierarchy to edit it.", muted: true)
       return
     end
-    if @selected.get.size > 1
-      build_batch_inspector(@selected.get)
+    if @nodes.ids.size > 1
+      build_batch_inspector(@nodes.ids)
       return
     end
     node = document.nodes.find { |item| item.id == id }
@@ -1758,7 +1757,7 @@ class Garnet::Editor::Workspace
   end
 
   def begin_rename : Nil
-    return unless id = selection.get
+    return unless id = selection
     return if document.override_origin(id) && !document.instance_asset(id)
     @editing_name = id
     @inspector_dirty = true
@@ -1803,7 +1802,7 @@ class Garnet::Editor::Workspace
         control = field(input, "#{id}.#{key}", test_id: "field:#{E::Transform::TYPE}:#{key}")
         typing = control[U::Interactive].state
         hooks.show = ->(shown : JSON::Any?) { input.buffer.replace_all(transform_text(shown)); nil }
-        hooks.editing = -> { typing.focused.get }
+        hooks.editing = -> { typing.focused? }
         on_return(control) do
           next if input.buffer.text == transform_text(binding.value)
           number = input.buffer.text.to_f64? || raise D::Error.new("Enter a number for #{title} #{%w(X Y Z)[axis]}")
@@ -1819,7 +1818,7 @@ class Garnet::Editor::Workspace
         end
         column << control
         column << Garnet::Name.new(Workspace.field_element(id, E::Transform::TYPE, key))
-        column << U::Bound.new(binding)
+        column << U::Bind.new(binding)
         row << column
       end
       section << row
@@ -2111,7 +2110,7 @@ class Garnet::Editor::Workspace
     end
     bound = field_binding(id, type, info.key, property, hooks)
     binding = bound
-    row << U::Bound.new(bound)
+    row << U::Bind.new(bound)
     if inherited
       if document.overridden?(id, type, info.key)
         row << button("Reset", variant: :quiet) do
@@ -2210,14 +2209,13 @@ class Garnet::Editor::Workspace
     test_id = "field:#{namespace}:#{info.key}"
     if info.kind.boolean? && (info.required? || !current.nil?)
       initial = current.try(&.as_bool?) || false
-      state = Garnet::Signals::State(Bool).new(initial)
-      control = U::Widgets.checkbox(state, nil, U::Style.new(layout: L::Style.new(
-        width: L::Length.points(24_f32), height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32)))
+      control = U::Widgets.checkbox(nil, U::Style.new(layout: L::Style.new(
+        width: L::Length.points(24_f32), height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32)), checked: initial)
       control << U::Semantics.new(:checkbox, name, test_id: test_id)
       status = label(initial ? "On" : "Off", muted: !initial, size: 12_f32)
       control[U::Interactive].state.on(:click) do |event|
         event.defer do
-          val = state.get
+          val = control[U::Checked].checked?
           status << U::Caption.new(U::Label.new(val ? "On" : "Off", @font, 12_f32, THEME.color(val ? :foreground : :muted)))
           command { on_commit.call(JSON::Any.new(val)) } if on_commit
         end
@@ -2227,11 +2225,11 @@ class Garnet::Editor::Workspace
       row << status
       hooks.try &.show = ->(value : JSON::Any?) do
         flag = value.try(&.as_bool?) || false
-        state.set(flag)
+        control << U::Checked.new(flag)
         status << U::Caption.new(U::Label.new(flag ? "On" : "Off", @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
         nil
       end
-      return -> { JSON::Any.new(state.get).as(JSON::Any?) }
+      return -> { JSON::Any.new(control[U::Checked].checked?).as(JSON::Any?) }
     end
 
     if count = info.kind.components
@@ -2248,19 +2246,18 @@ class Garnet::Editor::Workspace
     bounded_slider = !creating && info.kind.number? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
     if bounded_slider && (lo = info.minimum) && (hi = info.maximum)
       cur_f = (current.try { |v| D::Properties.number(v) } || info.default.try { |v| D::Properties.number(v) } || lo).clamp(lo, hi).to_f32
-      slider_state = Garnet::Signals::State(Float32).new(cur_f)
-      slider = U::Widgets.slider(slider_state, minimum: lo.to_f32, maximum: hi.to_f32,
+      slider = U::Widgets.slider(cur_f, minimum: lo.to_f32, maximum: hi.to_f32,
         style: U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: L::Length.points(64_f32),
           height: L::Length.points(20_f32), padding: 2_f32)))
       slider << U::Semantics.new(:slider, name, test_id: "slider:#{namespace}:#{info.key}")
       slider[U::Interactive].state.on(:pointer_move) do |event|
-        if slider[U::Interactive].state.pressed.get
-          event.defer { input.buffer.replace_all(stepped(slider_state.get.to_f64, info.step).round(3).to_s) }
+        if slider[U::Interactive].state.pressed?
+          event.defer { input.buffer.replace_all(stepped(slider[U::Amount].value.to_f64, info.step).round(3).to_s) }
         end
       end
       slider[U::Interactive].state.on(:pointer_up) do |event|
         event.defer do
-          v = stepped(slider_state.get.to_f64, info.step).round(4)
+          v = stepped(slider[U::Amount].value.to_f64, info.step).round(4)
           input.buffer.replace_all(v.round(3).to_s)
           command { on_commit.call(JSON::Any.new(v)) } if on_commit
         end
@@ -2273,19 +2270,19 @@ class Garnet::Editor::Workspace
         sliding = slider[U::Interactive].state
         hooks.show = ->(value : JSON::Any?) do
           number = value.try { |given| D::Properties.number(given) } || lo
-          slider_state.set(number.clamp(lo, hi).to_f32)
+          slider << U::Amount.new(number.clamp(lo, hi).to_f32)
           input.buffer.replace_all(field_text(value))
           nil
         end
         typing = control[U::Interactive].state
-        hooks.editing = -> { sliding.pressed.get || typing.focused.get }
+        hooks.editing = -> { sliding.pressed? || typing.focused? }
       end
     else
       control = field(input, name, test_id: test_id)
       if hooks
         typing = control[U::Interactive].state
         hooks.show = ->(value : JSON::Any?) { input.buffer.replace_all(field_text(value)); nil }
-        hooks.editing = -> { typing.focused.get }
+        hooks.editing = -> { typing.focused? }
       end
     end
     read = -> do
@@ -2353,7 +2350,7 @@ class Garnet::Editor::Workspace
         end
         nil
       end
-      hooks.editing = -> { controls.any?(&.[U::Interactive].state.focused.get) }
+      hooks.editing = -> { controls.any?(&.[U::Interactive].state.focused?) }
     end
     read = -> do
       texts = inputs.map(&.buffer.text.strip)
@@ -2550,7 +2547,7 @@ class Garnet::Editor::Workspace
   end
 
   private def create_preset_entity(prefix : String, title : String, *, pos = V.new, &configure : D::Draft, String ->) : Nil
-    parent = selection.get || document.nodes.first.id
+    parent = selection || document.nodes.first.id
     id = fresh_id(prefix)
     structure do |draft|
       draft.append(parent, id)

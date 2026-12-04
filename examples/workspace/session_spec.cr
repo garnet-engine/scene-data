@@ -53,7 +53,7 @@ describe "the editor across restarts" do
       restored.session.try(&.active_id).should eq("workshop.main")
       restored.restore_session
       restored.session.try(&.active_id).should eq("workshop.beacon")
-      restored.selection.get.should eq("lamp")
+      restored.selection.should eq("lamp")
       restored.code_pane.open_paths.should contain(File.join(root, "game.cr"))
       restored.mode.should eq("code")
     ensure

@@ -49,7 +49,7 @@ private def smoke_frame(index : Int32, editor : WorkshopEditor, router : U::Rout
     x, y = bounds.x + point[0], bounds.y + point[1]
     router.move(x, y)
     router.down
-    raise "Viewport did not select the rotor" unless editor.selection.get == "rotor"
+    raise "Viewport did not select the rotor" unless editor.selection == "rotor"
     router.move(x + 38_f32, y - 15_f32)
     router.up
     raise "Viewport drag did not commit" unless doc.revision == 1
@@ -70,10 +70,10 @@ private def smoke_frame(index : Int32, editor : WorkshopEditor, router : U::Rout
     editor.select_node("crate")
     diagnostic = frame.find(test_id: "diagnostic").first
     raise "Diagnostic click was not dispatched" unless router.activate(diagnostic)
-    raise "Diagnostic did not reveal the source" unless editor.selection.get == "rotor"
+    raise "Diagnostic did not reveal the source" unless editor.selection == "rotor"
     raise "Could not start preview" unless router.activate(frame.find(test_id: "play").first)
   when 5
-    bounds = editor.viewport.game_panel[U::Bounds].rect.get.not_nil!
+    bounds = editor.viewport.game_panel[U::Bounds].rect.not_nil!
     before = doc.preview["rotor"][S::Transform3D].matrix
     router.move(bounds.x + 30_f32, bounds.y + 24_f32)
     router.down
@@ -94,7 +94,7 @@ private def smoke_frame(index : Int32, editor : WorkshopEditor, router : U::Rout
     raise "Asset drop did not create a reusable instance" unless doc.nodes.any?(&.id.starts_with?("beacon-"))
     editor.save
     rebuilt = WorkshopProject.registry(font).build(doc.to_json)
-    raise "Saved scene did not reopen" unless rebuilt[editor.selection.get.not_nil!]
+    raise "Saved scene did not reopen" unless rebuilt[editor.selection.not_nil!]
     editor.select_node("crate")
   when 8
     raise "Component picker unavailable" unless router.activate(frame.find(test_id: "add-component").first)
@@ -318,7 +318,7 @@ Garnet::Platform::GLFWHost.open(1260, 820, "Garnet Workshop", visible: !(capture
         host.window.size = {1110, 735} if frames == 2
         before_turn = capture if frames == 5
         if frames == 6
-          bounds = editor.viewport.game_panel[U::Bounds].rect.get.not_nil!
+          bounds = editor.viewport.game_panel[U::Bounds].rect.not_nil!
           verify_visible_turn(before_turn.not_nil!, capture.not_nil!, bounds, scale)
         end
         if smoke_frame(frames, editor, router, frame, family)

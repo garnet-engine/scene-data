@@ -160,7 +160,7 @@ class Garnet::Editor::Workspace
                                   "a node's live fields, or one component's, or one field.",
         {"node" => {"type" => "string", "description" => "A scene node id (default: the selection)"},
          "component" => {"type" => "string"}, "key" => {"type" => "string"}}) do |args, reply|
-        count = keep_runtime_values(args["node"]?.try(&.as_s?) || selection.get, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))
+        count = keep_runtime_values(args["node"]?.try(&.as_s?) || selection, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))
         reply.call(MCP::Reply.json(JSON::Any.new({"kept" => JSON::Any.new(count.to_i64), "revision" => JSON::Any.new(document.revision.to_i64)})))
       end,
     ]
@@ -500,7 +500,7 @@ class Garnet::Editor::Workspace
           next reply.call(MCP::Reply.failure("Unknown nodes #{missing.join(", ")}", JSON::Any.new({"code" => JSON::Any.new("unknown_entity"), "path" => JSON::Any.new(missing.first)})))
         end
         select_nodes(ids)
-        reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@selected.get.to_json)})))
+        reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@nodes.ids.to_json)})))
       end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
                          "data assets of one data schema (data, with schema) or data operations (data_operations).",
@@ -576,7 +576,7 @@ class Garnet::Editor::Workspace
       "revision"  => JSON::Any.new(document.revision.to_i64),
       "can_undo"  => JSON::Any.new(document.can_undo?),
       "can_redo"  => JSON::Any.new(document.can_redo?),
-      "selection" => JSON.parse(@selected.get.to_json),
+      "selection" => JSON.parse(@nodes.ids.to_json),
     }
     @editor_profile.try { |profile| state["profile"] = JSON::Any.new(profile.name) }
     if session

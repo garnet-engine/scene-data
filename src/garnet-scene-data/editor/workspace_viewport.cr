@@ -3,6 +3,27 @@ require "./gizmos"
 require "./gizmos_2d"
 require "../triggers"
 
+# The workspace's node selection: the ids selected and the current one
+# (the inspector's subject). `#revision` increments whenever either changes,
+# so views can skip unchanged frames.
+class Garnet::Editor::NodeSelection
+  getter ids = [] of String
+  getter current : String? = nil
+  getter revision = 0_u64
+
+  def ids=(ids : Array(String)) : Nil
+    return if ids == @ids
+    @ids = ids.dup
+    @revision &+= 1
+  end
+
+  def current=(id : String?) : Nil
+    return if id == @current
+    @current = id
+    @revision &+= 1
+  end
+end
+
 class Garnet::Editor::WorkshopViewport
   alias E = Garnet::Editor
   alias D = Garnet::SceneData
@@ -58,7 +79,7 @@ class Garnet::Editor::WorkshopViewport
     @painted_hud = nil
     @painted_game = nil
     frame = yield
-    bounds = scene_panel[U::Bounds].rect.get
+    bounds = scene_panel[U::Bounds].rect
     inverse = @scene.world_transform(scene_panel).inverse_affine_2d? if bounds
     Presentation.new(frame, @painted_scene, bounds, inverse, @painted_hud, game, @painted_game)
   end
@@ -207,7 +228,7 @@ class Garnet::Editor::WorkshopViewport
     )
   end
 
-  def initialize(@document : D::Document, @selection : Garnet::Signals::State(String?), @world : Garnet::World,
+  def initialize(@document : D::Document, @selection : NodeSelection, @world : Garnet::World,
                  @on_error : Proc(Exception, Nil), @on_select : Proc(String?, Nil)? = nil, *,
                  @camera_id = "camera", @hud_id = "hud")
     @world.adopt(@camera)
@@ -283,7 +304,7 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def frame_selection : Nil
-    return unless id = @selection.get
+    return unless id = @selection.current
     entity = @document.preview[id]
     if view2d?
       matrix = @scene.world_transform(entity)
@@ -422,7 +443,7 @@ class Garnet::Editor::WorkshopViewport
     if handler = @on_select
       handler.call(id)
     else
-      @selection.set(id)
+      @selection.current = id
     end
     # A press on the node itself drags it without an axis.
     if id && !tool.select? && @document.component_types(id).includes?(E::Transform::TYPE)
@@ -440,7 +461,7 @@ class Garnet::Editor::WorkshopViewport
     if handler = @on_select
       handler.call(id)
     else
-      @selection.set(id)
+      @selection.current = id
     end
     if id.nil?
       @marquee = {point, point}
@@ -465,7 +486,7 @@ class Garnet::Editor::WorkshopViewport
     if many = @on_select_many
       many.call(ids)
     else
-      @selection.set(ids.last?)
+      @selection.current = ids.last?
     end
   end
 
@@ -524,7 +545,7 @@ class Garnet::Editor::WorkshopViewport
     shapes = [] of Tuple(String, Array(Point))
     markers = [] of Tuple(String, Point)
     @shapes2d.clear
-    selected_id = @selection.get
+    selected_id = @selection.current
     @document.nodes.each do |node|
       entity = instance[node.id]?
       next unless entity && !entity.dead? && (entity[S::Transform]? || entity[S::Camera2D]?)
@@ -649,7 +670,7 @@ class Garnet::Editor::WorkshopViewport
   end
 
   private def start_drag(view : SceneView, gizmo_id : String, handle : String, point : Point) : Nil
-    return unless (id = @selection.get) && (entity = view.instance[id]?) && !entity.dead?
+    return unless (id = @selection.current) && (entity = view.instance[id]?) && !entity.dead?
     gizmo = all_gizmos.find(&.id.==(gizmo_id)) || return
     context = gizmo_context(view.projection, id, entity, view.draws, nil)
     @drag = gizmo.drag.call(context, handle, point)
@@ -737,7 +758,7 @@ class Garnet::Editor::WorkshopViewport
 
   private def draw_gizmos(canvas : G::Recorder, view : G::ViewportProjection, entity : Garnet::Entity,
                           draws : Array(Tuple(String, G::Draw3D)), handles : Array(E::GizmoHandle)) : Nil
-    return unless id = @selection.get
+    return unless id = @selection.current
     types = @document.component_types(id)
     context = gizmo_context(view, id, entity, draws, canvas)
     all_gizmos.each do |gizmo|
@@ -794,7 +815,7 @@ class Garnet::Editor::WorkshopViewport
     instance = @document.preview
     draws = [] of Tuple(String, G::Draw3D)
     rect = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
-    selected = @selection.get.try { |id| @document.preview[id]? }
+    selected = @selection.current.try { |id| @document.preview[id]? }
     active_camera = if preview_camera?
                       (selected && selected[S::Camera3D]? ? selected : nil) ||
                         instance[@camera_id]?.try { |e| e if e[S::Camera3D]? } ||
@@ -823,7 +844,7 @@ class Garnet::Editor::WorkshopViewport
     draw_ground_grid(canvas, projection) if show_grid?
     markers = [] of Tuple(String, Point)
     draw_scene_guides(canvas, projection, instance, selected, markers) if show_guides?
-    @overlay.try &.call(E::OverlayContext.new(canvas, projection, instance, @selection.get))
+    @overlay.try &.call(E::OverlayContext.new(canvas, projection, instance, @selection.current))
     if tool.place? && (hp = @hover_point)
       draw_placement_reticle(canvas, projection, hp)
     end

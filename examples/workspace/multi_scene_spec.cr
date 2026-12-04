@@ -44,7 +44,7 @@ describe "several open scenes in one hierarchy" do
       router.activate(frame.find(test_id: "scene-node:workshop.beacon:lamp").first).should be_true
       editor.frame(1260_f32, 820_f32)
       session.active_id.should eq("workshop.beacon")
-      editor.selection.get.should eq("lamp")
+      editor.selection.should eq("lamp")
       editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Bright lamp"))
       frame = editor.frame(1260_f32, 820_f32)
       frame.find(test_id: "scene-node:workshop.main:crate").size.should eq(1)
@@ -53,7 +53,7 @@ describe "several open scenes in one hierarchy" do
       router.activate(frame.find(test_id: "scene-node:workshop.main:crate").first).should be_true
       editor.frame(1260_f32, 820_f32)
       session.active_id.should eq("workshop.main")
-      editor.selection.get.should eq("crate")
+      editor.selection.should eq("crate")
       editor.document.apply(Garnet::SceneData::Operation.rename("crate", "Big crate"))
       session["workshop.beacon"].dirty?.should be_true
       session["workshop.main"].dirty?.should be_true

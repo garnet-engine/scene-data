@@ -45,7 +45,7 @@ class Garnet::Editor::Workspace
   # Copies values the running scene holds into the authored document as one
   # undoable edit: field *key* of component *type* on node *id*, every field
   # of *type*, or every live field of the node. Returns how many changed.
-  def keep_runtime_values(id : String? = selection.get, type : String? = nil, key : String? = nil) : Int32
+  def keep_runtime_values(id : String? = selection, type : String? = nil, key : String? = nil) : Int32
     game = viewport.game || raise ArgumentError.new("Start Preview to keep runtime values")
     node = id || raise ArgumentError.new("Select a node to keep its runtime values")
     entity = game[node]? || raise ArgumentError.new("#{node} isn't in the running scene")
@@ -114,7 +114,7 @@ class Garnet::Editor::Workspace
     game = viewport.game
     world = game.try(&.root.world)
     systems = world.try(&.schedule.systems.map { |info| {info.name, info.enabled} })
-    seen = {game.try(&.object_id), world.try(&.entity_count), systems, viewport.paused?, selection.get}.hash
+    seen = {game.try(&.object_id), world.try(&.entity_count), systems, viewport.paused?, selection}.hash
     stale = !game.nil? && !viewport.paused? && Time.instant - @runtime_built_at > RUNTIME_REFRESH
     return if seen == @runtime_seen && !stale
     @runtime_seen = seen
@@ -138,7 +138,7 @@ class Garnet::Editor::Workspace
       build_toolbar
     end
     controls << button("Step", enabled: viewport.paused?, test_id: "runtime-step") { viewport.step }
-    controls << button("Keep Values", variant: :quiet, enabled: !selection.get.nil?, test_id: "runtime-keep") { keep_runtime_values }
+    controls << button("Keep Values", variant: :quiet, enabled: !selection.nil?, test_id: "runtime-keep") { keep_runtime_values }
     panel << controls
     panel << label("Systems", size: 14_f32)
     schedule.systems.each do |info|
@@ -161,7 +161,7 @@ class Garnet::Editor::Workspace
       node = game.node_id?(entity)
       text = "#{"  " * depth}#{runtime_label(game, entity)}"
       if node
-        panel << button(text, variant: :quiet, marked: node == selection.get, test_id: "runtime-entity:#{node}") { select_node(node) }
+        panel << button(text, variant: :quiet, marked: node == selection, test_id: "runtime-entity:#{node}") { select_node(node) }
       else
         panel << label(text, muted: true, size: 12_f32)
       end

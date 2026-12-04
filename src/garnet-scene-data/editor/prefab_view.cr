@@ -8,7 +8,7 @@ class Garnet::Editor::Workspace
   # *type*, or all of the node: see `SceneData::Operation.revert`) into the
   # source scene, saves it, and reverts them here as one undoable edit so
   # the instance inherits them. Returns the source scene asset ID.
-  def apply_to_source(id : String? = selection.get, type : String? = nil, key : String? = nil) : String
+  def apply_to_source(id : String? = selection, type : String? = nil, key : String? = nil) : String
     node = id || raise ArgumentError.new("Select an instance node to apply its overrides")
     session = @project_session || raise ArgumentError.new("Applying overrides to a source scene needs a project")
     asset, _ = document.source_edits(node, type, key)
@@ -25,7 +25,7 @@ class Garnet::Editor::Workspace
 
   # Drops the overrides of *id* (scoped like `#apply_to_source`) so it
   # inherits its source scene again, as one undoable edit.
-  def revert_overrides(id : String? = selection.get, type : String? = nil, key : String? = nil) : Nil
+  def revert_overrides(id : String? = selection, type : String? = nil, key : String? = nil) : Nil
     node = id || raise ArgumentError.new("Select an instance node to revert its overrides")
     viewport.cancel
     document.apply(D::Operation.revert(node, type, key))
