@@ -62,7 +62,7 @@ module Garnet::Editor
   # The Data mode: full designer spreadsheet for typed data assets (records
   # and tables, see `SceneData::DataDocument`) with formulas, saved views,
   # multi-cell editing, cross-table references, Problems and live Charts.
-  @[Mode(id: "data", title: "Data", order: 120)]
+  @[Mode(id: "data", title: "Data", order: 15)]
   class DataMode < EditorMode
     def setup : Nil
       context.commands.register("data.save", "Save Data Assets", category: "Data", mode: "data") { context.workspace.data_save }
