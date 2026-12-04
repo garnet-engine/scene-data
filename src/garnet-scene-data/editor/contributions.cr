@@ -39,6 +39,14 @@ module Garnet::Editor
 
     # Stops and forgets a sandbox stage.
     abstract def close_sandbox(stage : SandboxStage) : Nil
+
+    # A panel showing *stage* through its orbit camera, steered by drags,
+    # the wheel and keys while it has focus.
+    abstract def sandbox_view(stage : SandboxStage) : Garnet::Entity
+
+    # The image file at *path* as a texture, or nil when this editor build
+    # has no image decoder or the file isn't an image.
+    abstract def load_image(path : String) : Graphics::Texture?
   end
 
   # A command in one of the editor's menus. *menu* is `:workspace` (the top
