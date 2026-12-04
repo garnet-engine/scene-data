@@ -156,10 +156,21 @@ module Garnet::Editor
     end
 
     # The problems the discovered `Validator`s find in the open project's
-    # assets (see `AssetValidation`). Raises `ArgumentError` without a project.
+    # assets (see `AssetValidation`), after the session's own: while the
+    # latest refresh of the project failed (an asset names one that doesn't
+    # exist, a scene no longer builds), the session keeps the last good
+    # library, and that failure leads the list (domain `"assets"`, code
+    # `import_blocked`). Raises `ArgumentError` without a project.
     def asset_problems : Array(AssetProblem)
       database = assets || raise ArgumentError.new("Validating assets needs an open project")
-      AssetValidation.run(database, @plugins)
+      problems = AssetValidation.run(database, @plugins)
+      session.try(&.import_error).try do |error|
+        failure = error.as?(ImportFailure)
+        message = "The project's assets didn't refresh: #{error.message}"
+        problems.unshift(AssetProblem.new("editor.session", "assets", "import_blocked", :error, message,
+          failure.try(&.path) || "", asset: failure.try(&.reference)))
+      end
+      problems
     end
 
     # The value of *key* on settings page *page*, or the field's default.

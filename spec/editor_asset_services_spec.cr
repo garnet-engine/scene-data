@@ -221,6 +221,25 @@ describe Garnet::Editor::AssetValidation do
     end
   end
 
+  it "leads the editor's problems with a refresh the session refused" do
+    AssetLibrarySpec.with_project do |session, root|
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, AssetLibrarySpec.font, session.active.path,
+        project_session: session)
+      begin
+        editor.frame(1200_f32, 800_f32)
+        File.write(File.join(root, "assets", "menu.glinks"), %({"refs": ["notes/gone.gnote"]}))
+        session.refresh
+        expect_raises(Garnet::Editor::ImportFailure) { AssetLibrarySpec.publish(session) }
+        problems = editor.mode_context.asset_problems
+        problems.first.code.should eq("import_blocked")
+        problems.first.severity.error?.should be_true
+        problems.first.message.should contain("notes/gone.gnote")
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "runs from the headless CLI: asset problems, and asset migrate to compact sidecars" do
     AssetLibrarySpec.with_project do |_session, root|
       File.write(File.join(root, "assets", "menu.glinks"), %({"refs": ["notes/a.gnote", "notes/missing.gnote"]}))
