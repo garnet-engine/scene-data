@@ -2426,12 +2426,7 @@ class Garnet::Editor::Workspace
 
   # How a field shows *value* in a text box.
   private def field_text(value : JSON::Any?) : String
-    return "" unless value
-    return "" if value.raw.nil?
-    if (h = value.as_h?) && h.size == 2 && (tbl = h["table"]?.try(&.as_s?)) && (row = h["row"]?.try(&.as_s?))
-      return "#{tbl}.#{row}"
-    end
-    value.as_s? || value.to_json
+    value.try { |given| given.raw.nil? ? "" : (given.as_s? || given.to_json) } || ""
   end
 
   # Lets a hierarchy row dropped on *zone* set an entity reference: the
@@ -3154,10 +3149,6 @@ require "./attention"
 require "./style"
 require "./workbench"
 require "./inspector_fields"
-require "./data_plugins"
-require "./data_chart"
-require "./data_view"
-require "./data_grid"
 require "./preview_runtime"
 require "./prefab_view"
 require "./editor_session"
@@ -3168,8 +3159,8 @@ require "./workspace_tabs"
 require "./reference_picker"
 require "./workspace_asset_drag"
 require "./material_view"
-require "./materials_mode"
-require "./profiler_mode"
+require "./profile_sessions"
+require "./document_target"
 require "./transaction_view"
 require "./jobs_view"
 require "./sandbox_view"

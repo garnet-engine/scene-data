@@ -148,7 +148,6 @@ module Garnet::Editor
     def prepare(database : Content::AssetDatabase, registry : SceneData::Registry? = nil) : Hash(String, Artifact)
       register_project_files(registry) if registry
       database.scan
-      register_material_graph_schemas(registry, database) if registry
       entries = database.entries
       entries.each do |entry|
         local_path(Path.new(asset_root).join(entry.path).relative_to(root).to_posix.to_s)
@@ -181,31 +180,7 @@ module Garnet::Editor
         registry.scene_asset(entry.reference, File.read(artifacts[entry.reference].path))
       end
       registry.asset_database = database
-      register_material_graph_schemas(registry, database)
       register_project_files(registry)
-    end
-
-    # Registers dynamic `garnet.material_asset.<ref>` schemas for tracked
-    # `.matgraph.json` and `.slang` assets so `.material.json` instances of
-    # them validate and inherit reflected parameters.
-    private def register_material_graph_schemas(registry : SceneData::Registry, database : Content::AssetDatabase) : Nil
-      database.entries(SceneData::MaterialGraphDocument::KIND).each do |entry|
-        path = File.join(asset_root, entry.path)
-        next unless File.file?(path)
-        doc = SceneData::MaterialGraphDocument.new(File.read(path))
-        compiled = SceneData::MaterialGraphCompiler.compile(doc, id: entry.reference)
-        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
-          label: "#{entry.reference} Material")
-      rescue SceneData::Error | IO::Error
-      end
-      database.entries(SceneData::ShaderDocument::KIND).each do |entry|
-        path = File.join(asset_root, entry.path)
-        next unless File.file?(path)
-        compiled = SceneData::MaterialGraphCompiler.compile_slang(File.read(path), id: entry.reference)
-        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
-          label: "#{entry.reference} Shader Material")
-      rescue SceneData::Error | IO::Error
-      end
     end
 
     # Every regular file under *dir*, recursively, not following symlinks.
@@ -259,7 +234,7 @@ module Garnet::Editor
         raise IO::Error.new("#{entry.path} changed during import")
       end
       DataFile.new(entry.reference, source, artifact.source_revision,
-        SceneData::DataDocument.new(registry, File.read(source), kind: entry.kind))
+        SceneData::DataDocument.new(registry, File.read(artifact.path), kind: entry.kind))
     end
 
     # Opens any editable asset *reference* whose kind is registered in *documents*.

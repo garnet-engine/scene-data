@@ -159,59 +159,7 @@ describe "V3 Materials and Profiler workspaces" do
     sphere_red.bytes.should_not eq(sphere_blue.bytes)
   end
 
-  it "edits materials with inheritance, override reset, live preview, and MCP sync in MaterialsMode" do
-    with_v3_project do |root, factory|
-      project = Garnet::Editor::Project.open(root)
-      plugins = Garnet::Editor::PluginSet.discover
-      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
-      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, test_font, session.active.path,
-        project_session: session, plugins: plugins)
-      begin
-        editor.frame(1200_f32, 800_f32)
-        url = editor.start_mcp
-
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.materials")})
-        editor.mode.should eq("materials")
-
-        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
-        mode.open_material("mat.child")
-        editor.frame(1200_f32, 800_f32)
-
-        mode.last_chain.should eq(["mat.child", "mat.base"])
-        mode.last_origins["unlit"].should eq("override")
-        mode.last_origins["tint"].should eq("inherited:mat.base")
-        before_bytes = mode.preview_image.should_not(be_nil).bytes.dup
-
-        # Edit mat.child tint via MCP; preview image and live MaterialLibrary3D both update.
-        edited = call_mcp(editor, url, "apply_document_operations", {
-          "document"   => JSON::Any.new("mat.child"),
-          "operations" => JSON.parse(%([{"op": "set", "key": "tint", "value": [0.95, 0.15, 0.1, 1.0]}])),
-        })["structuredContent"]
-        edited["revision"].should eq(1)
-        editor.frame(1200_f32, 800_f32)
-
-        mode.last_origins["tint"].should eq("override")
-        after_bytes = mode.preview_image.should_not(be_nil).bytes.dup
-        after_bytes.should_not eq(before_bytes)
-        editor.material_library["mat.child"]?.should_not(be_nil).tint.red.should be_close(0.95_f32, 0.01_f32)
-
-        # Reset the tint override from MaterialsMode and verify inheritance returns.
-        mode.reset_override("tint")
-        editor.frame(1200_f32, 800_f32)
-        mode.last_origins["tint"].should eq("inherited:mat.base")
-        editor.material_library["mat.child"]?.should_not(be_nil).tint.blue.should be_close(0.9_f32, 0.01_f32)
-
-        # Toggle preview shape via command palette.
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("materials.preview_quad")})
-        editor.frame(1200_f32, 800_f32)
-        mode.preview_shape.should eq(:quad)
-      ensure
-        editor.close
-      end
-    end
-  end
-
-  it "displays pass metrics in ProfilerMode and exposes get_frame_dump over MCP" do
+  it "exposes get_frame_dump over MCP" do
     with_v3_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
       plugins = Garnet::Editor::PluginSet.discover
@@ -234,33 +182,19 @@ describe "V3 Materials and Profiler workspaces" do
         editor.frame(1200_f32, 800_f32)
         url = editor.start_mcp
 
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.profiler")})
-        editor.mode.should eq("profiler")
-        editor.frame(1200_f32, 800_f32)
-
-        ui = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a
-        test_ids = ui.compact_map { |node| node["test_id"]?.try(&.as_s?) }
-        test_ids.should contain("profiler-summary")
-        test_ids.should contain("profiler-pass:0:shadow")
-        test_ids.should contain("profiler-pass:1:scene")
-
         dump = call_mcp(editor, url, "get_frame_dump")["structuredContent"]
         dump["version"].should eq(1)
         dump["render"]["backend"].should eq("metal")
         dump["render"]["totals"]["draws"].should eq(13)
         dump["render"]["totals"]["triangles"].should eq(10080)
         dump["render"]["passes"][1]["gpu_milliseconds"].as_f.should be_close(1.75, 0.001)
-
-        profiler_mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
-        out_path = profiler_mode.export_dump
-        File.file?(out_path).should be_true
-        JSON.parse(File.read(out_path))["render"]["backend"].should eq("metal")
       ensure
         editor.close
       end
     end
   end
-  it "opens profile sessions recorded by player builds in ProfilerMode and over MCP" do
+
+  it "opens profile sessions recorded by player builds over MCP" do
     with_v3_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
       plugins = Garnet::Editor::PluginSet.discover
@@ -284,7 +218,6 @@ describe "V3 Materials and Profiler workspaces" do
         path = File.join(base, ".garnet", "profiles", "desktop-1.gprof")
         recorded.write(path)
         File.write(File.join(base, "broken.gprof"), "not a session")
-        # Newest first: the recorded session is the latest.
         File.touch(File.join(base, "broken.gprof"), Time.utc - 1.hour)
         editor.frame(1200_f32, 800_f32)
         url = editor.start_mcp
@@ -293,40 +226,9 @@ describe "V3 Materials and Profiler workspaces" do
         listed["sessions"].as_a.map(&.as_s).should eq([path, File.join(base, "broken.gprof")])
         listed["open"].raw.should be_nil
 
-        # Run from the palette, the command switches to the Profiler; remote
-        # commands leave the user's mode alone, so switch first here.
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.profiler")})
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.open_session")})
-        editor.mode.should eq("profiler")
-        editor.frame(1200_f32, 800_f32)
-        ids = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a.compact_map { |node| node["test_id"]?.try(&.as_s?) }
-        ids.should contain("profiler-session-file:#{File.join(".garnet", "profiles", "desktop-1.gprof")}")
-        ids.should contain("profiler-session-file:broken.gprof")
-
-        mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
-        mode.open_session(File.join(base, "broken.gprof")).should be_false
-        mode.choosing?.should be_true
-        mode.open_session(path).should be_true
-        mode.choosing?.should be_false
+        opened = call_mcp(editor, url, "open_profile_session", {"path" => JSON::Any.new(File.join(".garnet", "profiles", "desktop-1.gprof"))})
+        opened["structuredContent"]["frames"].should eq(6)
         editor.profile_session_path.should eq(path)
-        editor.frame(1200_f32, 800_f32)
-        ids = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a.compact_map { |node| node["test_id"]?.try(&.as_s?) }
-        %w[profiler-summary profiler-session-frames profiler-session-gc profiler-pass:0:scene profiler-system:game.ai
-          profiler-hitch:4 profiler-marker:4:boss_spawn profiler-close-session].each { |id| ids.should contain(id) }
-        # The timeline shows the slowest frame: its system at its start on the
-        # World lane, the GC pause on its own lane, and the frame's passes.
-        %w[profiler-timeline profiler-lane:0 profiler-span:0:game.ai profiler-lane:-1 profiler-timeline-pass:0:scene
-          profiler-timeline-markers profiler-pull-device].each { |id| ids.should contain(id) }
-        ids.should_not contain("profiler-timeline-slowest")
-        mode.timeline_frame.should be_nil
-        mode.select_frame(2)
-        editor.frame(1200_f32, 800_f32)
-        nodes = call_mcp(editor, url, "get_ui")["structuredContent"]["nodes"].as_a
-        ids = nodes.compact_map { |node| node["test_id"]?.try(&.as_s?) }
-        ids.should contain("profiler-timeline-slowest")
-        ids.should_not contain("profiler-lane:-1")
-        mode.select_frame(nil)
-        mode.timeline_frame.should be_nil
 
         timeline = call_mcp(editor, url, "get_profile_timeline")["structuredContent"]
         timeline["frame"].should eq(4)
@@ -353,15 +255,6 @@ describe "V3 Materials and Profiler workspaces" do
         ranged["structuredContent"]["frames"].should eq(3)
         bad = call_mcp(editor, url, "get_profile_summary", {"path" => JSON::Any.new("broken.gprof")})
         bad["isError"].as_bool.should be_true
-
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.close_session")})
-        editor.profile_session.should be_nil
-        opened = call_mcp(editor, url, "open_profile_session", {"path" => JSON::Any.new(File.join(".garnet", "profiles", "desktop-1.gprof"))})
-        opened["structuredContent"]["frames"].should eq(6)
-        editor.profile_session_path.should eq(path)
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.close_session")})
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("profiler.open_latest_session")})
-        editor.profile_session_path.should eq(path)
       ensure
         editor.close
       end
@@ -407,21 +300,6 @@ describe "V3 Materials and Profiler workspaces" do
         failed["content"][0]["text"].as_s.should contain("No profile sessions")
         bad = call_mcp(editor, url, "pull_profile_sessions", {"platform" => JSON::Any.new("windows-phone")})
         bad["isError"].as_bool.should be_true
-
-        # The Profiler's command runs the same pull.
-        empty.write(File.join(documents, "ios-3.gprof"))
-        editor.close_profile_session
-        mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
-        call_mcp(editor, url, "run_command", {"id" => JSON::Any.new("workspace.mode.profiler")})
-        mode.pull_from_device("ios-simulator")
-        mode.pulling?.should be_true
-        deadline = Time.instant + 10.seconds
-        while mode.pulling?
-          raise "pull timed out" if Time.instant > deadline
-          editor.frame(1200_f32, 800_f32)
-          sleep 2.milliseconds
-        end
-        editor.profile_session_path.should eq(File.join(destination, "ios-3.gprof"))
       ensure
         editor.close
         FileUtils.rm_rf(container)

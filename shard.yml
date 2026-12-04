@@ -16,10 +16,6 @@ dependencies:
   garnet-math:
     github: garnet-engine/math
     branch: main
-  # Typed expression language for Data mode column formulas and view filters.
-  garnet-expression:
-    github: garnet-engine/expression
-    branch: main
   # Clip and graph models of the anim and animgraph document kinds.
   garnet-animation:
     github: garnet-engine/animation
@@ -37,9 +33,6 @@ dependencies:
   garnet-ui:
     github: garnet-engine/ui
     branch: main
-  garnet-ui-graph:
-    github: garnet-engine/ui-graph
-    branch: main
   garnet-code-editor:
     github: garnet-engine/code-editor
     branch: main
@@ -52,10 +45,6 @@ dependencies:
     github: garnet-engine/cli
     branch: main
 development_dependencies:
-  # The Assets mode, for the example workspace's end-to-end specs.
-  garnet-editor-assets:
-    github: garnet-engine/editor-assets
-    branch: main
   garnet-ui-glfw:
     github: garnet-engine/ui-glfw
     branch: main

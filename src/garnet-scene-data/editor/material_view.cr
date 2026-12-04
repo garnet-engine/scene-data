@@ -26,7 +26,6 @@ class Garnet::Editor::Workspace
     @world.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
     viewport.game.try(&.root.world).try &.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
     session = @project_session || return
-    sync_material_graph_schemas(session)
     ids = session.database.entries(D::MaterialAssets::KIND).map(&.reference)
     open = session.data_ids
     key = {ids, ids.map { |id| open.includes?(id) ? session.data(id).document.revision : 0_u64 },
@@ -120,124 +119,6 @@ class Garnet::Editor::Workspace
     values["double_sided"] = JSON::Any.new(false) unless material.double_sided?
     values["casts_shadow"] = JSON::Any.new(false) unless material.casts_shadow?
     values["uv_set"] = JSON::Any.new(material.uv_set.to_i64) unless material.uv_set == 0
-    if phys = material.physical
-      write_physical_values(values, phys)
-    end
     values
-  end
-
-  private def self.write_physical_values(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
-    values["metallic"] = JSON::Any.new(phys.metallic.to_f64.round(4)) unless phys.metallic == 0_f32
-    values["roughness"] = JSON::Any.new(phys.roughness.to_f64.round(4)) unless phys.roughness == 0.5_f32
-    write_emission_values(values, phys.emission)
-    values["normal_scale"] = JSON::Any.new(phys.normal_scale.to_f64.round(4)) unless phys.normal_scale == 1_f32
-    values["occlusion_strength"] = JSON::Any.new(phys.occlusion_strength.to_f64.round(4)) unless phys.occlusion_strength == 1_f32
-    write_map_uv_sets(values, phys)
-  end
-
-  private def self.write_emission_values(values : D::Registry::Values, em : Garnet::Color) : Nil
-    return unless em.red > 0_f32 || em.green > 0_f32 || em.blue > 0_f32
-    max_c = {em.red, em.green, em.blue}.max
-    scale = max_c > 1_f32 ? max_c : 1_f32
-    values["emission"] = JSON::Any.new([em.red / scale, em.green / scale, em.blue / scale, 1_f32].map { |channel| JSON::Any.new(channel.to_f64.round(4)) })
-    values["emission_strength"] = JSON::Any.new(max_c.to_f64.round(4)) if max_c > 1_f32
-  end
-
-  private def self.write_map_uv_sets(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
-    {
-      {"normal_uv_set", phys.normal_map},
-      {"orm_uv_set", phys.metallic_roughness_map},
-      {"occlusion_uv_set", phys.occlusion_map},
-      {"emissive_uv_set", phys.emissive_map},
-    }.each do |(key, map)|
-      map.try { |entry| values[key] = JSON::Any.new(entry.uv_set.to_i64) unless entry.uv_set == 0 }
-    end
-  end
-
-  # Keeps dynamic `garnet.material_asset.<graph>` schemas synchronized with
-  # live open `.matgraph.json` and `.slang` documents.
-  protected def sync_material_graph_schemas(session : ProjectSession) : Nil
-    session.database.entries(D::MaterialGraphDocument::KIND).each do |entry|
-      open = session.open_document?(entry.reference)
-      doc = open.try(&.asset_document.as?(D::MaterialGraphDocument))
-      next unless doc
-      compiled = D::MaterialGraphCompiler.compile(doc, id: entry.reference)
-      D::MaterialAssets.register_graph_schema(session.registry, entry.reference, compiled.schema_fields,
-        label: "#{entry.reference} Material")
-    end
-    session.database.entries(D::ShaderDocument::KIND).each do |entry|
-      open = session.open_document?(entry.reference)
-      doc = open.try(&.asset_document.as?(D::ShaderDocument))
-      next unless doc
-      compiled = D::MaterialGraphCompiler.compile_slang(doc.source, id: entry.reference, domain: doc.domain)
-      D::MaterialAssets.register_graph_schema(session.registry, entry.reference, compiled.schema_fields,
-        label: "#{entry.reference} Shader Material")
-    end
-  end
-
-  # Compiles a `.matgraph.json`, `.slang`, or `.material.json` asset for MCP
-  # (`compile_material`) and the editor UI.
-  def compile_material_asset(asset : String) : D::MaterialGraphCompiler::CompileResult
-    session = asset_session
-    entry = session.database.entry(asset)
-    case entry.kind
-    when D::MaterialGraphDocument::KIND
-      doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
-      compiled = D::MaterialGraphCompiler.compile(doc, id: entry.reference)
-      D::MaterialAssets.register_graph_schema(session.registry, entry.reference, compiled.schema_fields,
-        label: "#{entry.reference} Material")
-      compiled
-    when D::ShaderDocument::KIND
-      doc = session.document(entry.reference).asset_document.as(D::ShaderDocument)
-      compiled = D::MaterialGraphCompiler.compile_slang(doc.source, id: entry.reference, domain: doc.domain)
-      D::MaterialAssets.register_graph_schema(session.registry, entry.reference, compiled.schema_fields,
-        label: "#{entry.reference} Shader Material")
-      compiled
-    when D::MaterialAssets::KIND
-      file = session.data(entry.reference)
-      schema_id = file.document.schema.id
-      if schema_id.starts_with?(D::MaterialAssets::PREFIX)
-        target = schema_id.lchop(D::MaterialAssets::PREFIX)
-        if session.database.entry?(target)
-          return compile_material_asset(target)
-        end
-      end
-      synth = D::MaterialGraphDocument.blank("surface")
-      D::MaterialGraphCompiler.compile(synth, id: entry.reference)
-    else
-      raise ArgumentError.new("#{asset} (kind #{entry.kind}) cannot be compiled as a material or shader")
-    end
-  end
-
-  # Renders a material or material graph preview to PNG bytes and its image
-  # dimensions for MCP (`render_material_preview`).
-  def render_material_preview_asset(asset : String, *, shape : Symbol = :sphere,
-                                    lighting : Symbol = :studio, debug_view : Symbol = :lit,
-                                    size : Int32 = 160) : Tuple(Bytes, Int32, Int32)
-    session = asset_session
-    entry = session.database.entry(asset)
-    alu = 18
-    material = case entry.kind
-               when D::MaterialAssets::KIND
-                 sync_materials
-                 @material_library[entry.reference]? || begin
-                   file = session.data(entry.reference)
-                   D::MaterialAssets.build(session.registry, file.document.schema.id, file.document.resolved)
-                 end
-               when D::MaterialGraphDocument::KIND
-                 doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
-                 alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference).stats.alu_estimate
-                 D::MaterialGraphPreview.preview_material(doc)
-               when D::ShaderDocument::KIND
-                 doc = session.document(entry.reference).asset_document.as(D::ShaderDocument)
-                 alu = D::MaterialGraphCompiler.compile_slang(doc.source, id: entry.reference, domain: doc.domain).stats.alu_estimate
-                 Garnet::Graphics::Material3D.new(physical: Garnet::Graphics::PhysicalMaterial3D.new(0.1_f32, 0.45_f32))
-               else
-                 raise ArgumentError.new("#{asset} (kind #{entry.kind}) cannot be previewed as a material")
-               end
-    clamped = size.clamp(16, 1024)
-    image = D::MaterialAssets.preview(material, shape: shape, size: clamped,
-      lighting: lighting, debug_view: debug_view, alu_estimate: alu)
-    {D::MaterialAssets.encode_png(image), image.width, image.height}
   end
 end

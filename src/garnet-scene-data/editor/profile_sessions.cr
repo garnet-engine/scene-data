@@ -3,10 +3,55 @@ require "garnet-cli/profile_pull"
 require "./workspace"
 
 class Garnet::Editor::Workspace
-  # The profiling session open in the Profiler: a `.gprof` file a player
-  # build compiled with `-Dgarnet_profile` recorded (`garnet run
-  # --profiling`). Opening one only reads the file; games never talk to
-  # the editor.
+  # The renderer's `Graphics::FrameProfiler`, when the host provides one.
+  getter frame_profiler : G::FrameProfiler?
+
+  def frame_profiler=(profiler : G::FrameProfiler?) : G::FrameProfiler?
+    @frame_profiler.try(&.enabled = false) unless @frame_profiler.same?(profiler)
+    @frame_profiler = profiler
+    profiler
+  end
+
+  # Structured JSON frame pass dump combining `FrameProfiler#latest`,
+  # `GPUTimings#latest`, Preview ECS system timings, and editor traces.
+  def frame_dump_json : JSON::Any
+    @frame_profiler.try(&.enabled = true)
+    @gpu_timings.try(&.enabled = true)
+    render_dump = @frame_profiler.try(&.latest).try(&.to_json_any)
+    gpu = if timings = @gpu_timings
+            JSON::Any.new({
+              "available"              => JSON::Any.new(true),
+              "frames"                 => JSON::Any.new(timings.frames.to_i64),
+              "total_gpu_milliseconds" => JSON::Any.new(timings.total_milliseconds.round(4)),
+              "passes"                 => JSON::Any.new(timings.latest.map do |pass|
+                JSON::Any.new({"name" => JSON::Any.new(pass.name), "milliseconds" => JSON::Any.new(pass.milliseconds.round(4))})
+              end),
+            })
+          else
+            JSON::Any.new({"available" => JSON::Any.new(false)})
+          end
+    preview = preview_state
+    systems = preview["systems"]? || JSON::Any.new([] of JSON::Any)
+    traces = diagnostics.samples.group_by(&.name).map do |name, samples|
+      times = samples.map(&.duration.total_milliseconds).sort!
+      p95 = times[(times.size * 0.95).ceil.to_i - 1]
+      JSON::Any.new({
+        "name"    => JSON::Any.new(name.to_s),
+        "samples" => JSON::Any.new(times.size.to_i64),
+        "p95_ms"  => JSON::Any.new(p95.round(3)),
+      })
+    end
+    JSON::Any.new({
+      "version"         => JSON::Any.new(1_i64),
+      "render"          => render_dump || JSON::Any.new(nil),
+      "gpu_timings"     => gpu,
+      "preview_running" => preview["running"]? || JSON::Any.new(false),
+      "preview_systems" => systems,
+      "editor_traces"   => JSON::Any.new(traces),
+    })
+  end
+
+  # The open profiling session: a `.gprof` file recorded by a player build.
   getter profile_session : Garnet::Profile::Session?
   # The absolute path of `#profile_session`.
   getter profile_session_path : String?
