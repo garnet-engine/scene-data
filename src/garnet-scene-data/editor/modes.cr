@@ -4,6 +4,9 @@ require "../editor"
 require "./commands"
 require "./contributions"
 require "./jobs"
+require "./asset_picker"
+require "./asset_operations"
+require "./thumbnail_cache"
 
 module Garnet::Editor
   # Marks a subclass of `EditorMode` as an editor mode: a workspace in the
@@ -65,7 +68,12 @@ module Garnet::Editor
   #   settings pages;
   # * `#setting`, the values of those settings pages;
   # * `#jobs`, the background job runner for bakes, simulations and other
-  #   long work.
+  #   long work;
+  # * `#asset_picker`, through which reference fields ask a library mode
+  #   for an asset (`#pick_asset`, `#choose_asset`);
+  # * `#thumbnails`, asset thumbnails made in the background;
+  # * `#asset_operations`, the undoable asset library operations (move,
+  #   rename, trash, settings, reimport) the MCP server and CLI share.
   class Context
     getter commands : Commands
     getter plugins : PluginSet
@@ -76,6 +84,10 @@ module Garnet::Editor
     getter settings : Settings
     # Runs long work off the editor thread (see `JobRunner`).
     getter jobs : JobRunner
+    # Asset requests from reference fields (see `AssetPicker`).
+    getter asset_picker = AssetPicker.new
+    # Asset thumbnails, made on `#jobs` and shared by every mode.
+    getter thumbnails : ThumbnailCache
     # The editor whose state this context reaches, if any.
     property workbench : Workbench?
 
@@ -83,6 +95,7 @@ module Garnet::Editor
                    *, @project_root : String? = nil, @log : Proc(String, Nil) = ->(_message : String) { },
                    @report : Proc(Exception, Nil) = ->(_error : Exception) { }, @switch : Proc(String, Nil) = ->(_id : String) { },
                    @settings : Settings = Settings.new, @jobs : JobRunner = JobRunner.new)
+      @thumbnails = ThumbnailCache.new(@jobs)
     end
 
     # Whether this context reaches a running editor's state.
@@ -141,6 +154,46 @@ module Garnet::Editor
 
     private def editor : Workbench
       @workbench || raise "This editor context has no workbench: it isn't attached to a running editor"
+    end
+
+    @asset_operations : AssetOperations?
+
+    # The open project's asset operations (see `AssetOperations`), one
+    # history per project session. Raises `ArgumentError` without a project.
+    def asset_operations : AssetOperations
+      current = session || raise ArgumentError.new("Asset operations need an open project")
+      operations = @asset_operations
+      return operations if operations && operations.session.same?(current)
+      @asset_operations = AssetOperations.new(current)
+    end
+
+    # Asks for an asset for *label* (accepting only *kinds* when given):
+    # opens an `AssetPicker` request from the current mode and switches to
+    # the picker's provider mode, if one registered. *choose* receives the
+    # chosen asset reference once `#choose_asset` answers.
+    def pick_asset(label : String, *, kinds : Enumerable(String)? = nil, &choose : String -> Nil) : AssetPicker::Request
+      origin = @workbench.try(&.mode)
+      request = @asset_picker.request(label, kinds: kinds, origin: origin) { |reference| choose.call(reference) }
+      @asset_picker.provider.try { |provider| switch_mode(provider) unless provider == origin }
+      request
+    end
+
+    # Answers the open asset request with asset *reference* (a logical ID,
+    # GUID or path) and switches back to the mode that asked. Returns false
+    # when no request is open. Raises `ArgumentError` for an asset the
+    # request doesn't accept, and `Content::AssetError` for an unknown one.
+    def choose_asset(reference : String) : Bool
+      return false unless @asset_picker.pending
+      entry = (assets || raise ArgumentError.new("Choosing an asset needs an open project")).entry(reference)
+      request = @asset_picker.choose(entry.reference, entry.kind) || return false
+      request.origin.try { |origin| switch_mode(origin) }
+      true
+    end
+
+    # Closes the open asset request unanswered and switches back to the
+    # mode that asked.
+    def cancel_asset_pick : Nil
+      @asset_picker.cancel.try(&.origin).try { |origin| switch_mode(origin) }
     end
 
     # Writes *message* to the editor console.

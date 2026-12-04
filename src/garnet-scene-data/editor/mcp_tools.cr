@@ -13,7 +13,10 @@ class Garnet::Editor::Workspace
     apply_operations read and edit the open scene with the same undoable
     operations as the editor UI (see get_schema for their JSON Schemas);
     list_assets, set_import_settings and reimport_asset manage the
-    project's assets; list_documents, get_document, apply_document_operations,
+    project's assets; find_assets, get_asset, plan_asset_operations,
+    apply_asset_operations, undo_asset_operations, redo_asset_operations and
+    list_trashed_assets search the library and move, rename, trash, restore
+    and reimport assets as undoable steps that keep references; list_documents, get_document, apply_document_operations,
     undo_document, redo_document, save_document, create_document and
     get_document_schema edit any registered text asset document kind (data
     tables, materials, and plugin kinds such as sprite sheets or animation
@@ -73,8 +76,8 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + data_tools + document_tools + transaction_tools +
-      job_tools + inspection_tools + profile_tools
+    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
+      transaction_tools + job_tools + inspection_tools + profile_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -140,6 +143,74 @@ class Garnet::Editor::Workspace
         artifact = session.database.reimport(id)
         log("An agent reimported #{id}")
         reply.call(MCP::Reply.json(Headless.asset_json(session.database, session.database.entry(id), artifact)))
+      end,
+    ]
+  end
+
+  private def library_tools : Array(MCP::Tool)
+    operations_schema = {"type" => "array", "items" => {"type" => "object"},
+                         "description" => "Asset operations: set_settings, set_platform_override, replace_settings, move, " \
+                                          "rename, trash, restore, reimport (see Garnet::Editor::AssetOperations)"}
+    [
+      tool("find_assets", "Searches the project's assets: bare words match the path or logical ID; kind:, ext:, in: (folder), " \
+                          "id:, uses:, usedby: and is:used|named|failed|stale|missing filter, and a leading - negates a term.",
+        {"query" => {"type" => "string", "description" => "Such as `kind:texture in:ui -is:used`"},
+         "limit" => {"type" => "integer", "description" => "At most this many results (default 200)"}}, ["query"]) do |args, reply|
+        library = mode_context.asset_operations
+        limit = args["limit"]?.try(&.as_i?) || 200
+        found = asset_session.database.find(args["query"].as_s)
+        results = found.first(limit).map do |entry|
+          item = library.summary(entry).as_h
+          item["status"] = library.status(entry)
+          JSON::Any.new(item)
+        end
+        reply.call(MCP::Reply.json(JSON::Any.new({"total" => JSON::Any.new(found.size), "assets" => JSON::Any.new(results)})))
+      end,
+      tool("get_asset", "An asset's GUID, kind, path, import settings (and their sidecar document id for apply_document_operations), " \
+                        "import status, what it uses and what uses it.",
+        {"asset" => {"type" => "string", "description" => "A logical ID, GUID or asset path"},
+         "depth" => {"type" => "integer", "description" => "How many levels of uses/used_by to follow (default 1)"}}, ["asset"]) do |args, reply|
+        session = asset_session
+        entry = session.database.entry?(args["asset"].as_s) ||
+                raise D::Error.new("Unknown asset #{args["asset"].as_s}", code: "invalid_value", path: "asset",
+                  domain: E::AssetOperations::DOMAIN, domain_code: "unknown_asset")
+        details = mode_context.asset_operations.details(entry, args["depth"]?.try(&.as_i?) || 1).as_h
+        details["settings_schema"] = session.database.importer?(entry.kind).try(&.settings_schema) || JSON::Any.new(nil)
+        reply.call(MCP::Reply.json(JSON::Any.new(details)))
+      end,
+      tool("plan_asset_operations", "What asset operations would change, without changing anything: a move or rename's references " \
+                                    "to rewrite (and ones it can't), the assets a trash would break, the settings each asset would get.",
+        {"operations" => operations_schema}, ["operations"]) do |args, reply|
+        plan = mode_context.asset_operations.plan(args["operations"].as_a)
+        reply.call(MCP::Reply.json(JSON::Any.new({"plan" => JSON::Any.new(plan)})))
+      end,
+      tool("apply_asset_operations", "Applies asset operations as one undoable step, all or nothing: import settings, platform " \
+                                     "overrides, moves and renames that keep references, trash (refused while assets depend on it " \
+                                     "unless force), restore from trash and reimport. Errors carry a domain code (domain assets).",
+        {"operations" => operations_schema,
+         "label"      => {"type" => "string", "description" => "The undo step's name"},
+         "revision"   => {"type" => "integer", "description" => "Fail unless the asset library is still at this revision"}},
+        ["operations"]) do |args, reply|
+        library = mode_context.asset_operations
+        revision = args["revision"]?.try(&.as_i64?).try(&.to_u64)
+        results = library.apply(args["operations"].as_a, label: args["label"]?.try(&.as_s?), revision: revision)
+        log("An agent applied #{library.undo_label}")
+        reply.call(MCP::Reply.json(JSON::Any.new({"revision" => JSON::Any.new(library.revision.to_i64), "results" => JSON::Any.new(results)})))
+      end,
+      tool("undo_asset_operations", "Reverts the newest batch of asset operations.") do |_args, reply|
+        library = mode_context.asset_operations
+        undone = library.undo
+        reply.call(MCP::Reply.json(JSON::Any.new({"undone" => JSON::Any.new(undone), "revision" => JSON::Any.new(library.revision.to_i64)})))
+      end,
+      tool("redo_asset_operations", "Applies the newest undone batch of asset operations again.") do |_args, reply|
+        library = mode_context.asset_operations
+        redone = library.redo
+        reply.call(MCP::Reply.json(JSON::Any.new({"redone" => JSON::Any.new(redone), "revision" => JSON::Any.new(library.revision.to_i64)})))
+      end,
+      tool("list_trashed_assets", "Assets in the project's trash (restore them with the restore operation).") do |_args, reply|
+        library = mode_context.asset_operations
+        trashed = JSON.parse(asset_session.database.trashed(library.trash_directory).to_json)
+        reply.call(MCP::Reply.json(JSON::Any.new({"trashed" => trashed})))
       end,
     ]
   end

@@ -72,7 +72,7 @@ module Garnet::Editor
       1
     end
 
-    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | apply --batch FILE [--dry-run] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME])"
+    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | apply --batch FILE [--dry-run] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME] | find QUERY | operations FILE [--dry-run] [--revision N])"
 
     # Runs `asset` subcommand *args* against the project's asset database.
     def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory,
@@ -85,6 +85,7 @@ module Garnet::Editor
         return JSON::Any.new(documents.kinds.map { |name| JSON::Any.new(name) })
       end
       return batch_apply(project, registry_factory, documents, opts) if verb == "apply" && opts.batch
+      return library_command(verb, project, registry_factory, documents, opts) if verb.in?("operations", "find")
       registry = registry_factory.call(project)
       if verb == "schema"
         kind_name = single(positional, "asset schema KIND")
@@ -124,6 +125,44 @@ module Garnet::Editor
         asset_validate(project, database, registry, documents, positional.first?)
       else
         raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
+      end
+    end
+
+    # `asset find` and `asset operations`, the library commands.
+    private def self.library_command(verb : String, project : Project, registry_factory : ProjectSession::RegistryFactory,
+                                     documents : SceneData::DocumentRegistry, opts : AssetOptions) : JSON::Any
+      if verb == "find"
+        find_assets(project, registry_factory, documents, opts.positional)
+      else
+        asset_operations(project, registry_factory, documents, opts)
+      end
+    end
+
+    # The assets matching a `Content::AssetQuery` (the words of *positional*).
+    private def self.find_assets(project : Project, registry_factory : ProjectSession::RegistryFactory,
+                                 documents : SceneData::DocumentRegistry, positional : Array(String)) : JSON::Any
+      raise ArgumentError.new("asset find takes a QUERY. #{ASSET_USAGE}") if positional.empty?
+      registry = registry_factory.call(project)
+      database = project.database(registry, documents.importers(registry))
+      database.scan
+      JSON::Any.new(database.find(positional.join(' ')).map { |entry| asset_json(database, entry) })
+    end
+
+    # Applies the asset operations in the file (see `AssetOperations`) to the
+    # project, or with `--dry-run` prints what they would change.
+    private def self.asset_operations(project : Project, registry_factory : ProjectSession::RegistryFactory,
+                                      documents : SceneData::DocumentRegistry, opts : AssetOptions) : JSON::Any
+      file = single(opts.positional, "asset operations FILE")
+      operations = JSON.parse(File.read(file)).as_a? ||
+                   raise SceneData::Error.new("An asset operations file holds a JSON array", code: "invalid_json")
+      session = ProjectSession.new(project, registry_factory, documents: documents)
+      begin
+        library = AssetOperations.new(session)
+        return JSON::Any.new({"dry_run" => JSON::Any.new(true), "plan" => JSON::Any.new(library.plan(operations))}) if opts.dry_run
+        results = library.apply(operations, revision: opts.revision)
+        JSON::Any.new({"results" => JSON::Any.new(results)})
+      ensure
+        session.close
       end
     end
 

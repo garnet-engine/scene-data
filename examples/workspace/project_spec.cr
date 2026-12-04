@@ -64,9 +64,20 @@ describe Editor::ProjectSession do
       session.activate("level")
       current = session.active.document
       current.same?(initial).should be_false
+      # A source that imported before keeps its last good artifact: the
+      # import publishes, and the failure is reported beside the asset.
+      door = session.database.entry("door.json").guid
       File.write(File.join(root, "assets", "door.json"), "{ invalid")
       session.refresh
-      expect_raises(IO::Error, /door/) { wait_for_import(session) }
+      wait_for_import(session)
+      session.import_failures[door].should contain("Invalid scene JSON")
+      session.refreshing?.should be_false
+      # One that never imported fails the whole import, keeping the open scene.
+      current = session.active.document
+      File.write(File.join(root, "assets", "gate.json"), "{ invalid")
+      sidecar(root, "gate.json", "gate")
+      session.refresh
+      expect_raises(IO::Error, /gate/) { wait_for_import(session) }
       session.active.document.same?(current).should be_true
       session.refreshing?.should be_false
     ensure
@@ -198,7 +209,9 @@ describe Editor::Project do
       database = project.database(registry)
       prepared = project.prepare(database)
       File.write(File.join(root, "assets", "door.json"), "{ broken")
-      expect_raises(IO::Error, /door/) { project.prepare(database) }
+      again = project.prepare(database)
+      again["door"].path.should eq(prepared["door"].path)
+      database.import_status("door").try(&.failed?).should be_true
       project.register_assets(registry, database, prepared)
       SceneData::Document.new(registry, File.read(prepared["level"].path)).nodes.size.should eq(2)
     end
