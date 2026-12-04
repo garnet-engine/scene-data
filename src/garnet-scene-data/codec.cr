@@ -117,7 +117,8 @@ module Garnet::SceneData
             \{% end %}
             fields << field.describe(doc: \{{ann[:doc]}}, group: \{{ann[:group]}},
               visible_if: \{% if ann[:visible_if] %}{ \{{ann[:visible_if][0]}}, JSON.parse((\{{ann[:visible_if][1]}}).to_json) }\{% else %}nil\{% end %},
-              step: \{{ann[:step]}}, read_only: \{{ann[:read_only]}}, units: \{{ann[:units]}})
+              step: \{{ann[:step]}}, read_only: \{{ann[:read_only]}}, units: \{{ann[:units]}},
+              enum_table: \{{ann[:enum_table]}})
           \{% end %}
         \{% end %}
         fields
@@ -279,6 +280,8 @@ module Garnet::SceneData
           required: required, default: default, label: label)
       {% elsif T.name.starts_with?("Garnet::SceneData::EntityReference(") %}
         Field.entity(key, {{T.type_vars[0]}}, required: required, default: default, label: label)
+      {% elsif T.name.starts_with?("Garnet::SceneData::DataReference(") %}
+        Field.data_reference_of(key, {{T.type_vars[0]}}, required: required, default: default, label: label)
       {% elsif T < Authored %}
         Field.record(key, T.scene_fields, required: required, default: default, label: label)
       {% else %}
@@ -337,6 +340,12 @@ module Garnet::SceneData
     # :ditto:
     def self.decode(value : JSON::Any, type : EntityReference(C).class, context : Properties) : EntityReference(C) forall C
       context.reference(value.as_s, C)
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : DataReference(T).class, context : Properties) : DataReference(T) forall T
+      entry = value.as_h
+      DataReference(T).new(entry["table"].as_s, entry["row"].as_s)
     end
 
     # :ditto:
@@ -414,6 +423,11 @@ module Garnet::SceneData
     # :ditto:
     def self.encode(value : EntityReference) : JSON::Any
       JSON::Any.new(value.id)
+    end
+
+    # :ditto:
+    def self.encode(value : DataReference) : JSON::Any
+      value.to_json_any
     end
 
     # :ditto:

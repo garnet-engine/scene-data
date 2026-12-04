@@ -279,6 +279,11 @@ module Garnet::Editor
     @next_id = 1_u64
     @tracks = {} of String => Track
 
+    # Optional wrapper around multi-document undo/redo stepping, used by
+    # `ProjectSession` so cross-document `DataReference` checks see target
+    # post-step table states during atomic undo/redo.
+    property wrap_step : Proc(Transaction, Bool, Proc(Nil), Nil)?
+
     # Finds the open target for a reference, or nil when it isn't open.
     def initialize(&@resolve : String -> TransactionTarget?)
     end
@@ -348,14 +353,7 @@ module Garnet::Editor
       order = undo ? transaction.steps.reverse : transaction.steps
       done = [] of Transaction::Step
       begin
-        order.each do |part|
-          reference = part.target.reference
-          changed = undo ? part.target.undo : part.target.redo
-          raise SceneData::Error.new("#{reference} has no history to #{undo ? "undo" : "redo"}", code: "revision_conflict", path: reference) unless changed
-          check_landing(transaction, part, undo: undo)
-          done << part
-          part.revision = part.target.revision
-        end
+        execute_step_batch(transaction, order, done, undo)
       rescue error
         # Put back the parts already stepped. Their documents' histories
         # are as they were, so the session still knows them.
@@ -376,6 +374,26 @@ module Garnet::Editor
       from.pop
       to << transaction
       transaction
+    end
+
+    private def execute_step_batch(transaction : Transaction, order : Array(Transaction::Step),
+                                   done : Array(Transaction::Step), undo : Bool) : Nil
+      run_steps = -> do
+        order.each do |part|
+          reference = part.target.reference
+          changed = undo ? part.target.undo : part.target.redo
+          raise SceneData::Error.new("#{reference} has no history to #{undo ? "undo" : "redo"}", code: "revision_conflict", path: reference) unless changed
+          check_landing(transaction, part, undo: undo)
+          done << part
+          part.revision = part.target.revision
+        end
+        nil
+      end
+      if wrapper = @wrap_step
+        wrapper.call(transaction, undo, run_steps)
+      else
+        run_steps.call
+      end
     end
 
     # After a drifted document (see `Track#drifted?`) stepped *part*,

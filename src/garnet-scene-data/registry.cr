@@ -869,6 +869,14 @@ module Garnet::SceneData
           collect.try &.call(type, value.as_s)
         end
         value
+      when .data_reference?
+        validate_data_reference(field, value, path, collect)
+        value
+      when .text?
+        if enum_table = field.enum_table
+          validate_enum_table_value(enum_table, value.as_s, path, collect)
+        end
+        value
       when .action?
         action, args = read_action(value, field.event_slot, field.reference_type, path)
         validate_fields(action.schema.fields, args, path, component_types, collect, references)

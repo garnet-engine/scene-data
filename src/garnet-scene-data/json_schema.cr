@@ -138,19 +138,29 @@ module Garnet::SceneData
 
     # Fields each data operation requires, and the ones it also accepts.
     DATA_OPERATION_FIELDS = {
-      "set"              => { %w[key value], %w[row] },
-      "unset"            => { %w[key], %w[row] },
-      "set_row"          => { %w[value], %w[row] },
-      "add_row"          => { %w[row], %w[value index] },
-      "remove_row"       => { %w[row], NONE },
-      "move_row"         => { %w[row index], NONE },
-      "rename_row"       => { %w[row id], NONE },
-      "replace_document" => { %w[value], NONE },
+      "set"                => { %w[key value], %w[row] },
+      "unset"              => { %w[key], %w[row] },
+      "set_row"            => { %w[value], %w[row] },
+      "add_row"            => { %w[row], %w[value index] },
+      "remove_row"         => { %w[row], NONE },
+      "move_row"           => { %w[row index], NONE },
+      "rename_row"         => { %w[row id], NONE },
+      "replace_document"   => { %w[value], NONE },
+      "set_many"           => { %w[cells], NONE },
+      "fill"               => { %w[key rows], %w[series value] },
+      "set_formula"        => { %w[key formula], NONE },
+      "clear_formula"      => { %w[key], NONE },
+      "set_view"           => { %w[view], NONE },
+      "remove_view"        => { %w[name], NONE },
+      "add_note_column"    => { %w[name], NONE },
+      "remove_note_column" => { %w[name], NONE },
     }
 
     # A JSON array of `DataOperation`s.
     def self.data_operations : JSON::Any
-      types = {"row" => "string", "key" => "string", "id" => "string", "index" => "integer"}
+      types = {"row" => "string", "key" => "string", "id" => "string", "index" => "integer",
+               "formula" => "string", "name" => "string", "cells" => "array", "rows" => "array",
+               "series" => "object", "view" => "object"}
       variants = DATA_OPERATION_FIELDS.map do |op, (required, optional)|
         properties = {"op" => object({"const" => JSON::Any.new(op)}), "revision" => object({"type" => string("integer"), "minimum" => JSON::Any.new(0_i64)})}
         (required + optional).each do |field|
@@ -205,6 +215,22 @@ module Garnet::SceneData
           "schema_version" => object({"type" => string("integer"), "minimum" => JSON::Any.new(1_i64), "maximum" => JSON::Any.new(schema.version.to_i64)}),
           "value"          => values,
           "rows"           => object({"type" => string("array"), "items" => row}),
+          "computed"       => object({"type" => string("object"), "additionalProperties" => object({"type" => string("string")})}),
+          "views"          => object({"type" => string("array"), "items" => object({
+            "type"       => string("object"),
+            "properties" => object({
+              "name"    => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}),
+              "filter"  => object({"type" => string("string")}),
+              "sort"    => object({"type" => string("array"), "items" => object({"type" => string("string")})}),
+              "columns" => object({"type" => string("array"), "items" => object({"type" => string("string")})}),
+            }),
+            "required"             => strings(%w[name]),
+            "additionalProperties" => JSON::Any.new(false),
+          })}),
+          "notes" => object({"type" => string("object"), "additionalProperties" => object({
+            "type"                 => string("object"),
+            "additionalProperties" => object({"type" => string("string")}),
+          })}),
         }),
         "required"             => strings(%w[version schema]),
         "oneOf"                => JSON::Any.new([object({"required" => strings(%w[value])}), object({"required" => strings(%w[rows])})]),
@@ -233,20 +259,35 @@ module Garnet::SceneData
 
     private def self.value_schema(field : Field) : Hash(String, JSON::Any)
       kind = field.kind
-      if kind.vector2? || kind.vector3? || kind.color? || kind.quaternion?
-        vector_schema(field)
-      elsif kind.enum?
-        {"enum" => strings(field.options || [] of String)}
-      elsif kind.array?
-        {"type" => string("array"), "items" => field.element.try { |element| field_schema(element) } || object({} of String => JSON::Any)}
-      elsif kind.record?
-        children = field.fields
-        {"type"       => string("object"),
-         "properties" => JSON::Any.new(children.to_h { |child| {child.key, field_schema(child)} }),
-         "required"   => strings(children.select { |child| child.required? && child.default.nil? }.map(&.key))}
-      else
-        scalar_schema(field)
+      return vector_schema(field) if kind.components
+      case kind
+      when .enum?           then {"enum" => strings(field.options || [] of String)}
+      when .array?          then array_schema(field)
+      when .record?         then record_schema(field)
+      when .data_reference? then data_reference_schema
+      else                       scalar_schema(field)
       end
+    end
+
+    private def self.array_schema(field : Field) : Hash(String, JSON::Any)
+      {"type" => string("array"), "items" => field.element.try { |element| field_schema(element) } || object({} of String => JSON::Any)}
+    end
+
+    private def self.record_schema(field : Field) : Hash(String, JSON::Any)
+      children = field.fields
+      {"type"       => string("object"),
+       "properties" => JSON::Any.new(children.to_h { |child| {child.key, field_schema(child)} }),
+       "required"   => strings(children.select { |child| child.required? && child.default.nil? }.map(&.key))}
+    end
+
+    private def self.data_reference_schema : Hash(String, JSON::Any)
+      {"type"       => string("object"),
+       "properties" => object({
+         "table" => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}),
+         "row"   => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}),
+       }),
+       "required"             => strings(%w[table row]),
+       "additionalProperties" => JSON::Any.new(false)}
     end
 
     private def self.scalar_schema(field : Field) : Hash(String, JSON::Any)

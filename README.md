@@ -432,15 +432,23 @@ report invalid values with their path (`rows.sword.price`). `register_all`
 registers `Data` types with the components, so the editor knows them.
 
 `DataDocument` edits one: `DataOperation`s (`set`, `unset`, `set_row`,
-`add_row`, `remove_row`, `move_row`, `rename_row`, `replace_document`)
-apply as one undoable, validated edit, the same way `Operation`s edit
-scenes. `import_csv` merges a CSV file by its `id` column (field columns
-by key or label, cells converted by field kind; `replace:` makes the
-table exactly the CSV's rows) and `to_csv` exports one.
+`add_row`, `remove_row`, `move_row`, `rename_row`, `replace_document`,
+`set_many`, `fill`, `set_formula`, `clear_formula`, `set_view`, `remove_view`,
+`add_note_column`, `remove_note_column`) apply as one undoable, validated edit,
+the same way `Operation`s edit scenes. Documents support optional `computed`
+column formulas (compiled and cycle-checked via `garnet-expression`, including
+`round`, `min`, `max`, `clamp`, `if`, and cross-table `lookup(table, row, field)`),
+saved `views` (`filter` expression, multi-column `sort`, ordered `columns`),
+editor-only `notes` columns, typed `DataReference(T)` row links (`{"table", "row"}`),
+and `enum_table` choice fields backed by `id` + `label` tables without rebuild.
+`import_csv` / `import_tsv` merge by `id` (or replace), `to_csv` / `to_tsv`
+preserve column order, `paste_tsv` pastes rectangular clipboard blocks as one
+`set_many` op, and `find_cells` / `replace_cells` search and replace in scope.
 `JSONSchema.data(registry, id)` and `JSONSchema.data_operations` describe
-both for tools. Register `DataImporter.new(registry)` with an asset
-database to track data assets as kind `data`; imports reject invalid
-documents and the dependency hook lists their asset fields.
+both for tools. `DataImporter.new(registry)` validates documents on import,
+evaluates `computed` formulas into plain runtime values, strips `computed`,
+`views`, and `notes`, and reports `Field.asset`, `DataReference`, and
+`enum_table` dependencies to the asset database.
 
 ## Editor binding example
 
@@ -1233,15 +1241,34 @@ detaching leaves the game running.
 
 ### Data mode
 
-The **Data** mode lists the project's data assets (kind `data`). Opening a
-table shows its rows in a grid; the selected row's fields are edited on the
-right with the inspector's controls, with buttons to add, rename, move and
-remove rows and to import a CSV file from the project (merging by `id`, or
-replacing every row). A record shows its fields directly. **Create** writes
-an empty table or record of a registered data schema and tracks it
-(`ProjectSession#create_data`). Every edit is validated and undoable;
-**Save** (`data.save`) writes the open data assets. The session opens
-them with `ProjectSession#data` and saves them with the scenes in `save_all`.
+The **Data** mode (`order: 120`) provides a full designer spreadsheet for
+typed data assets (kind `data`):
+
+- **Left browser**: tables and records grouped by schema category with search,
+  row counts, dirty dots, validation error badges, and a **New Data Asset** form.
+- **Formula bar & toolbar**: active cell reference or column formula editor
+  (`ƒ sell_price = round(price * 0.4)`), saved **View** switcher and editor
+  popover (expression filters, multi-column sort, visible columns), **Fill Down**
+  / **Fill Series** / **Paste TSV**, **Find & Replace** bar, CSV/TSV export,
+  editor-only note columns, and a **Chart** toggle.
+- **Spreadsheet grid**: virtualized row windowing, frozen `id` column with
+  horizontal column scrolling, sortable/reorderable/drag-resizable columns,
+  multi-cell rectangular selection, and type-aware in-cell editors (numbers
+  with Alt-drag scrubbing, checkboxes, color swatches, enum and enum-table
+  choices, `DataReference` searchable picker with **Go to Row**, and nested
+  sub-grids for arrays and records).
+- **Right inspector**: full structured row editor with Set/Reset, atomic
+  cross-document **Rename Row** (`ProjectSession#rename_data_row`, rewriting
+  references across scenes and tables in one transaction), and a **Used By**
+  list (`ProjectSession#row_used_by`) to jump to referencing scenes or rows.
+- **Bottom drawer**: tabbed **Problems** (per-cell validation, formula,
+  reference, and `DataLint` diagnostics; click to focus the cell) and a live
+  `Graphics::Drawing` **Chart** drawer (bar and line charts of numeric columns).
+- **Commands & MCP**: `data.save`, `data.undo`, `data.redo`, `data.export_csv`,
+  `data.import_csv`, `data.find_replace`, `data.fill_down`, `data.fill_series`,
+  `data.toggle_chart`, plus the `query_table` MCP tool returning filtered/sorted
+  rows with computed formulas resolved.
+- **Plugin kinds**: `DataCellEditor`, `DataFunction`, `DataSync`, `DataLint`.
 
 ### Editable asset documents
 
