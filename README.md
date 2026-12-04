@@ -588,7 +588,9 @@ inherited value on a placed scene's node), each one undoable edit through a
 `Garnet::Editor::PropertySet`; entity fields included. **Pick Entity** and
 the **Choose** list of a long asset field are a searchable
 `Garnet::Editor::ReferencePicker` (type to narrow by name, ID or type), which
-other modes can show over their own `ReferenceChoice`s.
+other modes can show over their own `ReferenceChoice`s. Dropping a
+Hierarchy row on an entity field (one node's or the multi-object one)
+points it at that node, as one undo.
 
 The Hierarchy's search box filters by `SceneData::NodeQuery`
 (`Document#find_nodes`, MCP `find_nodes`): words match node IDs and

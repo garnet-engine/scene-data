@@ -205,6 +205,40 @@ describe "inspecting references and several nodes" do
     editor.try &.close
   end
 
+  it "points an entity field at a hierarchy row dropped on it, for one node or several" do
+    editor = InspectorFixture.editor
+    router = Garnet::UI::Router.new
+    editor.document.apply([
+      D::Operation.add_component("rotor", "spec.aim", {} of String => JSON::Any),
+      D::Operation.add_component("crate", "spec.aim", {} of String => JSON::Any),
+    ])
+    drag = ->(row : String, onto : String) do
+      shown = frame(editor)
+      router.present(shown)
+      from = shown.accessibility.find!(&.test_id.==("node:#{row}")).bounds
+      to = shown.accessibility.find! { |node| node.label == onto || node.test_id == onto }.bounds
+      router.move(from.x + 10, from.y + from.height / 2)
+      router.down
+      router.move(to.x + to.width / 2, to.y + to.height / 2)
+      router.up
+      frame(editor)
+    end
+    drag.call("floor", "Pick Entity")
+    editor.selected_ids.should eq(%w[rotor])
+    aims(editor).should eq(["floor", nil])
+    editor.document.undo.should be_true
+    aims(editor).should eq([nil, nil])
+
+    editor.select_nodes(%w[rotor crate])
+    drag.call("base", "batch-reset:spec.aim:target")
+    aims(editor).should eq(%w[base base])
+    editor.document.undo.should be_true
+    aims(editor).should eq([nil, nil])
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
   it "shows mixed values, sets a reference on every node and resets them all, one undo each" do
     editor = InspectorFixture.editor
     router = Garnet::UI::Router.new

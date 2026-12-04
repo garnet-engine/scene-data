@@ -136,6 +136,9 @@ class Garnet::Editor::Workspace
   @game_start : Entity
   @toolbar_menus = [] of Entity
   @inspector_menus = [] of Entity
+  # The inspector's entity reference fields a hierarchy row can be
+  # dropped on, with what a drop sets; rebuilt with the inspector.
+  @reference_drops = [] of Tuple(Entity, Proc(String, Nil))
   @hierarchy_menus = [] of Entity
   @filter : U::TextField
   @filtered = ""
@@ -1477,6 +1480,7 @@ class Garnet::Editor::Workspace
     @inspector.children.to_a.each &.kill!
     @inspector_menus.each &.kill!
     @inspector_menus.clear
+    @reference_drops.clear
     if @show_import && (session = @project_session)
       show_import_form(session)
       return
@@ -1767,6 +1771,7 @@ class Garnet::Editor::Workspace
       row << label(set.common.try(&.as_s?) || (mixed ? "—" : "None"), size: 12_f32)
       row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
       section << row
+      reference_drop_zone(row) { |target| set.submit(JSON::Any.new(target)) }
       section << entity_picker(info, "batch-pick:#{type}:#{info.key}", -> { set.common.try(&.as_s?) }) do |chosen|
         chosen ? set.submit(JSON::Any.new(chosen)) : set.reset
       end
@@ -2078,6 +2083,7 @@ class Garnet::Editor::Workspace
         @inspector_dirty = true
       end
       section << ent_bar
+      reference_drop_zone(section) { |target| submit_property(property, JSON::Any.new(target)) }
       if @open_entity_picker == picker_key
         section << entity_picker(info, "pick:#{type}:#{info.key}", -> { current.try(&.as_s?) }) do |chosen|
           @open_entity_picker = nil
@@ -2353,6 +2359,13 @@ class Garnet::Editor::Workspace
   # How a field shows *value* in a text box.
   private def field_text(value : JSON::Any?) : String
     value.try { |given| given.raw.nil? ? "" : (given.as_s? || given.to_json) } || ""
+  end
+
+  # Lets a hierarchy row dropped on *zone* set an entity reference: the
+  # block gets the dropped node's ID.
+  private def reference_drop_zone(zone : Entity, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @reference_drops << {zone, assign}
   end
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil

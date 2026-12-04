@@ -69,6 +69,11 @@ module Garnet::Editor
       drop(row, target) if place.into?
     end
 
+    # Drops *row* at window point *x*, *y* outside the tree, such as onto
+    # an inspector's reference field. Does nothing by default.
+    def drop_outside(row : TreeRow, x : Float32, y : Float32) : Nil
+    end
+
     # Reports an error a row action raised.
     def report(error : Exception) : Nil
       raise error
@@ -243,6 +248,12 @@ module Garnet::Editor
       nil
     end
 
+    # Whether window point *x*, *y* is over the tree.
+    def inside?(x : Float32, y : Float32) : Bool
+      rect = @entity[U::Bounds]?.try(&.rect) || return false
+      rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+    end
+
     # The row under window point (*x*, *y*), if any.
     def row_under(x : Float32, y : Float32) : TreeRow?
       @slots.each do |slot|
@@ -387,7 +398,8 @@ module Garnet::Editor
       end
     end
 
-    # Dragging a row onto another drops it there.
+    # Dragging a row onto another drops it there; dropping it outside the
+    # tree hands it to `TreeSource#drop_outside`.
     private def wire_drag(parts : Parts) : Nil
       tree, source, slot = self, @source, parts.slot
       state = parts.label[U::Interactive].state
@@ -398,11 +410,16 @@ module Garnet::Editor
         origin, start = start, nil
         next unless origin && (event.x - origin[0]).abs + (event.y - origin[1]).abs > 8_f32
         row = tree.row_at(slot)
-        found = tree.drop_target(event.x, event.y)
-        if row && found && found[0].key != row.key
+        next unless row
+        x, y = event.x, event.y
+        if found = tree.drop_target(x, y)
+          next if found[0].key == row.key
           target, place = found
           event.prevent_default
           event.defer { guard(source) { source.drop(row, target, place) } }
+        elsif !tree.inside?(x, y)
+          event.prevent_default
+          event.defer { guard(source) { source.drop_outside(row, x, y) } }
         end
       end
     end

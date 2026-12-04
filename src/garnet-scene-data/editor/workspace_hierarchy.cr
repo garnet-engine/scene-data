@@ -60,6 +60,10 @@ class Garnet::Editor::Workspace
       @workspace.tree_drop(row, target, place)
     end
 
+    def drop_outside(row : E::TreeRow, x : Float32, y : Float32) : Nil
+      @workspace.reference_drop(row, x, y)
+    end
+
     def report(error : Exception) : Nil
       @workspace.report(error)
     end
@@ -225,6 +229,20 @@ class Garnet::Editor::Workspace
       structure { |draft| ids.each { |id| draft.reparent(id, target.key) } }
     else
       place_beside(ids, target.key, place.after?)
+    end
+  end
+
+  # :nodoc:
+  # Drops scene node *row* onto the inspector's entity reference field at
+  # window point *x*, *y*, if there is one there, pointing it at the node.
+  def reference_drop(row : E::TreeRow, x : Float32, y : Float32) : Nil
+    return if row.header || foreign_node(row.key) || document.nodes.none?(&.id.==(row.key))
+    @reference_drops.each do |(zone, assign)|
+      rect = zone[U::Bounds]?.try(&.rect) || next
+      next unless rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+      viewport.cancel
+      assign.call(row.key)
+      return
     end
   end
 
