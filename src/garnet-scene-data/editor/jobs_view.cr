@@ -23,6 +23,7 @@ class Garnet::Editor::Workspace
 
   # Delivers finished jobs and starts queued ones; called every frame.
   protected def poll_background_jobs : Nil
+    @mode_context.try(&.releases?).try(&.poll)
     job_runner.poll.each do |job|
       case job.state
       when .succeeded? then log("Finished #{job.title}") unless routine_job?(job)

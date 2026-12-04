@@ -2,6 +2,7 @@ require "./mcp"
 require "./headless"
 require "./workspace"
 require "./profile_sessions"
+require "./release_tools"
 
 class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
@@ -31,7 +32,11 @@ class Garnet::Editor::Workspace
     list_profile_sessions, open_profile_session, get_profile_summary and
     get_profile_timeline read profiling sessions recorded by player builds,
     and pull_profile_sessions copies them off an Android or iOS device or
-    simulator; get_logs reads the console;
+    simulator; list_build_profiles, create_build_profile,
+    check_build_profile, build_profile, list_builds, get_build, run_build,
+    run_build_with_profiling and cancel_build drive saved build profiles
+    (edit them as documents with get_document and apply_document_operations)
+    and the build history; get_logs reads the console;
     get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
@@ -79,7 +84,7 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -434,7 +439,8 @@ class Garnet::Editor::Workspace
                              "together with the registered document kinds.",
         {"kind" => {"type" => "string", "description" => "Filter by asset kind (see kinds in the response)"}}) do |args, reply|
         session = asset_session
-        entries = session.editable_assets(args["kind"]?.try(&.as_s?))
+        wanted = args["kind"]?.try(&.as_s?)
+        entries = wanted == E::BuildProfileDocument::KIND ? [] of Content::AssetDatabase::Entry : session.editable_assets(wanted)
         docs = entries.map do |entry|
           open_file = session.open_document?(entry.reference)
           item = {
@@ -449,8 +455,21 @@ class Garnet::Editor::Workspace
           end
           JSON::Any.new(item)
         end
+        if wanted.nil? || wanted == E::BuildProfileDocument::KIND
+          CLI::BuildProfile.ids(session.project.definition).each do |id|
+            reference = CLI::BuildProfile.reference(id)
+            open_file = session.open_document?(reference)
+            item = {"id" => JSON::Any.new(reference), "kind" => JSON::Any.new(E::BuildProfileDocument::KIND),
+                    "path" => JSON::Any.new(reference), "open" => JSON::Any.new(!open_file.nil?)}
+            if open_file
+              item["dirty"] = JSON::Any.new(open_file.dirty?)
+              item["revision"] = JSON::Any.new(open_file.asset_document.revision.to_i64)
+            end
+            docs << JSON::Any.new(item)
+          end
+        end
         reply.call(MCP::Reply.json(JSON::Any.new({
-          "kinds"     => JSON.parse(session.documents.kinds.to_json),
+          "kinds"     => JSON.parse((session.documents.kinds + [E::BuildProfileDocument::KIND]).to_json),
           "documents" => JSON::Any.new(docs),
         })))
       end,
@@ -510,7 +529,8 @@ class Garnet::Editor::Workspace
          "errors"     => {"type" => "boolean", "description" => "Return the kind's error codes instead of a schema"},
          "schema"     => {"type" => "string", "description" => "Optional sub-schema id (required for kind data)"}}, ["kind"]) do |args, reply|
         session = asset_session
-        type = session.documents[args["kind"].as_s]
+        kind = args["kind"].as_s
+        type = kind == E::BuildProfileDocument::KIND ? E::BuildProfileType.new(session.project.definition) : session.documents[kind]
         schema = if args["errors"]?.try(&.as_bool?)
                    type.error_catalog
                  elsif args["operations"]?.try(&.as_bool?)

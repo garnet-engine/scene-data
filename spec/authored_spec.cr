@@ -149,14 +149,14 @@ describe "annotated scene components" do
     lamp.cookie.should eq("lamp.cookie")
 
     {
-      %("finish":"high_gloss")                  => %("finish":"glossy"),
-      %("position":[1,2,3])                     => %("position":[1,2,300]),
-      %("aim":[0,0,0,2])                        => %("aim":[0,0,0,0]),
-      %({"offset":[1,-1]})                      => %({"offset":[1,-11]}),
-      %({"offset":[2,3],"pause":1})             => %({"offset":[2,3],"pause":1,"extra":1}),
-      %("target":"root")                        => %("target":"lamp"),
-      %("cookie":"lamp.cookie")                 => %("cookie":"missing"),
-      %("tint":[1,0.5,0.25])                    => %("tint":[1,0.5]),
+      %("finish":"high_gloss")      => %("finish":"glossy"),
+      %("position":[1,2,3])         => %("position":[1,2,300]),
+      %("aim":[0,0,0,2])            => %("aim":[0,0,0,0]),
+      %({"offset":[1,-1]})          => %({"offset":[1,-11]}),
+      %({"offset":[2,3],"pause":1}) => %({"offset":[2,3],"pause":1,"extra":1}),
+      %("target":"root")            => %("target":"lamp"),
+      %("cookie":"lamp.cookie")     => %("cookie":"missing"),
+      %("tint":[1,0.5,0.25])        => %("tint":[1,0.5]),
     }.each do |valid, invalid|
       expect_raises(Garnet::SceneData::Error) { registry.build(AuthoredSpec::SOURCE.sub(valid, invalid)) }
     end

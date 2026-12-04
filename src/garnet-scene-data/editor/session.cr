@@ -3,6 +3,7 @@ require "./transactions"
 require "./import_settings"
 require "./jobs"
 require "./asset_library"
+require "./build_profile_document"
 
 module Garnet::Editor
   # Holds the open scenes of a project and publishes asset imports to them together.
@@ -34,6 +35,7 @@ module Garnet::Editor
     @library_file : AssetLibraryFile?
     # The file revisions of scenes closed since the last import.
     @closed_revisions = {} of String => String
+    @profile_files = {} of String => BuildProfileFile
     @reimport_requested = false
     # Why the last background import failed outright, until one publishes.
     getter import_error : Exception?
@@ -198,6 +200,7 @@ module Garnet::Editor
     #
     # A sidecar reference opens that asset's import settings (`#import_settings`).
     def document(id : String) : EditableFile
+      return build_profile(id) if CLI::BuildProfile.id_of(id)
       return import_settings(id) if sidecar_entry?(id)
       return asset_library if id == AssetLibraryDocument::FILE
       entry = @database.entry(id)
@@ -210,6 +213,7 @@ module Garnet::Editor
 
     # Returns the already-open editable file for *id*, or nil if not opened yet.
     def open_document?(id : String) : EditableFile?
+      return @profile_files[id]? if CLI::BuildProfile.id_of(id)
       if entry = sidecar_entry?(id)
         return @sidecar_files[entry.path + Content::AssetDatabase::SIDECAR]?
       end
@@ -220,7 +224,7 @@ module Garnet::Editor
 
     # Lists the references of open non-scene editable asset documents.
     def document_ids : Array(String)
-      ids = @data_files.keys + @asset_files.keys + @sidecar_files.keys
+      ids = @data_files.keys + @asset_files.keys + @sidecar_files.keys + @profile_files.keys
       ids << AssetLibraryDocument::FILE if @library_file
       ids.uniq
     end
@@ -243,6 +247,33 @@ module Garnet::Editor
         importer = @database.importer?(kind) || raise ArgumentError.new("No importer for kind #{kind}")
         importer.validate_settings(settings)
       end)
+    end
+
+    # Opens saved build profile *reference* (`release/profiles/<id>.profile.json`,
+    # see `CLI::BuildProfile.reference`) as a `BuildProfileDocument`, checked
+    # against the project the way `garnet build --profile` reads it. Raises
+    # `SceneData::Error` (`unknown_entity`) when there is no such profile.
+    def build_profile(reference : String) : BuildProfileFile
+      id = CLI::BuildProfile.id_of(reference) || raise SceneData::Error.new("#{reference} is not a build profile path",
+        code: "invalid_value", path: "document", expected: "release/profiles/<id>.profile.json", actual: reference)
+      @profile_files[reference] ||= begin
+        path = CLI::BuildProfile.path(@project.definition, id)
+        unless File.file?(path)
+          raise SceneData::Error.new("No build profile #{id}", code: "unknown_entity", path: "document", actual: reference)
+        end
+        tree = begin
+          JSON.parse(File.read(path))
+        rescue error : JSON::ParseException
+          raise SceneData::Error.new("#{reference} is not valid JSON: #{error.message}", code: "invalid_json", path: "document")
+        end
+        BuildProfileFile.new(reference, path, BuildProfileDocument.new(id, tree, @project.definition))
+      end
+    end
+
+    # Forgets open build profile *reference*, discarding unsaved edits
+    # (after its file was deleted or replaced).
+    def forget_build_profile(reference : String) : Nil
+      @profile_files.delete(reference)
     end
 
     # The reference of asset *id*'s import settings document: its
@@ -307,6 +338,11 @@ module Garnet::Editor
       if id == AssetLibraryDocument::FILE
         raise IO::Error.new("Save #{id} before closing it") if @library_file.try(&.dirty?)
         @library_file = nil
+        return
+      end
+      if CLI::BuildProfile.id_of(id)
+        raise IO::Error.new("Save #{id} before closing it") if @profile_files[id]?.try(&.dirty?)
+        @profile_files.delete(id)
         return
       end
       if sidecar = sidecar_entry?(id)
@@ -516,6 +552,9 @@ module Garnet::Editor
     # The transaction target for document *id*, opening it if needed.
     def target(id : String) : TransactionTarget
       return AssetTarget.new(asset_library, library_type, @registry) if id == AssetLibraryDocument::FILE
+      if CLI::BuildProfile.id_of(id)
+        return AssetTarget.new(build_profile(id), BuildProfileType.new(@project.definition), @registry)
+      end
       if sidecar = sidecar_entry?(id)
         return AssetTarget.new(import_settings(id), ImportSettingsType.new(@database.importer?(sidecar.kind)), @registry)
       end
@@ -532,6 +571,9 @@ module Garnet::Editor
     def open_target?(id : String) : TransactionTarget?
       if id == AssetLibraryDocument::FILE
         return @library_file.try { |file| AssetTarget.new(file, library_type, @registry) }
+      end
+      if CLI::BuildProfile.id_of(id)
+        return @profile_files[id]?.try { |file| AssetTarget.new(file, BuildProfileType.new(@project.definition), @registry) }
       end
       if sidecar = sidecar_entry?(id)
         type = ImportSettingsType.new(@database.importer?(sidecar.kind))
