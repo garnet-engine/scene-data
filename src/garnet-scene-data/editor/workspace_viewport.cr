@@ -106,6 +106,11 @@ class Garnet::Editor::WorkshopViewport
   property? view2d = false
   # Selects every node a box drag in the 2D view touches.
   property on_select_many : Proc(Array(String), Nil)?
+  # The nodes the scene view leaves out (editor-only hiding; see
+  # `Editor::SceneVisibility`), read each frame.
+  property hidden : Proc(Set(String))?
+  # The nodes the scene view doesn't pick or drag (editor-only locking).
+  property locked : Proc(Set(String))?
   property? paused = false
   property? show_ui_bounds = false
   property? show_guides = true
@@ -451,10 +456,11 @@ class Garnet::Editor::WorkshopViewport
       return
     end
     return press_2d(view, point) if view2d?
-    id = if marker = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }
+    locked = locked_ids
+    id = if marker = view.markers.find { |(owner, mp)| !locked.includes?(owner) && (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }
            marker[0]
          else
-           camera.pick(view.draws, *point)
+           camera.pick(locked.empty? ? view.draws : view.draws.reject { |(owner, _)| locked.includes?(owner) }, *point)
          end
     if handler = @on_select
       handler.call(id)
@@ -472,8 +478,9 @@ class Garnet::Editor::WorkshopViewport
   private def press_2d(view : SceneView, point : Point) : Nil
     # Cameras are picked by their marker, not anywhere inside their frame.
     cameras = view.markers.map(&.[0])
-    id = view.markers.find { |(_, mp)| (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }.try(&.[0]) ||
-         view.shapes.reverse_each.find { |(owner, polygon)| !cameras.includes?(owner) && inside_polygon?(polygon, point) }.try(&.[0])
+    locked = locked_ids
+    id = view.markers.find { |(owner, mp)| !locked.includes?(owner) && (point[0] - mp[0]) ** 2 + (point[1] - mp[1]) ** 2 <= 12_f32 ** 2 }.try(&.[0]) ||
+         view.shapes.reverse_each.find { |(owner, polygon)| !locked.includes?(owner) && !cameras.includes?(owner) && inside_polygon?(polygon, point) }.try(&.[0])
     if handler = @on_select
       handler.call(id)
     else
@@ -495,7 +502,9 @@ class Garnet::Editor::WorkshopViewport
     left, right = {a[0], b[0]}.min, {a[0], b[0]}.max
     top, bottom = {a[1], b[1]}.min, {a[1], b[1]}.max
     return if right - left < 3 && bottom - top < 3
+    locked = locked_ids
     ids = view.shapes.compact_map do |(id, polygon)|
+      next if locked.includes?(id)
       xs, ys = polygon.map(&.[0]), polygon.map(&.[1])
       id if xs.max >= left && xs.min <= right && ys.max >= top && ys.min <= bottom
     end
@@ -503,6 +512,35 @@ class Garnet::Editor::WorkshopViewport
       many.call(ids)
     else
       @selection.current = ids.last?
+    end
+  end
+
+  private def hidden_ids : Set(String)
+    @hidden.try(&.call) || Set(String).new
+  end
+
+  private def locked_ids : Set(String)
+    @locked.try(&.call) || Set(String).new
+  end
+
+  # Turns hidden nodes' `Visibility` off for one draw, returning what to
+  # put back (see `#show_nodes`). Drawing skips a node without visibility
+  # and everything under it.
+  private def hide_nodes(instance : D::Instance) : Array(Tuple(Garnet::Entity, S::Visibility?))
+    saved = [] of Tuple(Garnet::Entity, S::Visibility?)
+    hidden_ids.each do |id|
+      entity = instance[id]? || next
+      next if entity.dead?
+      saved << {entity, entity[S::Visibility]?}
+      entity << S::Visibility.new(false)
+    end
+    saved
+  end
+
+  private def show_nodes(saved : Array(Tuple(Garnet::Entity, S::Visibility?))) : Nil
+    saved.each do |(entity, visibility)|
+      next if entity.dead?
+      visibility ? (entity << visibility) : entity.delete(S::Visibility)
     end
   end
 
@@ -556,13 +594,20 @@ class Garnet::Editor::WorkshopViewport
       canvas.translate(w / 2, h / 2)
       canvas.scale(@zoom2d, @zoom2d)
       canvas.translate(-@center2d[0], -@center2d[1])
-      canvas.draw(@scene.extract(instance.root))
+      hide = hide_nodes(instance)
+      begin
+        canvas.draw(@scene.extract(instance.root))
+      ensure
+        show_nodes(hide)
+      end
     end
     shapes = [] of Tuple(String, Array(Point))
     markers = [] of Tuple(String, Point)
     @shapes2d.clear
     selected_id = @selection.current
+    left_out = hidden_ids
     @document.nodes.each do |node|
+      next if left_out.includes?(node.id)
       entity = instance[node.id]?
       next unless entity && !entity.dead? && (entity[S::Transform]? || entity[S::Camera2D]?)
       polygon = world_shape_2d(entity) || next
@@ -843,6 +888,7 @@ class Garnet::Editor::WorkshopViewport
     highlight = selected && !selected[S::Highlight3D]? ? selected : nil
     highlight.try { |entity| entity << S::Highlight3D.new }
     begin
+      hide = hide_nodes(instance)
       frame = if custom = @scene_renderer
                 custom.call(canvas, instance, active_camera, target, rect, selected, draws, true)
               else
@@ -856,6 +902,7 @@ class Garnet::Editor::WorkshopViewport
       projection = G::ViewportProjection.new(rect, frame)
     ensure
       highlight.try { |entity| entity.delete(S::Highlight3D) }
+      hide.try { |hidden| show_nodes(hidden) }
     end
     draw_ground_grid(canvas, projection) if show_grid?
     markers = [] of Tuple(String, Point)

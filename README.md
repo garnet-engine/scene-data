@@ -503,8 +503,9 @@ lit. The same modes are the `scene.view_mode.<name>` commands
 (`scene.view_mode.shadow_cascades`, for example), so the command palette
 and MCP's `run_command` reach them. Drag a transform handle or
 edit the grouped XYZ values in Inspector and press Return. Each finished
-drag records one undo. F2 renames, Command-D duplicates and Delete removes
-the selected entity. Use **Add Component** in the Inspector to attach a
+drag records one undo. F2 or a double-click renames a node in place in the
+Hierarchy, Command-D duplicates and Delete removes the selection, each as
+one undo. Use **Add Component** in the Inspector to attach a
 registered component. The picker opens a form when the component requires
 values. Each component has its own field controls and a **Remove** button.
 Attachments, removals, and field edits can be undone.
@@ -556,7 +557,23 @@ and Command-click (Control-click elsewhere) toggles an entity; the click's
 own modifiers decide, so hosts don't report key state. The Inspector marks
 mixed values and can set a field on the whole selection in one undoable edit.
 
-Drag a hierarchy item onto another to reparent it, or drag a beacon from
+The Hierarchy is a virtualized `Garnet::Editor::HierarchyTree`: it keeps
+entities only for the rows on screen, so scenes of thousands of nodes stay
+cheap, and it pulls its rows from a `TreeSource` by revision, so the
+selection (kept by node ID) survives every rebuild. Other modes can show
+their own trees by subclassing `TreeSource`. Command-A selects every node;
+Command-C, Command-X and Command-V copy, cut and paste the selected
+subtrees (`Document#copy_nodes` and `#paste`, which give pasted nodes fresh
+IDs and keep references between them); a paste lands after the current
+node. Each row's eye hides a node (and its children) in the Scene view and
+its lock stops the Scene view picking or dragging it (Alt-H, Alt-L, and
+Alt-Shift-H shows everything). Hiding and locking are editor state in a
+`SceneVisibility`: they leave the document, Preview and undo history alone
+and are saved with the dock layout. These are the `scene.select_all`,
+`scene.copy`, `scene.cut`, `scene.paste`, `scene.hide`, `scene.lock` and
+`scene.show_all` commands.
+
+Drag hierarchy items onto another to reparent every selected node, or drag a beacon from
 Project into Scene to place an instance. The Console can reveal the entity
 involved in a validation error. The chevron at the right of each Hierarchy,
 Inspector, and lower panel header collapses that panel to a strip. Use the
@@ -888,14 +905,14 @@ and a registry factory shared with the game. Extra `Content::Importer`s can
 be passed to the session; the scene importer checks the document envelope.
 
 With several scenes open, the Hierarchy lists all of them:
-- the scene being edited first, under a header marked **Editing**;
+- the scene being edited first, under its own header;
 - then every other open scene with its nodes.
 
 A trailing `*` marks unsaved changes. Choosing a node in another scene makes
 that scene the one being edited and selects the node, so you can work on two
-scenes without switching tabs; **Edit** switches without selecting anything.
-Each scene keeps its own undo history, and **Save All** writes every scene.
-Clicking another scene's header collapses it.
+scenes without switching tabs; double-clicking a scene's header switches
+without selecting anything. Each scene keeps its own undo history, and
+**Save All** writes every scene. Clicking another scene's header collapses it.
 
 Use Project to search assets, track a file under the asset root, move an
 asset, or refresh after external changes. Moving keeps the GUID and ID, so
