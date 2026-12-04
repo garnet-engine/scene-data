@@ -53,6 +53,25 @@ module Garnet::SceneData
     def metadata : Hash(String, JSON::Any)
       {} of String => JSON::Any
     end
+
+    # Side files: payloads too heavy for the JSON tree (meshes, baked
+    # lighting, height fields), saved beside the main file. Keys are suffixes
+    # the kind declares in `DocumentType#side_files`; values are the bytes
+    # to write. A declared suffix left out has its file removed on save.
+    #
+    # The editor writes side files with the main file as one `Editor::FileCommit`,
+    # each stamped with the main file's revision (see `SideFile`), and
+    # checks the stamps on open. An edit that changes a payload must advance
+    # `#revision` so the editor notices it is unsaved.
+    def side_files : Hash(String, Bytes)
+      {} of String => Bytes
+    end
+
+    # Receives the side files found next to the main file when the document
+    # is opened, keyed by suffix (missing ones are absent). Called once,
+    # after `DocumentType#open`. Raise `Error` to reject them.
+    def load_side_files(files : Hash(String, Bytes)) : Nil
+    end
   end
 
   # Factory and schema provider for one editable asset document kind (see
@@ -82,6 +101,15 @@ module Garnet::SceneData
       raise Error.new("Document kind #{kind} does not support creating blank documents")
     end
 
+    # Suffixes of the side files documents of this kind keep beside the main
+    # file (see `AssetDocument#side_files`), such as `".mesh.bin"` for
+    # `level.terrain.json.mesh.bin`. Each starts with a dot and holds only
+    # letters, digits, `.`, `_` and `-`. Pick suffixes no importer claims, or
+    # the asset database tracks the side files as assets of their own.
+    def side_files : Array(String)
+      [] of String
+    end
+
     # Optional `Content::Importer` registered automatically with the project's
     # `Content::AssetDatabase`.
     def importer(registry : Registry) : Content::Importer?
@@ -107,6 +135,51 @@ module Garnet::SceneData
         "codes"        => JSON::Any.new(Error::CODES.transform_values { |text| JSON::Any.new(text) }),
         "domain_codes" => JSON::Any.new(domain.transform_values { |text| JSON::Any.new(text) }),
       })
+    end
+  end
+
+  # The framing of a document's side file (see `AssetDocument#side_files`):
+  # a header line `garnet-side-file 1 <revision>\n`, where *revision* is the
+  # SHA-256 of the main file the side file was saved with, then the payload.
+  # The stamp lets the editor (and importers that read side files) tell a
+  # side file that belongs to the main file from one left by an
+  # interrupted save or an external edit.
+  module SideFile
+    MAGIC = "garnet-side-file 1 "
+
+    # Writes *payload* framed with main-file *revision* to *io*.
+    def self.write(io : IO, revision : String, payload : Bytes) : Nil
+      io << MAGIC << revision << '\n'
+      io.write(payload)
+    end
+
+    # Splits a side file into its stamped main-file revision and payload.
+    # Raises `Error` (`invalid_value`) if *bytes* is not a side file.
+    def self.read(bytes : Bytes) : {String, Bytes}
+      magic = MAGIC.to_slice
+      newline = bytes.index(0x0a_u8)
+      unless bytes.size > magic.size && bytes[0, magic.size] == magic && newline && newline > magic.size
+        raise Error.new("Not a garnet side file", code: "invalid_value")
+      end
+      {String.new(bytes[magic.size, newline - magic.size]), bytes[newline + 1..]}
+    end
+
+    # Reads side file *path* and returns its payload, raising `Error`
+    # (`revision_conflict`) unless it was saved with main-file *revision*.
+    def self.load(path : String, revision : String) : Bytes
+      stamped, payload = read(File.open(path, "rb", &.getb_to_end))
+      unless stamped == revision
+        raise Error.new("#{File.basename(path)} was saved with another version of its main file",
+          code: "revision_conflict", expected: revision, actual: stamped)
+      end
+      payload
+    end
+
+    # Raises `ArgumentError` unless *suffix* is a valid side-file suffix.
+    def self.check_suffix(suffix : String) : Nil
+      unless suffix.matches?(/\A\.[A-Za-z0-9._-]+\z/) && suffix != Content::AssetDatabase::SIDECAR
+        raise ArgumentError.new("Invalid side file suffix #{suffix.inspect}")
+      end
     end
   end
 end

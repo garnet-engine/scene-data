@@ -116,10 +116,28 @@ module Garnet::Editor
       @active_id = @scenes.first_key if @active_id == id
     end
 
+    # Saves every changed scene and editable asset as one `FileCommit`:
+    # all of them are written, or, if any cannot be, none is (see
+    # `FileCommit` for how far that holds) and the failure is raised.
     def save_all : Nil
-      @scenes.each_value(&.save)
-      @data_files.each_value(&.save)
-      @asset_files.each_value(&.save)
+      files = [] of SavableFile
+      @scenes.each_value { |file| files << file }
+      @data_files.each_value { |file| files << file }
+      @asset_files.each_value { |file| files << file }
+      Editor.save_files(files)
+    end
+
+    # Saves the documents *transaction* edited as one `FileCommit`, like
+    # `#save_all`, leaving other unsaved documents alone.
+    def save_transaction(transaction : Transaction) : Nil
+      files = [] of SavableFile
+      transaction.steps.each do |step|
+        case target = step.target
+        when SceneTarget then files << target.file
+        when AssetTarget then files << target.file
+        end
+      end
+      Editor.save_files(files)
     end
 
     # Opens data asset *id* (a logical ID, GUID or asset path) if needed.
