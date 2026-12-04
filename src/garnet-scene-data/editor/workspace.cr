@@ -139,6 +139,11 @@ class Garnet::Editor::Workspace
   # The inspector's entity reference fields a hierarchy row can be
   # dropped on, with what a drop sets; rebuilt with the inspector.
   @reference_drops = [] of Tuple(Entity, Proc(String, Nil))
+  # The inspector's asset fields a Project dock asset can be dropped on:
+  # the field, its asset kind and what a drop sets.
+  @asset_drops = [] of Tuple(Entity, String, Proc(String, Nil))
+  # The asset `#reveal_asset` last showed in the Project dock.
+  getter revealed_asset : String?
   @hierarchy_menus = [] of Entity
   @filter : U::TextField
   @filtered = ""
@@ -1483,6 +1488,7 @@ class Garnet::Editor::Workspace
     @inspector_menus.each &.kill!
     @inspector_menus.clear
     @reference_drops.clear
+    @asset_drops.clear
     if @show_import && (session = @project_session)
       show_import_form(session)
       return
@@ -1995,7 +2001,7 @@ class Garnet::Editor::Workspace
     elsif asset_type
       row << field_name(info)
       row << spacer
-      row << label(current.try(&.as_s?) || "None", size: 12_f32)
+      row << label(asset_title(current.try(&.as_s?)), size: 12_f32)
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
@@ -2006,6 +2012,8 @@ class Garnet::Editor::Workspace
         end
       end
       browse_asset(row, id, type, info, asset_type)
+      show_in_project(row, current.try(&.as_s?), "show-asset:#{type}:#{info.key}")
+      asset_drop_zone(row, asset_type) { |asset| submit_property(property, JSON::Any.new(asset)) }
     else
       commit = ->(val : JSON::Any) do
         if bound = binding
@@ -2368,6 +2376,38 @@ class Garnet::Editor::Workspace
   private def reference_drop_zone(zone : Entity, &assign : String ->) : Nil
     zone << U::Bounds.new
     @reference_drops << {zone, assign}
+  end
+
+  # Lets a Project dock asset of *kind* dropped on *zone* set an asset
+  # field: the block gets the asset's reference.
+  private def asset_drop_zone(zone : Entity, kind : String, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @asset_drops << {zone, kind, assign}
+  end
+
+  # What dropping an asset of *kind* at window point *x*, *y* sets, if it
+  # is over an asset field of that kind.
+  private def asset_drop_at(x : Float32, y : Float32, kind : String) : Proc(String, Nil)?
+    @asset_drops.each do |(zone, wanted, assign)|
+      next unless wanted == kind
+      rect = zone[U::Bounds]?.try(&.rect) || next
+      return assign if rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+    end
+  end
+
+  # How an asset field shows asset *reference*: its file name when the
+  # project has it (an unnamed asset's reference is its GUID), else the
+  # reference itself.
+  private def asset_title(reference : String?) : String
+    return "None" unless reference
+    @project_session.try(&.database.entry?(reference)).try { |entry| File.basename(entry.path) } || reference
+  end
+
+  # A button that shows asset *reference* in the Project dock, when the
+  # project has it.
+  private def show_in_project(row : Entity, reference : String?, test_id : String) : Nil
+    return unless reference && @project_session.try(&.database.entry?(reference))
+    row << button("Show", variant: :quiet, test_id: test_id) { reveal_asset(reference) }
   end
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
@@ -2790,14 +2830,8 @@ class Garnet::Editor::Workspace
     caption = label(File.basename(asset.path), size: 11_f32)
     caption << caption[U::Style].with_layout(L::Style.new(width: L::Length.points(THUMBNAIL_SIZE + 14)))
     tile << caption
-    if asset.kind == "scene"
-      tile[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(reference, point) } }
-        end
-      end
-    end
+    tile << U::BoxStyle.new(fill: :accent, radius: 4_f32) if reference == @revealed_asset
+    wire_asset_drag(tile, reference, asset.kind)
     tile
   end
 
@@ -2873,6 +2907,21 @@ class Garnet::Editor::Workspace
     report(error)
   end
 
+  # Shows asset *reference* in the Project dock without changing the
+  # selection: opens its folder, clears the search and kind filter, and
+  # marks its tile.
+  def reveal_asset(reference : String) : Nil
+    session = @project_session || return
+    entry = session.database.entry?(reference) || return
+    @asset_folder = asset_dir(entry.path)
+    @asset_kind = nil
+    @revealed_asset = entry.reference
+    @asset_filter.buffer.replace_all("")
+    @filtered_assets = ""
+    docks.select(:project)
+    build_project
+  end
+
   # Shows asset *id* in the inspector.
   def inspect_asset(id : String) : Nil
     select_node(nil)
@@ -2891,15 +2940,23 @@ class Garnet::Editor::Workspace
       entry << spacer
       entry << label(kind.capitalize, muted: true, size: 12_f32)
     end
-    if scene
-      entry[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(id, point) } }
-        end
+    wire_asset_drag(entry, id, kind || (scene ? "scene" : ""))
+    entry
+  end
+
+  # Dragging asset *reference* (of *kind*) out of the Project dock: onto
+  # an inspector asset field of its kind sets the field; a scene dropped on
+  # the Scene view is placed there.
+  private def wire_asset_drag(entity : Entity, reference : String, kind : String) : Nil
+    entity[U::Interactive].state.on(:pointer_up) do |event|
+      if assign = asset_drop_at(event.x, event.y, kind)
+        event.prevent_default
+        event.defer { command { assign.call(reference) } }
+      elsif kind == "scene" && (point = viewport.drop_point(event.x, event.y))
+        event.prevent_default
+        event.defer { command { place_asset(reference, point) } }
       end
     end
-    entry
   end
 
   private def place_asset(asset : String, point : V) : Nil

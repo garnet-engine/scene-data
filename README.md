@@ -591,6 +591,10 @@ the **Choose** list of a long asset field are a searchable
 other modes can show over their own `ReferenceChoice`s. Dropping a
 Hierarchy row on an entity field (one node's or the multi-object one)
 points it at that node, as one undo.
+An asset field names its asset by file name; **Show** reveals the asset in
+the Project dock (its folder opened, its tile marked) without changing the
+selection, and dropping a Project asset of the field's kind on the field
+sets it, as one undo.
 
 The Hierarchy's search box filters by `SceneData::NodeQuery`
 (`Document#find_nodes`, MCP `find_nodes`): words match node IDs and
