@@ -104,6 +104,7 @@ class Garnet::Editor::Workspace
   def selection_revision : UInt64
     @nodes.revision
   end
+
   getter saved : String
   getter diagnostics = Garnet::Diagnostics.new
   @world = Garnet::World.new
