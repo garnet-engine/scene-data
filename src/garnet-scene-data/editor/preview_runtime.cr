@@ -10,9 +10,9 @@ class Garnet::Editor::Workspace
   # How often the Runtime dock refreshes system timings while Preview runs.
   RUNTIME_REFRESH = 500.milliseconds
 
-  @preview_synced : Tuple(UInt64, UInt64)?
+  @preview_synced : Tuple(D::Instance, UInt64)?
   @preview_stale_revision : UInt64?
-  @runtime_seen : UInt64?
+  @runtime_seen : Tuple(UInt64, D::Instance?)?
   @runtime_built_at = Time.instant
 
   # Brings the scene running in Preview up to date with the document after
@@ -20,9 +20,9 @@ class Garnet::Editor::Workspace
   # An edit that needs a rebuild is reported once; Preview keeps running.
   private def sync_preview : Nil
     game = viewport.game || return (@preview_synced = nil)
-    key = {game.object_id, document.revision}
+    key = {game, document.revision}
     return if key == @preview_synced
-    first = @preview_synced.try(&.[0]) != game.object_id
+    first = !@preview_synced.try(&.[0].same?(game))
     @preview_synced = key
     return if first # Preview was just built from this revision
     return if @registry.sync_live(game, document)
@@ -114,7 +114,7 @@ class Garnet::Editor::Workspace
     game = viewport.game
     world = game.try(&.root.world)
     systems = world.try(&.schedule.systems.map { |info| {info.name, info.enabled} })
-    seen = {game.try(&.object_id), world.try(&.entity_count), systems, viewport.paused?, selection}.hash
+    seen = { {world.try(&.entity_count), systems, viewport.paused?, selection}.hash, game }
     stale = !game.nil? && !viewport.paused? && Time.instant - @runtime_built_at > RUNTIME_REFRESH
     return if seen == @runtime_seen && !stale
     @runtime_seen = seen

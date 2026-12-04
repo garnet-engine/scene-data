@@ -75,11 +75,26 @@ class Garnet::Editor::Workspace
     entity if @registry.live_readable?(type)
   end
 
+  @live_game : D::Instance?
+  @live_game_generation = 0_u64
+
+  # Counts the Preview scenes seen so far. Component revisions only grow
+  # within one World, so this plus the revision tells sources apart without
+  # an address-derived key, which a freed scene's successor could reuse.
+  private def live_game_generation : UInt64
+    game = viewport.game
+    unless @live_game.same?(game)
+      @live_game = game
+      @live_game_generation &+= 1
+    end
+    @live_game_generation
+  end
+
   # Changes whenever the field's source may have: the running component's
   # World revision, or the document's.
   private def field_revision(id : String, type : String) : UInt64
     if (entity = live_entity(id, type)) && (revision = @registry.live_revision(entity, type))
-      {1, revision, entity.object_id}.hash
+      {1, revision, live_game_generation}.hash
     else
       {0, document.revision}.hash
     end
