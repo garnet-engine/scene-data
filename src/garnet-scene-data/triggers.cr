@@ -135,7 +135,7 @@ module Garnet::SceneData
   # and dispatches bound Crystal `ActionLink(TriggerEvent)` handlers.
   class TriggerRuntime
     @inside = Set(String).new
-    @actor_inside = Hash(UInt64, Set(String)).new { |h, k| h[k] = Set(String).new }
+    @actor_inside = Hash(Entity, Set(String)).new { |h, k| h[k] = Set(String).new }
     @fired_once = Set(String).new
     @scene = Garnet::Scene.new
 
@@ -147,7 +147,7 @@ module Garnet::SceneData
 
     def inside?(zone_id : String, *, actor : Entity? = nil) : Bool
       if a = actor
-        @actor_inside[a.object_id]?.try(&.includes?(zone_id)) || false
+        @actor_inside[a]?.try(&.includes?(zone_id)) || false
       else
         @inside.includes?(zone_id) || @actor_inside.values.any?(&.includes?(zone_id))
       end
@@ -185,7 +185,7 @@ module Garnet::SceneData
     # Updates enter/exit state across all `TriggerZone` entities currently live in *world*.
     def update_world(world : Garnet::World, position : Garnet::Math::Vec3, *, actor : Entity? = nil,
                      actor_tag : String = "", instance : Instance? = nil) : Nil
-      inside_set = actor ? @actor_inside[actor.object_id] : @inside
+      inside_set = actor ? @actor_inside[actor] : @inside
       seen = Set(String).new
       world.query(TriggerZone) do |entity, zone|
         next if entity.dead?

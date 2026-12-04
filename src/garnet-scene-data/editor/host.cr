@@ -47,8 +47,8 @@ module Garnet::Editor
 
     # Cache key guarding 3D viewport re-renders when neither the scene document,
     # selection, camera pose, viewport size, nor animation tick changed.
-    record SceneCacheKey, revision : UInt64, root_id : String, selected_id : String?,
-      camera_id : UInt64, eye_x : Int32, eye_y : Int32, eye_z : Int32,
+    record SceneCacheKey, revision : UInt64, root : Garnet::Entity?, root_id : String, selected_id : String?,
+      camera : Garnet::Entity, eye_x : Int32, eye_y : Int32, eye_z : Int32,
       fwd_x : Int32, fwd_y : Int32, fwd_z : Int32, ortho : Bool,
       width : Int32, height : Int32, editor_mode : Bool, live_tick : Int32,
       debug_view : G::DebugView3D
@@ -608,8 +608,8 @@ rescue
         {% end %}
 
         scene_helper = Garnet::Scene.new
-        preview_worlds = {} of UInt64 => Garnet::World
-        preview_times = {} of UInt64 => Float32
+        preview_worlds = {} of Garnet::Entity => Garnet::World
+        preview_times = {} of Garnet::Entity => Float32
         cached_scene_key : SceneCacheKey? = nil
         cached_scene_draws = [] of Tuple(String, G::Draw3D)
         cached_scene_frame : G::Frame3D? = nil
@@ -644,7 +644,7 @@ rescue
           return if root.dead?
           # A sandbox stage runs and advances its own World.
           return if editor.sandboxes.any? { |stage| stage.instance.try(&.root.same?(root)) }
-          rid = root.object_id
+          rid = root
           pw = preview_worlds[rid]?
           unless pw
             pw = Garnet::World.new
@@ -689,8 +689,8 @@ rescue
             root_id = instance.node_id?(instance.root) || "world"
             sel_id = selected.try { |e| instance.node_id?(e) }
             key = SceneCacheKey.new(
-              editor_mode ? editor.document.revision : instance.root.object_id,
-              root_id, sel_id, camera.object_id,
+              editor_mode ? editor.document.revision : 0_u64,
+              editor_mode ? nil : instance.root, root_id, sel_id, camera,
               (cam_world[0, 3] * 100_f32).round.to_i,
               (cam_world[1, 3] * 100_f32).round.to_i,
               (cam_world[2, 3] * 100_f32).round.to_i,
