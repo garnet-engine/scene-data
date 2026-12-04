@@ -1,4 +1,5 @@
 require "garnet-runtime/profile"
+require "garnet-cli/profile_pull"
 require "./workspace"
 
 class Garnet::Editor::Workspace
@@ -53,16 +54,79 @@ class Garnet::Editor::Workspace
   # optionally over frames *from_frame* to *to_frame*.
   def profile_summary_json(path : String? = nil, from_frame : Int? = nil, to_frame : Int? = nil,
                            hitch_ms : Float64? = nil) : JSON::Any
-    session, file = if path
-                      full = File.expand_path(path, profile_root)
-                      {Garnet::Profile::Session.read(full), full}
-                    else
-                      {@profile_session || raise(ArgumentError.new("No profile session is open; pass path or open one first")),
-                       @profile_session_path}
-                    end
+    session, file = profile_session_at(path)
     summary = JSON.parse(session.summary(from_frame, to_frame, hitch_ms: hitch_ms).to_json).as_h
     summary["path"] = JSON::Any.new(file)
     JSON::Any.new(summary)
+  end
+
+  # Runs adb, devicectl and simctl for `#pull_profile_sessions`.
+  property profile_pull_runner : Garnet::CLI::ProfilePull::Runner = Garnet::CLI::ProfilePull::Runner.new
+
+  # The frame a timeline shows when none is chosen: the slowest one.
+  def self.slowest_profile_frame(session : Garnet::Profile::Session) : UInt32?
+    session.frames.max_by?(&.interval_ns).try(&.index)
+  end
+
+  # `Profile::Timeline` JSON of frame *frame* (by default the slowest) of
+  # the session at *path*, or of the open one.
+  def profile_timeline_json(frame : Int? = nil, path : String? = nil) : JSON::Any
+    session, file = profile_session_at(path)
+    chosen = frame || Workspace.slowest_profile_frame(session) || raise(ArgumentError.new("The profile session has no frames"))
+    timeline = session.timeline(chosen) || raise(ArgumentError.new("The profile session doesn't keep frame #{chosen}"))
+    json = JSON.parse(timeline.to_json).as_h
+    json["span_ms"] = JSON::Any.new(timeline.span_ms.round(4))
+    json["path"] = JSON::Any.new(file)
+    JSON::Any.new(json)
+  end
+
+  # Copies the sessions a profiling build recorded on a device into the
+  # project's `.garnet/profiles` in a background job (see
+  # `Garnet::CLI::ProfilePull`), then opens the newest one. *platform* is
+  # `android`, `ios` or `ios-simulator`, or `nil` to detect it. Calls *done*
+  # with the result JSON (platform, device, sessions, opened) or the error.
+  def pull_profile_sessions(platform : String? = nil, device : String? = nil, *, latest : Bool = false,
+                            &done : JSON::Any | Exception ->) : Nil
+    project = @project_session.try(&.project.definition) || raise(ArgumentError.new("Pulling profile sessions needs an open project"))
+    chosen = platform.try { |name| Garnet::CLI::ProfilePull::Platform.parse(name) }
+    log("Pulling profile sessions from #{chosen.try(&.label) || "the connected device"}")
+    job = job_runner.submit("Pull profile sessions", category: "profile") do |progress|
+      runner = profile_pull_runner
+      puller = Garnet::CLI::ProfilePull.new(project, chosen || Garnet::CLI::ProfilePull.detect(runner), device, runner: runner)
+      progress.report(0.1, "Listing sessions on #{puller.platform.label}")
+      pulled = puller.pull(latest: latest)
+      {puller.platform.label, puller.device, pulled}
+    end
+    job.on_success do |(label, serial, pulled)|
+      pulled.each { |session| log("Pulled #{session.source} to #{session.path}") }
+      opened = pulled.last?.try do |session|
+        open_profile_session(session.path)
+        session.path
+      end
+      done.call(JSON::Any.new({
+        "platform" => JSON::Any.new(label),
+        "device"   => JSON::Any.new(serial),
+        "sessions" => JSON.parse(pulled.to_json),
+        "opened"   => JSON::Any.new(opened),
+      }))
+    end
+    # The job runner logs the failure.
+    job.on_failure { |error| done.call(error) }
+  rescue error : Garnet::CLI::Error | ArgumentError
+    @log.error { "Pulling profile sessions failed: #{error.message}" }
+    @console_dirty = true
+    done.call(error)
+  end
+
+  # The session at *path* (read from disk) or the open one, and its path.
+  private def profile_session_at(path : String?) : {Garnet::Profile::Session, String?}
+    if path
+      full = File.expand_path(path, profile_root)
+      {Garnet::Profile::Session.read(full), full}
+    else
+      {@profile_session || raise(ArgumentError.new("No profile session is open; pass path or open one first")),
+       @profile_session_path}
+    end
   end
 
   private def profile_root : String

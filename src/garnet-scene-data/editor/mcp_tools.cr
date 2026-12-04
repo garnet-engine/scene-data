@@ -28,8 +28,10 @@ class Garnet::Editor::Workspace
     create_data, import_csv and apply_operations with a document id also work
     for data assets; get_preview, set_system and
     keep_runtime_values inspect and steer the scene running in Preview;
-    list_profile_sessions, open_profile_session and get_profile_summary read
-    profiling sessions recorded by player builds; get_logs reads the console;
+    list_profile_sessions, open_profile_session, get_profile_summary and
+    get_profile_timeline read profiling sessions recorded by player builds,
+    and pull_profile_sessions copies them off an Android or iOS device or
+    simulator; get_logs reads the console;
     get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
@@ -105,6 +107,29 @@ class Garnet::Editor::Workspace
             args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
         end
         reply.call(MCP::Reply.json(summary))
+      end,
+      tool("get_profile_timeline", "One frame of a recorded profiling session laid out in time: a lane per thread (the World " \
+                                   "thread and each Jobs worker) with every system and Profile.measure span at its start, a GC " \
+                                   "lane, markers and the frame's render passes. Defaults to the slowest frame of the open session.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
+         "path"  => {"type" => "string", "description" => "Session file; defaults to the open session"}}) do |args, reply|
+        timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
+        reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("pull_profile_sessions", "Copies the profiling sessions a profiling build (garnet build --profiling) recorded on a " \
+                                    "device into .garnet/profiles, as garnet profile pull does, and opens the newest in the " \
+                                    "Profiler. Uses adb (Android), devicectl (iOS devices) or simctl (simulators); runs as a job.",
+        {"platform" => {"type" => "string", "enum" => ["android", "ios", "ios-simulator"],
+                        "description" => "Defaults to the one platform with a connected device or booted simulator"},
+         "device" => {"type" => "string", "description" => "adb serial, device UDID or simulator UDID"},
+         "latest" => {"type" => "boolean", "description" => "Copy only the newest session"}}) do |args, reply|
+        pull_profile_sessions(args["platform"]?.try(&.as_s?), args["device"]?.try(&.as_s?),
+          latest: args["latest"]?.try(&.as_bool?) || false) do |result|
+          case result
+          in JSON::Any then reply.call(MCP::Reply.json(result))
+          in Exception then reply.call(MCP::Reply.failure(result.message || "Pulling profile sessions failed"))
+          end
+        end
       end,
     ]
   end

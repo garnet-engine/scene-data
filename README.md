@@ -1508,14 +1508,26 @@ Profile Session** opens the newest. With a session open the Profiler shows:
 
 - the session's frames, duration, average fps, frame-time percentiles,
   draws, triangles, GPU time and GC summary;
+- a timeline of one frame (the slowest, or a hitch you click): a lane per
+  thread (the World thread and each Jobs worker) with every system and
+  `Profile.measure` span placed at its start, a GC lane, the frame's
+  markers and its render passes with CPU and GPU times. Pipelined
+  renderers submit a frame later on their own thread, so passes are listed
+  rather than placed. **Slowest Frame** goes back;
 - a frame-time histogram, the slowest hitches with their GC pauses and
   markers, and per-pass CPU/GPU statistics;
 - per-system and per-phase statistics, jobs, markers and counters.
 
+Sessions recorded on phones stay on the device. **Pull Profile Sessions
+from Device** (`profiler.pull_from_device`, also a button in the Profiler)
+copies them into `.garnet/profiles/` in a background job, as `garnet profile
+pull` does (adb for Android, devicectl for iPhones and iPads, simctl for a
+booted simulator; see the garnet-cli README), then opens the newest.
+
 **Close Profile Session** returns to the Preview. The editor only reads the
 file: games never talk to the editor. `Workspace#open_profile_session`,
-`#profile_session_files` and `#profile_summary_json` are the same features
-as API.
+`#profile_session_files`, `#profile_summary_json`, `#profile_timeline_json`
+and `#pull_profile_sessions` are the same features as API.
 
 ### Agents (MCP)
 
@@ -1545,6 +1557,8 @@ tools:
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
 | `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
+| `get_profile_timeline` | One frame of a session (default: the slowest) laid out in time: lanes per thread with each span's start and duration, GC, markers and passes |
+| `pull_profile_sessions` | Copy sessions off an Android device, iPhone/iPad or booted simulator into `.garnet/profiles/` and open the newest (answers when the job finishes) |
 | `get_logs` | Console entries after a sequence number |
 | `get_ui`, `screenshot` | The UI's accessibility tree and a PNG of the window |
 
