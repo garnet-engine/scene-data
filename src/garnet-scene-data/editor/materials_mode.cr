@@ -34,6 +34,11 @@ module Garnet::Editor
   # with, and an undo, an MCP edit or a reset shows in the widgets on the
   # next frame. The inspector is rebuilt only when another material or
   # schema opens; values follow the document revision.
+  #
+  # The CPU preview follows the resolved material, not every revision:
+  # while an inspector slider is held it renders at `DRAG_PREVIEW_SIZE`, at
+  # most once per `PREVIEW_INTERVAL`, and the full-size render follows the
+  # release.
   @[Mode(id: "materials", title: "Materials", order: 16)]
   class MaterialsMode < EditorMode
     private alias U = Garnet::UI
@@ -42,12 +47,23 @@ module Garnet::Editor
     private alias D = Garnet::SceneData
 
     PREVIEW_SIZE = 160
+    # The preview's size while a slider is held.
+    DRAG_PREVIEW_SIZE = 64
+    # The least time between two previews while a slider is held.
+    PREVIEW_INTERVAL = 100.milliseconds
+
+    # Where `#clock` counts from.
+    private START = Time.instant
 
     getter open_reference : String? = nil
     getter preview_shape : Symbol = :sphere
     getter preview_image : G::Image? = nil
     getter last_chain : Array(String) = [] of String
     getter last_origins : Hash(String, String) = {} of String => String
+    # How many preview images have been rendered.
+    getter preview_renders = 0
+    # The time since an arbitrary start, which paces previews during a drag.
+    property clock : Proc(Time::Span) = -> { Time.instant - START }
 
     @root : Entity?
     @assets_panel : Entity?
@@ -59,6 +75,19 @@ module Garnet::Editor
     # Advances whenever the resolved values and origins change.
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
+    # The center panel's material, shape and inheritance chain, and the
+    # header it shows.
+    @center : {String, Symbol, Array(String)}?
+    @header = ""
+    @picture : Entity?
+    # The resolved material the preview shows, and its identity.
+    @material : G::Material3D?
+    @material_key = 0_u64
+    # The identity and size of the shown preview, and when it rendered.
+    @rendered : {UInt64, Int32}?
+    @rendered_at : Time::Span?
+    # Whether each inspector slider is held: an edit gesture is under way.
+    @gestures = [] of -> Bool
 
     def setup : Nil
       context.commands.register("materials.save", "Save Material Assets", category: "Materials", mode: "materials") { save }
@@ -95,10 +124,17 @@ module Garnet::Editor
       file = current_file
       @open_reference = nil if file.nil?
       signature = compute_signature(file)
-      return if signature == @seen
-      @seen = signature
-      rebuild_assets_panel
-      rebuild_center_and_inspector(file)
+      unless signature == @seen
+        @seen = signature
+        rebuild_assets_panel
+        rebuild_center_and_inspector(file)
+      end
+      update_preview
+    end
+
+    # Whether an inspector slider is held.
+    def dragging? : Bool
+      @gestures.any?(&.call)
     end
 
     def save : Bool
@@ -214,14 +250,14 @@ module Garnet::Editor
     end
 
     private def build_root : Entity
-      U.build(context.font) do |ui|
-        ui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
-          ui.panel(width: 220, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
-            @assets_panel = ui.add(make_scroll)
+      U.build(context.font) do |gui|
+        gui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+          gui.panel(width: 220, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
+            @assets_panel = gui.add(make_scroll)
           end
-          ui.panel(grow: 1, min_width: 0, min_height: 0) { @center_panel = ui.add(make_scroll) }
-          ui.panel(width: 320, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
-            @inspector_panel = ui.add(make_scroll)
+          gui.panel(grow: 1, min_width: 0, min_height: 0) { @center_panel = gui.add(make_scroll) }
+          gui.panel(width: 320, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
+            @inspector_panel = gui.add(make_scroll)
           end
         end
       end
@@ -245,8 +281,6 @@ module Garnet::Editor
     private def rebuild_center_and_inspector(file : DataFile?) : Nil
       center = @center_panel || return
       inspector = @inspector_panel || return
-      clear_children(center)
-      @preview_image = nil
       @last_chain = [] of String
       @last_origins = {} of String => String
       @last_resolved = {} of String => JSON::Any
@@ -254,7 +288,10 @@ module Garnet::Editor
 
       unless file && (session = context.session)
         @inspected = nil
+        @gestures.clear
         clear_children(inspector)
+        clear_preview
+        clear_children(center)
         center << make_label("Select a material asset to inspect and preview", size: 13_f32, muted: true)
         inspector << make_label("Inspector", size: 14_f32)
         return
@@ -266,24 +303,76 @@ module Garnet::Editor
       schema_id, resolved, origins = resolver.resolve_with_origins(file.reference)
       @last_origins = origins
       @last_resolved = resolved
-      material = D::MaterialAssets.build(session.registry, schema_id, resolved)
-      image = D::MaterialAssets.preview(material, shape: @preview_shape, size: PREVIEW_SIZE)
-      @preview_image = image
+      @material = D::MaterialAssets.build(session.registry, schema_id, resolved)
+      @material_key = {schema_id, resolved.to_json, @preview_shape}.hash
 
-      build_center(center, file, image)
+      status = file.dirty? ? "unsaved" : "saved"
+      @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
+      layout = {file.reference, @preview_shape, @last_chain}
+      unless layout == @center
+        clear_children(center)
+        build_center(center)
+        @center = layout
+      end
       inspected = {file.reference, schema_id}
       unless inspected == @inspected
         @inspected = inspected
+        @gestures.clear
         clear_children(inspector)
         build_inspector(inspector, session, file.reference, session.registry.data_schema(schema_id))
       end
     rescue error : D::Error
-      @center_panel.try { |panel| panel << make_label("Material error: #{error.message}", size: 12_f32) }
+      clear_preview
+      @center_panel.try do |panel|
+        clear_children(panel)
+        panel << make_label("Material error: #{error.message}", size: 12_f32)
+      end
     end
 
-    private def build_center(center : Entity, file : DataFile, image : G::Image) : Nil
-      status = file.dirty? ? "unsaved" : "saved"
-      center << make_label("#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})", size: 15_f32)
+    # Renders the preview when the resolved material changed: at full size
+    # right away, or while a slider is held, smaller and at most once per
+    # `PREVIEW_INTERVAL`. The full-size render follows the release.
+    private def update_preview : Nil
+      material = @material || return
+      dragging = dragging?
+      shown = @rendered
+      return if shown == {@material_key, PREVIEW_SIZE} || (dragging && shown.try(&.[0]) == @material_key)
+      now = @clock.call
+      return if dragging && (at = @rendered_at) && now - at < PREVIEW_INTERVAL
+      size = dragging ? DRAG_PREVIEW_SIZE : PREVIEW_SIZE
+      image = D::MaterialAssets.preview(material, shape: @preview_shape, size: size)
+      @preview_image = image
+      @rendered = {@material_key, size}
+      @rendered_at = now
+      @preview_renders += 1
+      show_preview(image)
+    end
+
+    # Draws *image* scaled to the preview's full size.
+    private def show_preview(image : G::Image) : Nil
+      picture = @picture || return
+      texture = G::Texture.new(image)
+      size_f = PREVIEW_SIZE.to_f32
+      drawing = G::Drawing.record { |canvas| canvas.draw_image(G::TextureRegion.new(texture), size_f, size_f) }
+      picture << U::Picture.new(drawing)
+    end
+
+    private def clear_preview : Nil
+      @material = nil
+      @preview_image = nil
+      @rendered = nil
+      @center = nil
+      @picture = nil
+    end
+
+    # The center panel for the open material: its header, the shape
+    # buttons, the preview and the inheritance chain. The header follows the
+    # document; `#update_preview` draws into the preview.
+    private def build_center(center : Entity) : Nil
+      @rendered = nil
+      U.build(center, context.font, text_size: 15, text_color: FOREGROUND) do |gui|
+        gui.label(padding: 2, shrink: 0, revision: -> { @resolution }) { @header }
+      end
 
       controls = make_row
       controls << make_button("Sphere", marked: @preview_shape == :sphere, test_id: "materials-shape:sphere") do
@@ -294,13 +383,12 @@ module Garnet::Editor
       end
       center << controls
 
-      texture = G::Texture.new(image)
       size_f = PREVIEW_SIZE.to_f32
-      drawing = G::Drawing.record { |canvas| canvas.draw_image(G::TextureRegion.new(texture), size_f, size_f) }
       preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
-      picture = U::Widgets.picture(drawing, preview_style)
+      picture = U::Widgets.picture(nil, preview_style)
       picture << U::Semantics.new(:image, "Material preview (#{@preview_shape})", test_id: "materials-preview")
       center << picture
+      @picture = picture
 
       center << make_label("Inheritance chain", size: 13_f32)
       chain_row = make_row(wrap: true)
@@ -316,17 +404,17 @@ module Garnet::Editor
     # per material; the bindings keep it current.
     private def build_inspector(inspector : Entity, session : ProjectSession, reference : String, schema : D::Schema) : Nil
       resolution = -> { @resolution }
-      U.build(inspector, context.font, text_size: 12, text_color: FOREGROUND) do |ui|
-        ui.label("Properties", size: 14)
+      U.build(inspector, context.font, text_size: 12, text_color: FOREGROUND) do |gui|
+        gui.label("Properties", size: 14)
         schema.fields.each do |field|
           key = field.key
-          ui.row(wrap: true, gap: 4, shrink: 0, test_id: "materials-row:#{key}") do
-            ui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 2, shrink: 0,
+          gui.row(wrap: true, gap: 4, shrink: 0, test_id: "materials-row:#{key}") do
+            gui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 2, shrink: 0,
               revision: resolution) do
               "#{field.label} [#{format_origin(origin(key))}]: #{resolved_value(field).to_json}"
             end
-            field_control(ui, session, reference, field)
-            ui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
+            field_control(gui, session, reference, field)
+            gui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
               make_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
             end
           end
@@ -337,20 +425,22 @@ module Garnet::Editor
     # A slider for a bounded number, a checkbox for a boolean: bound both
     # ways to field *field* of document *reference*. An inherited or
     # default value shows until the first edit overrides it.
-    private def field_control(ui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil
+    private def field_control(gui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil
       key = field.key
       if field.kind.boolean?
         fallback = -> { resolved_value(field).as_bool? || false }
         target = DocumentTarget.data_flag(session, reference, key, fallback: fallback, label: "Set #{field.label}")
-        ui.checkbox(nil, U::Semantics.new(:checkbox, field.label, test_id: "materials-toggle:#{key}"), bind: target,
+        gui.checkbox(nil, U::Semantics.new(:checkbox, field.label, test_id: "materials-toggle:#{key}"), bind: target,
           width: 24, height: 24, padding: 3, shrink: 0)
       elsif field.kind.number? && (low = field.minimum) && (high = field.maximum) && high > low
-        slider = ui.slider(low, U::Semantics.new(:slider, field.label, test_id: "materials-slider:#{key}"),
+        slider = gui.slider(low, U::Semantics.new(:slider, field.label, test_id: "materials-slider:#{key}"),
           minimum: low, maximum: high, grow: 1, min_width: 64, height: 20, padding: 2)
         state = slider[U::Interactive].state
         fallback = -> { (resolved_value(field).as_f? || resolved_value(field).as_i64?.try(&.to_f64) || low).to_f32 }
+        held = -> { state.pressed? }
+        @gestures << held
         target = DocumentTarget.data_number(session, reference, key, fallback: fallback,
-          label: "Set #{field.label}", gesture: -> { state.pressed? })
+          label: "Set #{field.label}", gesture: held)
         U.bind(slider, U::Bind.value(U::Amount, target))
       end
     end
@@ -392,8 +482,8 @@ module Garnet::Editor
       entity
     end
 
-    private def make_button(ui : U::Builder, text : String, *, test_id : String? = nil, &block : ->) : Entity
-      ui.add(make_button(text, test_id: test_id) { block.call })
+    private def make_button(gui : U::Builder, text : String, *, test_id : String? = nil, &block : ->) : Entity
+      gui.add(make_button(text, test_id: test_id) { block.call })
     end
 
     private def make_button(text : String, *, marked : Bool = false, test_id : String? = nil, &block : ->) : Entity

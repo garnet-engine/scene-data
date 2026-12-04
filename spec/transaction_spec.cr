@@ -50,7 +50,7 @@ module TransactionSpec
     File.write(File.join(root, "game.cr"), %q(puts "ok"))
     File.write(File.join(assets, "level.json"), %({"version":1,"root":{"id":"level","children":[{"id":"stall","name":"Potion stall"}]}}))
     items = Data::DataDocument.blank(registry, "spec.tx_item", table: true)
-    items.apply(Data::DataOperation.add_row("potion", {"price" => JSON::Any.new(25_i64)}))
+    items.apply(Garnet::SceneData::DataOperation.add_row("potion", {"price" => JSON::Any.new(25_i64)}))
     File.write(File.join(assets, "items.json"), items.to_json)
     offers = Data::DataDocument.blank(registry, "spec.tx_offer", table: true)
     offers.apply(Data::DataOperation.add_row("morning", {"item" => JSON::Any.new("potion")}))
@@ -80,6 +80,17 @@ module TransactionSpec
 
   def self.state(session : E::ProjectSession) : {Array(String), String, String?}
     {session.data("items").document.row_ids, session.data("offers").document.values("morning")["item"].as_s,
+     session.scene("level").document.tree["root"]["children"][0]["name"].as_s?}
+  end
+
+  def self.part(document : String, operation : String) : E::TransactionPart
+    E::TransactionPart.new(document, [JSON.parse(operation)])
+  end
+
+  # The first item's price, the morning offer's item and the stall's name.
+  def self.values(session : E::ProjectSession) : {Int64, String, String?}
+    items = session.data("items").document
+    {items.values(items.row_ids.first)["price"].as_i64, session.data("offers").document.values("morning")["item"].as_s,
      session.scene("level").document.tree["root"]["children"][0]["name"].as_s?}
   end
 
@@ -170,6 +181,130 @@ describe "multi-document transactions" do
         session.close_document("items")
         session.transactions.current?(second).should be_false
         TransactionSpec.error { session.transactions.undo }.message.to_s.should contain("closed or reloaded")
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "undoes and redoes older transactions in order, across documents" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        start = TransactionSpec.state(session)
+        rename = session.transact("Rename potion", TransactionSpec.rename_parts)
+        renamed = TransactionSpec.state(session)
+        reprice = session.transact("Reprice", [TransactionSpec.part("items", %({"op":"set","row":"tonic","key":"price","value":30}))])
+        repriced = TransactionSpec.values(session)
+        restock = session.transact("Restock", [
+          TransactionSpec.part("offers", %({"op":"set","row":"morning","key":"item","value":"elixir"})),
+          TransactionSpec.part("level", %({"op":"rename","node":"stall","name":"Elixir stall"})),
+        ])
+        TransactionSpec.values(session).should eq({30_i64, "elixir", "Elixir stall"})
+
+        history.undo.should be(restock)
+        TransactionSpec.values(session).should eq(repriced)
+        history.current?(reprice).should be_true
+        history.undo.should be(reprice)
+        TransactionSpec.state(session).should eq(renamed)
+        TransactionSpec.values(session)[0].should eq(25)
+        history.current?(rename).should be_true
+        history.undo.should be(rename)
+        TransactionSpec.state(session).should eq(start)
+        history.undo.should be_nil
+
+        history.redo.should be(rename)
+        history.redo.should be(reprice)
+        history.current?(restock).should be_true
+        history.redo.should be(restock)
+        TransactionSpec.values(session).should eq({30_i64, "elixir", "Elixir stall"})
+        history.redo.should be_nil
+
+        # Back and forth in the middle of the stack.
+        history.undo.should be(restock)
+        history.undo.should be(reprice)
+        history.redo.should be(reprice)
+        history.undo.should be(reprice)
+        history.undo.should be(rename)
+        TransactionSpec.state(session).should eq(start)
+
+        # A new transaction drops the undone ones; older ones still undo.
+        history.redo.should be(rename)
+        session.transact("Sale", [TransactionSpec.part("items", %({"op":"set","row":"tonic","key":"price","value":5}))])
+        history.last_redo.should be_nil
+        history.undo.try(&.label).should eq("Sale")
+        history.undo.should be(rename)
+        TransactionSpec.state(session).should eq(start)
+        TransactionSpec.values(session)[0].should eq(25)
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "refuses older transactions once a document's own history changes under them" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        items = session.data("items").document
+        rename = session.transact("Rename potion", TransactionSpec.rename_parts)
+        # An edit of the items table's own between two transactions.
+        items.apply(Garnet::SceneData::DataOperation.set("tonic", "price", JSON::Any.new(40_i64)))
+        offer = session.transact("Offer elixir", [TransactionSpec.part("offers", %({"op":"set","row":"morning","key":"item","value":"elixir"}))])
+        history.undo.should be(offer)
+        history.current?(rename).should be_false
+        error = TransactionSpec.error { history.undo }
+        {error.code, error.path}.should eq({"revision_conflict", "items"})
+        history.last_undo.should be_nil
+        TransactionSpec.state(session).should eq({["tonic"], "tonic", "Tonic stall"})
+        # The document's own Undo still steps through its history.
+        items.undo.should be_true
+        TransactionSpec.values(session)[0].should eq(25)
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "interleaves with each document's own Undo and Redo" do
+    TransactionSpec.with_project do |root|
+      session = TransactionSpec.session(root)
+      begin
+        history = session.transactions
+        items = session.data("items").document
+        # An edit before any transaction stays below them in the history.
+        items.apply(Garnet::SceneData::DataOperation.set("potion", "price", JSON::Any.new(15_i64)))
+        rename = session.transact("Rename potion", TransactionSpec.rename_parts)
+        reprice = session.transact("Reprice", [TransactionSpec.part("items", %({"op":"set","row":"tonic","key":"price","value":30}))])
+        history.undo.should be(reprice)
+        history.undo.should be(rename)
+        TransactionSpec.values(session)[0].should eq(15)
+        items.undo.should be_true # the edit of its own, under the transactions
+        TransactionSpec.values(session)[0].should eq(25)
+
+        # Redoing the transaction would now redo that edit instead.
+        history.current?(rename).should be_false
+        error = TransactionSpec.error { history.redo }
+        {error.code, error.path}.should eq({"revision_conflict", "items"})
+        error.message.to_s.should contain("redo its part")
+        history.last_redo.should be(reprice)
+        history.current?(reprice).should be_false
+        TransactionSpec.error { history.redo }.path.should eq("items")
+        history.last_redo.should be_nil
+        TransactionSpec.state(session).should eq({["potion"], "potion", "Potion stall"})
+
+        # The document's own Undo of a transaction's part: the rest of that
+        # transaction and every older one stop undoing as a whole.
+        first = session.transact("Rename potion", TransactionSpec.rename_parts)
+        second = session.transact("Reprice", [TransactionSpec.part("items", %({"op":"set","row":"tonic","key":"price","value":30}))])
+        items.undo.should be_true # undoes the reprice's part
+        history.current?(second).should be_false
+        TransactionSpec.error { history.undo }.path.should eq("items")
+        history.current?(first).should be_false
+        TransactionSpec.error { history.undo }.path.should eq("items")
+        history.last_undo.should be_nil
       ensure
         session.close
       end
