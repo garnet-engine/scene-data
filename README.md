@@ -590,6 +590,12 @@ the **Choose** list of a long asset field are a searchable
 `Garnet::Editor::ReferencePicker` (type to narrow by name, ID or type), which
 other modes can show over their own `ReferenceChoice`s.
 
+The Hierarchy's search box filters by `SceneData::NodeQuery`
+(`Document#find_nodes`, MCP `find_nodes`): words match node IDs and
+names, `t:word` a component type or label (`t:light`, `t:mesh`), and `-`
+negates a term (`t:mesh -crate`); matches show in place under their
+ancestors, in every open scene.
+
 The Hierarchy is a virtualized `Garnet::Editor::HierarchyTree`: it keeps
 entities only for the rows on screen, so scenes of thousands of nodes stay
 cheap, and it pulls its rows from a `TreeSource` by revision, so the

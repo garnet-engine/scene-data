@@ -196,6 +196,21 @@ describe "the Scenes hierarchy" do
     path.try { |file| File.delete?(file) }
   end
 
+  it "filters by component type and keeps the matches' ancestors" do
+    editor = HierarchyFixture.editor
+    editor.hierarchy_search("t:actions")
+    shown = editor.frame(1260_f32, 820_f32)
+    shown.find(test_id: "node:spin").size.should eq(1)
+    shown.find(test_id: "node:hud").size.should eq(1)
+    shown.find(test_id: "node:crate").should be_empty
+    editor.hierarchy_search("t:mesh -crate")
+    shown = editor.frame(1260_f32, 820_f32)
+    shown.find(test_id: "node:floor").size.should eq(1)
+    shown.find(test_id: "node:crate").should be_empty
+  ensure
+    editor.try &.close
+  end
+
   it "reparents every selected node onto the row it is dragged to" do
     editor = HierarchyFixture.editor
     router = Garnet::UI::Router.new

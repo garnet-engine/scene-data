@@ -587,6 +587,11 @@ class Garnet::Editor::Workspace
         select_nodes(ids)
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@nodes.ids.to_json)})))
       end,
+      tool("find_nodes", "IDs of the open scene's nodes matching a hierarchy search: words match IDs and names, " \
+                         "t:word a component type or label (t:light), and -term negates.",
+        {"query" => {"type" => "string"}}, ["query"]) do |args, reply|
+        reply.call(MCP::Reply.json(JSON::Any.new({"ids" => JSON.parse(document.find_nodes(args["query"].as_s).to_json)})))
+      end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
                          "data assets of one data schema (data, with schema) or data operations (data_operations).",
         {"kind"   => {"enum" => ["scene", "operations", "data", "data_operations"]},
