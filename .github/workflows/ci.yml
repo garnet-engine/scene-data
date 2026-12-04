@@ -72,6 +72,15 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
+      # The CLI and specs run cargo for physics3d's native library from Git
+      # Bash, whose /usr/bin/link.exe shadows MSVC's linker on PATH.
+      - name: Point cargo at MSVC's linker
+        shell: pwsh
+        run: |
+          $link = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64\link.exe"
+          if (-not (Test-Path $link)) { throw "MSVC link.exe not found at $link" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$link" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: Install make
         run: choco install make --no-progress -y
 
@@ -147,6 +156,15 @@ jobs:
           fi
 
       - uses: ilammy/msvc-dev-cmd@v1
+
+      # The CLI and specs run cargo for physics3d's native library from Git
+      # Bash, whose /usr/bin/link.exe shadows MSVC's linker on PATH.
+      - name: Point cargo at MSVC's linker
+        shell: pwsh
+        run: |
+          $link = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64\link.exe"
+          if (-not (Test-Path $link)) { throw "MSVC link.exe not found at $link" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$link" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Install make
         run: choco install make --no-progress -y
