@@ -606,7 +606,9 @@ and are saved with the dock layout. These are the `scene.select_all`,
 `scene.copy`, `scene.cut`, `scene.paste`, `scene.hide`, `scene.lock` and
 `scene.show_all` commands.
 
-Drag hierarchy items onto another to reparent every selected node, or drag a beacon from
+Drag hierarchy items onto another to reparent every selected node (onto a
+row's top or bottom edge to place them before or after it instead; a
+`TreeSource` gets the `DropPlace`), or drag a beacon from
 Project into Scene to place an instance. The Console can reveal the entity
 involved in a validation error. The chevron at the right of each Hierarchy,
 Inspector, and lower panel header collapses that panel to a strip. Use the

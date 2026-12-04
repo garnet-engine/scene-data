@@ -56,6 +56,10 @@ class Garnet::Editor::Workspace
       @workspace.tree_drop(row, target)
     end
 
+    def drop(row : E::TreeRow, target : E::TreeRow, place : E::DropPlace) : Nil
+      @workspace.tree_drop(row, target, place)
+    end
+
     def report(error : Exception) : Nil
       @workspace.report(error)
     end
@@ -211,12 +215,32 @@ class Garnet::Editor::Workspace
   # :nodoc:
   # Drops *row* (with the rest of the selection when it is selected) onto
   # *target*, reparenting them there as one edit.
-  def tree_drop(row : E::TreeRow, target : E::TreeRow) : Nil
+  def tree_drop(row : E::TreeRow, target : E::TreeRow, place : E::DropPlace = E::DropPlace::Into) : Nil
     return if row.header || target.header || foreign_node(row.key) || foreign_node(target.key)
     ids = top_level(tree_targets(row)).reject { |id| id == target.key }
     ids.reject! { |id| id.includes?('/') || document.nodes.find(&.id.==(id)).try(&.parent).nil? }
     return if ids.empty?
-    structure { |draft| ids.each { |id| draft.reparent(id, target.key) } }
+    if place.into?
+      structure { |draft| ids.each { |id| draft.reparent(id, target.key) } }
+    else
+      place_beside(ids, target.key, place.after?)
+    end
+  end
+
+  # Moves *ids* next to sibling *target*, before or *after* it, as one undo.
+  # Before keeps placing in front of the target; after places each node
+  # behind the one placed before it, so the selection keeps its order.
+  private def place_beside(ids : Array(String), target : String, after : Bool) : Nil
+    parent = document.nodes.find(&.id.==(target)).try(&.parent) || return
+    anchor = target
+    structure do |draft|
+      ids.each do |id|
+        siblings = draft.nodes.select { |node| node.parent == parent && node.id != id }.map(&.id)
+        index = (siblings.index(anchor) || siblings.size) + (after ? 1 : 0)
+        draft.apply(D::Operation.move_node(id, parent, index))
+        anchor = id if after
+      end
+    end
   end
 
   # Renames node *id* to *name* as one undoable edit.

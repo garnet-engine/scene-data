@@ -218,4 +218,33 @@ describe "the Scenes hierarchy" do
     router.try &.close
     editor.try &.close
   end
+
+  it "places dragged nodes before or after the row's edge, keeping their order" do
+    editor = HierarchyFixture.editor
+    router = Garnet::UI::Router.new
+    siblings = ->(parent : String) { editor.document.nodes.select(&.parent.==(parent)).map(&.id) }
+    before = siblings.call("workshop")
+    editor.select_nodes(%w[floor crate])
+    frame = editor.frame(1260_f32, 820_f32)
+    router.present(frame)
+    from = frame.accessibility.find!(&.test_id.==("node:crate")).bounds
+    to = frame.accessibility.find!(&.test_id.==("node:camera")).bounds
+    slot = editor.hierarchy_tree.drop_target(to.x + 4, to.y + 2) || fail "No row under the pointer"
+    slot[1].should eq(Garnet::Editor::DropPlace::Before)
+    router.move(from.x + 10, from.y + from.height / 2)
+    router.down
+    # The bottom edge of the camera's row: after it.
+    router.move(to.x + 10, to.y + Garnet::Editor::HierarchyTree::ROW_HEIGHT - 2)
+    router.up
+    editor.frame(1260_f32, 820_f32)
+    after = siblings.call("workshop")
+    after.index!("floor").should eq(after.index!("camera") + 1)
+    after.index!("crate").should eq(after.index!("floor") + 1)
+    editor.document.nodes.find!(&.id.==("floor")).parent.should eq("workshop")
+    editor.document.undo.should be_true
+    siblings.call("workshop").should eq(before)
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
 end
