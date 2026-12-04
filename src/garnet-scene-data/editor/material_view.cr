@@ -150,7 +150,7 @@ class Garnet::Editor::Workspace
       {"occlusion_uv_set", phys.occlusion_map},
       {"emissive_uv_set", phys.emissive_map},
     }.each do |(key, map)|
-      map.try { |m| values[key] = JSON::Any.new(m.uv_set.to_i64) unless m.uv_set == 0 }
+      map.try { |entry| values[key] = JSON::Any.new(entry.uv_set.to_i64) unless entry.uv_set == 0 }
     end
   end
 
