@@ -134,6 +134,20 @@ describe "placed scenes in the editor" do
       saved["root"]["instance"].should eq("workshop.beacon")
       saved["root"]["added_nodes"]["stand"][0]["id"].should eq("bolt")
 
+      # The source knows every scene that places it: the placement lists
+      # the others, the asset inspector all of them, and MCP says too.
+      session.scenes_placing("workshop.beacon").should eq(%w[workshop.main workshop.tall_beacon])
+      overrides = PrefabFixture.call(editor, url, "get_overrides", {"node" => JSON::Any.new("signal")})["structuredContent"]
+      overrides["placed_in"].as_a.map(&.as_s).should eq(%w[workshop.main workshop.tall_beacon])
+      editor.select_node("signal")
+      shown = editor.frame(1260_f32, 2400_f32)
+      shown.find(test_id: "placed-in:workshop.tall_beacon").size.should eq(1)
+      shown.find(test_id: "placed-in:workshop.main").should be_empty
+      editor.inspect_asset("workshop.beacon")
+      shown = editor.frame(1260_f32, 2400_f32)
+      shown.find(test_id: "placed-in:workshop.main").size.should eq(1)
+      shown.find(test_id: "placed-in:workshop.tall_beacon").size.should eq(1)
+
       applied = PrefabFixture.call(editor, url, "apply_to_source", {"node" => JSON::Any.new("signal")})
       applied["isError"].as_bool.should be_false
       applied["structuredContent"]["source"].should eq("workshop.beacon")

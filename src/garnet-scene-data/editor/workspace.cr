@@ -1537,6 +1537,11 @@ class Garnet::Editor::Workspace
           users.each { |reference| @inspector << button(reference) { inspect_asset(reference) } }
         end
         if asset.kind == "scene"
+          placing = session.scenes_placing(asset.reference)
+          unless placing.empty?
+            @inspector << label("Placed in", muted: true)
+            placing.each { |scene| @inspector << button(scene, test_id: "placed-in:#{scene}") { open_scene(scene) } }
+          end
           @inspector << button("Open Scene", test_id: "asset-open") { open_scene(asset.reference) }
           @inspector << button("Place Instance", test_id: "asset-place") { place_asset(asset.reference, V.new) }
         end

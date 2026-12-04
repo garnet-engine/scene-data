@@ -161,12 +161,31 @@ class Garnet::Editor::Workspace
     document.removed_components(id).each do |type|
       removed_row("Removed #{component_name(type)}", "restore:#{type}") { revert_overrides(id, type) }
     end
-    return unless root
+    placement_inspector(id, asset) if root
+  end
+
+  # The parts of the inspector only a placement's root has.
+  private def placement_inspector(id : String, asset : String?) : Nil
     document.removed_nodes(id).each do |removed|
       removed_row("Removed node #{removed}", "restore-node:#{removed}") { revert_overrides(removed) }
     end
     changes_list(id)
+    placements_list(asset) if asset
     variant_form(id) if @project_session
+  end
+
+  # The other scenes that place source scene *asset*, each a button that
+  # opens it.
+  private def placements_list(asset : String) : Nil
+    session = @project_session || return
+    others = session.scenes_placing(asset).reject(&.==(session.active_id))
+    return if others.empty?
+    @inspector << label("Also placed in", muted: true, size: 12_f32)
+    row = bar
+    others.each do |scene|
+      row << button(scene, variant: :quiet, test_id: "placed-in:#{scene}") { open_scene(scene) }
+    end
+    @inspector << row
   end
 
   # Every field and component override of placement *id*, each with its

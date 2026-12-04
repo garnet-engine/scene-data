@@ -129,6 +129,13 @@ module Garnet::Editor
       end
     end
 
+    # The scenes that place scene asset *asset* directly, as of the last
+    # import (`Content::AssetDatabase#used_by`), sorted.
+    def scenes_placing(asset : String) : Array(String)
+      return [] of String unless @database.entry?(asset)
+      @database.used_by(asset).select(&.kind.==("scene")).map(&.reference).sort!
+    end
+
     # The asset path of asset *id* in the asset database.
     def asset_path(id : String) : String
       @database.entry(id).path

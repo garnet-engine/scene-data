@@ -561,7 +561,10 @@ them. The `scene.apply_to_source` and `scene.revert_overrides` commands act
 on the selection. An overridden field has its own **Apply** and **Reset**,
 and a placement lists every override (`Document#instance_changes`), each
 with **Apply** and **Revert**; MCP's `get_overrides` returns the same list
-as `changes`.
+as `changes`. A placement also lists the other scenes that place its
+source, and a scene asset's inspector lists every scene placing it
+(`ProjectSession#scenes_placing`, from the import's dependencies; MCP's
+`get_overrides` returns them as `placed_in`).
 
 **Make Reusable Scene from Selection** (`scene.create_prefab`, or MCP's
 `create_prefab` with an ID) turns sibling nodes and their children into a
