@@ -147,8 +147,8 @@ module Garnet::Editor
 
     # A panel showing *stage* through its camera, for a mode's own layout
     # (see `Workspace#sandbox_view`).
-    def sandbox_view(stage : SandboxStage) : Garnet::Entity
-      editor.sandbox_view(stage)
+    def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
+      editor.sandbox_view(stage, gizmo)
     end
 
     # The value of *key* on settings page *page*, or the field's default.

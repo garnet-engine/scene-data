@@ -38,13 +38,16 @@ module Garnet::Editor
     getter handles = [] of GizmoHandle
     # Whether the viewport shows the 2D view (nodes with a 2D transform).
     getter? view2d : Bool
+    # The running build of the document the entity belongs to, when it
+    # isn't the document's own preview (a sandbox stage's).
+    getter instance : SceneData::Instance?
     # :nodoc:
     property gizmo = ""
 
     def initialize(@document, @id, @entity, @projection, *, @tool = TransformTool::Move, @space = TransformSpace::World,
                    @pivot = PivotMode::Pivot, @snap = SnapSettings.new, @matrix = Matrix.identity, center : Vector? = nil,
                    @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil, @view2d = false,
-                   ids : Enumerable(String)? = nil)
+                   ids : Enumerable(String)? = nil, @instance = nil)
       @center = center || origin
       @ids = ids.try(&.to_a) || [@id]
     end
@@ -238,7 +241,7 @@ module Garnet::Editor
       return if axis.nil? && plane.nil? && handle != "free" && !(handle == "uniform" && tool.scale?)
       TransformDrag.new(TransformGesture.new(context.document, context.id, context.projection, start,
         tool: tool, axis: axis, plane: plane, space: context.space, center: context.center, snap: context.snap,
-        surface: context.surface, vertex: context.vertex, followers: context.ids))
+        surface: context.surface, vertex: context.vertex, followers: context.ids, instance: context.instance))
     end
 
     def self.draw(context : GizmoContext) : Nil
