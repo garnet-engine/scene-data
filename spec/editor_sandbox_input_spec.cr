@@ -32,12 +32,12 @@ module EditorSandboxInputSpec
   end
 
   def self.drag(driver : U::TestDriver, from : {Float32, Float32}, to : {Float32, Float32},
-                modifiers = Garnet::Input::Modifiers::None) : Nil
+                modifiers = Garnet::Input::Modifiers::None, button = Garnet::Input::MouseButton::Left) : Nil
     driver.router.modifiers = modifiers
     driver.router.move(*from)
-    driver.router.down
+    driver.router.down(button: button)
     driver.router.move(*to)
-    driver.router.up
+    driver.router.up(button: button)
     driver.router.modifiers = Garnet::Input::Modifiers::None
   end
 
@@ -77,6 +77,34 @@ describe Garnet::Editor::SandboxInput do
     camera = stage.camera || raise "The running stage has no camera"
     camera[Garnet::Scene::Components::Transform3D].matrix.should eq(stage.camera_matrix)
     stage.stop
+  end
+
+  it "orbits on a right-drag and pans on a middle-drag, with no context menu" do
+    stage = EditorSandboxInputSpec.stage
+    input = Garnet::Editor::SandboxInput.new(stage)
+    driver = EditorSandboxInputSpec.driver(input)
+    menus = 0
+    driver.root.entity.children.first[Garnet::UI::Interactive].state.on(:context_menu) { |_event| menus += 1 }
+    yaw, pitch, focus = stage.yaw, stage.pitch, stage.focus
+
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {160_f32, 90_f32}, button: Garnet::Input::MouseButton::Right)
+    EditorSandboxInputSpec.close?(stage.yaw, yaw - 10 * Garnet::Editor::SandboxInput::ORBIT_PER_PIXEL).should be_true
+    EditorSandboxInputSpec.close?(stage.pitch, pitch - 10 * Garnet::Editor::SandboxInput::ORBIT_PER_PIXEL).should be_true
+    stage.focus.should eq(focus)
+    menus.should eq(0)
+    input.dragging?.should be_false
+
+    yaw = stage.yaw
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {170_f32, 100_f32}, button: Garnet::Input::MouseButton::Middle)
+    stage.yaw.should eq(yaw)
+    stage.focus.should_not eq(focus)
+
+    focus = stage.focus
+    EditorSandboxInputSpec.drag(driver, {150_f32, 100_f32}, {170_f32, 100_f32}, Garnet::Input::Modifiers::Shift,
+      Garnet::Input::MouseButton::Right)
+    stage.yaw.should eq(yaw)
+    stage.focus.should_not eq(focus)
+    driver.close
   end
 
   it "zooms with the wheel like the scene viewport" do

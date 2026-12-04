@@ -491,7 +491,9 @@ The top bar holds project commands. Scene tools live above the viewport
 and Game shows preview controls. The hierarchy and Scene view share
 selection. Search keeps matching entities and their ancestors visible.
 Use the Scene tools to select, move, rotate, scale, pan, and orbit.
-Scroll to zoom, press F to frame the selection, and press Escape to cancel
+Right-drag orbits the camera (pans in 2D and front views), and middle-drag
+or Shift-right-drag pans, with any tool; these come in as UI pointer events
+for those buttons, so the host has no mouse callbacks. Scroll to zoom, press F to frame the selection, and press Escape to cancel
 a drag. The Scene view menu switches between perspective and front views
 of the same scene and can outline UI bounds. Its **View Mode** entries
 show the 3D scene lit (the default) or as a renderer debug view:
@@ -856,7 +858,8 @@ context.close_sandbox(stage)
   draws the running stage through its camera with the viewport's renderer
   (`WorkshopViewport#render`), the way the game view draws Preview, and
   steers the camera from its UI events (`SandboxInput`): drag (or Alt-drag)
-  orbits, Shift-drag pans, Command-drag (Control-drag elsewhere) dollies,
+  and right-drag orbit, Shift-drag, middle-drag and Shift-right-drag pan,
+  Command-drag (Control-drag elsewhere) dollies,
   the wheel zooms, F frames, the arrow keys pan along the ground (Alt to
   orbit) and `=`/`-` zoom, at the scene viewport's rates. Keys reach it
   while it has focus; others, and chords with Command or Control, fall
@@ -1229,6 +1232,28 @@ session.transactions.redo
   with `revision_conflict` naming that document and the step is dropped;
   each part can still be undone in its own document. Reloading after an
   import clears the history.
+
+**Binding widgets to documents.** `Editor::DocumentTarget(T)` is a
+`UI::Target` for a value inside an open asset document, so an inspector
+widget in the editor's UI World edits a document whose effect shows in
+another World (Preview, the material library, a sandbox stage):
+
+```crystal
+cutoff = Garnet::Editor::DocumentTarget.data_number(session, "mat.crate", "cutoff",
+  gesture: -> { slider[UI::Interactive].state.pressed? })
+slider << UI::Bind.value(UI::Amount, cutoff)
+```
+
+Reading follows the document's revision (and which document object is
+open), so an unchanged document costs one comparison per frame. Writing
+always goes through `ProjectSession#transact`, never the document directly:
+the edit is validated and recorded like any other, and an undo, a redo or
+an agent's edit shows in the widget on the next sync. With `gesture:`, the
+writes made while it holds (a drag) collapse into one undo step.
+`data_number`, `data_flag` and `data_field` cover data and material fields
+(`row:` for tables, `fallback:` for an unset field); `DocumentTarget.path`
+reads any JSON path and takes the kind's operations for writes. The
+Materials inspector binds its sliders and checkboxes this way.
 
 **Undo routing in the editor.** A mode says which document its Undo acts on
 with `EditorMode#history_document` (Data and Materials return the open

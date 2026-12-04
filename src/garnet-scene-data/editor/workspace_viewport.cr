@@ -391,6 +391,22 @@ class Garnet::Editor::WorkshopViewport
       end
     end
     interaction.on(:pointer_cancel) { |_event| cancel }
+    camera_events(interaction)
+  end
+
+  # Right-drag orbits (pans in 2D and planar views), and middle-drag or
+  # Shift+right-drag pans, from the UI's pointer events.
+  private def camera_events(interaction : U::Interaction) : Nil
+    {Garnet::Input::MouseButton::Right, Garnet::Input::MouseButton::Middle}.each do |button|
+      interaction.on(:pointer_down, button: button) do |event|
+        # A right-drag steers the camera instead of opening a context menu.
+        event.prevent_default
+        begin_camera_drag(event.x, event.y, pan: event.button.middle? || event.shift?)
+      end
+      interaction.on(:pointer_move, button: button) { |event| drag_camera(event.x, event.y) }
+      interaction.on(:pointer_up, button: button) { |_event| end_camera_drag }
+      interaction.on(:pointer_cancel, button: button) { |_event| end_camera_drag }
+    end
   end
 
   private def game_events : Nil

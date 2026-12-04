@@ -864,6 +864,38 @@ describe "the 2D scene view" do
     editor.try &.close
   end
 
+  it "pans the camera on right- and middle-drags routed as UI events, with no context menu" do
+    editor = View2DFixture.editor
+    editor.viewport.set_camera_2d(8_f32, 11_f32, 20_f32)
+    router = Garnet::UI::Router.new
+    present_2d(editor, router)
+    x, y = screen_2d(editor, 8.5_f32, 11.5_f32)
+    {Garnet::Input::MouseButton::Right, Garnet::Input::MouseButton::Middle}.each do |button|
+      before = editor.viewport.center2d
+      router.move(x, y)
+      router.down(button: button)
+      editor.viewport.camera_dragging?.should be_true
+      router.move(x + 40_f32, y)
+      router.up(button: button)
+      editor.viewport.camera_dragging?.should be_false
+      center = editor.viewport.center2d
+      # Dragging right moves the view's center left by 40 px at 20 px per unit.
+      center[0].should be_close(before[0] - 2_f32, 0.01)
+      center[1].should be_close(before[1], 0.01)
+      present_2d(editor, router)
+    end
+    editor.document.can_undo?.should be_false
+
+    # Losing focus mid-drag ends it.
+    router.move(x, y)
+    router.down(button: :right)
+    router.blur
+    editor.viewport.camera_dragging?.should be_false
+  ensure
+    router.try &.close
+    editor.try &.close
+  end
+
   it "picks the topmost node and drags it with the move tool as one undoable edit" do
     editor = View2DFixture.editor
     editor.viewport.set_camera_2d(8_f32, 11_f32, 20_f32)
