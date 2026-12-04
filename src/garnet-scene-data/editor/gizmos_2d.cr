@@ -4,84 +4,109 @@ require "../standard_2d"
 module Garnet::Editor
   alias Transform2D = SceneData::Standard2D::Transform2D
 
-  # Drags a node's 2D transform (`garnet.transform2d`) with the Move, Rotate
-  # or Scale tool in the 2D view. Like `TransformGesture`, each move
-  # previews on the live component and `#commit` publishes one undoable edit.
+  # Drags the 2D transform (`garnet.transform2d`) of a node, and of any
+  # other selected nodes with it, with the Move, Rotate or Scale tool in the
+  # 2D view. Like `TransformGesture`, the first node leads, the others
+  # follow (a node under another dragged node moves with its parent), each
+  # move previews on the live components and `#commit` publishes one
+  # undoable edit for every node.
   class Transform2DGesture
     alias Point = Tuple(Float32, Float32)
     alias Vec2 = Tuple(Float32, Float32)
 
     BINDING = Transform2D.scene_binding
 
-    @entity : Entity
+    # One dragged node's starting state and current value.
+    private class Subject
+      getter id : String, entity : Entity, original : Transform2D, saved : SceneComponents::Transform
+      getter origin : Tuple(Float32, Float32), own_axes : StaticArray(Tuple(Float32, Float32), 2)
+      getter parent_inverse : Matrix
+      property value : Transform2D
+      property last_write : UInt64?
+
+      def initialize(@id, @entity, @original, @saved, @origin, @own_axes, @parent_inverse)
+        @value = @original
+      end
+
+      def local_position(world : Tuple(Float32, Float32)) : Tuple(Float32, Float32)
+        @parent_inverse.transform(world[0], world[1])
+      end
+    end
+
     @world : World
     @revision : UInt64
-    @last_write : UInt64?
-    @original : Transform2D
-    @saved : SceneComponents::Transform
-    @origin : Vec2
-    @center : Vec2
-    @axes : StaticArray(Vec2, 2)
-    @own_axes : StaticArray(Vec2, 2)
-    @parent_inverse : Matrix
+    @subjects = [] of Subject
+    @origin : Vec2 = {0_f32, 0_f32}
+    @center : Vec2 = {0_f32, 0_f32}
+    @axes = StaticArray(Vec2, 2).new({0_f32, 0_f32})
     @start_world : Vec2?
     @active = true
 
-    # The value the drag would commit now.
-    getter value : Transform2D
-
-    # Starts a drag at window point *start*; *axis* (0 x, 1 y) constrains it
-    # to one axis of *space*, and *center* is the world point rotate and
-    # scale turn around (the node's origin when nil).
+    # Starts a drag of node *id* (and *followers*) at window point *start*;
+    # *axis* (0 x, 1 y) constrains it to one axis of *space*, and *center*
+    # is the world point rotate and scale turn around (the node's origin
+    # when nil).
     def initialize(@document : SceneData::Document, @id : String, @viewport : ViewportProjection,
                    @start : Point, *, @tool = TransformTool::Move, @axis : Int32? = nil,
-                   @space = TransformSpace::World, center : Vec2? = nil, @snap = SnapSettings.new)
+                   @space = TransformSpace::World, center : Vec2? = nil, @snap = SnapSettings.new,
+                   followers : Enumerable(String) = [] of String)
       raise ArgumentError.new("2D transform axis must be 0 or 1") if (axis = @axis) && !(0..1).includes?(axis)
-      @entity = document.preview[id]
-      @world = @entity.world || raise SceneData::Error.new("Transform editing requires a live World")
+      entity = document.preview[id]
+      @world = entity.world || raise SceneData::Error.new("Transform editing requires a live World")
       @revision = document.revision
-      @original = document.configuration(id, BINDING)
-      @saved = @entity[SceneComponents::Transform]
-      @value = @original
-      scene = Scene.new
-      matrix = scene.world_transform(@entity)
-      @origin = {matrix[0, 3], matrix[1, 3]}
+      @subjects = gather(id, entity, followers)
+      lead = @subjects.first
+      @origin = lead.origin
       @center = center || @origin
-      @own_axes = StaticArray[unit({matrix[0, 0], matrix[1, 0]}, {1_f32, 0_f32}), unit({matrix[0, 1], matrix[1, 1]}, {0_f32, 1_f32})]
-      @axes = @space.local? ? @own_axes : StaticArray[{1_f32, 0_f32}, {0_f32, 1_f32}]
-      parent = @entity.parent.try { |node| scene.world_transform(node) } || Matrix.identity
-      @parent_inverse = parent.inverse_affine_2d? || raise SceneData::Error.new("The parent transform cannot be inverted")
+      @axes = @space.local? ? lead.own_axes : StaticArray[{1_f32, 0_f32}, {0_f32, 1_f32}]
       @start_world = world_point(@start)
     end
 
+    # The value the drag would commit now for the leading node.
+    def value : Transform2D
+      @subjects.first.value
+    end
+
+    # The IDs the drag moves: the leading node first.
+    def ids : Array(String)
+      @subjects.map(&.id)
+    end
+
     def move(point : Point) : Nil
-      return if !@active || @document.revision != @revision || @entity.dead?
-      if (last = @last_write) && @world.revision?(@entity, SceneComponents::Transform) != last
-        raise SceneData::Error.new("Transform changed during the drag")
+      return if !@active || @document.revision != @revision || @subjects.any?(&.entity.dead?)
+      @subjects.each do |item|
+        if (last = item.last_write) && @world.revision?(item.entity, SceneComponents::Transform) != last
+          raise SceneData::Error.new("Transform changed during the drag")
+        end
       end
-      @value = case @tool
-               when .move?   then translated(point)
-               when .rotate? then rotated(point)
-               when .scale?  then scaled(point)
-               else               @original
-               end
-      @entity << @value.component
-      @last_write = @world.revision?(@entity, SceneComponents::Transform)
+      @subjects.each do |item|
+        item.value = case @tool
+                     when .move?   then translated(item, point)
+                     when .rotate? then rotated(item, point)
+                     when .scale?  then scaled(item, point)
+                     else               item.original
+                     end
+        item.entity << item.value.component
+        item.last_write = @world.revision?(item.entity, SceneComponents::Transform)
+      end
     end
 
     def commit : Nil
       return unless @active
       cancel
-      return if @value == @original
+      changed = @subjects.reject { |item| item.value == item.original }
+      return if changed.empty?
       @document.edit_live(expected_revision: @revision) do |draft|
-        if origin = @document.override_origin(@id)
-          instance, node = origin
-          before = BINDING.write(@original)
-          BINDING.write(@value).each do |key, value|
-            draft.set_override(instance, node, BINDING.schema.id, key, value) if before[key] != value
+        changed.each do |item|
+          if origin = @document.override_origin(item.id)
+            instance, node = origin
+            before = BINDING.write(item.original)
+            BINDING.write(item.value).each do |key, value|
+              draft.set_override(instance, node, BINDING.schema.id, key, value) if before[key] != value
+            end
+          else
+            draft.set_configuration(item.id, BINDING, item.value)
           end
-        else
-          draft.set_configuration(@id, BINDING, @value)
         end
       end
     end
@@ -89,9 +114,43 @@ module Garnet::Editor
     def cancel : Nil
       return unless @active
       @active = false
-      if (last = @last_write) && !@entity.dead? && @world.revision?(@entity, SceneComponents::Transform) == last
-        @entity << @saved
+      @subjects.each do |item|
+        if (last = item.last_write) && !item.entity.dead? && @world.revision?(item.entity, SceneComponents::Transform) == last
+          item.entity << item.saved
+        end
       end
+    end
+
+    private def gather(id : String, entity : Entity, followers : Enumerable(String)) : Array(Subject)
+      scene = Scene.new
+      lead = subject(scene, id, entity)
+      subjects = [lead]
+      followers.each do |other|
+        next if other == id || subjects.any?(&.id.==(other))
+        node = @document.preview[other]? || next
+        next unless node[SceneComponents::Transform]? && @document.component_types(other).includes?(BINDING.schema.id)
+        subjects << subject(scene, other, node)
+      end
+      dragged = subjects.map(&.entity)
+      subjects.select { |item| item.same?(lead) || !under?(item.entity, dragged) }
+    end
+
+    private def subject(scene : Scene, id : String, entity : Entity) : Subject
+      matrix = scene.world_transform(entity)
+      parent = entity.parent.try { |node| scene.world_transform(node) } || Matrix.identity
+      inverse = parent.inverse_affine_2d? || raise SceneData::Error.new("The parent transform of #{id} cannot be inverted")
+      own = StaticArray[unit({matrix[0, 0], matrix[1, 0]}, {1_f32, 0_f32}), unit({matrix[0, 1], matrix[1, 1]}, {0_f32, 1_f32})]
+      Subject.new(id, entity, @document.configuration(id, BINDING), entity[SceneComponents::Transform],
+        {matrix[0, 3], matrix[1, 3]}, own, inverse)
+    end
+
+    private def under?(entity : Entity, others : Array(Entity)) : Bool
+      parent = entity.parent
+      while parent
+        return true if others.any?(&.same?(parent))
+        parent = parent.parent
+      end
+      false
     end
 
     # The world point under window *point* in the 2D view.
@@ -99,28 +158,28 @@ module Garnet::Editor
       @viewport.ray(*point).on_plane(Vector.new, Vector.new(0_f32, 0_f32, 1_f32)).try { |hit| {hit.x, hit.y} }
     end
 
-    private def translated(point : Point) : Transform2D
+    private def translated(item : Subject, point : Point) : Transform2D
       start = @start_world
       current = world_point(point)
-      return @original unless start && current
+      return item.original unless start && current
       delta = {current[0] - start[0], current[1] - start[1]}
       moved = if axis = @axis
                 scale(@axes[axis], @snap.move(dot(delta, @axes[axis])))
               else
                 add(scale(@axes[0], @snap.move(dot(delta, @axes[0]))), scale(@axes[1], @snap.move(dot(delta, @axes[1]))))
               end
-      x, y = local_position(add(@origin, moved))
-      @original.copy_with(x: x, y: y)
+      x, y = item.local_position(add(item.origin, moved))
+      item.original.copy_with(x: x, y: y)
     end
 
-    private def rotated(point : Point) : Transform2D
+    private def rotated(item : Subject, point : Point) : Transform2D
       degrees = @snap.angle(drag_angle(point))
       radians = degrees * SceneData::Standard2D::DEGREES
-      offset = {@origin[0] - @center[0], @origin[1] - @center[1]}
+      offset = {item.origin[0] - @center[0], item.origin[1] - @center[1]}
       c, s = ::Math.cos(radians).to_f32, ::Math.sin(radians).to_f32
       turned = {@center[0] + offset[0] * c - offset[1] * s, @center[1] + offset[0] * s + offset[1] * c}
-      x, y = local_position(turned)
-      @original.copy_with(angle: @original.angle + degrees, x: x, y: y)
+      x, y = item.local_position(turned)
+      item.original.copy_with(angle: item.original.angle + degrees, x: x, y: y)
     end
 
     # The pointer's turn in degrees around the center on screen; y grows
@@ -137,20 +196,18 @@ module Garnet::Editor
       end
     end
 
-    private def scaled(point : Point) : Transform2D
+    private def scaled(item : Subject, point : Point) : Transform2D
       distance = (point[0] - @start[0] + @start[1] - point[1]) * 0.008_f32
       factor = @snap.scale(::Math.exp(distance.clamp(-4_f32, 4_f32)).to_f32).clamp(0.01_f32, 50_f32)
       fx = @axis == 1 ? 1_f32 : factor
       fy = @axis == 0 ? 1_f32 : factor
-      offset = {@origin[0] - @center[0], @origin[1] - @center[1]}
-      moved = add(scale(@own_axes[0], dot(offset, @own_axes[0]) * fx), scale(@own_axes[1], dot(offset, @own_axes[1]) * fy))
-      x, y = local_position(add(@center, moved))
-      @original.copy_with(scale_x: (@original.scale_x * fx).clamp(-1000_f32, 1000_f32),
-        scale_y: (@original.scale_y * fy).clamp(-1000_f32, 1000_f32), x: x, y: y)
-    end
-
-    private def local_position(world : Vec2) : Vec2
-      @parent_inverse.transform(world[0], world[1])
+      offset = {item.origin[0] - @center[0], item.origin[1] - @center[1]}
+      axes = item.own_axes
+      moved = add(scale(axes[0], dot(offset, axes[0]) * fx), scale(axes[1], dot(offset, axes[1]) * fy))
+      x, y = item.local_position(add(@center, moved))
+      original = item.original
+      original.copy_with(scale_x: (original.scale_x * fx).clamp(-1000_f32, 1000_f32),
+        scale_y: (original.scale_y * fy).clamp(-1000_f32, 1000_f32), x: x, y: y)
     end
 
     private def unit(vector : Vec2, fallback : Vec2) : Vec2
@@ -195,7 +252,8 @@ module Garnet::Editor
 
   # The built-in 2D Move, Rotate and Scale gizmo for nodes with a
   # `garnet.transform2d`, shown in the 2D view. Its handles are `"x"` and
-  # `"y"`; `"free"` drags without an axis (a press on the node itself).
+  # `"y"`; `"free"` drags without an axis (a press on the node itself). A
+  # drag moves every selected node with a 2D transform, as one undo.
   module Transform2DGizmo
     ID     = "transform2d"
     AXES   = %w[x y]
@@ -213,7 +271,8 @@ module Garnet::Editor
       return if axis.nil? && handle != "free"
       center = context.center
       Transform2DDrag.new(Transform2DGesture.new(context.document, context.id, context.projection, start,
-        tool: tool, axis: axis, space: context.space, center: {center.x, center.y}, snap: context.snap))
+        tool: tool, axis: axis, space: context.space, center: {center.x, center.y}, snap: context.snap,
+        followers: context.ids))
     end
 
     def self.draw(context : GizmoContext) : Nil

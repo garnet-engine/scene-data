@@ -540,7 +540,7 @@ to center on the selection. A click picks the topmost sprite (a camera by
 the marker at its frame's corner), dragging a node moves it, and a drag
 over empty space box-selects every node it touches. Move, Rotate and Scale
 use 2D handles (`Transform2DGizmo`) with the same space, pivot and snap
-settings. A scene with 2D nodes and no 3D ones opens in the 2D view, and
+settings, and drag the whole selection like the 3D ones. A scene with 2D nodes and no 3D ones opens in the 2D view, and
 each scene remembers the view it was last shown in. Reusable-scene
 instances support [field and structural overrides](#instance-overrides-nesting-and-variants):
 the inspector of a placed node adds and removes its components and the

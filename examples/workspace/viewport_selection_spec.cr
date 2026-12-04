@@ -244,3 +244,48 @@ describe "selecting in the Scene view" do
     path.try { |file| File.delete?(file) }
   end
 end
+
+module Selection2DFixture
+  SOURCE = <<-JSON
+    {"version": 1, "root": {"id": "stage", "children": [
+      {"id": "a", "components": [{"type": "garnet.transform2d", "version": 1, "values": {"x": 1}},
+        {"type": "garnet.sprite2d", "version": 1, "values": {"width": 1, "height": 1}}],
+        "children": [{"id": "c", "components": [{"type": "garnet.transform2d", "version": 1, "values": {"x": 2}}]}]},
+      {"id": "b", "components": [{"type": "garnet.transform2d", "version": 1, "values": {"x": 4}},
+        {"type": "garnet.sprite2d", "version": 1, "values": {"width": 1, "height": 1}}]}
+    ]}}
+    JSON
+
+  def self.x(doc, id : String) : Float64
+    doc.property?(id, "garnet.transform2d", "x").try(&.as_f) || 0.0
+  end
+end
+
+describe "transforming a 2D multi-selection" do
+  it "moves every selected 2D node by the same delta as one undo" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard2D.register(registry)
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+    editor = WorkshopEditor.new(Selection2DFixture::SOURCE, font, "workshop-unused.json", registry: registry)
+    editor.viewport.view2d?.should be_true
+    editor.viewport.set_camera_2d(2_f32, 0_f32, 20_f32)
+    editor.frame(1260_f32, 820_f32)
+    doc = editor.document
+    projection = editor.viewport.projection || fail "No projection"
+    start = projection.project(SelectionFixture::V.new(1_f32, 0_f32, 0_f32)) || fail "Off screen"
+    finish = projection.project(SelectionFixture::V.new(3_f32, 0_f32, 0_f32)) || fail "Off screen"
+    gesture = Garnet::Editor::Transform2DGesture.new(doc, "a", projection, start, followers: %w[b c])
+    gesture.ids.should eq(%w[a b])
+    gesture.move(finish)
+    gesture.commit
+    Selection2DFixture.x(doc, "a").should be_close(3.0, 0.01)
+    Selection2DFixture.x(doc, "b").should be_close(6.0, 0.01)
+    Selection2DFixture.x(doc, "c").should be_close(2.0, 0.0001)
+    doc.undo.should be_true
+    Selection2DFixture.x(doc, "a").should be_close(1.0, 0.0001)
+    Selection2DFixture.x(doc, "b").should be_close(4.0, 0.0001)
+  ensure
+    editor.try &.close
+  end
+end
