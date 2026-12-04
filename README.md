@@ -511,13 +511,26 @@ values. Each component has its own field controls and a **Remove** button.
 Attachments, removals, and field edits can be undone.
 
 The Move, Rotate and Scale handles drag along the world's axes or, with
-**Local** (X), the node's own; Scale always uses the node's own axes.
+**Local** (X), the node's own; Scale always uses the node's own axes. Move
+adds a square per plane facing the camera that drags within that plane,
+and Scale a square at the center that scales evenly. A drag moves, turns or
+scales every selected node with a transform together (a node under another
+selected node follows its parent), as one undo. In the Scene view, Shift-click
+adds a node to the selection and Command-click (Control-click elsewhere)
+toggles it; a plain press on a selected node keeps the selection so the drag
+moves them all; a drag over empty space box-selects, in 3D by each node's
+projected bounds, adding to the selection with either modifier. **Frame**
+(F) fits the bounds of the whole selection and its children.
 **Pivot** turns and scales around the node's origin and **Center** (Z)
 around the middle of its bounds. **Snap** (S) rounds moves, angles and
 scale factors to the steps in the menu beside it; `[` and `]` halve and
 double the active tool's step. Snap to surfaces (Shift-S) drops a free move
 onto the geometry under the pointer, and snap to vertices (V) onto the
-nearest mesh vertex. These settings are saved with the dock layout.
+nearest mesh vertex. The snap menu also sets the grid size (as do the
+`scene.grid.finer` and `scene.grid.coarser` commands); the grid doubles its
+spacing as the camera backs away. These settings are saved with the dock
+layout. Gizmos act on `GizmoContext#ids` (the whole selection), so
+contributed gizmos can edit several nodes at once too.
 Rotation follows the pointer around the gizmo's center.
 
 **2D View** in the Scene view menu shows nodes with a `garnet.transform2d`
