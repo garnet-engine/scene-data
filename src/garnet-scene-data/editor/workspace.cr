@@ -139,8 +139,6 @@ class Garnet::Editor::Workspace
   @filtered = ""
   @collapsed = Set(String).new
   @collapsed_components = Set(Tuple(String, String)).new
-  @visible_ids = [] of String
-  @rows = {} of String => Entity
   @hierarchy_dirty = true
   @inspector_dirty = true
   @palette_dirty = true
@@ -158,7 +156,6 @@ class Garnet::Editor::Workspace
   @show_settings = false
   @status_bar : Entity = U::Widgets.panel
   @status_texts = [] of Tuple(String, String)
-  @editing_name : String?
   @asset_filter : U::TextField
   @filtered_assets = ""
   @palette_filter : U::TextField
@@ -219,6 +216,8 @@ class Garnet::Editor::Workspace
       camera_id: camera_id, hud_id: hud_id)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
     @viewport.on_select_many = ->(ids : Array(String)) { select_nodes(ids); nil }
+    @viewport.hidden = -> { visibility.hidden_in(document) }
+    @viewport.locked = -> { visibility.locked_in(document) }
     @viewport.view2d = Workspace.two_d_scene?(@document)
     @filter = U::TextField.new("", @font, 13_f32)
     @asset_filter = U::TextField.new("", @font, 13_f32)
@@ -241,9 +240,8 @@ class Garnet::Editor::Workspace
       collapsed_extent: 0_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
-    @hierarchy = list
-    @hierarchy << label("Search scene", muted: true)
-    @hierarchy << field(@filter, "Search scene", grow: 0_f32)
+    @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
+      basis: 0_f32, padding: 8_f32, gap: 4_f32)))
     @inspector = list
     @palette = list
     @palette_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
@@ -310,6 +308,7 @@ class Garnet::Editor::Workspace
       nil
     end
     restore_layout
+    build_hierarchy_panel
     build_toolbar
     if session = @project_session
       controls = inline
@@ -481,6 +480,7 @@ class Garnet::Editor::Workspace
       c.register("editor.rebuild", "Rebuild Editor", category: "Project") { request_restart }
     end
     register_transaction_commands
+    register_hierarchy_commands
     register_job_commands
     scenes = "scenes"
     c.register("scene.duplicate", "Duplicate", category: "Scene", keys: ["mod+d"], mode: scenes) { duplicate_node }
@@ -589,26 +589,10 @@ class Garnet::Editor::Workspace
     @asset_selected = nil
     @show_import = false
     @show_settings = false
-    @editing_name = nil
     @action_form = nil
     @nodes.ids = selected
     @nodes.current = selected.last?
     @inspector_dirty = true
-  end
-
-  # Selects hierarchy row *id*: with *range* (Shift) every row from the
-  # selected one to it, with *toggle* (⌘, or Ctrl elsewhere) adding or
-  # removing it, else only it.
-  private def select_hierarchy(id : String, range : Bool = false, toggle : Bool = false) : Nil
-    if range && (anchor = selection) && (start = @visible_ids.index(anchor)) && (stop = @visible_ids.index(id))
-      first, last = start <= stop ? {start, stop} : {stop, start}
-      select_nodes(@visible_ids[first..last].reject { |item| item == id } + [id])
-    elsif toggle
-      ids = @nodes.ids
-      select_nodes(ids.includes?(id) ? ids.reject { |item| item == id } : ids + [id])
-    else
-      select_node(id)
-    end
   end
 
   private def reveal(id : String?) : Nil
@@ -760,6 +744,7 @@ class Garnet::Editor::Workspace
     end
     select_node(selected && document.preview[selected]? ? selected : nil)
     @hierarchy_dirty = true
+    build_hierarchy_actions
     build_toolbar
     build_project
     rebuild_plugin_docks
@@ -1052,6 +1037,7 @@ class Garnet::Editor::Workspace
         select_nodes(valid)
       end
       @project_session.try &.active.checkpoint
+      visibility.prune(document) unless visibility.empty?
       build_toolbar
     end
     if @seen_selection != selection
@@ -1079,7 +1065,10 @@ class Garnet::Editor::Workspace
     @file_navigator.sync_filter
     @code_pane.sync_status
     visible_mode.refresh if @mode_context
-    build_hierarchy if @hierarchy_dirty
+    if @hierarchy_dirty
+      @hierarchy_dirty = false
+      @tree_state &+= 1
+    end
     build_inspector if @inspector_dirty
     build_palette if @palette_dirty
     # Entries from other sources (plugins, the engine) arrive through the buffer.
@@ -1403,130 +1392,6 @@ class Garnet::Editor::Workspace
     end)
   end
 
-  private def build_hierarchy : Nil
-    @hierarchy_dirty = false
-    @hierarchy.children.to_a.skip(2).each &.kill!
-    @hierarchy_menus.each &.kill!
-    @hierarchy_menus.clear
-    @rows.clear
-    @visible_ids.clear
-    nodes = document.nodes
-    child_ids = nodes.compact_map(&.parent).to_set
-    actions = inline
-    actions << button("+ Add Entity", test_id: "add-entity") { create_node }
-    presets = entity_preset_actions
-    unless presets.empty?
-      actions << toolbar_menu("+ Preset", "Add preset entity", "add-preset", presets, menus: @hierarchy_menus)
-    end
-    actions << spacer
-    @hierarchy << actions
-    active_scene_header
-    hidden_depth = nil.as(Int32?)
-    query = @filtered.downcase
-    matches = tree_matches(nodes, query) unless query.empty?
-    inactive = inactive_nodes(nodes)
-    nodes.each do |node|
-      if depth = hidden_depth
-        next if node.depth > depth && query.empty?
-        hidden_depth = nil
-      end
-      name = node.name || node.id
-      next if matches && !matches.includes?(node.id)
-      @visible_ids << node.id
-      row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center, gap: 2_f32, shrink: 0_f32)))
-      indent = L::Length.points({node.depth, 8}.min * 11_f32)
-      if node.depth > 0
-        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: indent, shrink: 0_f32)))
-      end
-      if child_ids.includes?(node.id)
-        expanded = !!matches || !@collapsed.includes?(node.id)
-        row << disclosure_button(node.id, name, expanded)
-        hidden_depth = node.depth unless expanded
-      else
-        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: DISCLOSURE_WIDTH, shrink: 0_f32)))
-      end
-      off = inactive.includes?(node.id)
-      shown = hierarchy_label(node)
-      item = U::Widgets.button(U::Label.new(shown, @font, 13_f32, THEME.color(off ? :muted : :foreground)),
-        U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
-          height: L::Length.points(25_f32), padding: 4_f32), clip: true, rounded_clip: false))
-      interaction = item[U::Interactive].state
-      interaction.on(:click) do |event|
-        range, toggle = event.shift?, event.primary?
-        event.defer { select_hierarchy(node.id, range, toggle) }
-      end
-      picked = @nodes
-      node_id = node.id
-      row << U::Bind.apply(-> { {picked.ids.includes?(node_id), interaction.hovered? || interaction.focused?} }) do |entity, (selected, hover)|
-        entity << U::BoxStyle.new(fill: selected ? :accent : (hover ? :background : nil),
-          left: selected ? U::Border.new(2_f32, :primary) : nil)
-      end
-      item << U::Semantics.new(:tree_item, shown, test_id: "node:#{node.id}")
-      row << Garnet::Name.new(Workspace.node_element(node.id))
-      row << U::Fingerprint.of({shown, off})
-      item << U::Bounds.new
-      @rows[node.id] = item
-      bind_reparent(item, node)
-      row << item
-      @hierarchy << row
-    end
-    @hierarchy << label("No matching entities", muted: true) if @visible_ids.empty?
-    build_other_scenes(query)
-  end
-
-  private def tree_matches(nodes : Array(D::DocumentNode), query : String) : Set(String)
-    parents = nodes.to_h { |node| {node.id, node.parent} }
-    matches = Set(String).new
-    nodes.each do |node|
-      next unless node.id.downcase.includes?(query) || node.name.try(&.downcase.includes?(query))
-      id = node.id.as(String?)
-      while id && matches.add?(id)
-        id = parents[id]?
-      end
-    end
-    matches
-  end
-
-  private def disclosure_button(id : String, name : String, expanded : Bool) : Entity
-    layout = L::Style.new(width: DISCLOSURE_WIDTH, height: L::Length.points(24_f32), padding: 6_f32, shrink: 0_f32)
-    control = U::Widgets.button(style: U::Style.new(layout: layout))
-    control << U::Semantics.new(:button, "#{expanded ? "Collapse" : "Expand"} #{name}", test_id: "disclosure:#{id}")
-    control << U::CursorHint.new(:hand)
-    path = expanded ? DISCLOSURE_DOWN : DISCLOSURE_RIGHT
-    interaction = control[U::Interactive].state
-    control << U::Bind.apply(-> { interaction.hovered? || interaction.focused? }, -> { interaction.revision }) do |entity, active|
-      entity << U::Icon.new(path, active ? :foreground : :muted)
-    end
-    interaction.on(:click) do |event|
-      event.defer do
-        @collapsed.delete(id) unless @collapsed.add?(id)
-        @hierarchy_dirty = true
-      end
-    end
-    control
-  end
-
-  private def bind_reparent(item : Entity, node : D::DocumentNode) : Nil
-    return unless node.parent && !node.id.includes?('/')
-    start = nil.as(Tuple(Float32, Float32)?)
-    state = item[U::Interactive].state
-    state.on(:pointer_down) { |event| start = {event.x, event.y} }
-    state.on(:pointer_cancel) { |_event| start = nil }
-    state.on(:pointer_up) do |event|
-      if (origin = start) && ((event.x - origin[0]).abs + (event.y - origin[1]).abs > 8_f32)
-        target = @rows.find do |id, row_item|
-          rect = row_item.dead? ? nil : row_item[U::Bounds]?.try(&.rect)
-          id != node.id && rect && rect.x <= event.x < rect.x + rect.width && rect.y <= event.y < rect.y + rect.height
-        end
-        if target
-          event.prevent_default
-          event.defer { command { structure { |draft| draft.reparent(node.id, target[0]) } } }
-        end
-      end
-      start = nil
-    end
-  end
-
   private def create_node : Nil
     parent = selection || document.nodes.first.id
     id = fresh_id("entity")
@@ -1556,17 +1421,14 @@ class Garnet::Editor::Workspace
     off
   end
 
+  # Duplicates the selection (see `#duplicate_nodes`).
   def duplicate_node : Nil
-    return unless selected = selection
-    id = fresh_id("#{selected}-copy")
-    structure { |draft| draft.duplicate(selected, id) }
-    select_node(id)
+    duplicate_nodes
   end
 
+  # Deletes the selection (see `#delete_nodes`).
   def delete_node : Nil
-    return unless id = selection
-    structure { |draft| draft.remove(id) }
-    select_node(nil)
+    delete_nodes
   end
 
   private def reorder(offset : Int32) : Nil
@@ -1696,7 +1558,6 @@ class Garnet::Editor::Workspace
     @inspector << header
     types = document.component_types(id)
     instance_inspector(id) if inherited
-    rename_field(id, node.try(&.name) || id) if @editing_name == id
     component_picker(id, types)
     material_actions(id)
     if (recent = @recent_component) && recent[0] == id && types.delete(recent[1])
@@ -1758,31 +1619,6 @@ class Garnet::Editor::Workspace
     end
     @extensions.panels(document).each { |panel| @inspector << panel }
     @extensions.commands.each { |id| @inspector << button(id) { @extensions.run(id, document) } }
-  end
-
-  def begin_rename : Nil
-    return unless id = selection
-    return if document.override_origin(id) && !document.instance_asset(id)
-    @editing_name = id
-    @inspector_dirty = true
-    docks.select(:inspector)
-  end
-
-  private def rename_field(id : String, current : String) : Nil
-    name = U::TextField.new(current, @font, 13_f32)
-    row = inline
-    revision = document.revision
-    editor = field(name, "Entity name", test_id: "entity-name")
-    rename = -> do
-      structure(expected_revision: revision) { |draft| draft.rename(id, name.buffer.text.strip) }
-      @editing_name = nil
-      @inspector_dirty = true
-    end
-    on_return(editor) { rename.call }
-    row << editor
-    row << button("Rename", test_id: "rename") { rename.call }
-    row << button("Cancel", variant: :quiet) { @editing_name = nil; @inspector_dirty = true }
-    @inspector << row
   end
 
   private def on_return(control : Entity, &commit : ->) : Nil
@@ -2979,11 +2815,12 @@ class Garnet::Editor::Workspace
   # settings.
   private def layout_json : JSON::Any
     JSON::Any.new({
-      "docks"   => dock_json(docks.snapshot),
-      "snap"    => JSON.parse(viewport.snap_settings.to_json),
-      "space"   => JSON::Any.new(viewport.space.to_s.downcase),
-      "pivot"   => JSON::Any.new(viewport.pivot.to_s.downcase),
-      "session" => session_json,
+      "docks"      => dock_json(docks.snapshot),
+      "snap"       => JSON.parse(viewport.snap_settings.to_json),
+      "space"      => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot"      => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "session"    => session_json,
+      "visibility" => visibility_json,
     })
   end
 
@@ -3006,6 +2843,7 @@ class Garnet::Editor::Workspace
       # Layouts written before the snap settings hold just the docks.
       docks_json = layout["docks"]? || layout
       restore_tool_settings(layout) if layout["docks"]?
+      restore_visibility(layout) if layout["docks"]?
       state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
@@ -3071,6 +2909,7 @@ require "./prefab_view"
 require "./editor_session"
 require "./code_tools"
 require "./multi_scene"
+require "./workspace_hierarchy"
 require "./material_view"
 require "./materials_mode"
 require "./profiler_mode"
