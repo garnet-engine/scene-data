@@ -155,18 +155,24 @@ module Garnet::Editor
   #
   # Each document's own history also holds its part, so undoing in one
   # document's mode undoes only that part. The transaction as a whole stays
-  # undoable while every document is still the same open object, unchanged
-  # since the session's own transactions, undos and redos last touched it;
-  # afterwards each part is undone in its own document.
+  # undoable while every document is still the same open object, with the
+  # contents the session's own transactions, undos and redos last left it
+  # at (an outside edit that was itself undone doesn't count); afterwards
+  # each part is undone in its own document.
   class Transaction
-    # One document's part: its target and the revision the transaction
-    # (or its last undo or redo) left it at.
+    # One document's part: its target, the revision the transaction (or
+    # its last undo or redo) left it at, and the document's tree without
+    # and with the part, which tell whether an undo or redo stepped the
+    # document's own history through this part.
     class Step
       getter target : TransactionTarget
       getter inverse : Array(JSON::Any)
       property revision : UInt64
+      getter before : JSON::Any
+      getter after : JSON::Any
 
-      def initialize(@target : TransactionTarget, @inverse : Array(JSON::Any), @revision : UInt64)
+      def initialize(@target : TransactionTarget, @inverse : Array(JSON::Any), @revision : UInt64,
+                     @before : JSON::Any, @after : JSON::Any)
       end
     end
 
@@ -211,10 +217,17 @@ module Garnet::Editor
   #
   # Undoing or redoing a transaction raises each document's revision, so
   # the history tells its own steps apart from other edits by tracking each
-  # document it touched: the revision it left the document at, and which of
-  # its transactions sit on top of the document's own undo and redo stacks.
+  # document it touched: the revision and tree it left the document at, and
+  # which of its transactions sit on top of the document's own undo and
+  # redo stacks.
+  #
   # A document at another revision changed outside the session (an edit, or
-  # the document's own Undo), and the transactions recorded for it can no
+  # the document's own Undo). When its tree is still the one the session
+  # left, the outside change was reverted (say, an edit and then its Undo),
+  # and the session's transactions still undo and redo as a whole; from then
+  # on each step checks the document lands on the tree its part recorded,
+  # and puts the document back and refuses when the document's own history
+  # held something else on top. A document whose contents differ can no
   # longer be undone or redone as a whole.
   class TransactionHistory
     # How many transactions Undo keeps.
@@ -226,15 +239,38 @@ module Garnet::Editor
     # document's history were made outside the session.
     private class Track
       getter target : TransactionTarget
-      property revision : UInt64
+      getter revision : UInt64
+      # The document's tree at `#revision`.
+      getter tree : JSON::Any
       getter undo = [] of UInt64
       getter redo = [] of UInt64
+      # Whether the document was found back at `#tree` after changes outside
+      # the session, so its own history may hold entries between the
+      # session's: undos and redos then check where they land.
+      property? drifted = false
 
-      def initialize(@target : TransactionTarget, @revision : UInt64)
+      def initialize(@target : TransactionTarget, @revision : UInt64, @tree : JSON::Any)
       end
 
       def subject : Reference
         @target.subject
+      end
+
+      # Records the document as the session leaves it now.
+      def note(revision : UInt64, tree : JSON::Any) : Nil
+        @revision = revision
+        @tree = tree
+      end
+
+      # Whether *target* is the same open document with the contents the
+      # session left it at, marking the track drifted when only an outside
+      # change and its reversal separate them.
+      def matches?(target : TransactionTarget) : Bool
+        return false unless subject.same?(target.subject)
+        return true if target.revision == @revision
+        return false unless target.tree == @tree
+        @revision = target.revision
+        @drifted = true
       end
     end
 
@@ -313,8 +349,10 @@ module Garnet::Editor
       done = [] of Transaction::Step
       begin
         order.each do |part|
+          reference = part.target.reference
           changed = undo ? part.target.undo : part.target.redo
-          raise SceneData::Error.new("#{part.target.reference} has no history to #{undo ? "undo" : "redo"}", code: "revision_conflict", path: part.target.reference) unless changed
+          raise SceneData::Error.new("#{reference} has no history to #{undo ? "undo" : "redo"}", code: "revision_conflict", path: reference) unless changed
+          check_landing(transaction, part, undo: undo)
           done << part
           part.revision = part.target.revision
         end
@@ -324,7 +362,7 @@ module Garnet::Editor
         done.reverse_each do |part|
           undo ? part.target.redo : part.target.undo
           part.revision = part.target.revision
-          @tracks[part.target.reference]?.try(&.revision = part.revision)
+          @tracks[part.target.reference]?.try(&.note(part.revision, part.target.tree))
         end
         from.pop
         raise error
@@ -333,17 +371,29 @@ module Garnet::Editor
         track = @tracks[part.target.reference]
         (undo ? track.undo : track.redo).pop
         (undo ? track.redo : track.undo) << transaction.id
-        track.revision = part.revision
+        track.note(part.revision, undo ? part.before : part.after)
       end
       from.pop
       to << transaction
       transaction
     end
 
+    # After a drifted document (see `Track#drifted?`) stepped *part*,
+    # raises unless it landed on the tree the part recorded, first putting
+    # back the step, which undid or redid another edit of its own history.
+    private def check_landing(transaction : Transaction, part : Transaction::Step, *, undo : Bool) : Nil
+      track = @tracks[part.target.reference]
+      return if !track.drifted? || part.target.tree == (undo ? part.before : part.after)
+      undo ? part.target.redo : part.target.undo
+      track.note(part.target.revision, part.target.tree)
+      raise SceneData::Error.new("#{part.target.reference} has other edits in its own history since \"#{transaction.label}\"; #{undo ? "undo" : "redo"} its part in that document",
+        code: "revision_conflict", path: part.target.reference)
+    end
+
     # Why *transaction* can't be undone (or redone) as a whole, or nil when
-    # it can: each document must be the same open object, unchanged since
-    # the session last left it, with this transaction's part on top of its
-    # own undo (or redo) stack.
+    # it can: each document must be the same open object, with the contents
+    # the session last left it at, and this transaction's part on top of
+    # the session's record of its undo (or redo) stack.
     private def stale(transaction : Transaction, *, undo : Bool) : SceneData::Error?
       transaction.steps.each do |part|
         reference = part.target.reference
@@ -352,7 +402,7 @@ module Garnet::Editor
         unless current && current.subject.same?(part.target.subject) && track && track.subject.same?(current.subject)
           return SceneData::Error.new("#{reference} was closed or reloaded since \"#{transaction.label}\"", code: "revision_conflict", path: reference)
         end
-        unless current.revision == track.revision
+        unless track.matches?(current)
           return SceneData::Error.new("#{reference} changed since \"#{transaction.label}\"; #{undo ? "undo" : "redo"} its part in that document",
             code: "revision_conflict", path: reference, expected: track.revision.to_s, actual: current.revision.to_s)
         end
@@ -373,14 +423,15 @@ module Garnet::Editor
       # What the session knew of each document before this edit, while
       # every document is still as the session last left it.
       known = targets.map do |target|
-        @tracks[target.reference]?.try { |track| track if track.subject.same?(target.subject) && track.revision == target.revision }
+        @tracks[target.reference]?.try { |track| track if track.matches?(target) }
       end
       steps = [] of Transaction::Step
       begin
         parts.each_with_index do |part, index|
           target = targets[index]
+          before = target.tree
           inverse = target.apply(part.operations)
-          steps << Transaction::Step.new(target, inverse, target.revision)
+          steps << Transaction::Step.new(target, inverse, target.revision, before, target.tree)
         end
       rescue error
         steps.reverse_each(&.target.undo)
@@ -388,12 +439,12 @@ module Garnet::Editor
       end
       transaction = Transaction.new(next_id, label, steps)
       steps.each_with_index do |part, index|
-        track = known[index] || Track.new(part.target, part.revision)
+        track = known[index] || Track.new(part.target, part.revision, part.after)
         track.undo << transaction.id
         track.undo.shift if track.undo.size > LIMIT
         # A new edit clears the document's own redo stack.
         track.redo.clear
-        track.revision = part.revision
+        track.note(part.revision, part.after)
         @tracks[part.target.reference] = track
       end
       record(transaction)

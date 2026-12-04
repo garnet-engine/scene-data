@@ -101,8 +101,16 @@ module Garnet::Editor
     end
 
     # Opens the asset database with the scene importer for *registry* and any extra *importers*.
-    def database(registry : SceneData::Registry, importers : Enumerable(Content::Importer) = [] of Content::Importer) : Content::AssetDatabase
+    #
+    # With *documents*, the database leaves out the side files of their kinds
+    # (`SceneData::DocumentRegistry#side_file?`), so no importer claims them.
+    def database(registry : SceneData::Registry, importers : Enumerable(Content::Importer) = [] of Content::Importer,
+                 documents : SceneData::DocumentRegistry? = nil) : Content::AssetDatabase
       database = Content::AssetDatabase.new(asset_root, cache: local_path(".garnet/artifacts"))
+      if documents
+        root = database.root
+        database.ignore { |path| documents.side_file?(root, path) }
+      end
       database.register(SceneData::SceneImporter.new(registry))
       database.register(SceneData::DataImporter.new(registry))
       database.register(SceneData::MaterialImporter.new(registry))
@@ -240,18 +248,16 @@ module Garnet::Editor
       if (artifact = artifacts.try(&.[entry.reference]?)) && disk_revision != artifact.source_revision
         raise IO::Error.new("#{entry.path} changed during import")
       end
-      suffixes = type.side_files
-      suffixes.each { |suffix| SceneData::SideFile.check_suffix(suffix) }
+      patterns = documents.side_files(type.kind)
       document = type.open(registry, text)
-      unless suffixes.empty?
+      unless patterns.empty?
         sides = {} of String => Bytes
-        suffixes.each do |suffix|
-          side = source + suffix
-          sides[suffix] = SceneData::SideFile.load(side, disk_revision) if File.file?(side)
+        AssetFile.existing_sides(source, patterns).each do |suffix|
+          sides[suffix] = SceneData::SideFile.load(source + suffix, disk_revision)
         end
         document.load_side_files(sides)
       end
-      AssetFile.new(entry.reference, entry.kind, source, disk_revision, document, suffixes)
+      AssetFile.new(entry.reference, entry.kind, source, disk_revision, document, patterns)
     end
 
     # Opens scene *reference* from its prepared artifact. When the file
@@ -487,10 +493,12 @@ module Garnet::Editor
 
   # Tracks any registered `SceneData::AssetDocument`'s saved revision on disk.
   #
-  # A kind with side files (`SceneData::DocumentType#side_files`) has them
-  # loaded on open, after their stamps are checked against the main file,
-  # and saved with the main file in one `FileCommit`: side files first,
-  # each stamped with the new main file's revision, then the main file.
+  # A kind with side files (`SceneData::DocumentRegistry#side_files`) has
+  # them loaded on open, after their stamps are checked against the main
+  # file, and saved with the main file in one `FileCommit`: side files
+  # first, each stamped with the new main file's revision, then the main
+  # file. Side files on disk the document no longer lists are removed with
+  # them, and so are the side-file folders that leaves empty.
   # A save interrupted part way, or a side file edited outside the editor,
   # leaves a stamp that does not match, and opening the document fails
   # rather than pairing the JSON with the wrong payload.
@@ -498,21 +506,32 @@ module Garnet::Editor
     include EditableFile
 
     getter reference : String, kind : String, path : String, document : SceneData::AssetDocument
-    # Suffixes of the side files the kind keeps beside `#path`.
-    getter side_suffixes : Array(String)
+    # Patterns of the side files the kind keeps beside `#path`.
+    getter side_patterns : Array(SceneData::SideFile::Pattern)
     @saved : JSON::Any
     @saved_sides : Hash(String, String)
     @checked_revision : UInt64? = nil
     @dirty = false
 
     protected def initialize(@reference, @kind, @path, @disk_revision : String, @document,
-                             @side_suffixes = [] of String)
+                             @side_patterns = [] of SceneData::SideFile::Pattern)
       @saved = document.tree
       @saved_sides = side_digests
     end
 
     def asset_document : SceneData::AssetDocument
       @document
+    end
+
+    # The sources of `#side_patterns`.
+    def side_suffixes : Array(String)
+      @side_patterns.map(&.source)
+    end
+
+    # The suffixes of the side files of *patterns* beside main file *path*
+    # on disk.
+    def self.existing_sides(path : String, patterns : Array(SceneData::SideFile::Pattern)) : Array(String)
+      patterns.flat_map(&.existing(path)).uniq!
     end
 
     # The path of the side file with *suffix*.
@@ -523,7 +542,7 @@ module Garnet::Editor
     def dirty? : Bool
       revision = @document.revision
       unless @checked_revision == revision
-        @dirty = @document.tree != @saved || (!@side_suffixes.empty? && side_digests != @saved_sides)
+        @dirty = @document.tree != @saved || (!@side_patterns.empty? && side_digests != @saved_sides)
         @checked_revision = revision
       end
       @dirty
@@ -532,7 +551,7 @@ module Garnet::Editor
     # Stages the document and its side files if it changed (see
     # `SavableFile`). Raises `IO::Error`, keeping the edits open, if the
     # file changed on disk since it was opened, and `ArgumentError` for a
-    # side file the kind did not declare.
+    # side file no pattern of the kind names.
     def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
@@ -542,29 +561,53 @@ module Garnet::Editor
       revision = Content.sha256(value)
       sides = @document.side_files
       sides.each_key do |suffix|
-        raise ArgumentError.new("#{@kind} documents do not declare side file #{suffix}") unless @side_suffixes.includes?(suffix)
+        unless @side_patterns.any?(&.matches?(suffix))
+          raise ArgumentError.new("#{@kind} documents do not declare side file #{suffix}")
+        end
       end
       saved = @document.tree
       saved_sides = AssetFile.digests(sides)
-      @side_suffixes.each do |suffix|
-        if payload = sides[suffix]?
-          commit.write(side_path(suffix)) { |io| SceneData::SideFile.write(io, revision, payload) }
-        else
-          commit.delete(side_path(suffix))
+      folders = Set(String).new
+      sides.each do |suffix, payload|
+        side = side_path(suffix)
+        folder = File.dirname(side)
+        # A folder pattern's first file creates the folder.
+        unless Dir.exists?(folder)
+          Dir.mkdir_p(folder)
+          folders << folder
         end
+        commit.write(side) { |io| SceneData::SideFile.write(io, revision, payload) }
+      end
+      AssetFile.existing_sides(path, @side_patterns).each do |suffix|
+        next if sides.has_key?(suffix)
+        commit.delete(side_path(suffix))
+        folders << File.dirname(side_path(suffix))
       end
       commit.write(path) { |file| file << value }
+      folders.delete(File.dirname(path))
       -> do
         @disk_revision = revision
         @saved = saved
         @saved_sides = saved_sides
         @checked_revision = nil
+        AssetFile.remove_empty(folders)
         nil
+      end
+    rescue error
+      AssetFile.remove_empty(folders) if folders
+      raise error
+    end
+
+    # Removes those of *folders* that are empty.
+    protected def self.remove_empty(folders : Enumerable(String)) : Nil
+      folders.each do |folder|
+        Dir.delete(folder) if Dir.exists?(folder) && Dir.empty?(folder)
+      rescue File::Error
       end
     end
 
     private def side_digests : Hash(String, String)
-      @side_suffixes.empty? ? {} of String => String : AssetFile.digests(@document.side_files)
+      @side_patterns.empty? ? {} of String => String : AssetFile.digests(@document.side_files)
     end
 
     protected def self.digests(sides : Hash(String, Bytes)) : Hash(String, String)

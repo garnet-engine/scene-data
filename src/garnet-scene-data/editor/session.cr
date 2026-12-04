@@ -613,7 +613,7 @@ module Garnet::Editor
                                  documents : SceneData::DocumentRegistry = SceneData::DocumentRegistry.default) : Candidate
       registry = factory.call(project)
       all_importers = importers + documents.importers(registry)
-      Candidate.new(project, registry, project.database(registry, all_importers))
+      Candidate.new(project, registry, project.database(registry, all_importers, documents))
     end
   end
 end
