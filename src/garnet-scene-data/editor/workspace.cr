@@ -517,6 +517,12 @@ class Garnet::Editor::Workspace
     end
     c.register("scene.frame_selection", "Frame Selection", category: "View", keys: ["f"], mode: scenes) { viewport.frame_selection }
     c.register("scene.toggle_grid", "Toggle Grid", category: "View", keys: ["g"], mode: scenes) { viewport.show_grid = !viewport.show_grid? }
+    c.register("scene.grid.finer", "Halve Grid Size", category: "View", mode: scenes) do
+      update_snap { |snap| snap.grid_size = (snap.grid_size / 2).clamp(0.01_f32, 1000_f32) }
+    end
+    c.register("scene.grid.coarser", "Double Grid Size", category: "View", mode: scenes) do
+      update_snap { |snap| snap.grid_size = (snap.grid_size * 2).clamp(0.01_f32, 1000_f32) }
+    end
     c.register("scene.toggle_live", "Toggle Live Scene", category: "View", keys: ["l"], mode: scenes) { viewport.live_scene = !viewport.live_scene? }
     c.register("scene.pan_up", "Pan Up", category: "View", keys: ["up"], mode: scenes) { viewport.pan_camera(0_f32, 1_f32) }
     c.register("scene.pan_down", "Pan Down", category: "View", keys: ["down"], mode: scenes) { viewport.pan_camera(0_f32, -1_f32) }
@@ -1314,6 +1320,7 @@ class Garnet::Editor::Workspace
   private SNAP_MOVES  = [0.05_f32, 0.1_f32, 0.25_f32, 0.5_f32, 1_f32, 2_f32]
   private SNAP_ANGLES = [5_f32, 15_f32, 30_f32, 45_f32, 90_f32]
   private SNAP_SCALES = [0.1_f32, 0.25_f32, 0.5_f32, 1_f32]
+  private GRID_SIZES  = [0.25_f32, 0.5_f32, 1_f32, 2_f32, 5_f32, 10_f32]
 
   private def snap_actions : Array(U::MenuAction)
     snap = viewport.snap_settings
@@ -1326,6 +1333,9 @@ class Garnet::Editor::Workspace
     end
     actions += SNAP_SCALES.map do |step|
       menu_action(mark.call(snap.scale_step == step, "Scale step #{step}")) { update_snap { |s| s.scale_step = step; s.enabled = true } }
+    end
+    actions += GRID_SIZES.map do |size|
+      menu_action(mark.call(snap.grid_size == size, "Grid size #{size}")) { update_snap { |s| s.grid_size = size } }
     end
     actions << menu_action(mark.call(snap.surface?, "Snap to surfaces")) { @commands["scene.snap.surface"].call }
     actions << menu_action(mark.call(snap.vertex?, "Snap to vertices")) { @commands["scene.snap.vertex"].call }

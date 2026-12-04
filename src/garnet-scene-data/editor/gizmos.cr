@@ -15,8 +15,11 @@ module Garnet::Editor
     alias Color = Garnet::Color
 
     getter document : SceneData::Document
-    # The selected node's id and its live preview entity.
+    # The current node's id and its live preview entity.
     getter id : String, entity : Entity
+    # Every selected node, the current one included. Gizmos that edit many
+    # nodes at once (like the transform gizmo) act on all of them.
+    getter ids : Array(String)
     getter projection : ViewportProjection
     getter tool : TransformTool, space : TransformSpace, pivot : PivotMode
     getter snap : SnapSettings
@@ -40,8 +43,10 @@ module Garnet::Editor
 
     def initialize(@document, @id, @entity, @projection, *, @tool = TransformTool::Move, @space = TransformSpace::World,
                    @pivot = PivotMode::Pivot, @snap = SnapSettings.new, @matrix = Matrix.identity, center : Vector? = nil,
-                   @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil, @view2d = false)
+                   @scale = 1_f32, @surface = nil, @vertex = nil, @canvas = nil, @view2d = false,
+                   ids : Enumerable(String)? = nil)
       @center = center || origin
+      @ids = ids.try(&.to_a) || [@id]
     end
 
     # The node's world origin.
@@ -205,11 +210,15 @@ module Garnet::Editor
   end
 
   # The built-in Move, Rotate and Scale gizmo, drawn for every node with a
-  # `Transform3D`. Its handles are `"x"`, `"y"` and `"z"`; `"free"` drags
-  # without an axis (a press on the node itself).
+  # `Transform3D`. Its handles are `"x"`, `"y"` and `"z"`; with Move, also
+  # the planes `"yz"`, `"xz"` and `"xy"`; with Scale, `"uniform"` at the
+  # center. `"free"` drags without an axis (a press on the node itself).
+  # A drag moves every selected node with a transform, as one undo.
   module TransformGizmo
-    ID     = "transform"
-    AXES   = %w[x y z]
+    ID   = "transform"
+    AXES = %w[x y z]
+    # Each plane handle, by the axis across it.
+    PLANES = %w[yz xz xy]
     COLORS = [
       Garnet::Color.new(0.94_f32, 0.27_f32, 0.22_f32, 1_f32),
       Garnet::Color.new(0.29_f32, 0.85_f32, 0.45_f32, 1_f32),
@@ -225,10 +234,11 @@ module Garnet::Editor
       tool = context.tool
       return if context.view2d? || !(tool.move? || tool.rotate? || tool.scale?)
       axis = AXES.index(handle)
-      return if axis.nil? && handle != "free"
+      plane = PLANES.index(handle) if tool.move?
+      return if axis.nil? && plane.nil? && handle != "free" && !(handle == "uniform" && tool.scale?)
       TransformDrag.new(TransformGesture.new(context.document, context.id, context.projection, start,
-        tool: tool, axis: axis, space: context.space, center: context.center, snap: context.snap,
-        surface: context.surface, vertex: context.vertex))
+        tool: tool, axis: axis, plane: plane, space: context.space, center: context.center, snap: context.snap,
+        surface: context.surface, vertex: context.vertex, followers: context.ids))
     end
 
     def self.draw(context : GizmoContext) : Nil
@@ -286,7 +296,41 @@ module Garnet::Editor
           canvas.fill(arrow, COLORS[axis])
         end
       end
-      context.dot(anchor, Garnet::Color::WHITE, 3.5_f32)
+      draw_planes(context, center) if tool.move?
+      if tool.scale?
+        context.handle("uniform", anchor, 10_f32)
+        square(context, anchor, 5.5_f32, Garnet::Color::WHITE)
+      else
+        context.dot(anchor, Garnet::Color::WHITE, 3.5_f32)
+      end
+    end
+
+    # A small square in each plane, between its two axes, that drags in
+    # that plane.
+    private def self.draw_planes(context : GizmoContext, center : Vector) : Nil
+      size = context.scale * 0.28_f32
+      axes = context.axes
+      3.times do |normal|
+        a, b = (normal + 1) % 3, (normal + 2) % 3
+        # A plane seen edge-on is hard to aim at; leave it out.
+        next if axes[normal].dot(context.projection.forward).abs < 0.12_f32
+        middle = center + (axes[a] + axes[b]) * size
+        point = context.handle(PLANES[normal], middle, 8_f32) || next
+        color = COLORS[normal]
+        square(context, point, 4.5_f32, Garnet::Color.new(color.red, color.green, color.blue, 0.85_f32))
+      end
+    end
+
+    private def self.square(context : GizmoContext, point : Tuple(Float32, Float32), half : Float32, color : Garnet::Color) : Nil
+      canvas = context.canvas || return
+      box = Garnet::Vector::Path.build do |pen|
+        pen.move_to(point[0] - half, point[1] - half)
+        pen.line_to(point[0] + half, point[1] - half)
+        pen.line_to(point[0] + half, point[1] + half)
+        pen.line_to(point[0] - half, point[1] + half)
+        pen.close
+      end
+      canvas.fill(box, color)
     end
 
     private def self.distance(a : Tuple(Float32, Float32), b : Tuple(Float32, Float32)) : Float32
