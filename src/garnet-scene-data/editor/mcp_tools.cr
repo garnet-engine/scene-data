@@ -278,6 +278,16 @@ class Garnet::Editor::Workspace
         log("An agent created variant #{id} of #{base} at #{path}")
         reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(id), "path" => JSON::Any.new(path), "importing" => JSON::Any.new(true)})))
       end,
+      tool("create_prefab", "Makes sibling nodes of the open scene (with their children) a reusable scene asset, then, once it is " \
+                            "imported in the background, replaces them with a placement of it as one undoable edit. Save the open scenes first.",
+        {"id"    => {"type" => "string", "description" => "The new scene's logical asset id"},
+         "nodes" => {"type" => "array", "items" => {"type" => "string"}, "description" => "The nodes (default: the selection)"},
+         "path"  => {"type" => "string", "description" => "Path under the asset root (default: next to the open scene)"}}, ["id"]) do |args, reply|
+        nodes = args["nodes"]?.try(&.as_a?).try(&.map(&.as_s)) || selected_ids
+        path = create_prefab(args["id"].as_s, nodes, args["path"]?.try(&.as_s?))
+        reply.call(MCP::Reply.json(JSON::Any.new({"id" => JSON::Any.new(args["id"].as_s), "path" => JSON::Any.new(path),
+                                                  "importing" => JSON::Any.new(true)})))
+      end,
     ]
   end
 
@@ -293,6 +303,10 @@ class Garnet::Editor::Workspace
       result["source"] = JSON::Any.new(document.instance_asset(placement))
       result["overrides"] = document.instance_overrides(placement) || JSON::Any.new({} of String => JSON::Any)
       result["modified"] = JSON::Any.new(document.modified?(node))
+      result["changes"] = JSON::Any.new(document.instance_changes(placement).map do |change|
+        JSON::Any.new({"kind" => JSON::Any.new(change.kind.to_s.underscore), "node" => JSON::Any.new(change.node),
+                       "component" => JSON::Any.new(change.component), "key" => JSON::Any.new(change.key)})
+      end)
     end
     begin
       asset, operations = document.source_edits(node, component, key)
