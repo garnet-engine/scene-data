@@ -243,6 +243,30 @@ describe "selecting in the Scene view" do
   ensure
     path.try { |file| File.delete?(file) }
   end
+
+  it "shows a mixed scene's 2D and 3D nodes in their own views, following the selection" do
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+    registry = WorkshopProject.registry(font)
+    Garnet::SceneData::Standard2D.register(registry)
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, "workshop-unused.json", registry: registry)
+    editor.document.apply([
+      Garnet::SceneData::Operation.add_node(editor.document.nodes.first.id, "sign"),
+      Garnet::SceneData::Operation.add_component("sign", "garnet.transform2d", {"x" => JSON::Any.new(3.0)}),
+    ])
+    editor.viewport.view2d?.should be_false
+    editor.select_node("sign")
+    editor.viewport.view2d?.should be_true
+    editor.frame(1260_f32, 820_f32)
+    editor.select_node("crate")
+    editor.viewport.view2d?.should be_false
+    # A node without a transform leaves the view alone.
+    editor.set_view_2d
+    editor.select_node(editor.document.nodes.first.id)
+    editor.viewport.view2d?.should be_true
+  ensure
+    editor.try &.close
+  end
 end
 
 module Selection2DFixture

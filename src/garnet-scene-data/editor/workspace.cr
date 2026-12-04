@@ -617,6 +617,22 @@ class Garnet::Editor::Workspace
     @nodes.ids = selected
     @nodes.current = selected.last?
     @inspector_dirty = true
+    selected.last?.try { |id| follow_view(id) }
+  end
+
+  # Shows the view that draws node *id*: the 2D view for a node with only a
+  # 2D transform, the 3D view for one with only a 3D transform. A scene
+  # mixing both keeps them in separate views, as Godot does, and selecting
+  # a node (in the Hierarchy, say) switches to its view.
+  private def follow_view(id : String) : Nil
+    types = document.component_types(id)
+    two_d = types.includes?(D::Standard2D::Transform2D.scene_binding.schema.id)
+    three_d = types.includes?(E::Transform::TYPE)
+    if two_d && !three_d && !viewport.view2d?
+      set_view_2d
+    elsif three_d && !two_d && viewport.view2d?
+      set_projection(viewport.planar?)
+    end
   end
 
   private def reveal(id : String?) : Nil
