@@ -44,6 +44,9 @@ module Garnet::SceneData
   # plugin shards register additional kinds through `Editor::DocumentPlugin`.
   class DocumentRegistry
     @types = {} of String => DocumentType
+    @side_files = {} of String => Array(SideFile::Pattern)
+    # `#side_files` per kind, rebuilt after a registration.
+    @patterns = {} of String => Array(SideFile::Pattern)
 
     # Returns a registry populated with the built-in `"data"` and `"material"` kinds.
     def self.default : self
@@ -57,7 +60,56 @@ module Garnet::SceneData
     def register(type : DocumentType) : self
       raise ArgumentError.new("Document type kind cannot be empty") if type.kind.empty?
       @types[type.kind] = type
+      @patterns.clear
       self
+    end
+
+    # Adds side-file *patterns* (see `SideFile::Pattern`) to documents of
+    # *kind*, beside those its `DocumentType#side_files` declares, so a
+    # mode shard can keep a heavy-data format of its own next to another
+    # shard's documents. The kind need not be registered yet. Raises
+    # `ArgumentError` for an invalid pattern.
+    def register_side_files(kind : String, patterns : Enumerable(String)) : self
+      list = @side_files[kind] ||= [] of SideFile::Pattern
+      patterns.each do |source|
+        pattern = SideFile::Pattern.new(source)
+        list << pattern unless list.includes?(pattern)
+      end
+      @patterns.clear
+      self
+    end
+
+    # The side-file patterns of documents of *kind*: those its type
+    # declares, then those registered with `#register_side_files`. Raises
+    # `ArgumentError` for an invalid pattern.
+    def side_files(kind : String) : Array(SideFile::Pattern)
+      list = @patterns[kind] ||= begin
+        declared = (@types[kind]?.try(&.side_files) || [] of String).map { |source| SideFile::Pattern.new(source) }
+        @side_files[kind]?.try &.each { |pattern| declared << pattern unless declared.includes?(pattern) }
+        declared
+      end
+      list.dup
+    end
+
+    # Whether *path* (relative to asset *root*, with `/` separators) is a
+    # side file of a document: it matches a side-file pattern of some kind,
+    # and the main file it belongs to is tracked as that kind.
+    def side_file?(root : String, path : String) : Bool
+      (@types.keys | @side_files.keys).any? do |kind|
+        (@patterns[kind]? || side_files(kind)).any? do |pattern|
+          main = pattern.main_path(path)
+          !main.nil? && DocumentRegistry.tracked_kind(File.join(root, main)) == kind
+        end
+      end
+    end
+
+    # The kind the sidecar of *main* records, or nil when it has none.
+    protected def self.tracked_kind(main : String) : String?
+      sidecar = main + Content::AssetDatabase::SIDECAR
+      return unless File.file?(sidecar)
+      JSON.parse(File.read(sidecar))["kind"]?.try(&.as_s?)
+    rescue JSON::ParseException | IO::Error
+      nil
     end
 
     # Registered asset kinds in sorted order.
