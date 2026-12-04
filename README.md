@@ -306,9 +306,11 @@ adopting a scene.
 Shared 3D materials are assets of kind `material`: a data document (see
 [data assets](#data-assets-and-tables)) of a material schema, edited like
 any data asset (Data mode, `get_data`, `apply_operations`).
-- `garnet.material_asset` is the standard material: tint, texture, alpha
+- `garnet.material_asset` is the standard material: tint, texture, the UV
+  set the texture samples (`uv_set`, 0-3: 0 for the primary UVs, 1-3 for
+  `TEXCOORD_1`-`TEXCOORD_3`; a mesh without the set uses 0), alpha
   (`opaque`, `cutout`, `blend`, `additive`), cutoff, unlit, double sided and
-  casts shadows.
+  casts shadows. Materials mode steps `uv_set` through whole sets.
 - `garnet.material_asset.<program>` adds a fragment program's reflected
   Slang parameters (see `ShaderMaterials`). The built-in programs are
   registered by `Standard3D`; register your own with
