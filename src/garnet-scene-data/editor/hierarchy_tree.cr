@@ -74,6 +74,21 @@ module Garnet::Editor
     def drop_outside(row : TreeRow, x : Float32, y : Float32) : Nil
     end
 
+    # The payload kinds rows take from drags that start elsewhere, such
+    # as assets from the Assets mode (see `UI::Droppable`). None by default.
+    def drop_kinds : Array(String)
+      [] of String
+    end
+
+    # Whether *row* takes a drop of *payload*.
+    def accepts_drop?(row : TreeRow, payload : UI::DragPayload) : Bool
+      false
+    end
+
+    # *payload* was dropped on *row*.
+    def drop_payload(row : TreeRow, payload : UI::DragPayload) : Nil
+    end
+
     # Reports an error a row action raised.
     def report(error : Exception) : Nil
       raise error
@@ -374,7 +389,25 @@ module Garnet::Editor
       on_row(parts.slot, parts.lock) { |row| source.toggle_locked(row) }
       wire_clicks(parts)
       wire_drag(parts)
+      wire_payload_drop(parts)
       wire_rename(parts)
+    end
+
+    # Rows take drags from other panels when the source names payload kinds.
+    private def wire_payload_drop(parts : Parts) : Nil
+      kinds = @source.drop_kinds
+      return if kinds.empty?
+      tree, source, slot = self, @source, parts.slot
+      parts.label << U::Droppable.new(kinds, ->(payload : U::DragPayload) {
+        (row = tree.row_at(slot)) ? source.accepts_drop?(row, payload) : false
+      })
+      parts.label[U::Interactive].state.on(:drop) do |event|
+        payload = event.payload || next
+        event.defer do
+          row = tree.row_at(slot) || next
+          guard(source) { source.drop_payload(row, payload) }
+        end
+      end
     end
 
     # A click selects; two plain clicks on the same row open it.

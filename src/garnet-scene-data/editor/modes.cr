@@ -534,3 +534,4 @@ end
 
 require "./asset_validation"
 require "./asset_previewers"
+require "./asset_drag"
