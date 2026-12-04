@@ -520,7 +520,6 @@ module Garnet::SceneData
       @scenes.each { |scene| destroy(scene) }
       had_scenes = !@scenes.empty?
       @scenes.clear
-      @world.resource?(TriggerRuntime).try &.reset
       scene = mount(document, id, spawn, snapshot, true)
       @world.request_collect if had_scenes
       scene
