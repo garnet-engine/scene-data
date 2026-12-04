@@ -465,6 +465,33 @@ class Garnet::Editor::Workspace
         file = asset_session.data(args["document"].as_s)
         reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(file.reference), "csv" => JSON::Any.new(file.document.to_csv)})))
       end,
+      tool("query_table", "Queries rows of a data table with computed formulas resolved, optional expression filter, multi-column sort, " \
+                          "column projection, saved view name, and row limit.",
+        {"asset"   => {"type" => "string", "description" => "A data table asset id"},
+         "filter"  => {"type" => "string", "description" => "Typed filter expression, e.g. `tier >= 2 && price < 500`"},
+         "sort"    => {"type" => "array", "items" => {"type" => "string"}, "description" => "Sort keys, prefix `-` for descending (e.g. [\"-price\", \"id\"])"},
+         "columns" => {"type" => "array", "items" => {"type" => "string"}, "description" => "Ordered column keys to include"},
+         "view"    => {"type" => "string", "description" => "Saved view name to apply as defaults"},
+         "limit"   => {"type" => "integer", "minimum" => 0, "description" => "Maximum number of rows to return"}}, ["asset"]) do |args, reply|
+        file = asset_session.data(args["asset"].as_s)
+        doc = file.document
+        doc.extra_functions = data_plugins.all_functions(@plugins)
+        filter = args["filter"]?.try(&.as_s?)
+        sort = args["sort"]?.try(&.as_a?).try(&.map(&.as_s))
+        columns = args["columns"]?.try(&.as_a?).try(&.map(&.as_s))
+        view = args["view"]?.try(&.as_s?)
+        limit = args["limit"]?.try(&.as_i?)
+        rows = doc.query(filter: filter, sort: sort, columns: columns, limit: limit, view: view)
+        encoded = rows.map do |(id, values)|
+          JSON::Any.new({"id" => JSON::Any.new(id), "values" => JSON::Any.new(values)})
+        end
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "asset"  => JSON::Any.new(file.reference),
+          "schema" => JSON::Any.new(doc.schema_id),
+          "total"  => JSON::Any.new(encoded.size.to_i64),
+          "rows"   => JSON::Any.new(encoded),
+        })))
+      end,
     ]
   end
 

@@ -59,14 +59,21 @@ module Garnet::Editor
     end
   end
 
-  # The Data mode: the project's data assets (typed records and tables,
-  # see `SceneData::DataDocument`) in a grid with a row editor.
+  # The Data mode: full designer spreadsheet for typed data assets (records
+  # and tables, see `SceneData::DataDocument`) with formulas, saved views,
+  # multi-cell editing, cross-table references, Problems and live Charts.
   @[Mode(id: "data", title: "Data", order: 15)]
   class DataMode < EditorMode
     def setup : Nil
       context.commands.register("data.save", "Save Data Assets", category: "Data", mode: "data") { context.workspace.data_save }
       context.commands.register("data.undo", "Undo Data Edit", category: "Data", mode: "data") { context.workspace.data_history(true) }
       context.commands.register("data.redo", "Redo Data Edit", category: "Data", mode: "data") { context.workspace.data_history(false) }
+      context.commands.register("data.export_csv", "Export Table CSV", category: "Data", mode: "data") { context.workspace.export_data_csv }
+      context.commands.register("data.import_csv", "Import Table CSV", category: "Data", mode: "data") { context.workspace.import_data_csv(replace: false) }
+      context.commands.register("data.find_replace", "Find and Replace", category: "Data", mode: "data") { context.workspace.toggle_data_find_replace }
+      context.commands.register("data.fill_down", "Fill Down Selection", category: "Data", mode: "data") { context.workspace.data_fill_down }
+      context.commands.register("data.fill_series", "Fill Series Selection", category: "Data", mode: "data") { context.workspace.data_fill_series }
+      context.commands.register("data.toggle_chart", "Toggle Chart Drawer", category: "Data", mode: "data") { context.workspace.toggle_data_chart }
     end
 
     def view : Garnet::Entity
