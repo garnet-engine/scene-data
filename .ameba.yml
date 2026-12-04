@@ -98,7 +98,9 @@ Naming/AccessorMethodName:
   Excluded:
   - src/garnet-scene-data/editor/workspace.cr
 
+# `ui` names the `UI::Builder` a build block receives (`UI.build { |ui| ... }`).
 Naming/BlockParameterName:
+  AllowedNames: [a, b, e, i, j, k, v, x, y, k1, k2, v1, v2, db, ex, id, io, ip, op, tx, wg, ws, ui]
   Excluded:
   - examples/workspace/project.cr
   - spec/action_spec.cr

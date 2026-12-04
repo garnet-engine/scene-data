@@ -1,5 +1,6 @@
 require "./modes"
 require "./workspace"
+require "./document_target"
 
 module Garnet::Editor
   # Contributes "Open with Materials" for material assets (`kind: "material"`).
@@ -24,6 +25,15 @@ module Garnet::Editor
   # inheritance chain and per-property override origins, and edits fields
   # through `DataDocument` / `AssetDocument` operations so GUI, CLI and MCP
   # share one validation, undo and live-preview path.
+  #
+  # The inspector's sliders and checkboxes are bound (`UI::Bind`) to the
+  # material document through `DocumentTarget`: dragging the alpha cutoff
+  # writes the document through `ProjectSession#transact` (one undo step
+  # per drag), the workspace republishes the material into the
+  # `Scene::MaterialLibrary3D` the scene view's and Preview's Worlds draw
+  # with, and an undo, an MCP edit or a reset shows in the widgets on the
+  # next frame. The inspector is rebuilt only when another material or
+  # schema opens; values follow the document revision.
   @[Mode(id: "materials", title: "Materials", order: 16)]
   class MaterialsMode < EditorMode
     private alias U = Garnet::UI
@@ -44,6 +54,11 @@ module Garnet::Editor
     @center_panel : Entity?
     @inspector_panel : Entity?
     @seen : UInt64?
+    # The material and schema the inspector's controls are bound to.
+    @inspected : {String, String}?
+    # Advances whenever the resolved values and origins change.
+    @resolution = 0_u64
+    @last_resolved = {} of String => JSON::Any
 
     def setup : Nil
       context.commands.register("materials.save", "Save Material Assets", category: "Materials", mode: "materials") { save }
@@ -121,18 +136,21 @@ module Garnet::Editor
       invalidate
     end
 
-    # Applies a single field override on the open material through `DataDocument`.
+    # Applies a single field override on the open material as one undoable
+    # session transaction.
     def set_property(key : String, value : JSON::Any) : Nil
-      file = current_file || return
-      file.document.apply([D::DataOperation.set(nil, key, value)])
-      invalidate
-      context.workspace.refresh_toolbar
+      edit(D::DataOperation.set(nil, key, value), "Set #{key}")
     end
 
     # Resets an overridden field on the open material back to its inherited or default value.
     def reset_override(key : String) : Nil
+      edit(D::DataOperation.unset(nil, key), "Reset #{key}")
+    end
+
+    private def edit(operation : D::DataOperation, label : String) : Nil
       file = current_file || return
-      file.document.apply([D::DataOperation.unset(nil, key)])
+      session = context.session || return
+      session.transact(label, [TransactionPart.new(file.reference, [JSON.parse(operation.to_json)])])
       invalidate
       context.workspace.refresh_toolbar
     end
@@ -196,28 +214,17 @@ module Garnet::Editor
     end
 
     private def build_root : Entity
-      assets = make_scroll
-      center = make_scroll
-      inspector = make_scroll
-      @assets_panel, @center_panel, @inspector_panel = assets, center, inspector
-
-      left = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(220_f32), min_height: 0_f32, shrink: 0_f32)))
-      left << U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))
-      left << assets
-
-      middle = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32)))
-      middle << center
-
-      right = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(320_f32), min_height: 0_f32, shrink: 0_f32)))
-      right << U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))
-      right << inspector
-
-      root = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
-        basis: L::Length.points(0_f32))))
-      root << left
-      root << middle
-      root << right
-      root
+      U.build(context.font) do |ui|
+        ui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+          ui.panel(width: 220, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
+            @assets_panel = ui.add(make_scroll)
+          end
+          ui.panel(grow: 1, min_width: 0, min_height: 0) { @center_panel = ui.add(make_scroll) }
+          ui.panel(width: 320, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
+            @inspector_panel = ui.add(make_scroll)
+          end
+        end
+      end
     end
 
     private def rebuild_assets_panel : Nil
@@ -239,12 +246,15 @@ module Garnet::Editor
       center = @center_panel || return
       inspector = @inspector_panel || return
       clear_children(center)
-      clear_children(inspector)
       @preview_image = nil
       @last_chain = [] of String
       @last_origins = {} of String => String
+      @last_resolved = {} of String => JSON::Any
+      @resolution &+= 1
 
       unless file && (session = context.session)
+        @inspected = nil
+        clear_children(inspector)
         center << make_label("Select a material asset to inspect and preview", size: 13_f32, muted: true)
         inspector << make_label("Inspector", size: 14_f32)
         return
@@ -255,12 +265,18 @@ module Garnet::Editor
       @last_chain = resolver.inheritance_chain(file.reference)
       schema_id, resolved, origins = resolver.resolve_with_origins(file.reference)
       @last_origins = origins
+      @last_resolved = resolved
       material = D::MaterialAssets.build(session.registry, schema_id, resolved)
       image = D::MaterialAssets.preview(material, shape: @preview_shape, size: PREVIEW_SIZE)
       @preview_image = image
 
       build_center(center, file, image)
-      build_inspector(inspector, session.registry.data_schema(schema_id), resolved, origins)
+      inspected = {file.reference, schema_id}
+      unless inspected == @inspected
+        @inspected = inspected
+        clear_children(inspector)
+        build_inspector(inspector, session, file.reference, session.registry.data_schema(schema_id))
+      end
     rescue error : D::Error
       @center_panel.try { |panel| panel << make_label("Material error: #{error.message}", size: 12_f32) }
     end
@@ -295,27 +311,56 @@ module Garnet::Editor
       center << chain_row
     end
 
-    private def build_inspector(inspector : Entity, schema : D::Schema, resolved : D::Registry::Values,
-                                origins : Hash(String, String)) : Nil
-      inspector << make_label("Properties", size: 14_f32)
-      schema.fields.each do |field|
-        origin = origins[field.key]? || "default"
-        value = resolved[field.key]? || field.default || JSON::Any.new(nil)
-        row = make_row(wrap: true)
-        badge = format_origin(origin)
-        row << make_label("#{field.label} [#{badge}]: #{value.to_json}", size: 12_f32, muted: origin != "override",
-          test_id: "materials-field:#{field.key}")
-        if field.kind == :boolean
-          next_value = !(value.as_bool? || false)
-          row << make_button("Toggle", test_id: "materials-toggle:#{field.key}") do
-            set_property(field.key, JSON::Any.new(next_value))
+    # The inspector for *reference*: each field's origin and value, and a
+    # control bound to the document for numbers and switches. Built once
+    # per material; the bindings keep it current.
+    private def build_inspector(inspector : Entity, session : ProjectSession, reference : String, schema : D::Schema) : Nil
+      resolution = -> { @resolution }
+      U.build(inspector, context.font, text_size: 12, text_color: FOREGROUND) do |ui|
+        ui.label("Properties", size: 14)
+        schema.fields.each do |field|
+          key = field.key
+          ui.row(wrap: true, gap: 4, shrink: 0, test_id: "materials-row:#{key}") do
+            ui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 2, shrink: 0,
+              revision: resolution) do
+              "#{field.label} [#{format_origin(origin(key))}]: #{resolved_value(field).to_json}"
+            end
+            field_control(ui, session, reference, field)
+            ui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
+              make_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
+            end
           end
         end
-        if origin == "override"
-          row << make_button("Reset", test_id: "materials-reset:#{field.key}") { reset_override(field.key) }
-        end
-        inspector << row
       end
+    end
+
+    # A slider for a bounded number, a checkbox for a boolean: bound both
+    # ways to field *field* of document *reference*. An inherited or
+    # default value shows until the first edit overrides it.
+    private def field_control(ui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil
+      key = field.key
+      if field.kind.boolean?
+        fallback = -> { resolved_value(field).as_bool? || false }
+        target = DocumentTarget.data_flag(session, reference, key, fallback: fallback, label: "Set #{field.label}")
+        ui.checkbox(nil, U::Semantics.new(:checkbox, field.label, test_id: "materials-toggle:#{key}"), bind: target,
+          width: 24, height: 24, padding: 3, shrink: 0)
+      elsif field.kind.number? && (low = field.minimum) && (high = field.maximum) && high > low
+        slider = ui.slider(low, U::Semantics.new(:slider, field.label, test_id: "materials-slider:#{key}"),
+          minimum: low, maximum: high, grow: 1, min_width: 64, height: 20, padding: 2)
+        state = slider[U::Interactive].state
+        fallback = -> { (resolved_value(field).as_f? || resolved_value(field).as_i64?.try(&.to_f64) || low).to_f32 }
+        target = DocumentTarget.data_number(session, reference, key, fallback: fallback,
+          label: "Set #{field.label}", gesture: -> { state.pressed? })
+        U.bind(slider, U::Bind.value(U::Amount, target))
+      end
+    end
+
+    private def origin(key : String) : String
+      @last_origins[key]? || "default"
+    end
+
+    private def resolved_value(field : D::Field) : JSON::Any
+      @last_resolved[field.key]? || field.default || JSON::Any.new(nil)
     end
 
     private def format_origin(origin : String) : String
@@ -345,6 +390,10 @@ module Garnet::Editor
         U::Style.new(layout: L::Style.new(padding: 2_f32, shrink: 0_f32), clip: true))
       entity << U::Semantics.new(:text, text, test_id: test_id)
       entity
+    end
+
+    private def make_button(ui : U::Builder, text : String, *, test_id : String? = nil, &block : ->) : Entity
+      ui.add(make_button(text, test_id: test_id) { block.call })
     end
 
     private def make_button(text : String, *, marked : Bool = false, test_id : String? = nil, &block : ->) : Entity

@@ -8,7 +8,9 @@ module Garnet::Editor
   # | Input                         | Camera                                   |
   # |-------------------------------|------------------------------------------|
   # | drag, or Alt+drag             | orbit around the focus                   |
-  # | Shift+drag                    | pan                                      |
+  # | right-drag                    | orbit, as in the scene viewport          |
+  # | Shift+drag, middle-drag,      | pan                                      |
+  # | or Shift+right-drag           |                                          |
   # | ⌘+drag (Ctrl+drag elsewhere)  | dolly toward or away from the focus      |
   # | wheel or trackpad scroll      | zoom, as in the scene viewport           |
   # | F                             | frame the newest placed asset (`#frame`) |
@@ -17,10 +19,9 @@ module Garnet::Editor
   # | `=` / `-`                     | zoom in / out                            |
   #
   # Rates match the scene viewport's: the same orbit speed per pixel and
-  # wheel zoom curve, and the same pan step for the arrow keys. Mouse
-  # buttons other than the primary one are not routed by `garnet-ui`, so
-  # the scene viewport's right- and middle-button drags have no sandbox
-  # equivalent yet.
+  # wheel zoom curve, and the same pan step for the arrow keys. Every
+  # button arrives as a UI pointer event (`UI::Event#button`); a right-drag
+  # opens no context menu.
   #
   # The view takes keys only while focused (a click focuses it), as a
   # `UI::KeyInputHandler`: keys it doesn't use, and any key with ⌘ or Ctrl
@@ -67,10 +68,13 @@ module Garnet::Editor
       view << UI::KeyInputHost.new(self)
       view << UI::CursorHint.new(:move, :move)
       state = interactive.state
-      state.on(:pointer_down) { |event| event.local_position.try { |point| press(*point, event.modifiers) } }
-      state.on(:pointer_move) { |event| event.local_position.try { |point| move(*point) } }
-      state.on(:pointer_up) { |_event| release }
-      state.on(:pointer_cancel) { |_event| release }
+      state.on(:pointer_down, button: nil) do |event|
+        event.prevent_default if event.button.right?
+        event.local_position.try { |point| press(*point, event.modifiers, event.button) }
+      end
+      state.on(:pointer_move, button: nil) { |event| event.local_position.try { |point| move(*point) } }
+      state.on(:pointer_up, button: nil) { |_event| release }
+      state.on(:pointer_cancel, button: nil) { |_event| release }
       view
     end
 
@@ -79,9 +83,16 @@ module Garnet::Editor
       !@drag.nil?
     end
 
-    # Starts a drag at view point (*x*, *y*) with *modifiers* held.
-    def press(x : Float32, y : Float32, modifiers : Garnet::Input::Modifiers) : Nil
-      mode = if modifiers.includes?(UI.primary_modifier)
+    # Starts a drag of mouse *button* at view point (*x*, *y*) with
+    # *modifiers* held.
+    def press(x : Float32, y : Float32, modifiers : Garnet::Input::Modifiers,
+              button : Garnet::Input::MouseButton = Garnet::Input::MouseButton::Left) : Nil
+      return unless button.left? || button.right? || button.middle?
+      mode = if button.middle?
+               Drag::Pan
+             elsif button.right?
+               modifiers.shift? ? Drag::Pan : Drag::Orbit
+             elsif modifiers.includes?(UI.primary_modifier)
                Drag::Dolly
              elsif modifiers.shift?
                Drag::Pan

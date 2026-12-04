@@ -761,32 +761,9 @@ rescue
               end
             end
           },
-          on_blur: -> { editor.viewport.end_camera_drag; nil },
           on_unhandled_scroll: ->(x : Float32, y : Float32, delta : Float32) {
             last_interact_at = Time.instant if editor.viewport.inside_scene?(x, y)
             editor.viewport.scroll(x, y, delta)
-          },
-          on_mouse_button: ->(button : GLFW::MouseButton, action : GLFW::Action, mods : GLFW::Modifiers, x : Float32, y : Float32) {
-            if button == GLFW::MouseButton::Button2 || button == GLFW::MouseButton::Button3
-              if action.press?
-                pan = button == GLFW::MouseButton::Button3 || mods.includes?(GLFW::Modifiers::Shift)
-                ok = editor.viewport.begin_camera_drag(x, y, pan: pan)
-                last_interact_at = Time.instant if ok
-                ok
-              else
-                editor.viewport.end_camera_drag
-              end
-            else
-              false
-            end
-          },
-          on_mouse_move: ->(x : Float32, y : Float32) {
-            if editor.viewport.camera_dragging?
-              last_interact_at = Time.instant
-              editor.viewport.drag_camera(x, y)
-            else
-              false
-            end
           })
 
         begin
@@ -798,6 +775,8 @@ rescue
           capture_frames = 0
 
           until host.closed?
+            # A camera drag (right or middle button, routed as UI events) keeps frames coming.
+            last_interact_at = Time.instant if editor.viewport.camera_dragging?
             settling = last_interact_at.try { |t| (Time.instant - t).total_milliseconds < 180.0 } || false
             if capture_dir || immediate
               host.poll_events
