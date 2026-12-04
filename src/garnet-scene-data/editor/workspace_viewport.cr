@@ -41,6 +41,10 @@ class Garnet::Editor::WorkshopViewport
   private SCENE_CLEAR = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 1_f32)
 
   getter scene_panel : Garnet::Entity, game_panel : Garnet::Entity
+  # The scene a source scene is edited in the context of: its preview and
+  # the node placing the source (see `#backdrop`).
+  record Backdrop, instance : D::Instance, placement : String
+
   record SceneView, projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)),
     handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance,
     shapes : Array(Tuple(String, Array(Point))) = [] of Tuple(String, Array(Point))
@@ -69,6 +73,12 @@ class Garnet::Editor::WorkshopViewport
   @painted_hud : U::Frame?
   @painted_game : GameView?
   @presented : Presentation?
+
+  # What the Scene view drew last: its projection, the pickable draws of
+  # the edited scene's nodes and the gizmo handles.
+  def scene_view : SceneView?
+    @presented.try(&.scene)
+  end
 
   def projection : G::ViewportProjection?
     @presented.try(&.scene).try(&.projection)
@@ -126,10 +136,16 @@ class Garnet::Editor::WorkshopViewport
   property game_resolution : Tuple(Int32, Int32)?
   property pixel_scale = {1_f32, 1_f32}
   property scene_renderer : SceneRenderer?
+  # A scene drawn dimmed around the one being edited, lined up so the
+  # edited scene sits where *placement* places it (see
+  # `Workspace#edit_in_context`). The placement itself is left out.
+  property backdrop : Backdrop?
   property on_place : Proc(V, Nil)?
   getter scene_time : Float32 = 0_f32
   @scene = Garnet::Scene.new
   @camera = Garnet::Entity.new
+  # Views the backdrop from where `@camera` stands relative to the edited scene.
+  @backdrop_camera = Garnet::Entity.new
   @view : U::Root?
   @play_view : U::Root?
   @play_input : U::Router?
@@ -239,6 +255,7 @@ class Garnet::Editor::WorkshopViewport
                  @on_error : Proc(Exception, Nil), @on_select : Proc(String?, Nil)? = nil, *,
                  @camera_id = "camera", @hud_id = "hud")
     @world.adopt(@camera)
+    @world.adopt(@backdrop_camera)
     @scene_panel = panel
     @game_panel = panel
     @scene_panel << U::ContentPaint.new { |canvas, w, h| draw_scene(canvas, w, h) }
@@ -1024,6 +1041,11 @@ class Garnet::Editor::WorkshopViewport
     @camera << S::Transform3D.new(matrix.translate(0_f32, 0_f32, @distance))
     target = target_for(w, h)
     instance = @document.preview
+    clear = SCENE_CLEAR
+    if (backdrop = @backdrop) && draw_backdrop(canvas, backdrop, instance, w, h)
+      # The edited scene draws over the dimmed backdrop.
+      clear = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)
+    end
     draws = [] of Tuple(String, G::Draw3D)
     rect = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
     selected = @selection.current.try { |id| @document.preview[id]? }
@@ -1043,7 +1065,7 @@ class Garnet::Editor::WorkshopViewport
                 custom.call(canvas, instance, active_camera, target, rect, selected, draws, true)
               else
                 ids = @document.nodes.to_h { |node| {instance[node.id], node.id} }
-                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, SCENE_CLEAR, debug_view: debug_view) do |owner, draw|
+                @scene.draw_3d(canvas, instance.root, active_camera, target, rect, clear, debug_view: debug_view) do |owner, draw|
                   if id = ids[owner]?
                     draws << {id, draw}
                   end
@@ -1071,6 +1093,33 @@ class Garnet::Editor::WorkshopViewport
     draw_gizmos(canvas, projection, selected, draws, handles) if selected && !tool.place?
     @painted_scene = SceneView.new(projection, draws, handles, markers, instance)
   end
+
+  # Draws *backdrop* through the editor camera moved into its scene's
+  # space, without its placement, then dims it. Returns whether it drew.
+  private def draw_backdrop(canvas : G::Recorder, backdrop : Backdrop, instance : D::Instance, w : Float32, h : Float32) : Bool
+    context = backdrop.instance
+    return false if context.root.dead? || instance.root.dead?
+    place = context[backdrop.placement]? || return false
+    @world.adopt(context.root) unless context.root.world.same?(@world)
+    # Edited-scene space to backdrop space: where the placement puts the
+    # scene's root, undoing the root's own transform.
+    root = @scene.world_transform_3d(instance.root).inverse? || return false
+    into = @scene.world_transform_3d(place) * root
+    @backdrop_camera << @camera[S::Camera3D]
+    @backdrop_camera << S::Transform3D.new(into * @camera[S::Transform3D].matrix)
+    saved = place[S::Visibility]?
+    place << S::Visibility.new(false)
+    begin
+      rect = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
+      @scene.draw_3d(canvas, context.root, @backdrop_camera, target_for(w, h), rect, SCENE_CLEAR)
+    ensure
+      saved ? (place << saved) : place.delete(S::Visibility)
+    end
+    canvas.fill(Garnet::Vector::Path.rect(0, 0, w, h), BACKDROP_DIM)
+    true
+  end
+
+  private BACKDROP_DIM = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 0.55_f32)
 
   private def draw_game(canvas : G::Recorder, w : Float32, h : Float32) : Nil
     return unless w > 1 && h > 1 && (instance = game)

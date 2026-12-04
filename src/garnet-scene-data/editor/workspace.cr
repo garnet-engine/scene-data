@@ -503,6 +503,11 @@ class Garnet::Editor::Workspace
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && (selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+    c.register("scene.edit_in_context", "Edit Source Scene in Context", category: "Scene", mode: scenes,
+      enabled: -> { !@project_session.nil? && !selection.try { |id| document.override_origin(id) }.nil? }) do
+      selection.try { |id| document.override_origin(id).try { |origin| edit_in_context(origin[0]) } }
+    end
+    c.register("scene.exit_context", "Exit Context", category: "Scene", mode: scenes, enabled: -> { !@editing_context.nil? }) { exit_context }
     c.register("scene.create_prefab", "Make Reusable Scene from Selection", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && !selected_ids.empty? }) do
       create_prefab(unused_asset_id((selection || "prefab").split('/').last))
@@ -1091,6 +1096,7 @@ class Garnet::Editor::Workspace
       @filtered = @filter.buffer.text
       @hierarchy_dirty = true
     end
+    sync_context
     if @filtered_assets != @asset_filter.buffer.text
       @filtered_assets = @asset_filter.buffer.text
       build_project
@@ -1210,6 +1216,10 @@ class Garnet::Editor::Workspace
 
   private def build_scene_tools : Nil
     @scene_tools.children.to_a.each &.kill!
+    if context = @editing_context
+      @scene_tools << label("In #{context[0]}", muted: true, size: 12_f32)
+      @scene_tools << button("Exit Context", variant: :quiet, test_id: "exit-context") { exit_context }
+    end
     if session = @project_session
       scene_name = document.nodes.first.name || session.active_id
       if session.scene_ids.size == 1

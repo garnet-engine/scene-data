@@ -159,6 +159,42 @@ describe "placed scenes in the editor" do
     end
   end
 
+  it "edits a source scene in the context of the scene placing it" do
+    with_prefab_project do |editor, _url, _root, session|
+      router = Garnet::UI::Router.new
+      editor.select_node("signal/lamp")
+      PrefabFixture.click(editor, router, "edit-in-context")
+      session.active_id.should eq("workshop.beacon")
+      editor.editing_context.should eq({"workshop.main", "signal"})
+      backdrop = editor.viewport.backdrop || fail "No backdrop"
+      backdrop.placement.should eq("signal")
+      shown = editor.frame(1260_f32, 820_f32)
+      shown.find(test_id: "exit-context").size.should eq(1)
+      # The backdrop leaves the placement out only while it draws.
+      backdrop.instance["signal"][Garnet::Scene::Components::Visibility]?.should be_nil
+      # Picking sees only the edited scene's nodes.
+      view = editor.viewport.scene_view || fail "No scene drawn"
+      view.draws.map(&.[0]).uniq!.each { |id| editor.document.preview[id]?.should_not be_nil }
+
+      # Edits land in the source and show in the placing scene.
+      editor.document.apply(Garnet::SceneData::Operation.set("lamp", PrefabFixture::MESH, "g", JSON::Any.new(0.8)))
+      PrefabFixture.click(editor, router, "exit-context")
+      session.active_id.should eq("workshop.main")
+      editor.selection.should eq("signal")
+      editor.editing_context.should be_nil
+      editor.viewport.backdrop.should be_nil
+      editor.document.property?("signal/lamp", PrefabFixture::MESH, "g").should eq(JSON::Any.new(0.8))
+
+      # Switching to another scene leaves the context too.
+      editor.run_command("scene.edit_in_context").should be_true
+      editor.editing_context.should_not be_nil
+      editor.open_scene("workshop.main")
+      editor.frame(1260_f32, 820_f32)
+      editor.editing_context.should be_nil
+      router.close
+    end
+  end
+
   it "shows edits of a source scene in the scenes that place it" do
     with_prefab_project do |editor, _url, _root, session|
       editor.open_scene("workshop.beacon")

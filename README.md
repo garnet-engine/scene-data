@@ -553,7 +553,11 @@ hierarchy adds and deletes its children. The hierarchy marks nodes an
 instance added with `+` and overridden source nodes with `*`. The inspector
 says where a node comes from, with **Apply** and **Revert** for the node and
 for each overridden component, **Restore** for removed components and nodes,
-**Open Source Scene**, and on the placement **Apply All**, **Revert All** and
+**Open Source Scene**, **Edit in Context** (`scene.edit_in_context`: the
+source scene opens with the placing scene drawn dimmed around it, lined up
+where the placement puts it and left out of picking; **Exit Context** or
+`scene.exit_context` goes back with the placement selected), and on the
+placement **Apply All**, **Revert All** and
 **Create Variant** (a variant of the placed scene that keeps its current
 overrides, written next to it). Applying saves the source scene. Edits of an
 open source scene show in the scenes that place it when you switch back to
