@@ -145,6 +145,12 @@ module Garnet::Editor
       editor.close_sandbox(stage)
     end
 
+    # A panel showing *stage* through its camera, for a mode's own layout
+    # (see `Workspace#sandbox_view`).
+    def sandbox_view(stage : SandboxStage) : Garnet::Entity
+      editor.sandbox_view(stage)
+    end
+
     # The value of *key* on settings page *page*, or the field's default.
     def setting(page : String, key : String) : JSON::Any?
       @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|
