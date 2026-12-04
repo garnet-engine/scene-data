@@ -143,15 +143,13 @@ module Garnet::Editor
     private def rollback(applied : Array({String, String?})) : Array(String)
       failed = [] of String
       applied.reverse_each do |(target, backup)|
-        begin
-          if backup
-            File.rename(backup, target)
-          else
-            File.delete?(target)
-          end
-        rescue
-          failed << (backup ? "#{target} (its previous content is in #{backup})" : target)
+        if backup
+          File.rename(backup, target)
+        else
+          File.delete?(target)
         end
+      rescue
+        failed << (backup ? "#{target} (its previous content is in #{backup})" : target)
       end
       failed
     end
