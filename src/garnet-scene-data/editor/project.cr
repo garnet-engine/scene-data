@@ -29,6 +29,19 @@ module Garnet::Editor
     end
   end
 
+  # An asset that `Project#prepare` could not import (with no earlier good
+  # import to fall back on), or whose dependency is missing: names the
+  # asset so tools can show the failure beside it.
+  class ImportFailure < IO::Error
+    # The asset's GUID, reference (logical ID or GUID) and asset path.
+    getter guid : String, reference : String, path : String
+
+    def initialize(message : String, entry : Content::AssetDatabase::Entry, *, cause : Exception? = nil)
+      @guid, @reference, @path = entry.guid, entry.reference, entry.path
+      super(message, cause: cause)
+    end
+  end
+
   # An editor view of a `garnet.project.json` (see docs/project.md).
   #
   # The project file is parsed by the same code as the `garnet` CLI, so the
@@ -117,8 +130,11 @@ module Garnet::Editor
     # integrating into a UI. Artifacts are immutable and content-addressed, so
     # a failure leaves previously returned artifact paths usable.
     #
-    # Raises `IO::Error` naming the asset for an unreadable or rejected
-    # source, a symlinked path or a missing dependency. References that
+    # Raises `IO::Error` (an `ImportFailure` naming the asset) for a rejected
+    # source that never imported cleanly, a symlinked path or a missing
+    # dependency. A source whose new import fails while an earlier good
+    # artifact is cached uses that artifact instead, and
+    # `Content::AssetDatabase#import_status` reports the failure. References that
     # *registry* supplies itself (`Registry#asset`, built-in scene assets)
     # are not missing.
     def prepare(database : Content::AssetDatabase, registry : SceneData::Registry? = nil) : Hash(String, Artifact)
@@ -132,14 +148,16 @@ module Garnet::Editor
           !resolve_asset_file?(reference)
         end
         if missing
-          raise IO::Error.new("Missing asset dependency #{missing} of #{entry.reference} (#{entry.path})")
+          raise ImportFailure.new("Missing asset dependency #{missing} of #{entry.reference} (#{entry.path})", entry)
         end
       end
       entries.to_h do |entry|
         artifact = begin
-          database.artifact(entry.guid)
+          # An asset whose reimport fails keeps its last good artifact; the
+          # failure stays in `Content::AssetDatabase#import_status`.
+          database.artifact(entry.guid, fallback: true)
         rescue error : Exception
-          raise IO::Error.new("Could not import #{entry.reference} (#{entry.path}): #{error.message}", cause: error)
+          raise ImportFailure.new("Could not import #{entry.reference} (#{entry.path}): #{error.message}", entry, cause: error)
         end
         {entry.reference, Artifact.new(artifact.path, artifact.revision, entry.revision)}
       end

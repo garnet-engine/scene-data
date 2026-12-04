@@ -1,5 +1,6 @@
 require "./project"
 require "./transactions"
+require "./import_settings"
 
 module Garnet::Editor
   # Holds the open scenes of a project and publishes asset imports to them together.
@@ -7,7 +8,14 @@ module Garnet::Editor
   # Imports run on a worker thread against a fresh registry and asset
   # database. `#poll` publishes the result only after every open scene has
   # been rebuilt against it, so a failed import leaves the current documents,
-  # registry and artifacts in use. Use from the editor owner thread.
+  # registry and artifacts in use. `Project#prepare` keeps an asset's last
+  # good artifact when its reimport fails, and `#import_failures` names the
+  # assets whose import failed. Use from the editor owner thread.
+  #
+  # An asset's import settings open as a document too: its sidecar's asset
+  # path (`#sidecar_reference`) works wherever a document reference does
+  # (`#document`, `#transact`, the MCP document tools), and saving it
+  # reimports the project in the background (see `#poll`).
   class ProjectSession
     alias Artifacts = Hash(String, Artifact)
     # Builds a registry with the project's components, factories and actions.
@@ -20,6 +28,10 @@ module Garnet::Editor
     @scenes = {} of String => SceneFile
     @data_files = {} of String => DataFile
     @asset_files = {} of String => AssetFile
+    @sidecar_files = {} of String => SidecarFile
+    @reimport_requested = false
+    # Why the last background import failed outright, until one publishes.
+    getter import_error : Exception?
     @artifacts : Artifacts
     @worker : Thread?
     record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
@@ -124,6 +136,7 @@ module Garnet::Editor
       @scenes.each_value { |file| files << file }
       @data_files.each_value { |file| files << file }
       @asset_files.each_value { |file| files << file }
+      @sidecar_files.each_value { |file| files << file }
       Editor.save_files(files)
     end
 
@@ -148,7 +161,10 @@ module Garnet::Editor
 
     # Opens any editable asset *id* whose kind is registered in `#documents`.
     # `"data"` and `"material"` assets share the same live `DataFile` as `#data`.
+    #
+    # A sidecar reference opens that asset's import settings (`#import_settings`).
     def document(id : String) : EditableFile
+      return import_settings(id) if sidecar_entry?(id)
       entry = @database.entry(id)
       if DATA_KINDS.includes?(entry.kind)
         data(entry.reference)
@@ -159,13 +175,58 @@ module Garnet::Editor
 
     # Returns the already-open editable file for *id*, or nil if not opened yet.
     def open_document?(id : String) : EditableFile?
+      if entry = sidecar_entry?(id)
+        return @sidecar_files[entry.path + Content::AssetDatabase::SIDECAR]?
+      end
       reference = @database.entry?(id).try(&.reference) || id
       @data_files[reference]? || @asset_files[reference]?
     end
 
     # Lists the references of open non-scene editable asset documents.
     def document_ids : Array(String)
-      (@data_files.keys + @asset_files.keys).uniq
+      (@data_files.keys + @asset_files.keys + @sidecar_files.keys).uniq
+    end
+
+    # The reference of asset *id*'s import settings document: its
+    # sidecar's asset path, such as `textures/hero.png.garnet.json`.
+    def sidecar_reference(id : String) : String
+      (sidecar_entry?(id) || @database.entry(id)).path + Content::AssetDatabase::SIDECAR
+    end
+
+    # Opens the import settings of asset *id* (an asset reference, or its
+    # sidecar reference) as an `ImportSettingsDocument`, checked by the
+    # asset's importer. Saving it writes the sidecar, and `#poll` then
+    # reimports the project.
+    def import_settings(id : String) : SidecarFile
+      entry = sidecar_entry?(id) || @database.entry(id)
+      reference = entry.path + Content::AssetDatabase::SIDECAR
+      @sidecar_files[reference] ||= begin
+        type = ImportSettingsType.new(@database.importer?(entry.kind))
+        document = type.open(@registry, entry.settings).as(ImportSettingsDocument)
+        SidecarFile.new(reference, File.join(@database.root, reference), entry.guid, document,
+          saved_hook: -> { @reimport_requested = true; nil })
+      end
+    end
+
+    # Whether saved import settings wait to be reimported (see `#poll`).
+    def reimport_requested? : Bool
+      @reimport_requested
+    end
+
+    # The assets whose latest import failed, by GUID, with why. Each one
+    # keeps using its last good artifact (see `Project#prepare`).
+    def import_failures : Hash(String, String)
+      @database.entries.each_with_object({} of String => String) do |entry, failures|
+        status = @database.import_status(entry.guid) || next
+        failures[entry.guid] = status.message || "Import failed" if status.failed?
+      end
+    end
+
+    # The asset whose sidecar *reference* names, if it is a sidecar reference.
+    private def sidecar_entry?(reference : String) : Content::AssetDatabase::Entry?
+      return unless reference.ends_with?(Content::AssetDatabase::SIDECAR)
+      return if @database.entry?(reference)
+      @database.entry?(reference.rchop(Content::AssetDatabase::SIDECAR))
     end
 
     # Lists tracked assets whose kind is registered in `#documents` (filtered by *kind* when given).
@@ -185,6 +246,12 @@ module Garnet::Editor
 
     # Closes a saved editable asset document.
     def close_document(id : String) : Nil
+      if sidecar = sidecar_entry?(id)
+        reference = sidecar.path + Content::AssetDatabase::SIDECAR
+        raise IO::Error.new("Save #{reference} before closing it") if @sidecar_files[reference]?.try(&.dirty?)
+        @sidecar_files.delete(reference)
+        return
+      end
       entry = @database.entry(id)
       if DATA_KINDS.includes?(entry.kind)
         close_data(entry.reference)
@@ -310,8 +377,16 @@ module Garnet::Editor
 
     # Checks for a completed import and publishes it if every open scene can
     # be rebuilt against it. Returns whether a new import was published and
-    # raises the import or rebuild failure.
+    # raises the import or rebuild failure (also kept in `#import_error`
+    # until an import publishes).
+    #
+    # Once import settings were saved, starts that reimport as soon as
+    # nothing is importing and every document is saved.
     def poll : Bool
+      if @reimport_requested && !refreshing? && saved?
+        @reimport_requested = false
+        refresh
+      end
       result = @lock.synchronize do
         value = @result
         @result = nil
@@ -320,7 +395,10 @@ module Garnet::Editor
       return false unless result
       @worker.try &.join
       @worker = nil
-      raise result if result.is_a?(Exception)
+      if result.is_a?(Exception)
+        @import_error = result
+        raise result
+      end
       candidate, artifacts = result.candidate, result.artifacts
       begin
         require_saved
@@ -338,6 +416,7 @@ module Garnet::Editor
         end.to_h
       rescue error
         @added.try { |sidecar| File.delete?(sidecar) }
+        @import_error = error
         raise error
       ensure
         @added = nil
@@ -345,6 +424,9 @@ module Garnet::Editor
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
       @data_files = data_files
       @asset_files = asset_files
+      # Import settings reopen from the new sidecars when next asked for.
+      @sidecar_files.clear
+      @import_error = nil
       # The documents were reopened, so recorded transactions no longer apply.
       @transactions.clear
       true
@@ -369,6 +451,9 @@ module Garnet::Editor
 
     # The transaction target for document *id*, opening it if needed.
     def target(id : String) : TransactionTarget
+      if sidecar = sidecar_entry?(id)
+        return AssetTarget.new(import_settings(id), ImportSettingsType.new(@database.importer?(sidecar.kind)), @registry)
+      end
       entry = @database.entry(id)
       if entry.kind == "scene"
         SceneTarget.new(scene(entry.reference))
@@ -380,6 +465,10 @@ module Garnet::Editor
 
     # The transaction target for document *id* if it is open, else nil.
     def open_target?(id : String) : TransactionTarget?
+      if sidecar = sidecar_entry?(id)
+        type = ImportSettingsType.new(@database.importer?(sidecar.kind))
+        return open_document?(id).try { |file| AssetTarget.new(file, type, @registry) }
+      end
       reference = @database.entry?(id).try(&.reference) || id
       if scene = @scenes[reference]?
         SceneTarget.new(scene)
@@ -426,6 +515,12 @@ module Garnet::Editor
       @project.open_scene(reference, @registry, @database, @artifacts)
     end
 
+    # Whether every open scene and document is saved.
+    def saved? : Bool
+      @scenes.each_value.none?(&.dirty?) && @data_files.each_value.none?(&.dirty?) &&
+        @asset_files.each_value.none?(&.dirty?) && @sidecar_files.each_value.none?(&.dirty?)
+    end
+
     private def require_saved : Nil
       if unsaved = @scenes.find { |_, scene| scene.dirty? }
         raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
@@ -435,6 +530,9 @@ module Garnet::Editor
       end
       if unsaved = @asset_files.find { |_, file| file.dirty? }
         raise IO::Error.new("Save #{unsaved[0]} before refreshing project assets")
+      end
+      if unsaved = @sidecar_files.find { |_, file| file.dirty? }
+        raise IO::Error.new("Apply or revert the import settings in #{unsaved[0]} before refreshing project assets")
       end
     end
 

@@ -1034,6 +1034,49 @@ Projects use every importer their editor build links
 `garnet asset list|import|move|reimport|settings` and over MCP as
 `list_assets`, `set_import_settings` and `reimport_asset`.
 
+### Asset library services
+
+Library modes (such as `garnet-editor-assets`), the Project dock, the MCP
+server and the CLI share these host services. The search, reference
+graph, moves and import log come from `Content::AssetDatabase` (see the
+content README):
+
+- **Import settings as a document.** `ProjectSession#import_settings(id)`
+  opens an asset's sidecar settings as an `ImportSettingsDocument`
+  (`set`, `unset`, `set_platform`, `unset_platform`, `replace`), checked by
+  its importer (domain code `invalid_setting`). Its reference is the
+  sidecar's asset path (`#sidecar_reference`, such as
+  `textures/hero.png.garnet.json`), which works anywhere a document
+  reference does: `#document`, `#transact`, `DocumentTarget` and the MCP
+  document tools. Edits are undoable and unsaved until saved; saving
+  writes the sidecar, and `#poll` then reimports once every document is
+  saved (`#reimport_requested?`).
+- **Keeping the last good import.** `Project#prepare` falls back to an
+  asset's last good artifact when its new import fails, so one broken asset
+  no longer blocks a refresh. `ProjectSession#import_failures` lists the
+  assets whose latest import failed; an asset that never imported still
+  fails the import with an `ImportFailure` naming it (`#import_error`).
+- **`AssetOperations`** (`Context#asset_operations`): batches of
+  `set_settings`, `set_platform_override`, `replace_settings`, `move`,
+  `rename`, `trash`, `restore` and `reimport`, applied all or nothing as one
+  undo step (`#undo`, `#redo`, `#revision`). Moves keep GUIDs and IDs and
+  rewrite references by path; `#plan` lists what a batch would change, for
+  confirmations; trash refuses while other assets depend on the asset
+  unless `force`. `#details` and `#status` describe an asset for tools, and
+  `#reimport_in_background` reimports on the job runner. Errors carry
+  domain `assets` codes (`AssetOperations::ERROR_CODES`). Headless:
+  `garnet asset find QUERY` and `garnet asset operations FILE [--dry-run]`.
+- **`AssetPicker`** (`Context#asset_picker`): a reference field asks for an
+  asset with `Context#pick_asset(label, kinds:) { |reference| ... }`; the
+  editor switches to the picker's `provider` mode, which answers with
+  `Context#choose_asset` (or `#cancel_asset_pick`) and switches back. The
+  Scenes inspector's asset reference fields show **Browse** when a
+  provider is registered.
+- **`ThumbnailCache`** (`Context#thumbnails`): textures for asset
+  thumbnails, made on the job runner from `Content::ThumbnailTask`s and kept
+  by their key. `#texture` returns nil until one is ready; `#revision`
+  says when to look again.
+
 ### Code mode: language server and debugger
 
 The Code mode edits the project's files with `garnet-code-editor`. The
@@ -1332,6 +1375,8 @@ tools:
 | `list_documents`, `get_document`, `create_document` | List, read or create any registered editable [asset document](#editable-asset-documents) |
 | `apply_document_operations`, `undo_document`, `redo_document`, `save_document`, `get_document_schema` | Apply revision-checked operations, undo/redo, save or fetch the JSON Schema of any registered document kind |
 | `apply_transaction`, `undo_transaction`, `redo_transaction`, `list_transactions` | Apply operations to several scenes and documents as one all-or-nothing [transaction](#multi-document-transactions) (optionally `dry_run`), and step or list transactions |
+| `find_assets`, `get_asset` | Search the asset library (`kind:texture in:ui -is:used`) and describe an asset: settings, sidecar document, import status, uses and used-by |
+| `plan_asset_operations`, `apply_asset_operations`, `undo_asset_operations`, `redo_asset_operations`, `list_trashed_assets` | [Asset library](#asset-library-services) changes: settings, moves and renames that keep references, trash and restore, reimport |
 | `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |

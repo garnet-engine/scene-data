@@ -1929,6 +1929,7 @@ class Garnet::Editor::Workspace
           @inspector_dirty = true
         end
       end
+      browse_asset(row, id, type, info, asset_type)
     else
       commit = ->(val : JSON::Any) do
         if bound = binding
@@ -2035,6 +2036,20 @@ class Garnet::Editor::Workspace
     action_choices(section, id, info, property) if info.kind.action?
     custom = @extensions.control(property) { |value| command { viewport.cancel; property.submit(value) } }
     section << custom if custom
+  end
+
+  # A Browse button that asks the asset picker's provider mode (such as
+  # Assets) for an asset of *kind* and sets the field to the answer.
+  private def browse_asset(row : Entity, id : String, type : String, info : D::Field, kind : String) : Nil
+    context = @mode_context || return
+    return unless context.asset_picker.provider
+    key = info.key
+    label = "#{field_label(info)} of #{id}"
+    row << button("Browse", variant: :quiet, test_id: "browse:#{type}:#{key}") do
+      context.pick_asset(label, kinds: [kind]) do |chosen|
+        command { submit_property(E::Property.new(document, id, type, key), JSON::Any.new(chosen)) }
+      end
+    end
   end
 
   private def value_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
