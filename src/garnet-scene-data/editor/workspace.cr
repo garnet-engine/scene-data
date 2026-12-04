@@ -489,6 +489,10 @@ class Garnet::Editor::Workspace
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && (selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+    c.register("scene.create_prefab", "Make Reusable Scene from Selection", category: "Scene", mode: scenes,
+      enabled: -> { !@project_session.nil? && !selected_ids.empty? }) do
+      create_prefab(unused_asset_id((selection || "prefab").split('/').last))
+    end
     c.register("scene.revert_overrides", "Revert Overrides", category: "Scene", mode: scenes,
       enabled: -> { selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false }) { revert_overrides }
     c.register("scene.preview", "Preview Scene", category: "Scene", mode: scenes) { play }
@@ -787,6 +791,7 @@ class Garnet::Editor::Workspace
       @profile = session.project.profiles.first?.try(&.id) unless session.project.profiles.any? { |profile| profile.id == @profile }
       load_scene(session.active)
       log("Refreshed project assets")
+      finish_prefab
     end
     return unless job = @build
     if @player_started
@@ -1964,7 +1969,10 @@ class Garnet::Editor::Workspace
     row << U::Bind.new(bound)
     if inherited
       if document.overridden?(id, type, info.key)
-        row << button("Reset", variant: :quiet) do
+        if @project_session
+          row << button("Apply", variant: :quiet, test_id: "apply:#{type}:#{info.key}") { apply_to_source(id, type, info.key) }
+        end
+        row << button("Reset", variant: :quiet, test_id: "revert:#{type}:#{info.key}") do
           viewport.cancel
           property.reset
         end

@@ -98,13 +98,25 @@ module Garnet::Editor
     def create_variant(id : String, path : String, base : String, overrides : JSON::Any? = nil) : Nil
       raise IO::Error.new("Project assets are already being imported") if refreshing?
       root = @registry.asset_root_id?(base) || raise ArgumentError.new("#{base} is not a scene asset")
-      file = File.join(@database.root, path)
-      raise IO::Error.new("#{path} already exists") if File.exists?(file)
+      raise IO::Error.new("#{path} already exists") if File.exists?(File.join(@database.root, path))
       node = {"id" => JSON::Any.new(root), "instance" => JSON::Any.new(base)}
       overrides.try &.as_h.each do |key, value|
         node[key] = value.clone if SceneData::Draft::INSTANCE_EDIT_KEYS.includes?(key)
       end
-      document = JSON::Any.new({"version" => JSON::Any.new(1_i64), "root" => JSON::Any.new(node)})
+      write_scene_asset(id, path, JSON::Any.new({"version" => JSON::Any.new(1_i64), "root" => JSON::Any.new(node)}))
+    end
+
+    # Writes scene *document* (such as `SceneData::Document#extract_prefab`
+    # made) as a new scene asset at asset path *path*, then tracks it as
+    # *id* and imports in the background like `#add_asset`.
+    def create_scene_asset(id : String, path : String, document : JSON::Any) : Nil
+      raise IO::Error.new("Project assets are already being imported") if refreshing?
+      raise IO::Error.new("#{path} already exists") if File.exists?(File.join(@database.root, path))
+      write_scene_asset(id, path, document)
+    end
+
+    private def write_scene_asset(id : String, path : String, document : JSON::Any) : Nil
+      file = File.join(@database.root, path)
       Dir.mkdir_p(File.dirname(file))
       Garnet::Editor.write_atomic(file) { |io| io << document.to_pretty_json << "\n" }
       begin

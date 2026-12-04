@@ -553,7 +553,19 @@ for each overridden component, **Restore** for removed components and nodes,
 overrides, written next to it). Applying saves the source scene. Edits of an
 open source scene show in the scenes that place it when you switch back to
 them. The `scene.apply_to_source` and `scene.revert_overrides` commands act
-on the selection.
+on the selection. An overridden field has its own **Apply** and **Reset**,
+and a placement lists every override (`Document#instance_changes`), each
+with **Apply** and **Revert**; MCP's `get_overrides` returns the same list
+as `changes`.
+
+**Make Reusable Scene from Selection** (`scene.create_prefab`, or MCP's
+`create_prefab` with an ID) turns sibling nodes and their children into a
+scene asset written next to the open scene. `Document#extract_prefab`
+makes its document: one node's subtree becomes the scene, several go under
+a new root, and references between them follow their new IDs. Once the
+asset is imported, `Document#replace_with_instance` puts a placement of it
+where the nodes were, as one undo, so every node stays where it was.
+`Document#create_prefab` does both against a registry directly.
 
 The project's mesh, visibility and turn-action types are annotated. The mesh
 has an `emission` color and a `finish` enum, which the Inspector edits with

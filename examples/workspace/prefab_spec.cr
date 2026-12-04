@@ -154,4 +154,56 @@ describe "placed scenes in the editor" do
       session["workshop.beacon"].dirty?.should be_true
     end
   end
+  it "makes a reusable scene from the selection and replaces it with a placement once imported" do
+    with_prefab_project do |editor, url, root, session|
+      positions = %w[crate floor].to_h { |id| {id, Garnet::Scene.new.world_position_3d(editor.document.preview[id])} }
+      editor.select_nodes(%w[floor crate])
+      editor.document.apply(Garnet::SceneData::Operation.rename("crate", "Moved crate"))
+      result = PrefabFixture.call(editor, url, "create_prefab", {"id" => JSON::Any.new("workshop.yard")})
+      result["isError"].as_bool.should be_true
+      result["content"][0]["text"].as_s.should contain("Save")
+      editor.run_command("workspace.save_all").should be_true
+
+      PrefabFixture.call(editor, url, "create_prefab", {"id" => JSON::Any.new("workshop.yard")})["isError"].as_bool.should be_false
+      PrefabFixture.wait_for_import(editor, 1)
+      saved = JSON.parse(File.read(File.join(root, "scenes", "yard.json")))
+      saved["root"]["children"].as_a.map(&.["id"].as_s).should eq(%w[floor crate])
+      # scene.create_prefab names the scene after the current node, numbered when taken.
+      editor.unused_asset_id("yard").should eq("workshop.yard_2")
+
+      ids = editor.document.nodes.map(&.id)
+      ids.should_not contain("crate")
+      ids.should contain("yard/crate")
+      editor.document.instance_asset("yard").should eq("workshop.yard")
+      editor.selection.should eq("yard")
+      # The placement keeps every node where it was.
+      %w[crate floor].each do |id|
+        moved = Garnet::Scene.new.world_position_3d(editor.document.preview["yard/#{id}"]) - positions[id]
+        moved.length.should be < 0.0001
+      end
+      editor.document.undo.should be_true
+      editor.document.nodes.map(&.id).should contain("crate")
+      editor.document.redo.should be_true
+
+      # Each override is listed and applied or reverted on its own.
+      editor.document.apply([
+        Garnet::SceneData::Operation.set("yard/crate", "garnet.transform3d", "y", JSON::Any.new(3.0)),
+        Garnet::SceneData::Operation.set("yard/floor", "garnet.transform3d", "y", JSON::Any.new(-1.0)),
+      ])
+      overrides = PrefabFixture.call(editor, url, "get_overrides", {"node" => JSON::Any.new("yard")})["structuredContent"]
+      overrides["changes"].as_a.map { |change| {change["node"].as_s, change["key"].as_s} }.should eq([{"yard/crate", "y"}, {"yard/floor", "y"}])
+      router = Garnet::UI::Router.new
+      editor.select_node("yard")
+      PrefabFixture.click(editor, router, "revert-change:yard/floor:garnet.transform3d:y")
+      editor.document.overridden?("yard/floor", "garnet.transform3d", "y").should be_false
+      editor.document.overridden?("yard/crate", "garnet.transform3d", "y").should be_true
+      PrefabFixture.click(editor, router, "apply-change:yard/crate:garnet.transform3d:y")
+      editor.document.overridden?("yard/crate", "garnet.transform3d", "y").should be_false
+      yard = JSON.parse(File.read(File.join(root, "scenes", "yard.json")))
+      crate = yard["root"]["children"].as_a.find!(&.["id"].==("crate"))
+      crate["components"].as_a.find!(&.["type"].==("garnet.transform3d"))["values"]["y"].should eq(3.0)
+      session.scene("workshop.yard").dirty?.should be_false
+      router.close
+    end
+  end
 end

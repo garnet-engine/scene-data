@@ -4,6 +4,9 @@ require "./workspace"
 # hierarchy and inspector, applying overrides to the source scene or
 # reverting them, creating variants, and following edits of source scenes.
 class Garnet::Editor::Workspace
+  # The scene, nodes and asset of a `#create_prefab` waiting for its import.
+  @pending_prefab : Tuple(String, Array(String), String)?
+
   # Copies the overrides of *id* (field *key* of component *type*, all of
   # *type*, or all of the node: see `SceneData::Operation.revert`) into the
   # source scene, saves it, and reverts them here as one undoable edit so
@@ -43,6 +46,66 @@ class Garnet::Editor::Workspace
     session.create_variant(id, path, base, document.instance_overrides(placement))
     log("Creating variant #{id} of #{base} at #{path}")
     path
+  end
+
+  # Makes the selected nodes (siblings, with their children) a reusable
+  # scene: writes it as scene asset *id* next to the scene being edited
+  # (or at asset path *path*) and imports it in the background. Once the
+  # import finishes the nodes are replaced with a placement of it, as one
+  # undo (see `SceneData::Document#replace_with_instance`). The open scenes
+  # must be saved first. Returns the asset path.
+  def create_prefab(id : String, ids : Enumerable(String) = selected_ids, path : String? = nil) : String
+    session = @project_session || raise ArgumentError.new("Making a reusable scene needs a project")
+    raise ArgumentError.new("Enter an ID for the reusable scene") if id.empty?
+    nodes = ids.to_a
+    local = id.split(/[\/.]/).last
+    template = document.extract_prefab(nodes, local.empty? ? id : local)
+    path ||= Path.posix(session.asset_path(session.active_id)).parent.join("#{local.gsub(/[^A-Za-z0-9_.-]/, "_")}.json").to_s
+    session.create_scene_asset(id, path, template)
+    @pending_prefab = {session.active_id, nodes, id}
+    log("Making #{id} at #{path} from #{nodes.join(", ")}")
+    path
+  end
+
+  # A scene asset ID for a reusable scene named *name*, in the namespace
+  # of the scene being edited (`workshop.crate` next to `workshop.main`),
+  # numbered when it is taken.
+  def unused_asset_id(name : String) : String
+    session = @project_session || return name
+    prefix = session.active_id.rpartition('.')[0]
+    stem = prefix.empty? ? name : "#{prefix}.#{name}"
+    id = stem
+    counter = 2
+    while session.database.entry?(id)
+      id = "#{stem}_#{counter}"
+      counter += 1
+    end
+    id
+  end
+
+  # Replaces the nodes `#create_prefab` used with a placement of the new
+  # scene once its import is published.
+  private def finish_prefab : Nil
+    scene, nodes, asset = @pending_prefab || return
+    @pending_prefab = nil
+    session = @project_session || return
+    return unless session.active_id == scene && @registry.scene_asset_source?(asset)
+    placement = document.replace_with_instance(nodes, asset)
+    select_node(placement)
+    log("Placed #{asset} as #{placement}")
+  rescue error : D::Error
+    report(error)
+  end
+
+  # Applies one change of a placed instance's (see
+  # `SceneData::Document#instance_changes`) to its source scene.
+  def apply_change(change : D::InstanceChange) : String
+    apply_to_source(change.node, change.component, change.key)
+  end
+
+  # Reverts one change of a placed instance's.
+  def revert_change(change : D::InstanceChange) : Nil
+    revert_overrides(change.node, change.component, change.key)
   end
 
   private def override_scope(node : String, type : String?, key : String?) : String
@@ -102,7 +165,38 @@ class Garnet::Editor::Workspace
     document.removed_nodes(id).each do |removed|
       removed_row("Removed node #{removed}", "restore-node:#{removed}") { revert_overrides(removed) }
     end
+    changes_list(id)
     variant_form(id) if @project_session
+  end
+
+  # Every field and component override of placement *id*, each with its
+  # own Apply and Revert.
+  private def changes_list(placement : String) : Nil
+    changes = document.instance_changes(placement).reject(&.kind.removed_node?)
+    return if changes.empty?
+    @inspector << label("Overrides (#{changes.size})", muted: true, size: 12_f32)
+    changes.each do |change|
+      key = [change.node, change.component, change.key].compact.join(":")
+      row = inline
+      row << label(change_text(placement, change), size: 12_f32)
+      row << spacer
+      if @project_session
+        row << button("Apply", variant: :quiet, test_id: "apply-change:#{key}") { apply_change(change) }
+      end
+      row << button("Revert", variant: :quiet, test_id: "revert-change:#{key}") { revert_change(change) }
+      @inspector << row
+    end
+  end
+
+  private def change_text(placement : String, change : D::InstanceChange) : String
+    node = change.node == placement ? "root" : change.node.lchop("#{placement}/")
+    type = change.component.try { |component| component_name(component) }
+    case change.kind
+    when .value?             then "#{node} · #{type}.#{change.key}"
+    when .added_component?   then "#{node} · added #{type}"
+    when .removed_component? then "#{node} · removed #{type}"
+    else                          "added node #{node}"
+    end
   end
 
   private def removed_row(text : String, test_id : String, &restore : ->) : Nil
