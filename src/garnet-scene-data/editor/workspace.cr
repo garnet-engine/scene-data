@@ -1073,6 +1073,8 @@ class Garnet::Editor::Workspace
     if @filtered_assets != @asset_filter.buffer.text
       @filtered_assets = @asset_filter.buffer.text
       build_project
+    else
+      sync_thumbnails
     end
     if @filtered_palette != @palette_filter.buffer.text
       @filtered_palette = @palette_filter.buffer.text
@@ -2661,35 +2663,36 @@ class Garnet::Editor::Workspace
   @asset_kind : String?
   @asset_grid = true
   @project_menus = [] of Entity
-  @thumbnails = {} of String => G::Texture?
+  @project_thumbnails = 0_u64
+  @own_thumbnails : E::ThumbnailCache?
 
   # The asset browser: folders, a kind filter, and the assets of the open
   # folder (or every match while searching) as a thumbnail grid or a list.
+  # The search box takes the library's query language
+  # (`Content::AssetQuery`: words, `kind:`, `ext:`, `in:`, `uses:`,
+  # `usedby:`, `is:`, `-` to negate), as the Assets mode does.
   private def build_project : Nil
     @project_entries.children.to_a.each &.kill!
     @project_menus.each &.kill!
     @project_menus.clear
+    @project_thumbnails = project_thumbnails.revision
     if session = @project_session
       database = session.database
-      query = @filtered_assets.downcase
+      query = @filtered_assets.strip
       entries = database.entries.sort_by(&.path)
       @project_entries << asset_toolbar(entries.map(&.kind).uniq.sort!)
-      if query.empty?
-        asset_folders(entries).each do |folder|
-          @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
-            @asset_folder = folder
-            build_project
-          end
-        end
-      end
-      visible = entries.select do |asset|
-        next false if (kind = @asset_kind) && asset.kind != kind
-        if query.empty?
-          asset_dir(asset.path) == @asset_folder
-        else
-          asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
-        end
-      end
+      visible = if query.empty?
+                  asset_folders(database).each do |folder|
+                    @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
+                      @asset_folder = folder
+                      build_project
+                    end
+                  end
+                  entries.select { |asset| asset_dir(asset.path) == @asset_folder }
+                else
+                  asset_matches(database, query)
+                end
+      visible.select! { |asset| asset.kind == @asset_kind } if @asset_kind
       if @asset_grid
         grid = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
         visible.each { |asset| grid << asset_tile(database, asset) }
@@ -2702,6 +2705,38 @@ class Garnet::Editor::Workspace
     elsif sample = @sample_asset
       @project_entries << asset_row(sample[0], sample[1], true, test_id: "asset:#{sample[0].split('.').last}")
     end
+  end
+
+  # The assets matching search *query*, or none (and why) when the query
+  # is not valid.
+  private def asset_matches(database : Content::AssetDatabase, query : String) : Array(Content::AssetDatabase::Entry)
+    database.find(query)
+  rescue error : ArgumentError
+    message = error.message || "Invalid search"
+    @project_entries << label(message, muted: true, size: 12_f32).tap do |text|
+      text << U::Semantics.new(:text, message, test_id: "asset-search-error")
+    end
+    [] of Content::AssetDatabase::Entry
+  end
+
+  # Searches the Project dock's assets for *query* (see `#build_project`),
+  # as typing in its search box does.
+  def asset_search(query : String) : Nil
+    @asset_filter.buffer.replace_all(query)
+  end
+
+  # Asset thumbnails, made in the background and shared with the other
+  # modes (`Context#thumbnails`).
+  private def project_thumbnails : E::ThumbnailCache
+    @mode_context.try(&.thumbnails) || (@own_thumbnails ||= E::ThumbnailCache.new(job_runner))
+  end
+
+  # Rebuilds the asset browser (and an inspected asset) when thumbnails
+  # it waits for are ready.
+  private def sync_thumbnails : Nil
+    return if project_thumbnails.revision == @project_thumbnails
+    build_project
+    @inspector_dirty = true if @asset_selected
   end
 
   # The open folder's path, the kind filter and the grid/list switch.
@@ -2733,14 +2768,9 @@ class Garnet::Editor::Workspace
   end
 
   # The folders directly inside the open folder.
-  private def asset_folders(entries : Array(Content::AssetDatabase::Entry)) : Array(String)
+  private def asset_folders(database : Content::AssetDatabase) : Array(String)
     prefix = @asset_folder.empty? ? "" : "#{@asset_folder}/"
-    entries.compact_map do |asset|
-      next unless asset.path.starts_with?(prefix)
-      rest = asset.path[prefix.size..]
-      slash = rest.index('/') || next
-      "#{prefix}#{rest[0, slash]}"
-    end.uniq.sort!
+    database.folders.select { |folder| folder.starts_with?(prefix) && !folder.lchop(prefix).includes?('/') }
   end
 
   private def asset_dir(path : String) : String
@@ -2794,17 +2824,10 @@ class Garnet::Editor::Workspace
     end
   end
 
-  # The decoded thumbnail of *asset*, cached by its revision and settings;
-  # nil when its importer makes none or it fails to import.
+  # The thumbnail of *asset*, or nil while it is being made or when its
+  # importer makes none (see `ThumbnailCache`).
   private def thumbnail(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry) : G::Texture?
-    key = "#{asset.guid}:#{asset.revision}:#{asset.settings.to_json}"
-    return @thumbnails[key] if @thumbnails.has_key?(key)
-    @thumbnails[key] = begin
-      database.thumbnail(asset.reference).try { |bytes| G::Thumbnail.decode(bytes) }.try { |image| G::Texture.new(image) }
-    rescue error
-      log("No thumbnail for #{asset.reference}: #{error.message}")
-      nil
-    end
+    project_thumbnails.texture(database, asset.reference)
   end
 
   # The asset's import settings, from its importer's fields; a change

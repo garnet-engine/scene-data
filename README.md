@@ -1073,9 +1073,16 @@ CI covers this end to end on a GPU-less runner with Mesa llvmpipe.
 
 With a project open, the Project dock browses its assets: folders from the
 asset paths (with a path bar back up), a kind filter, and a thumbnail grid
-or a list (search shows matches from every folder). Thumbnails come from
-each importer (`AssetDatabase#thumbnail`) in the `Graphics::Thumbnail`
-format; linked format shards make them for textures and for models.
+or a list. Search shows matches from every folder and takes the asset
+library's query language (`AssetDatabase#find`: words, `kind:`, `ext:`,
+`in:`, `uses:`, `usedby:`, `is:used|named|failed|stale|missing`, `-` to
+negate), as the Assets mode does; an invalid query says why. Thumbnails
+come from each importer (`AssetDatabase#thumbnail`) in the
+`Graphics::Thumbnail` format, made in the background by the
+`ThumbnailCache` every mode shares (`Context#thumbnails`); a tile shows
+its kind's initial until its thumbnail is ready. Linked format shards
+make them for textures and for models. Thumbnail jobs are routine
+(`Workspace#routine_job?`): the status bar and console leave them out.
 Selecting an asset shows its thumbnail and, under **Import Settings**, the
 fields its importer declares (`Content::SettingField`); changing one writes
 the sidecar and reimports in the background (`ProjectSession#update_asset_settings`).

@@ -25,8 +25,8 @@ class Garnet::Editor::Workspace
   protected def poll_background_jobs : Nil
     job_runner.poll.each do |job|
       case job.state
-      when .succeeded? then log("Finished #{job.title}")
-      when .cancelled? then log("Cancelled #{job.title}")
+      when .succeeded? then log("Finished #{job.title}") unless routine_job?(job)
+      when .cancelled? then log("Cancelled #{job.title}") unless routine_job?(job)
       when .failed?
         error = job.error
         @log.error { "#{job.title} failed: #{error.try(&.message) || "unknown error"}" }
@@ -35,10 +35,17 @@ class Garnet::Editor::Workspace
     refresh_jobs_popup
   end
 
+  # Whether *job* is routine upkeep, such as making an asset thumbnail,
+  # that the status bar and console leave out (a failure is still logged).
+  def routine_job?(job : E::Job) : Bool
+    job.category == E::ThumbnailCache::CATEGORY
+  end
+
   # The status-bar text for jobs: the first running job's title and
-  # progress and how many more wait, or nil when none is active.
+  # progress and how many more wait, or nil when none is active. Routine
+  # jobs (`#routine_job?`) don't count.
   def jobs_status : String?
-    active = job_runner.jobs.reject(&.finished?)
+    active = job_runner.jobs.reject { |job| job.finished? || routine_job?(job) }
     first = active.find(&.state.running?) || active.first? || return
     text = "#{first.title} #{(first.fraction * 100).round.to_i}%"
     text += " · #{first.message}" if first.message

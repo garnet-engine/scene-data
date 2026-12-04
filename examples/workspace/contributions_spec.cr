@@ -234,7 +234,25 @@ describe Garnet::Editor::Contributions do
       click(editor, router, test_id: "asset-folder:notes")
       shown = frame(editor)
       shown.find(test_id: "asset:#{note.reference}").size.should eq(1)
-      shown.find(test_id: "thumbnail:#{note.reference}").size.should eq(1)
+      # The shared thumbnail cache makes it in the background; the tile
+      # shows the kind's initial until then.
+      deadline = Time.instant + 10.seconds
+      until frame(editor).find(test_id: "thumbnail:#{note.reference}").size == 1
+        raise "The thumbnail was never made" if Time.instant > deadline
+        sleep 5.milliseconds
+      end
+      editor.mode_context.thumbnails.state(session.database, note.reference).ready?.should be_true
+
+      # Search uses the asset library's query language.
+      editor.asset_search("kind:note")
+      shown = frame(editor)
+      shown.find(test_id: "asset:#{note.reference}").size.should eq(1)
+      shown.find(test_id: "asset:workshop.main").should be_empty
+      editor.asset_search("-kind:note in:notes")
+      frame(editor).find(test_id: "asset:#{note.reference}").should be_empty
+      editor.asset_search("colour:red")
+      frame(editor).find(test_id: "asset-search-error").first[Garnet::UI::Semantics].label.to_s.should contain("Unknown search field")
+      editor.asset_search("")
 
       click(editor, router, test_id: "asset-view")
       frame(editor).find(test_id: "thumbnail:#{note.reference}").should be_empty
@@ -319,7 +337,7 @@ describe Garnet::Editor::JobRunner do
       frame(editor).find(test_id: "status:editor.jobs").should be_empty
 
       editor.run_command("jobs.clear_finished").should be_true
-      editor.job_runner.jobs.should be_empty
+      editor.job_runner.jobs.reject { |job| editor.routine_job?(job) }.should be_empty
       editor.run_command("jobs.show").should be_true
       editor.jobs_popup_open?.should be_false
       editor.commands["jobs.cancel_all"].enabled?.should be_false
