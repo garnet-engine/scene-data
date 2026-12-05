@@ -103,10 +103,107 @@ class Garnet::Editor::Workspace
   end
 
   private def structure(box : Entity, info : D::Field, value : JSON::Any, path : String, commit : Proc(JSON::Any, Nil)) : Nil
-    if info.kind.record?
+    case info.kind
+    when .record?
       record_entries(box, info, value.as_h? || {} of String => JSON::Any, path, commit)
+    when .map?
+      map_entries(box, info, value.as_h? || {} of String => JSON::Any, path, commit)
+    when .bit_flags?
+      bit_flags_entries(box, info, value.as_a? || [] of JSON::Any, path, commit)
+    when .tagged_union?
+      tagged_union_entries(box, info, value.as_h? || {} of String => JSON::Any, path, commit)
     else
       array_items(box, info, value.as_a? || [] of JSON::Any, path, commit)
+    end
+  end
+
+  private def map_entries(box : Entity, info : D::Field, entries : Hash(String, JSON::Any), path : String,
+                          commit : Proc(JSON::Any, Nil)) : Nil
+    element = info.element || raise D::Error.new("Map field #{info.key} has no value field")
+    entries.keys.sort!.each do |entry_key|
+      entry_row = inline
+      set = ->(updated : JSON::Any) do
+        copy = entries.dup
+        copy[entry_key] = updated
+        commit.call(JSON::Any.new(copy))
+        nil
+      end
+      nested = [] of Entity
+      value_control(entry_row, element.describe(label: entry_key), entries[entry_key], "#{path}.#{entry_key}",
+        "#{path}.#{entry_key}", on_commit: set, extra_rows: nested)
+      entry_row << button("×", variant: :danger, test_id: "map-remove:#{path}:#{entry_key}") do
+        copy = entries.dup
+        copy.delete(entry_key)
+        commit.call(JSON::Any.new(copy))
+      end
+      box << entry_row
+      nested.each { |extra| box << extra }
+    end
+    box << button("+ Add entry", variant: :quiet, test_id: "map-add:#{path}") do
+      next_key = "key_#{entries.size + 1}"
+      while entries.has_key?(next_key)
+        next_key = "#{next_key}_"
+      end
+      copy = entries.dup
+      copy[next_key] = blank_value(element)
+      commit.call(JSON::Any.new(copy))
+    end
+  end
+
+  private def bit_flags_entries(box : Entity, info : D::Field, items : Array(JSON::Any), path : String,
+                                commit : Proc(JSON::Any, Nil)) : Nil
+    active = items.compact_map(&.as_s?).to_set
+    options = info.options || [] of String
+    options.each do |flag_name|
+      flag_row = inline
+      checked = active.includes?(flag_name)
+      toggle = U::Widgets.checkbox(nil, U::Style.new(layout: L::Style.new(
+        width: L::Length.points(20_f32), height: L::Length.points(20_f32), padding: 2_f32, shrink: 0_f32)), checked: checked)
+      toggle << U::Semantics.new(:checkbox, "#{path}.#{flag_name}", test_id: "flag:#{path}:#{flag_name}")
+      toggle[U::Interactive].state.on(:click) do |event|
+        event.defer do
+          updated = active.dup
+          if toggle[U::Checked].checked?
+            updated << flag_name
+          else
+            updated.delete(flag_name)
+          end
+          ordered = options.select { |opt| updated.includes?(opt) }.map { |opt| JSON::Any.new(opt) }
+          commit.call(JSON::Any.new(ordered))
+        end
+      end
+      flag_row << toggle
+      flag_row << label(flag_name.tr("_", " "), size: 12_f32)
+      box << flag_row
+    end
+  end
+
+  private def tagged_union_entries(box : Entity, info : D::Field, entries : Hash(String, JSON::Any), path : String,
+                                   commit : Proc(JSON::Any, Nil)) : Nil
+    variants = info.variants || return
+    disc = info.tag_field || "type"
+    current_tag = entries[disc]?.try(&.as_s?) || variants.first.tag
+    tag_row = inline
+    tag_field = D::Field.choice(disc, variants.map(&.tag), default: JSON::Any.new(current_tag), label: disc)
+    set_tag = ->(updated : JSON::Any) do
+      new_tag = updated.as_s
+      if chosen = variants.find { |v| v.tag == new_tag }
+        fresh = {disc => JSON::Any.new(new_tag)}
+        chosen.fields.each { |child| fresh[child.key] = blank_value(child) }
+        commit.call(JSON::Any.new(fresh))
+      end
+      nil
+    end
+    value_control(tag_row, tag_field, JSON::Any.new(current_tag), path, "#{path}.#{disc}", on_commit: set_tag)
+    box << tag_row
+    if active_variant = variants.find { |v| v.tag == current_tag }
+      synthetic = D::Field.record(info.key, active_variant.fields)
+      record_entries(box, synthetic, entries, path, ->(updated : JSON::Any) do
+        copy = (updated.as_h? || {} of String => JSON::Any).dup
+        copy[disc] = JSON::Any.new(current_tag)
+        commit.call(JSON::Any.new(copy))
+        nil
+      end)
     end
   end
 
@@ -179,22 +276,46 @@ class Garnet::Editor::Workspace
     if value = field.default
       return value
     end
+    blank_scalar(field) || blank_structured(field) || blank_components(field.kind) || JSON::Any.new("")
+  end
+
+  private def blank_scalar(field : D::Field) : JSON::Any?
     case field.kind
-    when .boolean? then JSON::Any.new(false)
-    when .number?  then JSON::Any.new(field.minimum || 0.0)
-    when .enum?    then JSON::Any.new(field.options.try(&.first?) || "")
-    when .array?   then JSON::Any.new([] of JSON::Any)
-    when .action?  then JSON::Any.new(nil)
+    when .boolean?             then JSON::Any.new(false)
+    when .integer?             then JSON::Any.new((field.minimum || 0.0).round.to_i64)
+    when .number?, .time_span? then JSON::Any.new(field.minimum || 0.0)
+    when .enum?                then JSON::Any.new(field.options.try(&.first?) || "")
+    when .action?              then JSON::Any.new(nil)
+    end
+  end
+
+  private def blank_structured(field : D::Field) : JSON::Any?
+    case field.kind
+    when .array?, .set?, .bit_flags?, .tag_container?
+      JSON::Any.new([] of JSON::Any)
+    when .map?
+      JSON::Any.new({} of String => JSON::Any)
     when .record?
       JSON::Any.new(field.fields.to_h { |child| {child.key, blank_value(child)} })
-    else
-      blank_components(field.kind) || JSON::Any.new("")
+    when .tagged_union?
+      blank_tagged_union(field)
     end
+  end
+
+  private def blank_tagged_union(field : D::Field) : JSON::Any
+    first = field.variants.try(&.first?) || return JSON::Any.new({} of String => JSON::Any)
+    disc = field.tag_field || "type"
+    result = {disc => JSON::Any.new(first.tag)}
+    first.fields.each { |child| result[child.key] = blank_value(child) }
+    JSON::Any.new(result)
   end
 
   # An identity quaternion, opaque white, or zeros for other vectors.
   private def blank_components(kind : D::FieldKind) : JSON::Any?
     count = kind.components || return
+    if kind.i_vec2?
+      return JSON::Any.new(Array.new(count) { JSON::Any.new(0_i64) })
+    end
     parts = if kind.quaternion?
               [0.0, 0.0, 0.0, 1.0]
             elsif kind.color?

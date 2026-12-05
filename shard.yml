@@ -3,6 +3,12 @@ version: 0.1.0
 crystal: ">= 1.19.1"
 license: MIT
 dependencies:
+  garnet-reflect:
+    github: garnet-engine/reflect
+    branch: main
+  garnet-expression:
+    github: garnet-engine/expression
+    branch: main
   garnet-ecs:
     github: garnet-engine/ecs
     branch: main
