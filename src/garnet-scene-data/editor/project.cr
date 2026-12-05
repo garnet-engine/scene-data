@@ -210,6 +210,12 @@ module Garnet::Editor
         kind = case ext
                when ".glb", ".gltf"
                  "model"
+               when ".tmj", ".tmx"
+                 "tilemap"
+               when ".tsj", ".tsx"
+                 "tileset"
+               when ".ase", ".aseprite"
+                 "spritesheet"
                when ".png", ".jpg", ".jpeg", ".tga", ".bmp"
                  if rel.starts_with?("luts/") || File.basename(rel).downcase.includes?("lut")
                    "lut"
