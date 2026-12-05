@@ -1,5 +1,7 @@
 require "json"
 require "set"
+require "garnet-reflect"
+require "garnet-expression"
 require "garnet-ecs"
 require "garnet-content"
 
@@ -143,3 +145,5 @@ require "./garnet-scene-data/data_importer"
 require "./garnet-scene-data/animation_assets"
 require "./garnet-scene-data/json_schema"
 require "./garnet-scene-data/document_registry"
+require "./garnet-scene-data/reflect_bridge"
+require "./garnet-scene-data/world_environment"

@@ -263,6 +263,36 @@ module Garnet::SceneData
       FieldKind::Quaternion
     end
 
+    # :ditto:
+    def self.kind(type : Garnet::Math::Vec4.class) : FieldKind
+      FieldKind::Vector4
+    end
+
+    # :ditto:
+    def self.kind(type : Garnet::Math::Vec3d.class) : FieldKind
+      FieldKind::Vec3d
+    end
+
+    # :ditto:
+    def self.kind(type : Garnet::Math::IVec2.class) : FieldKind
+      FieldKind::IVec2
+    end
+
+    # :ditto:
+    def self.kind(type : Garnet::Math::Rect.class) : FieldKind
+      FieldKind::Rect
+    end
+
+    # :ditto:
+    def self.kind(type : Time::Span.class) : FieldKind
+      FieldKind::TimeSpan
+    end
+
+    # :ditto:
+    def self.kind(type : Garnet::Animation::Curve.class) : FieldKind
+      FieldKind::Curve
+    end
+
     # Describes a field of Crystal *type*. Used by `Authored`.
     def self.field(key : String, type : T.class, *, minimum : Float64? = nil, maximum : Float64? = nil,
                    default : JSON::Any? = nil, asset : String? = nil, label : String? = nil,
@@ -273,14 +303,31 @@ module Garnet::SceneData
         field(key, {{types[0]}}, minimum: minimum, maximum: maximum, default: default, asset: asset,
           label: label, required: false)
       {% elsif T < ::Enum %}
-        Field.choice(key, T.names.map(&.underscore), required: required, default: default, label: label)
+        {% if T.annotation(::Flags) %}
+          Field.bit_flags(key, T.names.reject { |name| name == "None" || name == "All" }.map(&.underscore),
+            required: required, default: default, label: label)
+        {% else %}
+          Field.choice(key, T.names.map(&.underscore), required: required, default: default, label: label)
+        {% end %}
       {% elsif T < ::Array %}
         Field.array(key, field("item", {{T.type_vars[0]}}, minimum: minimum, maximum: maximum, asset: asset),
           required: required, default: default, label: label)
+      {% elsif T < ::Set %}
+        Field.set(key, field("item", {{T.type_vars[0]}}, minimum: minimum, maximum: maximum, asset: asset),
+          required: required, default: default, label: label)
+      {% elsif T < ::Hash %}
+        Field.map(key, field("value", {{T.type_vars[1]}}, minimum: minimum, maximum: maximum, asset: asset),
+          required: required, default: default, label: label)
       {% elsif T.name.starts_with?("Garnet::SceneData::EntityReference(") %}
         Field.entity(key, {{T.type_vars[0]}}, required: required, default: default, label: label)
+      {% elsif T < Garnet::Reflect::TaggedUnion %}
+        Field.tagged_union(key, T.reflect_variants.map { |variant| Field.variant_from_reflect(variant) },
+          tag_field: T.reflect_tag_field, required: required, default: default, label: label)
       {% elsif T < Authored %}
         Field.record(key, T.scene_fields, required: required, default: default, label: label)
+      {% elsif T < Garnet::Reflect::Object %}
+        Field.record(key, T.reflect_type_info.fields.map { |info| Field.from_reflect(info) },
+          required: required, default: default, label: label)
       {% else %}
         kind = asset ? FieldKind::Asset : kind(T)
         Field.new(key, kind, required, minimum, maximum, default: default, reference_type: asset, label: label)
@@ -335,6 +382,41 @@ module Garnet::SceneData
     end
 
     # :ditto:
+    def self.decode(value : JSON::Any, type : Garnet::Math::Vec4.class, context : Properties) : Garnet::Math::Vec4
+      items = floats(value)
+      Garnet::Math::Vec4.new(items[0], items[1], items[2], items[3])
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : Garnet::Math::Vec3d.class, context : Properties) : Garnet::Math::Vec3d
+      items = value.as_a.map { |item| Properties.number(item) || raise Error.new("Expected a number") }
+      Garnet::Math::Vec3d.new(items[0], items[1], items[2])
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : Garnet::Math::IVec2.class, context : Properties) : Garnet::Math::IVec2
+      items = value.as_a.map { |item| (Properties.number(item) || raise Error.new("Expected an integer")).to_i32 }
+      Garnet::Math::IVec2.new(items[0], items[1])
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : Garnet::Math::Rect.class, context : Properties) : Garnet::Math::Rect
+      items = floats(value)
+      Garnet::Math::Rect.new(items[0], items[1], items[2], items[3])
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : Time::Span.class, context : Properties) : Time::Span
+      seconds = Properties.number(value) || raise Error.new("Expected seconds")
+      Time::Span.new(nanoseconds: (seconds * 1_000_000_000.0).round.to_i64)
+    end
+
+    # :ditto:
+    def self.decode(value : JSON::Any, type : Garnet::Animation::Curve.class, context : Properties) : Garnet::Animation::Curve
+      Garnet::Reflect::Codec.from_json_any(value, Garnet::Animation::Curve)
+    end
+
+    # :ditto:
     def self.decode(value : JSON::Any, type : EntityReference(C).class, context : Properties) : EntityReference(C) forall C
       context.reference(value.as_s, C)
     end
@@ -346,11 +428,29 @@ module Garnet::SceneData
       {% elsif T < ::Number %}
         T.new(Properties.number(value) || raise Error.new("Expected a number"))
       {% elsif T < ::Enum %}
-        T.parse(value.as_s)
+        {% if T.annotation(::Flags) %}
+          acc = T::None
+          value.as_a.each { |item| acc |= T.parse(item.as_s) }
+          acc
+        {% else %}
+          T.parse(value.as_s)
+        {% end %}
       {% elsif T < ::Array %}
         value.as_a.map { |item| decode(item, {{T.type_vars[0]}}, context) }
+      {% elsif T < ::Set %}
+        result = Set({{T.type_vars[0]}}).new
+        value.as_a.each { |item| result << decode(item, {{T.type_vars[0]}}, context) }
+        result
+      {% elsif T < ::Hash %}
+        result = {} of String => {{T.type_vars[1]}}
+        value.as_h.each { |k, v| result[k] = decode(v, {{T.type_vars[1]}}, context) }
+        result
+      {% elsif T < Garnet::Reflect::TaggedUnion %}
+        Garnet::Reflect::Codec.from_json_any(value, T)
       {% elsif T < Authored %}
         T.scene_read(context.nested(value))
+      {% elsif T < Garnet::Reflect::Object %}
+        Garnet::Reflect::Codec.from_json_any(value, T)
       {% else %}
         {% raise "No Garnet::SceneData::Codec.decode for #{T}. Define kind, decode and encode overloads." %}
       {% end %}
@@ -373,7 +473,7 @@ module Garnet::SceneData
 
     # :ditto:
     def self.encode(value : Float32) : JSON::Any
-      JSON::Any.new(value.to_s.to_f64)
+      JSON::Any.new(value.to_f64)
     end
 
     # :ditto:
@@ -383,12 +483,24 @@ module Garnet::SceneData
 
     # :ditto:
     def self.encode(value : ::Enum) : JSON::Any
-      JSON::Any.new(value.to_s.underscore)
+      Garnet::Reflect::Codec.to_json_any(value)
     end
 
     # :ditto:
     def self.encode(value : ::Array) : JSON::Any
       JSON::Any.new(value.map { |item| encode(item) })
+    end
+
+    # :ditto:
+    def self.encode(value : ::Set) : JSON::Any
+      JSON::Any.new(value.map { |item| encode(item) })
+    end
+
+    # :ditto:
+    def self.encode(value : ::Hash(String, _)) : JSON::Any
+      result = {} of String => JSON::Any
+      value.each { |k, v| result[k] = encode(v) }
+      JSON::Any.new(result)
     end
 
     # :ditto:
@@ -399,6 +511,46 @@ module Garnet::SceneData
     # :ditto:
     def self.encode(value : Garnet::Math::Vec3) : JSON::Any
       numbers(value.x, value.y, value.z)
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Math::Vec4) : JSON::Any
+      numbers(value.x, value.y, value.z, value.w)
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Math::Vec3d) : JSON::Any
+      JSON::Any.new([JSON::Any.new(value.x), JSON::Any.new(value.y), JSON::Any.new(value.z)])
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Math::IVec2) : JSON::Any
+      JSON::Any.new([JSON::Any.new(value.x.to_i64), JSON::Any.new(value.y.to_i64)])
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Math::Rect) : JSON::Any
+      numbers(value.x, value.y, value.width, value.height)
+    end
+
+    # :ditto:
+    def self.encode(value : Time::Span) : JSON::Any
+      JSON::Any.new(value.total_seconds)
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Animation::Curve) : JSON::Any
+      Garnet::Reflect::Codec.to_json_any(value)
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Reflect::TaggedUnion) : JSON::Any
+      Garnet::Reflect::Codec.to_json_any(value)
+    end
+
+    # :ditto:
+    def self.encode(value : Garnet::Reflect::Object) : JSON::Any
+      Garnet::Reflect::Codec.to_json_any(value)
     end
 
     # :ditto:

@@ -2206,21 +2206,24 @@ class Garnet::Editor::Workspace
                             *, creating = false, on_commit : Proc(JSON::Any, Nil)? = nil,
                             extra_rows : Array(Entity)? = nil, hooks : FieldHooks? = nil) : Proc(JSON::Any?)
     row << field_name(info)
-    # Arrays and records edit structurally where a change can commit;
-    # forms that collect values on submit edit them as JSON.
-    if (info.kind.array? || info.kind.record?) && (commit = on_commit)
+    # Arrays, sets, maps, bitflags, records, and tagged unions edit structurally
+    # where a change can commit; forms that collect values on submit edit as JSON.
+    if (info.kind.array? || info.kind.set? || info.kind.map? || info.kind.bit_flags? || info.kind.record? || info.kind.tagged_union?) && (commit = on_commit)
       return structured_control(row, info, current, "#{namespace}.#{info.key}", commit, extra_rows, hooks)
     end
     test_id = "field:#{namespace}:#{info.key}"
-    if info.kind.boolean? && (info.required? || !current.nil?)
+    if info.kind.boolean?
       initial = current.try(&.as_bool?) || false
+      unset = !info.required? && current.nil?
       control = U::Widgets.checkbox(nil, U::Style.new(layout: L::Style.new(
         width: L::Length.points(24_f32), height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32)), checked: initial)
       control << U::Semantics.new(:checkbox, name, test_id: test_id)
-      status = label(initial ? "On" : "Off", muted: !initial, size: 12_f32)
+      status_text = unset ? "Unset" : (initial ? "On" : "Off")
+      status = label(status_text, muted: !initial, size: 12_f32)
       control[U::Interactive].state.on(:click) do |event|
         event.defer do
           val = control[U::Checked].checked?
+          unset = false
           status << U::Caption.new(U::Label.new(val ? "On" : "Off", @font, 12_f32, THEME.color(val ? :foreground : :muted)))
           command { on_commit.call(JSON::Any.new(val)) } if on_commit
         end
@@ -2229,12 +2232,14 @@ class Garnet::Editor::Workspace
       row << control
       row << status
       hooks.try &.show = ->(value : JSON::Any?) do
+        unset = !info.required? && value.nil?
         flag = value.try(&.as_bool?) || false
         control << U::Checked.new(flag)
-        status << U::Caption.new(U::Label.new(flag ? "On" : "Off", @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
+        text_now = unset ? "Unset" : (flag ? "On" : "Off")
+        status << U::Caption.new(U::Label.new(text_now, @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
         nil
       end
-      return -> { JSON::Any.new(control[U::Checked].checked?).as(JSON::Any?) }
+      return -> { unset ? nil.as(JSON::Any?) : JSON::Any.new(control[U::Checked].checked?).as(JSON::Any?) }
     end
 
     if count = info.kind.components
@@ -2248,7 +2253,7 @@ class Garnet::Editor::Workspace
 
     text = field_text(current)
     input = U::TextField.new(text, @font, 12_f32)
-    bounded_slider = !creating && info.kind.number? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
+    bounded_slider = !creating && info.kind.numeric? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
     if bounded_slider && (lo = info.minimum) && (hi = info.maximum)
       cur_f = (current.try { |v| D::Properties.number(v) } || info.default.try { |v| D::Properties.number(v) } || lo).clamp(lo, hi).to_f32
       slider = U::Widgets.slider(cur_f, minimum: lo.to_f32, maximum: hi.to_f32,
@@ -2257,14 +2262,24 @@ class Garnet::Editor::Workspace
       slider << U::Semantics.new(:slider, name, test_id: "slider:#{namespace}:#{info.key}")
       slider[U::Interactive].state.on(:pointer_move) do |event|
         if slider[U::Interactive].state.pressed?
-          event.defer { input.buffer.replace_all(stepped(slider[U::Amount].value.to_f64, info.step).round(3).to_s) }
+          event.defer do
+            val = stepped(slider[U::Amount].value.to_f64, info.step)
+            input.buffer.replace_all(info.kind.integer? ? val.round.to_i64.to_s : val.round(3).to_s)
+          end
         end
       end
       slider[U::Interactive].state.on(:pointer_up) do |event|
         event.defer do
-          v = stepped(slider[U::Amount].value.to_f64, info.step).round(4)
-          input.buffer.replace_all(v.round(3).to_s)
-          command { on_commit.call(JSON::Any.new(v)) } if on_commit
+          v = stepped(slider[U::Amount].value.to_f64, info.step)
+          if info.kind.integer?
+            iv = v.round.to_i64
+            input.buffer.replace_all(iv.to_s)
+            command { on_commit.call(JSON::Any.new(iv)) } if on_commit
+          else
+            fv = v.round(4)
+            input.buffer.replace_all(fv.round(3).to_s)
+            command { on_commit.call(JSON::Any.new(fv)) } if on_commit
+          end
         end
       end
       row << slider
@@ -2294,7 +2309,7 @@ class Garnet::Editor::Workspace
       value = input.buffer.text
       if value.empty? && (!info.kind.text? || (creating && !info.required? && !current))
         nil
-      elsif info.kind.text? || info.kind.asset? || info.kind.entity?
+      elsif info.kind.text? || info.kind.asset? || info.kind.entity? || info.kind.persistent_ref? || info.kind.gameplay_tag? || info.kind.expression?
         JSON::Any.new(value)
       else
         # Numbers, booleans, actions, arrays and records are edited as JSON.

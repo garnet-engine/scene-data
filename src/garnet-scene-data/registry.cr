@@ -852,39 +852,101 @@ module Garnet::SceneData
 
     private def resolve_value(field : Field, value : JSON::Any, path : String, component_types : Hash(String, Set(String)),
                               collect : Proc(String, String, Nil)?, references : Set(String)?) : JSON::Any
+      return value if value.raw.nil? && !field.required?
       field.validate(value, path)
       case field.kind
       when .entity?
-        target = component_types[value.as_s]? || raise Error.new("Unknown entity ID #{value.as_s} at #{path}", code: "unknown_entity", path: path, actual: value.as_s)
-        if (type = field.reference_type) && !target.includes?(type)
-          raise Error.new("#{path} requires component #{type} on #{value.as_s}")
-        end
-        references.try &.<<(value.as_s)
-        value
+        resolve_entity_value(field, value, path, component_types, references)
       when .asset?
-        if type = field.reference_type
-          unless asset_kind?(value.as_s) == type
-            raise Error.new("#{path} requires an asset of type #{type}: #{value.as_s}")
-          end
-          collect.try &.call(type, value.as_s)
-        end
-        value
+        resolve_asset_value(field, value, path, collect)
       when .action?
         action, args = read_action(value, field.event_slot, field.reference_type, path)
         validate_fields(action.schema.fields, args, path, component_types, collect, references)
         action_value(action.schema.id, action.schema.version, args)
-      when .array?
-        element = field.element.not_nil!
-        JSON::Any.new(value.as_a.map_with_index do |item, index|
-          resolve_value(element, item, "#{path}[#{index}]", component_types, collect, references)
-        end)
+      when .array?, .set?
+        resolve_sequence_value(field, value, path, component_types, collect, references)
+      when .map?
+        resolve_map_value(field, value, path, component_types, collect, references)
       when .record?
         nested = value.as_h.dup
         validate_fields(field.fields, nested, path, component_types, collect, references)
         JSON::Any.new(nested)
+      when .tagged_union?
+        resolve_tagged_union_value(field, value, path, component_types, collect, references)
       else
         value
       end
+    end
+
+    private def resolve_entity_value(field : Field, value : JSON::Any, path : String,
+                                     component_types : Hash(String, Set(String)),
+                                     references : Set(String)?) : JSON::Any
+      target = component_types[value.as_s]? ||
+               raise Error.new("Unknown entity ID #{value.as_s} at #{path}", code: "unknown_entity", path: path, actual: value.as_s)
+      if (type = field.reference_type) && !target.includes?(type)
+        raise Error.new("#{path} requires component #{type} on #{value.as_s}")
+      end
+      field.required_components.try do |comps|
+        comps.each do |comp|
+          unless target.includes?(comp)
+            raise Error.new("#{path} requires component #{comp} on #{value.as_s}")
+          end
+        end
+      end
+      references.try &.<<(value.as_s)
+      value
+    end
+
+    private def resolve_asset_value(field : Field, value : JSON::Any, path : String,
+                                    collect : Proc(String, String, Nil)?) : JSON::Any
+      if type = field.reference_type
+        unless asset_kind?(value.as_s) == type
+          raise Error.new("#{path} requires an asset of type #{type}: #{value.as_s}")
+        end
+        collect.try &.call(type, value.as_s)
+      end
+      value
+    end
+
+    private def resolve_sequence_value(field : Field, value : JSON::Any, path : String,
+                                       component_types : Hash(String, Set(String)),
+                                       collect : Proc(String, String, Nil)?,
+                                       references : Set(String)?) : JSON::Any
+      element = field.element.not_nil!
+      items = value.as_a.map_with_index do |item, index|
+        resolve_value(element, item, "#{path}[#{index}]", component_types, collect, references)
+      end
+      if field.kind.set? && items.uniq.size != items.size
+        raise Error.new("#{path} set elements must be unique", code: "duplicate", path: path)
+      end
+      JSON::Any.new(items)
+    end
+
+    private def resolve_map_value(field : Field, value : JSON::Any, path : String,
+                                  component_types : Hash(String, Set(String)),
+                                  collect : Proc(String, String, Nil)?,
+                                  references : Set(String)?) : JSON::Any
+      element = field.element.not_nil!
+      resolved = {} of String => JSON::Any
+      value.as_h.each do |k, v|
+        resolved[k] = resolve_value(element, v, "#{path}.#{k}", component_types, collect, references)
+      end
+      JSON::Any.new(resolved)
+    end
+
+    private def resolve_tagged_union_value(field : Field, value : JSON::Any, path : String,
+                                           component_types : Hash(String, Set(String)),
+                                           collect : Proc(String, String, Nil)?,
+                                           references : Set(String)?) : JSON::Any
+      disc = field.tag_field || "type"
+      nested = value.as_h.dup
+      tag = nested[disc].as_s
+      variant = field.variants.not_nil!.find { |item| item.tag == tag } ||
+                raise Error.new("Unknown variant #{tag.inspect} at #{path}", code: "invalid_value", path: path)
+      body = nested.reject(disc)
+      validate_fields(variant.fields, body, path, component_types, collect, references)
+      body[disc] = JSON::Any.new(tag)
+      JSON::Any.new(body)
     end
 
     private def object(value : JSON::Any, location : String) : Values
