@@ -150,33 +150,35 @@ describe "Garnet::SceneData unified reflection integration" do
     shape_schema["oneOf"].as_a.size.should eq(2)
 
     # Instantiate a scene document containing the reflected component.
-    doc_json = %({
-      "version": 1,
-      "root": {
-        "id": "root",
-        "children": [
-          {
-            "id": "boss",
-            "components": [
-              {
-                "type": "spec.reflect_enemy",
-                "version": 1,
-                "values": {
-                  "hp": 250,
-                  "flags": ["solid", "flammable"],
-                  "resistances": {"fire": 0.9},
-                  "tags": ["elite", "undead"],
-                  "cooldown": 2.25,
-                  "tile": [7, -2],
-                  "shape": {"kind": "box", "width": 4.0, "height": 5.0},
-                  "ally": "npc-guid-1"
+    doc_json = <<-JSON
+      {
+        "version": 1,
+        "root": {
+          "id": "root",
+          "children": [
+            {
+              "id": "boss",
+              "components": [
+                {
+                  "type": "spec.reflect_enemy",
+                  "version": 1,
+                  "values": {
+                    "hp": 250,
+                    "flags": ["solid", "flammable"],
+                    "resistances": {"fire": 0.9},
+                    "tags": ["elite", "undead"],
+                    "cooldown": 2.25,
+                    "tile": [7, -2],
+                    "shape": {"kind": "box", "width": 4.0, "height": 5.0},
+                    "ally": "npc-guid-1"
+                  }
                 }
-              }
-            ]
-          }
-        ]
+              ]
+            }
+          ]
+        }
       }
-    })
+      JSON
     instance = registry.build(doc_json)
     boss = instance["boss"]
     comp = boss[SceneReflectEnemy]
@@ -194,15 +196,18 @@ describe "Garnet::SceneData unified reflection integration" do
       Garnet::SceneData::Field.array("slots", Garnet::SceneData::Field.new("item", :text, required: false)),
     ])
     registry.register(nullable_schema, SceneRefTargetComp) { |_| SceneRefTargetComp.new }
-    registry.build(%({
-      "version": 1,
-      "root": {
-        "id": "root",
-        "components": [
-          {"type": "spec.nullable_list", "version": 1, "values": {"slots": ["sword", null, "shield"]}}
-        ]
+    nullable_doc = <<-JSON
+      {
+        "version": 1,
+        "root": {
+          "id": "root",
+          "components": [
+            {"type": "spec.nullable_list", "version": 1, "values": {"slots": ["sword", null, "shield"]}}
+          ]
+        }
       }
-    }))
+      JSON
+    registry.build(nullable_doc)
 
     # Array(Action) is allowed in Field.array.
     slot = Garnet::SceneData::EventSlot(Int32).new("spec.clicked")
