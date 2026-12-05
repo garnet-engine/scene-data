@@ -13,7 +13,7 @@ private def with_media_project(&)
      "targets":{"desktop":{"platform":"desktop","backend":"gl"}}}
     JSON
   File.write(File.join(root, "game.cr"), "")
-  {"luts/morning.png", "models/arch_wall.glb", "models/Tree_Oak.GLTF", "models/notes.txt", "textures/deep/stone.png"}.each do |path|
+  {"luts/morning.png", "models/arch_wall.glb", "models/Tree_Oak.GLTF", "models/notes.txt", "textures/deep/stone.png", "textures/deep/unsupported.webp"}.each do |path|
     File.write(File.join(root, "assets", path), "x")
   end
   yield root
@@ -33,6 +33,7 @@ describe Garnet::Editor::Project do
       registry.asset_kind?("models/arch_wall.glb").should eq "model"
       registry.asset_kind?("models/Tree_Oak.GLTF").should eq "model"
       registry.asset_kind?("textures/deep/stone.png").should eq "texture"
+      registry.asset_kind?("textures/deep/unsupported.webp").should be_nil
       registry.asset_kind?("models/notes.txt").should be_nil
     end
   end
