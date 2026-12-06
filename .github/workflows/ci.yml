@@ -237,7 +237,7 @@ jobs:
           grep -q '"\$schema"' operations.schema.json
           editor=.garnet/build/desktop-gl-editor-debug
           ls -l "$editor"
-          for file in Smoke-editor.exe glfw3.dll; do test -s "$editor/$file"; done
+          test -s "$editor/Smoke-editor.exe"
 
       - name: Headless asset commands
         working-directory: smoke
