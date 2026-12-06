@@ -1,7 +1,18 @@
 require "compress/zlib"
 require "digest/crc32"
-require "garnet-ui-glfw"
-require "garnet-platform-glfw"
+require "garnet-platform"
+require "garnet-platform/ui_input"
+{% if flag?(:garnet_host_appkit) && flag?(:darwin) %}
+  require "garnet-platform-appkit"
+{% elsif flag?(:garnet_host_win32) && flag?(:win32) %}
+  require "garnet-platform-win32"
+{% elsif flag?(:garnet_host_wayland) && flag?(:linux) %}
+  require "garnet-platform-wayland"
+{% elsif flag?(:garnet_host_sdl3) %}
+  require "garnet-platform-sdl3"
+{% else %}
+  require "garnet-platform-glfw/platform"
+{% end %}
 {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
   require "garnet-renderer-metal"
   require "./metal_surface"
@@ -97,14 +108,15 @@ module Garnet::Editor
       getter frame_profiler : G::FrameProfiler?
 
       {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-        def initialize(@surface : MetalSurface)
-          start_thread
-        end
-      {% else %}
-        def initialize(@window : ::GLFW::Window)
-          start_thread
-        end
+        @presenter : MetalLayerPresenter? = nil
       {% end %}
+
+      def initialize(@window : Garnet::Platform::Window)
+        {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+          @presenter = MetalLayerPresenter.new(@window.native_handles.metal_layer)
+        {% end %}
+        start_thread
+      end
 
       private def start_thread : Nil
         @thread = Garnet::Editor.owner_thread("garnet-editor-render") { run_loop }
@@ -183,9 +195,9 @@ module Garnet::Editor
           created.auto_collect_interval = 3.seconds
           created
         {% else %}
-          @window.make_context_current
+          @window.make_gl_context_current
           with_gpu_lock do
-            ::GLFW.swap_interval(1)
+            @window.gl_swap_interval = 1
             created = Garnet::OpenGL::Renderer.new
             created.auto_collect_interval = 3.seconds
             created
@@ -250,7 +262,7 @@ module Garnet::Editor
               @scene_jobs_rendered.add(1_u64, :release)
               updated = true
             end
-            ::GLFW.post_empty_event if updated
+            @window.wake_events if updated
 
             if pkt.width > 0 && pkt.height > 0
               with_gpu_lock do
@@ -262,16 +274,16 @@ module Garnet::Editor
                       @captured = readback
                       @capture_wanted = false
                     end
-                    ::GLFW.post_empty_event
+                    @window.wake_events
                   end
                   {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                    @surface.present(r, img)
+                    @presenter.try &.present(r, img)
                   {% else %}
                     r.present(img, pkt.width, pkt.height)
                   {% end %}
                 end
                 {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                  @window.swap_buffers
+                  @window.swap_gl_buffers
                 {% end %}
               end
               @frames_rendered.add(1_u64, :release)
@@ -303,7 +315,7 @@ module Garnet::Editor
             end
           end
           {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-            ::GLFW.detach_context
+            @window.detach_gl_context
           {% end %}
         end
       end
@@ -448,17 +460,33 @@ module Garnet::Editor
     # The first argument that makes an editor build run `Headless` commands.
     HEADLESS_FLAG = "--headless"
 
-    # The keymap chord (see `Chord`) for a GLFW key press. ⌘ and Ctrl are
+    # Opens a desktop window through whichever `garnet-platform-*` host shard
+    # was compiled in (`appkit`, `win32`, `wayland`, `sdl3`, or `glfw`).
+    def self.open_window(options : Garnet::Platform::WindowOptions, & : Garnet::Platform::Window ->)
+      {% if flag?(:garnet_host_appkit) && flag?(:darwin) %}
+        Garnet::Platform::AppKitHost.open(options) { |window| yield window }
+      {% elsif flag?(:garnet_host_win32) && flag?(:win32) %}
+        Garnet::Platform::Win32Host.open(options) { |window| yield window }
+      {% elsif flag?(:garnet_host_wayland) && flag?(:linux) %}
+        Garnet::Platform::WaylandHost.open(options) { |window| yield window }
+      {% elsif flag?(:garnet_host_sdl3) %}
+        Garnet::Platform::SDL3Host.open(options) { |window| yield window }
+      {% else %}
+        Garnet::Platform::GLFWPlatformHost.open(options) { |window| yield window }
+      {% end %}
+    end
+
+    # The keymap chord (see `Chord`) for a neutral key press. ⌘ and Ctrl are
     # both the command modifier.
-    def self.chord(key : GLFW::Key, mods : GLFW::Modifiers) : String
+    def self.chord(key : Garnet::Input::Key, mods : Garnet::Input::Modifiers) : String
       Chord.from(key.to_s.downcase,
-        mod: mods.includes?(GLFW::Modifiers::Super) || mods.includes?(GLFW::Modifiers::Control),
-        alt: mods.includes?(GLFW::Modifiers::Alt),
-        shift: mods.includes?(GLFW::Modifiers::Shift))
+        mod: mods.super? || mods.control?,
+        alt: mods.alt?,
+        shift: mods.shift?)
     end
 
     # Runs the command a key press is bound to in the active mode.
-    def self.handle_shortcut(editor : Workspace, key : GLFW::Key, mods : GLFW::Modifiers) : Bool
+    def self.handle_shortcut(editor : Workspace, key : Garnet::Input::Key, mods : Garnet::Input::Modifiers) : Bool
       editor.dispatch_shortcut(chord(key, mods))
     end
 
@@ -611,28 +639,37 @@ rescue
       router = U::Router.new(on_error: ->(error : Exception) { editor.report(error) })
       win_title = title || "Garnet Editor — #{project.name}"
       win_w, win_h = capture_dir ? {1440, 900} : {width, height}
+      graphics_api = {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                       Garnet::Platform::GraphicsAPI::Metal
+                     {% else %}
+                       Garnet::Platform::GraphicsAPI::OpenGL
+                     {% end %}
+      window_options = Garnet::Platform::WindowOptions.new(
+        width: win_w,
+        height: win_h,
+        title: win_title,
+        visible: capture_dir.nil?,
+        graphics_api: graphics_api,
+      )
 
-      window_host = {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                      MetalGLFWHost
-                    {% else %}
-                      Garnet::Platform::GLFWHost
-                    {% end %}
-
-      window_host.open(win_w, win_h, win_title, visible: capture_dir.nil?) do |host|
-        window = host.window
+      open_window(window_options) do |window|
         use_render_thread = capture_dir.nil?
 
         sync_renderer : Renderer? = nil
         render_thread : RenderThread? = nil
+        {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+          sync_presenter : MetalLayerPresenter? = nil
+        {% end %}
         if use_render_thread
-          {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-            render_thread = RenderThread.new(host.surface)
-          {% else %}
-            ::GLFW.detach_context
-            render_thread = RenderThread.new(window)
+          {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            window.detach_gl_context
           {% end %}
+          render_thread = RenderThread.new(window)
         else
           sync_renderer = Renderer.new
+          {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            sync_presenter = MetalLayerPresenter.new(window.native_handles.metal_layer) if capture_dir.nil?
+          {% end %}
         end
 
         editor.gpu_timings = render_thread.try(&.gpu_timings) || sync_renderer.try(&.gpu_timings)
@@ -780,9 +817,9 @@ rescue
           editor.mode == "scenes" && editor.docks.active?(:game) && !editor.viewport.game.nil? && !editor.viewport.paused?
         end
 
-        input = U::GLFWInput.new(host.window, router, escape_closes: false,
-          on_unhandled_key: ->(key : GLFW::Key, action : GLFW::Action, mods : GLFW::Modifiers) {
-            if action.press?
+        input = Garnet::Platform::UIInput.new(window, router, escape_closes: false,
+          on_unhandled_key: ->(key : Garnet::Input::Key, transition : Garnet::Input::Transition, mods : Garnet::Input::Modifiers) {
+            if transition.press?
               if preview_active.call
                 editor.viewport.paused = true if key.escape?
               else
@@ -808,27 +845,24 @@ rescue
           allow_quit = false
           capture_frames = 0
 
-          until host.closed?
+          until window.closed?
             # A camera drag (right or middle button, routed as UI events) keeps frames coming.
             last_interact_at = Time.instant if editor.viewport.camera_dragging?
             settling = last_interact_at.try { |t| (Time.instant - t).total_milliseconds < 180.0 } || false
-            if capture_dir || immediate
-              host.poll_events
-            elsif active || settling || editor.jobs_pending?
-              GLFW.wait_events(0.008)
-            else
-              GLFW.wait_events(0.05)
+            unless capture_dir || immediate
+              window.wait_events((active || settling || editor.jobs_pending?) ? 8.milliseconds : 50.milliseconds)
             end
+            input.poll
             # Background jobs and the MCP server run on fibers of this thread.
             Fiber.yield if editor.jobs_pending? || editor.mcp
 
-            if host.closed?
+            if window.closed?
               if !allow_quit && capture_dir.nil? && editor.code_pane.dirty?
-                host.window.should_close = false
+                window.close_requested = false
                 unless editor.code_pane.confirm_open?
                   editor.code_pane.request_close_all do
                     allow_quit = true
-                    host.window.should_close = true
+                    window.close_requested = true
                   end
                 end
               else
@@ -838,9 +872,9 @@ rescue
             break if editor.restart_requested?
             break if frame_capture.try(&.done?)
 
-            fb_w, fb_h = host.framebuffer_size
-            lw, lh = host.window.size
-            if (capture_dir.nil? && host.window.attribute(GLFW::WindowHint::Iconified) != 0) ||
+            fb_w, fb_h = window.framebuffer_size
+            lw, lh = window.logical_size
+            if (capture_dir.nil? && window.iconified?) ||
                fb_w <= 0 || fb_h <= 0 || lw <= 0 || lh <= 0
               immediate = active = false
               next
@@ -857,7 +891,7 @@ rescue
             capture_done = false
 
             {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-              host.sync_drawable_size(fb_w, fb_h, scale[0].to_f64)
+              window.sync_metal_layer(fb_w, fb_h, scale[0].to_f64)
             {% end %}
 
             if sr = sync_renderer
@@ -870,7 +904,7 @@ rescue
                 end
                 img = sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
                 {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                  host.present(sr, img) if capture_dir.nil?
+                  sync_presenter.try &.present(sr, img)
                 {% else %}
                   sr.present(img, fb_w, fb_h)
                 {% end %}
@@ -902,7 +936,7 @@ rescue
             input.present(p_val.frame)
             if sync_renderer
               {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                host.swap_buffers
+                window.swap_gl_buffers
               {% end %}
               break if capture_done
             end
