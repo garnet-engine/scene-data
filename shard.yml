@@ -35,6 +35,10 @@ dependencies:
   garnet-input:
     github: garnet-engine/input
     branch: main
+  # Backend-neutral desktop windowing and UI input contract for the editor host.
+  garnet-platform:
+    github: garnet-engine/platform
+    branch: main
   # Required by the optional garnet-scene-data/editor entry points.
   garnet-ui:
     github: garnet-engine/ui

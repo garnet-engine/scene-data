@@ -13,24 +13,28 @@ private def solid_drawing(width : Int32, height : Int32, color : Garnet::Color) 
   end
 end
 
-describe Garnet::Editor::MetalGLFWHost do
-  it "attaches a CAMetalLayer and presents via Garnet::Metal::Renderer" do
-    Garnet::Editor::MetalGLFWHost.open(128, 96, "Metal Surface Spec", visible: false) do |host|
-      fb_w, fb_h = host.framebuffer_size
-      lw, _ = host.logical_size
-      scale = lw > 0 ? fb_w.to_f64 / lw : 1.0
+describe Garnet::Editor::MetalLayerPresenter do
+  it "presents via Garnet::Metal::Renderer through Host.open_window" do
+    options = Garnet::Platform::WindowOptions.new(
+      width: 128, height: 96, title: "Metal Surface Spec", visible: false,
+      graphics_api: Garnet::Platform::GraphicsAPI::Metal,
+    )
+    Garnet::Editor::Host.open_window(options) do |window|
+      fb_w, fb_h = window.framebuffer_size
+      scale = window.content_scale[0].to_f64
       fb_w.should be > 0
       fb_h.should be > 0
 
-      host.sync_drawable_size(fb_w, fb_h, scale)
-      host.sync_drawable_size(fb_w, fb_h, scale)
+      window.sync_metal_layer(fb_w, fb_h, scale)
+      window.sync_metal_layer(fb_w, fb_h, scale)
 
+      presenter = Garnet::Editor::MetalLayerPresenter.new(window.native_handles.metal_layer)
       renderer = Garnet::Metal::Renderer.new
       begin
         drawing = solid_drawing(fb_w, fb_h, Garnet::Color.new(0.8_f32, 0.2_f32, 0.1_f32, 1.0_f32))
         image = renderer.with_frame_targets do
           tex = renderer.render(drawing, Garnet::Graphics::RenderTarget.new(fb_w, fb_h), samples: 1)
-          host.present(renderer, tex)
+          presenter.present(renderer, tex)
           renderer.readback(tex)
         end
         image.width.should eq fb_w
@@ -45,13 +49,15 @@ describe Garnet::Editor::MetalGLFWHost do
   end
 
   it "drives Metal rendering and capture through Host::RenderThread" do
-    Garnet::Editor::MetalGLFWHost.open(128, 96, "Metal RenderThread Spec", visible: false) do |host|
-      fb_w, fb_h = host.framebuffer_size
-      lw, _ = host.logical_size
-      scale = lw > 0 ? fb_w.to_f64 / lw : 1.0
-      host.sync_drawable_size(fb_w, fb_h, scale)
+    options = Garnet::Platform::WindowOptions.new(
+      width: 128, height: 96, title: "Metal RenderThread Spec", visible: false,
+      graphics_api: Garnet::Platform::GraphicsAPI::Metal,
+    )
+    Garnet::Editor::Host.open_window(options) do |window|
+      fb_w, fb_h = window.framebuffer_size
+      window.sync_metal_layer(fb_w, fb_h, window.content_scale[0].to_f64)
 
-      thread = Garnet::Editor::Host::RenderThread.new(host.surface)
+      thread = Garnet::Editor::Host::RenderThread.new(window)
       begin
         thread.gpu_timings.should_not be_nil
         thread.frame_profiler.should_not be_nil
@@ -65,7 +71,7 @@ describe Garnet::Editor::MetalGLFWHost do
         captured : Garnet::Graphics::Image? = nil
         deadline = Time.instant + 10.seconds
         while captured.nil? && Time.instant < deadline
-          host.poll_events
+          window.poll_events
           captured = thread.take_capture
           sleep 5.milliseconds if captured.nil?
         end

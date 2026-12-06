@@ -1081,11 +1081,14 @@ default `garnet-captures`) instead runs the interactive editor, visible and
 with its render thread, saves frame N as `editor-frame-0000N.png` and quits;
 smoke tests use it to check the real editor renders.
 
-On macOS builds compiled with `-Dgarnet_backend_metal` (the default for
-`garnet edit`), `Garnet::Editor::Host` attaches a `CAMetalLayer`
-(`MetalGLFWHost` / `MetalSurface`) to a `ClientAPI::None` GLFW window and
-presents natively through `Garnet::Metal::Renderer` on the dedicated render
-thread.
+`Garnet::Editor::Host` programs against the backend-neutral `garnet-platform`
+window and UI input contract (`Garnet::Platform::Window` / `UIInput`), so the
+editor builds uniformly across first-party OS hosts (`-Dgarnet_host_appkit` on
+macOS, `-Dgarnet_host_win32` on Windows, `-Dgarnet_host_wayland` on Linux) as
+well as `-Dgarnet_host_sdl3` and `-Dgarnet_host_glfw` (the standalone fallback).
+On macOS Metal builds (`-Dgarnet_backend_metal`), `MetalLayerPresenter` presents
+directly into any host's `CAMetalLayer` via `Garnet::Metal::Renderer` on the
+dedicated render thread.
 
 On Windows, `garnet edit` needs the MSVC toolchain, GLFW and the vcpkg
 libraries (`vcpkg install "harfbuzz[core]" fribidi libunibreak tree-sitter
