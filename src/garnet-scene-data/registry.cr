@@ -74,12 +74,21 @@ module Garnet::SceneData
     # Maps serialized component property names to JSON values.
     alias Values = Hash(String, JSON::Any)
 
-    private record Registration, schema : Schema, type_name : String, make : Proc(Properties, Garnet::Component),
-      prepare : Proc(Garnet::Entity, Properties, Proc(Nil))?, remove : Proc(Garnet::Entity, Nil),
-      encode : Proc(Garnet::Component, Values)?,
-      live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?)) do
+    private class Registration
+      getter schema : Schema
+      getter type_name : String
+      getter make : Proc(Properties, Garnet::Component)
+      getter prepare : Proc(Garnet::Entity, Properties, Proc(Nil))?
+      getter remove : Proc(Garnet::Entity, Nil)
+      getter encode : Proc(Garnet::Component, Values)?
+      getter live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?))
       getter migrations = {} of Int32 => Proc(Values, Values)
       getter override_migrations = {} of Int32 => Proc(Values, Values)
+      property write_binary : Proc(Properties, Garnet::Reflect::BinaryWriter, Nil)?
+      property make_binary : Proc(Garnet::Reflect::BinaryReader, Garnet::Component)?
+
+      def initialize(@schema, @type_name, @make, @prepare, @remove, @encode, @live)
+      end
     end
 
     private record Initialization, registration : Registration, values : Values, location : String do

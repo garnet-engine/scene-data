@@ -1,6 +1,25 @@
 require "garnet-reflect"
 
 module Garnet::SceneData
+  # Maintained O(1) `GUID -> Entity` lookup resource backed by `World#index`.
+  #
+  # Lazily installed by `PersistentRef#resolve?` so repeated persistent
+  # reference lookups avoid linear scans over the `PersistentId` store.
+  class PersistentIdIndex
+    getter index : Garnet::Index(PersistentId, String)
+
+    def initialize(world : Garnet::World)
+      @index = world.index(PersistentId, &.guid)
+    end
+
+    def resolve?(guid : String) : Garnet::Entity?
+      if entity = @index.first?(guid)
+        return entity unless entity.dead?
+      end
+      nil
+    end
+  end
+
   # Cross-scene persistent entity reference resolved against `PersistentId#guid`.
   struct PersistentRef
     getter guid : String
@@ -12,11 +31,7 @@ module Garnet::SceneData
     # Resolves this reference to a live entity in *world* carrying a matching
     # `PersistentId`, or `nil` when absent or dead.
     def resolve?(world : Garnet::World) : Garnet::Entity?
-      world.query(PersistentId) do |entity, pid|
-        next if entity.dead?
-        return entity if pid.guid == @guid
-      end
-      nil
+      world.resource(PersistentIdIndex) { PersistentIdIndex.new(world) }.resolve?(@guid)
     end
   end
 
@@ -205,6 +220,17 @@ module Garnet::SceneData
       else
         is_live = live.nil? ? info.live? : live
         register(binding, T, live: is_live) { |value| value }
+        if info.fields.size <= 64 && !info.fields.any?(&.kind.entity?)
+          if reg = @components[info.id]?
+            reg.write_binary = ->(props : Properties, writer : Garnet::Reflect::BinaryWriter) do
+              binding.read(props).reflect_write_binary(writer)
+              nil
+            end
+            reg.make_binary = ->(reader : Garnet::Reflect::BinaryReader) do
+              T.reflect_read_binary(reader).as(Garnet::Component)
+            end
+          end
+        end
       end
       self
     end

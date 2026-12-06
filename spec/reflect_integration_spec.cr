@@ -278,4 +278,80 @@ describe "Garnet::SceneData unified reflection integration" do
     env.bump_resource_revision
     memo.stale?(env).should be_true
   end
+
+  it "encodes binary saves with GWS2 Reflect::Binary without JSON and keeps GWS1 compatibility" do
+    registry = Garnet::SceneData::Registry.new
+    world = Garnet::World.new
+    director = world.add_resource(SceneReflectDirector.new(wave: 11, difficulty: 3.25))
+    enemy = world.spawn(
+      Garnet::SceneData::PersistentId.new("enemy-bin-1", scene_authored: true),
+      SceneReflectEnemy.new(hp: 77, flags: SceneReflectFlags::Trigger, resistances: {"fire" => 0.5_f32})
+    )
+
+    binary = registry.save_world_binary(world, scene: "crypt")
+    Garnet::Reflect::BinaryReader.new(binary).read_u32.should eq(Garnet::SceneData::WorldSaveData::BINARY_MAGIC_V2)
+
+    decoded = Garnet::SceneData::WorldSaveData.from_binary(binary)
+    decoded.resources.should be_empty
+    decoded.resources_binary.has_key?("spec.reflect_director").should be_true
+    decoded.entities.first.reflected.should be_empty
+    decoded.entities.first.reflected_binary.has_key?("spec.reflect_enemy").should be_true
+
+    director.wave = 1
+    director.difficulty = 0.25
+    world.set(enemy, SceneReflectEnemy.new(hp: 999))
+
+    report = registry.load_world_binary(world, binary)
+    report.resources_restored.should eq(1)
+    director.wave.should eq(11)
+    director.difficulty.should eq(3.25)
+    enemy[SceneReflectEnemy].hp.should eq(77)
+    enemy[SceneReflectEnemy].flags.should eq(SceneReflectFlags::Trigger)
+    enemy[SceneReflectEnemy].resistances.should eq({"fire" => 0.5_f32})
+
+    # Legacy GWS1 JSON-wrapped payloads still decode cleanly.
+    legacy_writer = Garnet::Reflect::BinaryWriter.new
+    legacy_writer.write_u32(Garnet::SceneData::WorldSaveData::BINARY_MAGIC)
+    legacy_writer.write_varuint(1_u64)
+    legacy_writer.write_string(registry.save_world(world, scene: "legacy").to_json)
+    legacy = Garnet::SceneData::WorldSaveData.from_binary(legacy_writer.to_slice)
+    legacy.scene.should eq("legacy")
+  end
+
+  it "compiles reflected components into GSC2 Reflect::Binary scenes and instantiates without JSON" do
+    registry = Garnet::SceneData::Registry.new
+    registry.register_reflected(SceneReflectEnemy)
+    source = %({"version":1,"root":{"id":"root","children":[{"id":"boss","components":[{"type":"spec.reflect_enemy","version":1,"values":{"hp":88,"flags":["solid","trigger"],"resistances":{"poison":0.4},"ally":"npc-9"}}]}]}})
+
+    compiled = Garnet::SceneData::CompiledScene.compile(registry, source)
+    compiled.planned_binary?.should be_true
+    reloaded = Garnet::SceneData::CompiledScene.from_bytes(compiled.to_bytes)
+    reloaded.planned_binary?.should be_true
+
+    instance = reloaded.instantiate(registry)
+    boss = instance["boss"]
+    comp = boss[SceneReflectEnemy]
+    comp.hp.should eq(88)
+    comp.flags.should eq(SceneReflectFlags::Solid | SceneReflectFlags::Trigger)
+    comp.resistances.should eq({"poison" => 0.4_f32})
+    comp.ally.should eq(Garnet::SceneData::PersistentRef.new("npc-9"))
+  end
+
+  it "resolves PersistentRef in O(1) via PersistentIdIndex across spawns and kills" do
+    world = Garnet::World.new
+    first = world.spawn(Garnet::SceneData::PersistentId.new("guid-a", scene_authored: true))
+    ref_a = Garnet::SceneData::PersistentRef.new("guid-a")
+    ref_b = Garnet::SceneData::PersistentRef.new("guid-b")
+
+    ref_a.resolve?(world).should eq(first)
+    ref_b.resolve?(world).should be_nil
+    world.resource?(Garnet::SceneData::PersistentIdIndex).should_not be_nil
+
+    second = world.spawn(Garnet::SceneData::PersistentId.new("guid-b", scene_authored: false))
+    ref_b.resolve?(world).should eq(second)
+
+    first.kill!
+    ref_a.resolve?(world).should be_nil
+    ref_b.resolve?(world).should eq(second)
+  end
 end
