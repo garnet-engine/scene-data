@@ -462,7 +462,7 @@ module Garnet::Editor
 
     # Opens a desktop window through whichever `garnet-platform-*` host shard
     # was compiled in (`appkit`, `win32`, `wayland`, `sdl3`, or `glfw`).
-    def self.open_window(options : Garnet::Platform::WindowOptions, & : Garnet::Platform::Window ->)
+    def self.open_window(options : Garnet::Platform::WindowOptions, &)
       {% if flag?(:garnet_host_appkit) && flag?(:darwin) %}
         Garnet::Platform::AppKitHost.open(options) { |window| yield window }
       {% elsif flag?(:garnet_host_win32) && flag?(:win32) %}
