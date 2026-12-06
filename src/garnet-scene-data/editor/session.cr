@@ -40,7 +40,7 @@ module Garnet::Editor
     # Why the last background import failed outright, until one publishes.
     getter import_error : Exception?
     @artifacts : Artifacts
-    @worker : Thread?
+    @worker : Garnet::OwnerThread?
     record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
     private record ImportResult, candidate : Candidate, artifacts : Artifacts
     @result : ImportResult | Exception | Nil
