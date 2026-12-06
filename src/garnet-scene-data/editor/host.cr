@@ -690,7 +690,7 @@ rescue
           pw.frame(dt > 0_f32 ? dt : 0.001_f32)
         end
 
-        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance, camera : Garnet::Entity, target : G::RenderTarget, rect : Garnet::Math::Rect, selected : Garnet::Entity?, draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
+        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance, camera : Garnet::Entity, _target : G::RenderTarget, rect : Garnet::Math::Rect, selected : Garnet::Entity?, draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
           sync_world3d.call(instance, editor.viewport.scene_time)
           live_tick = (editor.viewport.live_scene? || !editor_mode) ? (editor.viewport.scene_time * 30_f32).to_i : 0
           scale_3d = {1.0_f32, 1280_f32 / {rect.width, 1_f32}.max, 800_f32 / {rect.height, 1_f32}.max}.min
