@@ -2,8 +2,9 @@ require "compress/zlib"
 require "digest/crc32"
 require "garnet-ui-glfw"
 require "garnet-platform-glfw"
-{% if flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
+{% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
   require "garnet-renderer-metal"
+  require "./metal_surface"
 {% else %}
   require "garnet-renderer-gl"
 {% end %}
@@ -39,7 +40,7 @@ module Garnet::Editor
     alias U = Garnet::UI
     alias V = Garnet::Math::Vec3
 
-    {% if flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
+    {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
       alias Renderer = Garnet::Metal::Renderer
     {% else %}
       alias Renderer = Garnet::OpenGL::Renderer
@@ -54,182 +55,205 @@ module Garnet::Editor
       debug_view : G::DebugView3D
 
     # Encapsulates a single 3D viewport render job (drawing + target size) so
-    # an OpenGL render thread can execute it off the UI thread.
+    # the render thread can execute it off the UI thread.
     record ViewportJob, drawing : G::Drawing, width : Int32, height : Int32,
       samples : Int32 = 1
 
-    {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-      {% if flag?(:darwin) %}
-        @[Link(framework: "OpenGL")]
-        lib LibCGL
-          fun get_current_context = CGLGetCurrentContext : Void*
-          fun lock_context = CGLLockContext(ctx : Void*) : Int32
-          fun unlock_context = CGLUnlockContext(ctx : Void*) : Int32
+    {% if flag?(:darwin) && !(flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+      @[Link(framework: "OpenGL")]
+      lib LibCGL
+        fun get_current_context = CGLGetCurrentContext : Void*
+        fun lock_context = CGLLockContext(ctx : Void*) : Int32
+        fun unlock_context = CGLUnlockContext(ctx : Void*) : Int32
+      end
+    {% end %}
+
+    # Dedicated OS render thread (`Garnet::OwnerThread` /
+    # `Fiber::ExecutionContext::Isolated`) owning the renderer (`OpenGL::Renderer`
+    # or `Metal::Renderer`) and window presentation, keeping GPU work and
+    # presentation off the main UI thread.
+    class RenderThread
+      record FramePacket, drawing : G::Drawing, width : Int32, height : Int32,
+        scene_job : ViewportJob?, game_job : ViewportJob?
+
+      @queue_mutex = Thread::Mutex.new
+      @cond = Thread::ConditionVariable.new
+      @ready_cond = Thread::ConditionVariable.new
+      @pending : FramePacket?
+      @latest_scene_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
+      @latest_game_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
+      @stop = false
+      @ready = false
+      @init_error : Exception?
+      @thread : Garnet::OwnerThread?
+      @capture_wanted = false
+      @captured : G::Image?
+      @frames_rendered = Atomic(UInt64).new(0_u64)
+      @scene_jobs_rendered = Atomic(UInt64).new(0_u64)
+
+      # The render thread's renderer timings (set before `#initialize` returns).
+      getter gpu_timings : G::GPUTimings?
+      # The render thread's frame profiler (set before `#initialize` returns).
+      getter frame_profiler : G::FrameProfiler?
+
+      {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+        def initialize(@surface : MetalSurface)
+          start_thread
+        end
+      {% else %}
+        def initialize(@window : ::GLFW::Window)
+          start_thread
         end
       {% end %}
 
-      # Dedicated OS render thread (`Garnet::OwnerThread` /
-      # `Fiber::ExecutionContext::Isolated`) owning the GLFW OpenGL context and
-      # `OpenGL::Renderer`, keeping GPU work and buffer swaps off the main UI
-      # thread.
-      class RenderThread
-        record FramePacket, drawing : G::Drawing, width : Int32, height : Int32,
-          scene_job : ViewportJob?, game_job : ViewportJob?
-
-        @queue_mutex = Thread::Mutex.new
-        @cond = Thread::ConditionVariable.new
-        @ready_cond = Thread::ConditionVariable.new
-        @pending : FramePacket?
-        @latest_scene_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
-        @latest_game_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
-        @stop = false
-        @ready = false
-        @init_error : Exception?
-        @thread : Garnet::OwnerThread?
-        @capture_wanted = false
-        @captured : G::Image?
-        @frames_rendered = Atomic(UInt64).new(0_u64)
-        @scene_jobs_rendered = Atomic(UInt64).new(0_u64)
-
-        # The render thread's renderer timings (set before `#initialize` returns).
-        getter gpu_timings : G::GPUTimings?
-        # The render thread's frame profiler (set before `#initialize` returns).
-        getter frame_profiler : G::FrameProfiler?
-
-        def initialize(@window : ::GLFW::Window)
-          @thread = Garnet::Editor.owner_thread("garnet-editor-render") { run_loop }
-          @queue_mutex.synchronize do
-            until @ready || @init_error
-              @ready_cond.wait(@queue_mutex)
-            end
-            if err = @init_error
-              raise err
-            end
+      private def start_thread : Nil
+        @thread = Garnet::Editor.owner_thread("garnet-editor-render") { run_loop }
+        @queue_mutex.synchronize do
+          until @ready || @init_error
+            @ready_cond.wait(@queue_mutex)
+          end
+          if err = @init_error
+            raise err
           end
         end
+      end
 
-        def frames_rendered : UInt64
-          @frames_rendered.get(:acquire)
+      def frames_rendered : UInt64
+        @frames_rendered.get(:acquire)
+      end
+
+      def scene_jobs_rendered : UInt64
+        @scene_jobs_rendered.get(:acquire)
+      end
+
+      def latest_scene_tex(editor_mode : Bool = true) : Tuple(G::Texture?, UInt64)
+        editor_mode ? @latest_scene_tex.load_versioned : @latest_game_tex.load_versioned
+      end
+
+      def submit(drawing : G::Drawing, width : Int32, height : Int32,
+                 scene_job : ViewportJob? = nil, game_job : ViewportJob? = nil) : Nil
+        @queue_mutex.synchronize do
+          merged_scene = scene_job || @pending.try(&.scene_job)
+          merged_game = game_job || @pending.try(&.game_job)
+          @pending = FramePacket.new(drawing, width, height, merged_scene, merged_game)
+          @cond.signal
         end
+      end
 
-        def scene_jobs_rendered : UInt64
-          @scene_jobs_rendered.get(:acquire)
+      # Asks for a readback of the next frame drawn; `#take_capture` returns it.
+      def request_capture : Nil
+        @queue_mutex.synchronize { @capture_wanted = true }
+      end
+
+      # The frame captured since `#request_capture`, once there is one.
+      def take_capture : G::Image?
+        @queue_mutex.synchronize do
+          image = @captured
+          @captured = nil
+          image
         end
+      end
 
-        def latest_scene_tex(editor_mode : Bool = true) : Tuple(G::Texture?, UInt64)
-          editor_mode ? @latest_scene_tex.load_versioned : @latest_game_tex.load_versioned
+      def stop : Nil
+        @queue_mutex.synchronize do
+          @stop = true
+          @cond.signal
         end
+        @thread.try &.join
+        @thread = nil
+      end
 
-        def submit(drawing : G::Drawing, width : Int32, height : Int32,
-                   scene_job : ViewportJob? = nil, game_job : ViewportJob? = nil) : Nil
-          @queue_mutex.synchronize do
-            merged_scene = scene_job || @pending.try(&.scene_job)
-            merged_game = game_job || @pending.try(&.game_job)
-            @pending = FramePacket.new(drawing, width, height, merged_scene, merged_game)
-            @cond.signal
-          end
-        end
-
-        # Asks for a readback of the next frame drawn; `#take_capture` returns it.
-        def request_capture : Nil
-          @queue_mutex.synchronize { @capture_wanted = true }
-        end
-
-        # The frame captured since `#request_capture`, once there is one.
-        def take_capture : G::Image?
-          @queue_mutex.synchronize do
-            image = @captured
-            @captured = nil
-            image
-          end
-        end
-
-        def stop : Nil
-          @queue_mutex.synchronize do
-            @stop = true
-            @cond.signal
-          end
-          @thread.try &.join
-          @thread = nil
-        end
-
-        private def with_cgl_lock(&)
-          {% if flag?(:darwin) %}
-            ctx = LibCGL.get_current_context
-            LibCGL.lock_context(ctx) unless ctx.null?
-            begin
-              yield
-            ensure
-              LibCGL.unlock_context(ctx) unless ctx.null?
-            end
-          {% else %}
-            yield
-          {% end %}
-        end
-
-        private def run_loop : Nil
-          renderer : Garnet::OpenGL::Renderer? = nil
-          prev_tex : G::Texture? = nil
-          cur_tex : G::Texture? = nil
-          prev_game_tex : G::Texture? = nil
-          cur_game_tex : G::Texture? = nil
+      private def with_gpu_lock(&)
+        {% if flag?(:darwin) && !(flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+          ctx = LibCGL.get_current_context
+          LibCGL.lock_context(ctx) unless ctx.null?
           begin
-            @window.make_context_current
-            r = with_cgl_lock do
-              ::GLFW.swap_interval(1)
-              created = Garnet::OpenGL::Renderer.new
-              created.auto_collect_interval = 3.seconds
-              created
-            end
-            renderer = r
-            @gpu_timings = r.gpu_timings
-            @frame_profiler = r.frame_profiler
+            yield
+          ensure
+            LibCGL.unlock_context(ctx) unless ctx.null?
+          end
+        {% else %}
+          yield
+        {% end %}
+      end
+
+      private def create_renderer : Renderer
+        {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+          created = Garnet::Metal::Renderer.new
+          created.auto_collect_interval = 3.seconds
+          created
+        {% else %}
+          @window.make_context_current
+          with_gpu_lock do
+            ::GLFW.swap_interval(1)
+            created = Garnet::OpenGL::Renderer.new
+            created.auto_collect_interval = 3.seconds
+            created
+          end
+        {% end %}
+      end
+
+      private def run_loop : Nil
+        renderer : Renderer? = nil
+        prev_tex : G::Texture? = nil
+        cur_tex : G::Texture? = nil
+        prev_game_tex : G::Texture? = nil
+        cur_game_tex : G::Texture? = nil
+        begin
+          r = create_renderer
+          renderer = r
+          @gpu_timings = r.gpu_timings
+          @frame_profiler = r.frame_profiler
+          @queue_mutex.synchronize do
+            @ready = true
+            @ready_cond.signal
+          end
+
+          loop do
+            packet : FramePacket? = nil
+            should_stop = false
             @queue_mutex.synchronize do
-              @ready = true
-              @ready_cond.signal
+              while @pending.nil? && !@stop
+                @cond.wait(@queue_mutex)
+              end
+              should_stop = @stop
+              unless should_stop
+                packet = @pending
+                @pending = nil
+              end
             end
+            break if should_stop
+            next unless pkt = packet
 
-            loop do
-              packet : FramePacket? = nil
-              should_stop = false
-              @queue_mutex.synchronize do
-                while @pending.nil? && !@stop
-                  @cond.wait(@queue_mutex)
-                end
-                should_stop = @stop
-                unless should_stop
-                  packet = @pending
-                  @pending = nil
-                end
+            updated = false
+            retired_scene : G::Texture? = nil
+            retired_game : G::Texture? = nil
+            if job = pkt.scene_job
+              new_tex = with_gpu_lock do
+                r.render(job.drawing, G::RenderTarget.new(job.width, job.height), samples: job.samples)
               end
-              break if should_stop
-              next unless pkt = packet
+              retired_scene = prev_tex
+              prev_tex = cur_tex
+              cur_tex = new_tex
+              @latest_scene_tex.publish(new_tex)
+              @scene_jobs_rendered.add(1_u64, :release)
+              updated = true
+            end
+            if gjob = pkt.game_job
+              new_tex = with_gpu_lock do
+                r.render(gjob.drawing, G::RenderTarget.new(gjob.width, gjob.height), samples: gjob.samples)
+              end
+              retired_game = prev_game_tex
+              prev_game_tex = cur_game_tex
+              cur_game_tex = new_tex
+              @latest_game_tex.publish(new_tex)
+              @scene_jobs_rendered.add(1_u64, :release)
+              updated = true
+            end
+            ::GLFW.post_empty_event if updated
 
-              updated = false
-              if job = pkt.scene_job
-                new_tex = with_cgl_lock do
-                  r.render(job.drawing, G::RenderTarget.new(job.width, job.height), samples: job.samples)
-                end
-                prev_tex = cur_tex
-                cur_tex = new_tex
-                @latest_scene_tex.publish(new_tex)
-                @scene_jobs_rendered.add(1_u64, :release)
-                updated = true
-              end
-              if gjob = pkt.game_job
-                new_tex = with_cgl_lock do
-                  r.render(gjob.drawing, G::RenderTarget.new(gjob.width, gjob.height), samples: gjob.samples)
-                end
-                prev_game_tex = cur_game_tex
-                cur_game_tex = new_tex
-                @latest_game_tex.publish(new_tex)
-                @scene_jobs_rendered.add(1_u64, :release)
-                updated = true
-              end
-              ::GLFW.post_empty_event if updated
-
-              next if pkt.width <= 0 || pkt.height <= 0
-              with_cgl_lock do
+            if pkt.width > 0 && pkt.height > 0
+              with_gpu_lock do
                 r.with_frame_targets do
                   img = r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
                   if @queue_mutex.synchronize { @capture_wanted }
@@ -240,36 +264,50 @@ module Garnet::Editor
                     end
                     ::GLFW.post_empty_event
                   end
-                  r.present(img, pkt.width, pkt.height)
+                  {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                    @surface.present(r, img)
+                  {% else %}
+                    r.present(img, pkt.width, pkt.height)
+                  {% end %}
                 end
-                @window.swap_buffers
+                {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                  @window.swap_buffers
+                {% end %}
               end
               @frames_rendered.add(1_u64, :release)
             end
-          rescue ex
-            @queue_mutex.synchronize do
-              @init_error = ex unless @ready
-              @ready_cond.signal
-            end
-            STDERR.puts "Garnet::Editor::Host render thread error: #{ex.inspect_with_backtrace}" if @ready
-          ensure
-            if r = renderer
-              @latest_scene_tex.publish(nil)
-              @latest_game_tex.publish(nil)
-              with_cgl_lock do
-                r.release(cur_tex) if cur_tex
-                r.release(prev_tex) if prev_tex
-                r.release(cur_game_tex) if cur_game_tex
-                r.release(prev_game_tex) if prev_game_tex
-                r.collect
-                r.close
+            if retired_scene || retired_game
+              with_gpu_lock do
+                r.release(retired_scene) if retired_scene
+                r.release(retired_game) if retired_game
               end
             end
-            ::GLFW.detach_context
           end
+        rescue ex
+          @queue_mutex.synchronize do
+            @init_error = ex unless @ready
+            @ready_cond.signal
+          end
+          STDERR.puts "Garnet::Editor::Host render thread error: #{ex.inspect_with_backtrace}" if @ready
+        ensure
+          if r = renderer
+            @latest_scene_tex.publish(nil)
+            @latest_game_tex.publish(nil)
+            with_gpu_lock do
+              r.release(cur_tex) if cur_tex
+              r.release(prev_tex) if prev_tex
+              r.release(cur_game_tex) if cur_game_tex
+              r.release(prev_game_tex) if prev_game_tex
+              r.collect
+              r.close
+            end
+          end
+          {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            ::GLFW.detach_context
+          {% end %}
         end
       end
-    {% end %}
+    end
 
     # Pure-Crystal PNG writer replacing external `sips` calls for headless
     # editor screenshot captures.
@@ -574,35 +612,31 @@ rescue
       win_title = title || "Garnet Editor — #{project.name}"
       win_w, win_h = capture_dir ? {1440, 900} : {width, height}
 
-      Garnet::Platform::GLFWHost.open(win_w, win_h, win_title, visible: capture_dir.nil?) do |host|
-        window = host.window
+      window_host = {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                      MetalGLFWHost
+                    {% else %}
+                      Garnet::Platform::GLFWHost
+                    {% end %}
 
-        {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-          use_render_thread = capture_dir.nil?
-        {% else %}
-          use_render_thread = false
-        {% end %}
+      window_host.open(win_w, win_h, win_title, visible: capture_dir.nil?) do |host|
+        window = host.window
+        use_render_thread = capture_dir.nil?
 
         sync_renderer : Renderer? = nil
-        {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-          render_thread : RenderThread? = nil
-          if use_render_thread
+        render_thread : RenderThread? = nil
+        if use_render_thread
+          {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            render_thread = RenderThread.new(host.surface)
+          {% else %}
             ::GLFW.detach_context
             render_thread = RenderThread.new(window)
-          else
-            sync_renderer = Renderer.new
-          end
-        {% else %}
+          {% end %}
+        else
           sync_renderer = Renderer.new
-        {% end %}
+        end
 
-        {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-          editor.gpu_timings = render_thread.try(&.gpu_timings) || sync_renderer.try(&.gpu_timings)
-          editor.frame_profiler = render_thread.try(&.frame_profiler) || sync_renderer.try(&.frame_profiler)
-        {% else %}
-          editor.gpu_timings = sync_renderer.try(&.gpu_timings)
-          editor.frame_profiler = sync_renderer.try(&.frame_profiler)
-        {% end %}
+        editor.gpu_timings = render_thread.try(&.gpu_timings) || sync_renderer.try(&.gpu_timings)
+        editor.frame_profiler = render_thread.try(&.frame_profiler) || sync_renderer.try(&.frame_profiler)
 
         scene_helper = Garnet::Scene.new
         preview_worlds = {} of Garnet::Entity => Garnet::World
@@ -656,7 +690,7 @@ rescue
           pw.frame(dt > 0_f32 ? dt : 0.001_f32)
         end
 
-        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance, camera : Garnet::Entity, target : G::RenderTarget, rect : Garnet::Math::Rect, selected : Garnet::Entity?, draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
+        editor.viewport.scene_renderer = ->(canvas : G::Recorder, instance : SceneData::Instance, camera : Garnet::Entity, _target : G::RenderTarget, rect : Garnet::Math::Rect, selected : Garnet::Entity?, draws_out : Array(Tuple(String, G::Draw3D)), editor_mode : Bool) do
           sync_world3d.call(instance, editor.viewport.scene_time)
           live_tick = (editor.viewport.live_scene? || !editor_mode) ? (editor.viewport.scene_time * 30_f32).to_i : 0
           scale_3d = {1.0_f32, 1280_f32 / {rect.width, 1_f32}.max, 800_f32 / {rect.height, 1_f32}.max}.min
@@ -734,12 +768,10 @@ rescue
                           end
                         end
 
-            {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-              if rthread = render_thread
-                tex, _ = rthread.latest_scene_tex(editor_mode)
-                blit_aspect_preserving(canvas, tex, rect) if tex
-              end
-            {% end %}
+            if rthread = render_thread
+              tex, _ = rthread.latest_scene_tex(editor_mode)
+              blit_aspect_preserving(canvas, tex, rect) if tex
+            end
             out_frame
           end
         end
@@ -822,30 +854,39 @@ rescue
             pending_scene_job = nil
             pending_game_job = nil
             pres : WorkshopViewport::Presentation? = nil
-            target_image : G::Texture? = nil
+            capture_done = false
+
+            {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+              host.sync_drawable_size(fb_w, fb_h, scale[0].to_f64)
+            {% end %}
 
             if sr = sync_renderer
-              target_image = {% if flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-                               p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
-                               pres = p
-                               d = G::Drawing.record do |canvas|
-                                 canvas.scale(*scale)
-                                 canvas.draw(p.frame.drawing)
-                               end
-                               sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
-                             {% else %}
-                               sr.with_frame_targets do
-                                 p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
-                                 pres = p
-                                 d = G::Drawing.record do |canvas|
-                                   canvas.scale(*scale)
-                                   canvas.draw(p.frame.drawing)
-                                 end
-                                 img = sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
-                                 sr.present(img, fb_w, fb_h)
-                                 img
-                               end
-                             {% end %}
+              sr.with_frame_targets do
+                p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
+                pres = p
+                d = G::Drawing.record do |canvas|
+                  canvas.scale(*scale)
+                  canvas.draw(p.frame.drawing)
+                end
+                img = sr.render(d, G::RenderTarget.new(fb_w, fb_h), samples: 1)
+                {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                  host.present(sr, img) if capture_dir.nil?
+                {% else %}
+                  sr.present(img, fb_w, fb_h)
+                {% end %}
+                unless screenshots.empty?
+                  png = png_bytes(sr.readback(img))
+                  screenshots.each(&.call(png))
+                  screenshots.clear
+                end
+                if cdir = capture_dir
+                  capture_frames += 1
+                  if capture_frames >= 2
+                    save_png(sr, img, File.join(cdir, "editor.png"))
+                    capture_done = true
+                  end
+                end
+              end
             else
               p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
               pres = p
@@ -853,51 +894,34 @@ rescue
                 canvas.scale(*scale)
                 canvas.draw(p.frame.drawing)
               end
-              {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-                render_thread.not_nil!.submit(d, fb_w, fb_h, pending_scene_job, pending_game_job)
-              {% end %}
+              render_thread.not_nil!.submit(d, fb_w, fb_h, pending_scene_job, pending_game_job)
             end
 
             p_val = pres.not_nil!
             editor.viewport.present(p_val)
             input.present(p_val.frame)
-            if sr = sync_renderer
-              {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
+            if sync_renderer
+              {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
                 host.swap_buffers
               {% end %}
-              if !screenshots.empty? && (img = target_image)
-                png = png_bytes(sr.readback(img))
+              break if capture_done
+            end
+            # The render thread reads back the next frame it draws.
+            if (thread = render_thread) && !screenshots.empty?
+              if image = thread.take_capture
+                png = png_bytes(image)
                 screenshots.each(&.call(png))
                 screenshots.clear
-              end
-              if (cdir = capture_dir) && (img = target_image)
-                capture_frames += 1
-                if capture_frames >= 2
-                  save_png(sr, img, File.join(cdir, "editor.png"))
-                  break
-                end
+              else
+                thread.request_capture
               end
             end
-            {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-              # The render thread reads back the next frame it draws.
-              if (thread = render_thread) && !screenshots.empty?
-                if image = thread.take_capture
-                  png = png_bytes(image)
-                  screenshots.each(&.call(png))
-                  screenshots.clear
-                else
-                  thread.request_capture
-                end
-              end
-            {% end %}
             frame_capture.try { |capture| screenshots << capture.saver if capture.frame_drawn }
             active = editor.viewport.live_scene? || editor.jobs_pending? || settling || !screenshots.empty? || editor.view.needs_frame?
             immediate = !screenshots.empty?
           end
         ensure
-          {% unless flag?(:garnet_backend_metal) || flag?(:garnet_metal) %}
-            render_thread.try &.stop
-          {% end %}
+          render_thread.try &.stop
           sync_renderer.try &.close
           input.close
           mcp_file.try { |path| File.delete?(path) }
