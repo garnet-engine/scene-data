@@ -9,7 +9,7 @@ require "garnet-platform-glfw"
 {% end %}
 require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
-require "garnet-jobs/rw_lock"
+require "garnet-jobs/snapshot_cell"
 require "./workspace"
 require "./headless"
 require "./frame_capture"
@@ -68,7 +68,8 @@ module Garnet::Editor
         end
       {% end %}
 
-      # Dedicated OS render thread owning the GLFW OpenGL context and
+      # Dedicated OS render thread (`Garnet::OwnerThread` /
+      # `Fiber::ExecutionContext::Isolated`) owning the GLFW OpenGL context and
       # `OpenGL::Renderer`, keeping GPU work and buffer swaps off the main UI
       # thread.
       class RenderThread
@@ -76,23 +77,20 @@ module Garnet::Editor
           scene_job : ViewportJob?, game_job : ViewportJob?
 
         @queue_mutex = Thread::Mutex.new
-        @state_lock = Garnet::RWLock.new
         @cond = Thread::ConditionVariable.new
         @ready_cond = Thread::ConditionVariable.new
         @pending : FramePacket?
-        @latest_scene_tex : G::Texture?
-        @scene_tex_version : UInt64 = 0_u64
-        @latest_game_tex : G::Texture?
-        @game_tex_version : UInt64 = 0_u64
+        @latest_scene_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
+        @latest_game_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
         @stop = false
         @ready = false
         @init_error : Exception?
-        @thread : Thread?
+        @thread : Garnet::OwnerThread?
         @capture_wanted = false
         @captured : G::Image?
+        @frames_rendered = Atomic(UInt64).new(0_u64)
+        @scene_jobs_rendered = Atomic(UInt64).new(0_u64)
 
-        getter frames_rendered : UInt64 = 0_u64
-        getter scene_jobs_rendered : UInt64 = 0_u64
         # The render thread's renderer timings (set before `#initialize` returns).
         getter gpu_timings : G::GPUTimings?
         # The render thread's frame profiler (set before `#initialize` returns).
@@ -110,10 +108,16 @@ module Garnet::Editor
           end
         end
 
+        def frames_rendered : UInt64
+          @frames_rendered.get(:acquire)
+        end
+
+        def scene_jobs_rendered : UInt64
+          @scene_jobs_rendered.get(:acquire)
+        end
+
         def latest_scene_tex(editor_mode : Bool = true) : Tuple(G::Texture?, UInt64)
-          @state_lock.read do
-            editor_mode ? {@latest_scene_tex, @scene_tex_version} : {@latest_game_tex, @game_tex_version}
-          end
+          editor_mode ? @latest_scene_tex.load_versioned : @latest_game_tex.load_versioned
         end
 
         def submit(drawing : G::Drawing, width : Int32, height : Int32,
@@ -208,11 +212,8 @@ module Garnet::Editor
                 end
                 prev_tex = cur_tex
                 cur_tex = new_tex
-                @state_lock.write do
-                  @latest_scene_tex = new_tex
-                  @scene_tex_version += 1_u64
-                  @scene_jobs_rendered += 1_u64
-                end
+                @latest_scene_tex.publish(new_tex)
+                @scene_jobs_rendered.add(1_u64, :release)
                 updated = true
               end
               if gjob = pkt.game_job
@@ -221,11 +222,8 @@ module Garnet::Editor
                 end
                 prev_game_tex = cur_game_tex
                 cur_game_tex = new_tex
-                @state_lock.write do
-                  @latest_game_tex = new_tex
-                  @game_tex_version += 1_u64
-                  @scene_jobs_rendered += 1_u64
-                end
+                @latest_game_tex.publish(new_tex)
+                @scene_jobs_rendered.add(1_u64, :release)
                 updated = true
               end
               ::GLFW.post_empty_event if updated
@@ -246,7 +244,7 @@ module Garnet::Editor
                 end
                 @window.swap_buffers
               end
-              @state_lock.write { @frames_rendered += 1_u64 }
+              @frames_rendered.add(1_u64, :release)
             end
           rescue ex
             @queue_mutex.synchronize do
@@ -256,10 +254,8 @@ module Garnet::Editor
             STDERR.puts "Garnet::Editor::Host render thread error: #{ex.inspect_with_backtrace}" if @ready
           ensure
             if r = renderer
-              @state_lock.write do
-                @latest_scene_tex = nil
-                @latest_game_tex = nil
-              end
+              @latest_scene_tex.publish(nil)
+              @latest_game_tex.publish(nil)
               with_cgl_lock do
                 r.release(cur_tex) if cur_tex
                 r.release(prev_tex) if prev_tex

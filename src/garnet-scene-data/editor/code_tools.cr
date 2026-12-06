@@ -52,7 +52,7 @@ class Garnet::Editor::Workspace
     @language_env = channel
     root = code_root
     tool = @project_session.try { |session| E::BuildJob.tool(session.project) }
-    Thread.new("garnet-editor-env") do
+    Garnet::OwnerThread.new("garnet-editor-env") do
       channel.send(tool ? Workspace.garnet_env(tool, root) : {} of String => String)
     rescue error
       channel.send(error)
