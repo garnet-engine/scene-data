@@ -84,10 +84,13 @@ module Garnet::SceneData
       getter live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?))
       getter migrations = {} of Int32 => Proc(Values, Values)
       getter override_migrations = {} of Int32 => Proc(Values, Values)
+      getter? dynamic : Bool
+      getter? removed : Bool
       property write_binary : Proc(Properties, Garnet::Reflect::BinaryWriter, Nil)?
       property make_binary : Proc(Garnet::Reflect::BinaryReader, Garnet::Component)?
 
-      def initialize(@schema, @type_name, @make, @prepare, @remove, @encode, @live)
+      def initialize(@schema, @type_name, @make, @prepare, @remove, @encode, @live, *,
+                     @dynamic : Bool = false, @removed : Bool = false)
       end
     end
 
@@ -391,7 +394,7 @@ module Garnet::SceneData
 
     # Lists the registered component schemas for discovery by tools.
     def schemas : Array(Schema)
-      @components.values.map(&.schema)
+      @components.values.compact_map { |reg| reg.schema unless reg.removed? }
     end
 
     # Reports whether a change to component *id* updates the existing entity.
@@ -467,6 +470,9 @@ module Garnet::SceneData
     # component when its registration can encode it (see `#encode?`).
     def live_values(entity : Garnet::Entity, id : String) : Values?
       registration = @components[id]? || return
+      if registration.dynamic?
+        return entity[DynamicComponents]?.try(&.get?(id))
+      end
       component = registration.live.call(entity)[1] || return
       found = encode?(component) || return
       found[1] if found[0] == id
@@ -575,9 +581,19 @@ module Garnet::SceneData
       drafts.each { |draft| draft.factory.try(&.call(draft.entity)) }
       drafts.each do |draft|
         draft.initializers.each do |entry|
-          draft.entity << entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))
+          attach_built_component(draft.entity, entry, entities)
         end
         draft.entity << Garnet::Disabled.new unless draft.active
+      end
+    end
+
+    private def attach_built_component(entity : Garnet::Entity, entry : Initialization,
+                                       entities : Hash(String, Garnet::Entity)) : Nil
+      if entry.registration.dynamic?
+        current = entity[DynamicComponents]? || DynamicComponents.new
+        entity << current.with_entry(entry.registration.schema.id, entry.values)
+      else
+        entity << entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))
       end
     end
 
@@ -661,13 +677,19 @@ module Garnet::SceneData
         writes << entry.registration.prepare.not_nil!.call(entities[id], Properties.new(entry.values, entities, self, entry.location))
       end
       inserted = additions.map do |(id, entry)|
-        {entities[id], entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))}
+        if entry.registration.dynamic?
+          {entities[id], entry.registration.schema.id, entry.values.dup, nil.as(Garnet::Component?)}
+        else
+          {entities[id], nil.as(String?), nil.as(Values?), entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location)).as(Garnet::Component?)}
+        end
       end
       removals = [] of Tuple(Garnet::Entity, Registration)
       instance.values.each_key do |(id, type)|
         next unless new_drafts.has_key?(id) && !fresh.includes?(id)
         unless candidate.values.has_key?({id, type})
-          removals << {instance[id], @components[type]}
+          if reg = @components[type]?
+            removals << {instance[id], reg}
+          end
         end
       end
       created = candidate.drafts.select { |draft| fresh.includes?(draft.shape[0]) }
@@ -681,7 +703,19 @@ module Garnet::SceneData
       check_boundary(world)
       check_live_entity(instance.root, world, "Scene root")
       writes.each &.call
-      inserted.each { |(entity, component)| entity << component }
+      inserted.each do |(entity, dyn_id, dyn_vals, component)|
+        if dyn_id && dyn_vals
+          current = entity[DynamicComponents]? || DynamicComponents.new
+          updated = current.with_entry(dyn_id, dyn_vals)
+          if w = entity.world
+            w.set(entity, updated)
+          else
+            entity << updated
+          end
+        elsif comp = component
+          entity << comp
+        end
+      end
       removals.each { |(entity, registration)| registration.remove.call(entity) }
       candidate.drafts.each do |draft|
         id, parent, _ = draft.shape
@@ -790,7 +824,11 @@ module Garnet::SceneData
       end
       drafts.each do |draft|
         draft.initializers.each do |entry|
-          validate_fields(entry.registration.schema.fields, entry.values, entry.location, component_types, collect, entry.references)
+          if entry.registration.dynamic? && @lenient_dynamic
+            validate_dynamic_fields(entry.registration, entry.values, entry.location, component_types, collect, entry.references)
+          else
+            validate_fields(entry.registration.schema.fields, entry.values, entry.location, component_types, collect, entry.references)
+          end
         end
       end
       Plan.new(root, entities, drafts)
@@ -826,7 +864,15 @@ module Garnet::SceneData
         component = object(entry, "Component on #{id}")
         type = string(component, "type", id)
         raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}") unless types.add?(type)
-        registration = @components[type]? || raise Error.new("Unknown component #{type} at #{id}", code: "unknown_component", path: "#{id}.#{type}", actual: type)
+        registration = @components[type]? || begin
+          if @lenient_dynamic
+            placeholder = build_dynamic_registration(Schema.new(type, 1, [] of Field), type, removed: true)
+            @components[type] = placeholder
+            placeholder
+          else
+            raise Error.new("Unknown component #{type} at #{id}", code: "unknown_component", path: "#{id}.#{type}", actual: type)
+          end
+        end
         location = "#{id}.#{type}"
         version = component["version"]?.try(&.as_i?) || raise Error.new("Expected component version at #{location}")
         input = component["values"]? || raise Error.new("Missing values at #{location}")
@@ -837,6 +883,26 @@ module Garnet::SceneData
         node(child, entities, drafts, depth + 1, id)
       end
       entity
+    end
+
+    private def validate_dynamic_fields(registration : Registration, values : Values, location : String,
+                                        component_types : Hash(String, Set(String)), collect : Proc(String, String, Nil)?,
+                                        references : Set(String)?) : Nil
+      return if registration.removed?
+      registration.schema.fields.each do |field|
+        path = "#{location}.#{field.key}"
+        if value = values[field.key]? || field.default
+          unless !field.required? && value.raw.nil?
+            begin
+              value = resolve_value(field, value, path, component_types, collect, references)
+            rescue Error
+              # Preserve existing authored value non-destructively; surfaced via
+              # `Registry#dynamic_diagnostics` in the inspector.
+            end
+          end
+          values[field.key] = value
+        end
+      end
     end
 
     private def validate_fields(fields : Array(Field), values : Values, location : String,

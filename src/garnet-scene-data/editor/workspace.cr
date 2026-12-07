@@ -1,6 +1,7 @@
 require "./workspace_viewport"
 require "./session"
 require "./build"
+require "./dynamic_component_watcher"
 require "garnet-runtime/diagnostics"
 require "garnet-code-editor"
 require "./builtin_modes"
@@ -195,6 +196,9 @@ class Garnet::Editor::Workspace
   @recent_component : Tuple(String, String)?
   @sequence = 0
   @build : E::BuildJob?
+  @dynamic_components : E::DynamicComponentWatcher?
+  @dynamic_component_errors = [] of E::DynamicComponentClient::ErrorDiagnostic
+  @seen_dynamic_revision : UInt64 = 0_u64
   @play_request : Tuple(String, String)?
   @player_started = false
   @profile : String?
@@ -215,7 +219,8 @@ class Garnet::Editor::Workspace
                  workspace_root : String? = nil,
                  camera_id = "camera", hud_id = "hud",
                  plugins : E::PluginSet = E::PluginSet.discover, keymap_path : String? = nil,
-                 log_buffer : E::LogBuffer = E::LogBuffer.new)
+                 log_buffer : E::LogBuffer = E::LogBuffer.new,
+                 watch_dynamic_components : Bool = true)
     @log_buffer = log_buffer
     @log = ::Log.new("garnet.editor", @log_buffer, :info)
     @plugins = plugins
@@ -224,6 +229,8 @@ class Garnet::Editor::Workspace
     # before the docks are built.
     @plugins.plugins(E::ScenesPlugin).each(&.configure(@extensions))
     @registry = @project_session.try(&.registry) || registry || D::Registry.new.tap { |value| E::Transform.register(value) }
+    @registry.lenient_dynamic = true
+    @seen_dynamic_revision = @registry.dynamic_revision
     @document = @project_session.try(&.active.document) || D::Document.new(@registry, source)
     @placeables = Array(E::Placeable).new
     placeables.each { |item| @placeables << item }
@@ -399,6 +406,11 @@ class Garnet::Editor::Workspace
     rebuild_plugin_docks
     build_diagnostics
     log(@project_session.try { |session| "Opened #{session.project.name}" } || "Opened workshop scene")
+    if watch_dynamic_components && (proj_session = @project_session)
+      watcher = E::DynamicComponentWatcher.new(proj_session.project)
+      watcher.start
+      @dynamic_components = watcher
+    end
     start_modes(code_root, keymap_path)
   end
 
@@ -849,6 +861,8 @@ class Garnet::Editor::Workspace
     close_sandboxes
     detach_debugger
     stop_language_server
+    @dynamic_components.try &.close
+    @dynamic_components = nil
     clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
@@ -1273,6 +1287,15 @@ class Garnet::Editor::Workspace
   end
 
   private def refresh : Nil
+    poll_dynamic_components
+    if @seen_dynamic_revision != @registry.dynamic_revision
+      @seen_dynamic_revision = @registry.dynamic_revision
+      document.refresh_dynamic_schemas if document.dynamic_schemas_stale?
+      if (ns = @new_schema) && (!@registry.schemas.any?(&.id.==(ns.id)) || @registry.removed_dynamic?(ns.id))
+        @new_schema = nil
+      end
+      @inspector_dirty = true
+    end
     if @seen_revision != document.revision
       @seen_revision = document.revision
       @hierarchy_dirty = @inspector_dirty = true
@@ -1864,11 +1887,16 @@ class Garnet::Editor::Workspace
       types.unshift(recent[1])
     end
     revision = document.revision
+    all_dynamic_diags = @registry.dynamic_diagnostics(document)
     types.each do |type|
+      if @registry.removed_dynamic?(type)
+        render_removed_component_card(id, type, revision)
+        next
+      end
       schema = @registry.schema(type)
       section = component_section
       section << Garnet::Name.new(Workspace.component_element(id, type))
-      section << U::Fingerprint.of(authored_values(id, type))
+      section << U::Fingerprint.of({authored_values(id, type), @registry.dynamic_revision})
       heading = inline
       key = {id, type}
       collapsed = @collapsed_components.includes?(key)
@@ -1909,6 +1937,10 @@ class Garnet::Editor::Workspace
         if desc = schema.description
           section << label(desc, muted: true, size: 11_f32)
         end
+        node_diags = all_dynamic_diags.select { |d| d.node_id == id && d.component_id == type }
+        unless node_diags.empty?
+          render_dynamic_diagnostics(section, id, type, node_diags, revision)
+        end
         if type == E::Transform::TYPE
           inspect_transform(section, id, inherited)
         else
@@ -1919,6 +1951,112 @@ class Garnet::Editor::Workspace
     end
     @extensions.panels(document).each { |panel| @inspector << panel }
     @extensions.commands.each { |id| @inspector << button(id) { @extensions.run(id, document) } }
+  end
+
+  # Applies dynamically loaded project component schemas to the workspace
+  # registry and refreshes open documents + inspector immediately.
+  def sync_dynamic_components(infos : Enumerable(Garnet::Reflect::TypeInfo)) : D::DynamicSyncResult
+    result = if session = @project_session
+               session.sync_dynamic_schemas(infos)
+             else
+               res = @registry.sync_dynamic_schemas(infos)
+               document.refresh_dynamic_schemas if res.changed?
+               res
+             end
+    if result.changed?
+      @seen_dynamic_revision = @registry.dynamic_revision
+      @inspector_dirty = true
+    end
+    result
+  end
+
+  # Latest compile errors reported by the dynamic component loader, if any.
+  def dynamic_component_errors : Array(E::DynamicComponentClient::ErrorDiagnostic)
+    @dynamic_component_errors
+  end
+
+  # Sets a wake callback invoked from the background dynamic-component watcher
+  # whenever schemas or diagnostics arrive (e.g. `-> { window.wake_events }`).
+  def dynamic_components_wake=(callback : Proc(Nil)?) : Proc(Nil)?
+    @dynamic_components.try &.on_wake = callback
+    callback
+  end
+
+  private def poll_dynamic_components : Nil
+    watcher = @dynamic_components
+    return unless watcher
+
+    watcher.poll_logs do |is_err, msg|
+      if is_err
+        @log.error { msg }
+        @console_dirty = true
+      else
+        log(msg)
+      end
+    end
+
+    watcher.poll do |update|
+      @dynamic_component_errors = update.errors
+      update.errors.each do |err|
+        @log.error { "Component error: #{err.formatted}" }
+        @console_dirty = true
+      end
+
+      if update.full_sync
+        result = sync_dynamic_components(update.types)
+        if result.changed?
+          summary = [] of String
+          result.added.each { |cid| summary << "+#{cid}" }
+          result.updated.each { |cid| summary << "~#{cid}" }
+          result.removed.each { |cid| summary << "-#{cid}" }
+          ms = update.elapsed_ms.round(1)
+          log("Components reloaded (tier #{update.tier}, #{ms} ms): #{summary.join(", ")}")
+        elsif update.errors.empty? && !update.types.empty?
+          ms = update.elapsed_ms.round(1)
+          log("Components synced (tier #{update.tier}, #{ms} ms)")
+        end
+      end
+    end
+  end
+
+  private def render_removed_component_card(id : String, type : String, revision : UInt64) : Nil
+    section = component_section
+    section << Garnet::Name.new(Workspace.component_element(id, type))
+    section << U::Fingerprint.of({authored_values(id, type), @registry.dynamic_revision, "removed"})
+    heading = inline
+    heading << label("#{component_name(type)} (Removed in code)", size: 13_f32)
+    heading << spacer
+    heading << button("Remove", variant: :danger, test_id: "remove:#{type}") do
+      structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
+    end
+    section << heading
+    section << label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
+    raw = document.raw_component_values(id, type)
+    if raw && !raw.empty?
+      raw.each do |k, v|
+        section << label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
+      end
+    end
+    @inspector << section
+  end
+
+  private def render_dynamic_diagnostics(section : Entity, id : String, type : String,
+                                         diags : Array(D::DynamicDiagnostic), revision : UInt64) : Nil
+    extra_keys = [] of String
+    diags.each do |diag|
+      section << label("Warning: #{diag.message}", muted: true, size: 11_f32)
+      if diag.code == "unknown_property" && (field_key = diag.field)
+        extra_keys << field_key
+      end
+    end
+    unless extra_keys.empty?
+      section << button("Prune removed fields (#{extra_keys.size})", variant: :quiet, test_id: "prune:#{type}") do
+        document.edit_component(type, expected_revision: revision) do |draft|
+          extra_keys.each { |k| draft.unset(id, type, k) }
+        end
+        @inspector_dirty = true
+      end
+    end
   end
 
   private def on_return(control : Entity, &commit : ->) : Nil
@@ -2614,10 +2752,11 @@ class Garnet::Editor::Workspace
                              *, on_commit : Proc(JSON::Any, Nil)? = nil,
                              extra_rows : Array(Entity)? = nil) : Proc(JSON::Any?)
     choice = current.try(&.as_s?)
+    options = info.options || [] of String
     if extra_rows
       row << spacer
       pills = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
-      info.options.not_nil!.each do |option|
+      options.each do |option|
         pretty = option.gsub('_', ' ').split.map(&.capitalize).join(' ')
         pills << button(pretty, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
           choice = option
@@ -2628,7 +2767,7 @@ class Garnet::Editor::Workspace
     else
       shown = label(current.try(&.as_s?) || "Unset", size: 12_f32)
       row << shown
-      info.options.not_nil!.each do |option|
+      options.each do |option|
         row << button(option, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
           choice = option
           shown << U::Caption.new(U::Label.new(option, @font, 12_f32, THEME.color(:foreground)))

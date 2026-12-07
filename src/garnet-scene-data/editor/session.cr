@@ -587,6 +587,16 @@ module Garnet::Editor
       end
     end
 
+    # Applies a new set of dynamically loaded project component schemas to the
+    # session registry and refreshes all open scene documents non-destructively.
+    def sync_dynamic_schemas(infos : Enumerable(Garnet::Reflect::TypeInfo)) : SceneData::DynamicSyncResult
+      result = @registry.sync_dynamic_schemas(infos)
+      if result.changed?
+        @scenes.each_value { |scene_file| scene_file.document.refresh_dynamic_schemas }
+      end
+      result
+    end
+
     # Writes recovery drafts for unsaved scenes.
     def close : Nil
       @worker.try &.join
@@ -648,12 +658,15 @@ module Garnet::Editor
     end
 
     private def candidate(project : Project) : Candidate
-      ProjectSession.candidate(project, @registry_factory, @importers, @documents)
+      cand = ProjectSession.candidate(project, @registry_factory, @importers, @documents)
+      @registry.dynamic_schemas.each { |schema| cand.registry.register_dynamic(schema) }
+      cand
     end
 
     protected def self.candidate(project : Project, factory : RegistryFactory, importers : Array(Content::Importer),
                                  documents : SceneData::DocumentRegistry = SceneData::DocumentRegistry.default) : Candidate
       registry = factory.call(project)
+      registry.lenient_dynamic = true
       all_importers = importers + documents.importers(registry)
       Candidate.new(project, registry, project.database(registry, all_importers, documents))
     end

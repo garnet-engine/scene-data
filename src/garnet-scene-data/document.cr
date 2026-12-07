@@ -25,6 +25,7 @@ module Garnet::SceneData
     @source : String?
     @draft : Draft
     @assets_revision : UInt64
+    @dynamic_revision : UInt64
 
     # Validates the authored JSON *source* with *registry* and builds the initial preview.
     def initialize(@registry : Registry, source : String)
@@ -34,6 +35,7 @@ module Garnet::SceneData
         raise Error.new("Invalid scene JSON: #{ex.message}", code: "invalid_json")
       end
       @assets_revision = @registry.scene_assets_revision
+      @dynamic_revision = @registry.dynamic_revision
       @preview = @registry.build(tree)
       @draft = Draft.new(@registry, tree)
       @source = source
@@ -43,6 +45,23 @@ module Garnet::SceneData
     # this document last expanded its instances. See `#refresh_assets`.
     def assets_stale? : Bool
       @assets_revision != @registry.scene_assets_revision
+    end
+
+    # Whether dynamic component schemas changed since this document last synced.
+    def dynamic_schemas_stale? : Bool
+      @dynamic_revision != @registry.dynamic_revision
+    end
+
+    # Re-syncs the live preview entities with updated dynamic component schemas
+    # without touching undo history or authored JSON on disk.
+    def refresh_dynamic_schemas : Bool
+      return false unless dynamic_schemas_stale?
+      @dynamic_revision = @registry.dynamic_revision
+      tree = @draft.document
+      if @preview.root.dead? || !@registry.patch(@preview, tree)
+        @preview = @registry.build(tree)
+      end
+      true
     end
 
     # Returns the registry that validates this document.
@@ -195,6 +214,13 @@ module Garnet::SceneData
     # Lists registered component IDs authored on the resolved node *id*.
     def component_types(id : String) : Array(String)
       @draft.component_types(id)
+    end
+
+    # Reads the raw authored JSON values hash for component *type* on node *id*
+    # without applying schema validation (useful for diagnosing removed or
+    # changed dynamic component fields).
+    def raw_component_values(id : String, type : String) : Registry::Values?
+      @draft.raw_component_values(id, type)
     end
 
     # Reads property *key* for component *type* on node *id*, including schema defaults.
@@ -685,6 +711,13 @@ module Garnet::SceneData
     # Lists authored component IDs for *id* after expanding scene instances.
     def component_types(id : String) : Array(String)
       list(resolved(id), "components").map { |component| component["type"].as_s }
+    end
+
+    # Returns the raw authored values hash for component *type* on *id*, or `nil`.
+    def raw_component_values(id : String, type : String) : Registry::Values?
+      item = list(resolved(id), "components").find { |value| value["type"].as_s == type }
+      data = item.try(&.as_h) || return nil
+      data["values"]?.try(&.as_h?).try(&.dup)
     end
 
     # Returns the resolved authored value of *key*, or `nil` when the field is absent.

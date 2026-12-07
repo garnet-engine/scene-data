@@ -1144,6 +1144,7 @@ rescue
             nil
           })
         editor.drag_session = -> { router.drag }
+        editor.dynamic_components_wake = -> { window.wake_events }
 
         begin
           Dir.mkdir_p(capture_dir) if capture_dir
