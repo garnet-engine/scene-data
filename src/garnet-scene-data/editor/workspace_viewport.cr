@@ -1,3 +1,4 @@
+require "garnet-input/plugin"
 require "./viewport"
 require "./gizmos"
 require "./gizmos_2d"
@@ -121,7 +122,19 @@ class Garnet::Editor::WorkshopViewport
   property hidden : Proc(Set(String))?
   # The nodes the scene view doesn't pick or drag (editor-only locking).
   property locked : Proc(Set(String))?
-  property? paused = false
+  getter? paused = false
+
+  def paused=(value : Bool) : Bool
+    return @paused if @paused == value
+    @paused = value
+    if value
+      blur_game_input
+    else
+      game_input_devices.try &.focus(true)
+    end
+    @paused
+  end
+
   property? show_ui_bounds = false
   property? show_guides = true
   property? show_grid = false
@@ -149,6 +162,8 @@ class Garnet::Editor::WorkshopViewport
   @view : U::Root?
   @play_view : U::Root?
   @play_input : U::Router?
+  @game_pointer_inside = false
+  @pressed_game_buttons = Set(Garnet::Input::MouseButton).new
   @mounted : D::Instance?
   @drag : E::GizmoDrag?
   @failed_gizmos = Set(String).new
@@ -305,13 +320,19 @@ class Garnet::Editor::WorkshopViewport
   def play(registry : D::Registry) : Nil
     stop
     instance = registry.build(@document.to_json)
-    Garnet::World.new.adopt(instance.root)
+    world = Garnet::World.new
+    world.adopt(instance.root)
+    world.require_plugin(Garnet::Input::Plugin)
+    world.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
     @game = instance
     @play_view = hud(instance).try { |node| U::Root.new(node) }
     @play_input = U::Router.new(on_error: @on_error)
+    @game_pointer_inside = false
+    @pressed_game_buttons.clear
   end
 
   def stop : Nil
+    blur_game_input
     @play_input.try &.close
     @play_view.try &.close
     @game.try(&.root.kill!)
@@ -319,6 +340,56 @@ class Garnet::Editor::WorkshopViewport
     @play_view = nil
     @game = nil
     @paused = false
+    @game_pointer_inside = false
+    @pressed_game_buttons.clear
+  end
+
+  # The `Garnet::Input::Devices` resource of the running Preview world, if any.
+  def game_input_devices : Garnet::Input::Devices?
+    @game.try(&.root.world).try(&.resource?(Garnet::Input::Devices))
+  end
+
+  # Forwards a keyboard transition directly into the running Preview world
+  # (and its HUD router when a HUD control holds key focus).
+  def forward_key(key : Garnet::Input::Key, transition : Garnet::Input::Transition,
+                  modifiers : Garnet::Input::Modifiers = Garnet::Input::Modifiers::None) : Nil
+    return if paused? || @game.nil?
+    if (router = @play_input) && router.key_focused?
+      router.modifiers = modifiers
+      return if !transition.release? && router.key(U::KeyStroke.new(key, transition, modifiers))
+      router.key(U::KeyStroke.new(key, transition, modifiers)) if transition.release?
+    end
+    game_input_devices.try &.key(key, transition, modifiers)
+  end
+
+  # Forwards typed printable text into the running Preview world (and its HUD
+  # router when a HUD text field is focused).
+  def forward_text(character : Char) : Nil
+    return if paused? || @game.nil?
+    if (router = @play_input) && router.editing_text?
+      begin
+        router.text_input(character.to_s)
+        return
+      rescue U::TextInputError
+        return
+      end
+    end
+    game_input_devices.try &.text(character)
+  end
+
+  # Releases any held keys or mouse buttons in the Preview world (called when
+  # pausing, stopping, leaving the Game dock, or losing window focus).
+  def blur_game_input : Nil
+    @play_input.try &.blur
+    if devices = game_input_devices
+      @pressed_game_buttons.each do |btn|
+        devices.mouse_button(btn, Garnet::Input::Transition::Release)
+      end
+      devices.mouse_leave if @game_pointer_inside
+      devices.focus(false)
+    end
+    @pressed_game_buttons.clear
+    @game_pointer_inside = false
   end
 
   def step : Nil
@@ -498,24 +569,93 @@ class Garnet::Editor::WorkshopViewport
 
   private def game_events : Nil
     interaction = game_panel[U::Interactive].state
-    interaction.on(:pointer_move) { |event| forward_pointer(event) }
-    interaction.on(:pointer_down) do |event|
-      forward_pointer(event)
-      @play_input.try &.down unless paused?
+    interaction.on(:pointer_move, button: nil) { |event| forward_game_pointer_move(event) }
+    interaction.on(:pointer_down, button: nil) { |event| forward_game_pointer_button(event, Garnet::Input::Transition::Press) }
+    interaction.on(:pointer_up, button: nil) { |event| forward_game_pointer_button(event, Garnet::Input::Transition::Release) }
+    interaction.on(:hover_leave, button: nil) { |_event| leave_game_pointer }
+    interaction.on(:pointer_cancel, button: nil) { |_event| cancel_game_pointer }
+    game_panel << U::WheelHandler.event do |wheel|
+      next {0_f32, 0_f32} if paused? || @game.nil?
+      bounds = game_panel[U::Bounds]?.try(&.rect)
+      next {0_f32, 0_f32} unless bounds
+      pos = virtual_game_pointer_local(wheel.x - bounds.x, wheel.y - bounds.y)
+      next {0_f32, 0_f32} unless pos
+      @play_input.try &.wheel(pos[0], pos[1], wheel.delta_y, wheel.delta_x)
+      game_input_devices.try &.scroll(-wheel.delta_x / 36_f32, -wheel.delta_y / 36_f32)
+      {wheel.delta_x, wheel.delta_y}
     end
-    interaction.on(:pointer_up) do |event|
-      forward_pointer(event)
-      @play_input.try &.up unless paused?
-    end
-    interaction.on(:pointer_cancel) { |_event| @play_input.try &.blur }
   end
 
-  private def forward_pointer(event : U::Event) : Nil
-    if !paused? && (point = event.local_position)
-      presented = @presented
-      position = presented.try { |frame| frame.game.same?(game) ? frame.game_view.try(&.pointer(*point)) : nil }
-      @play_input.try &.move(*(position || {-1_f32, -1_f32}))
+  private def virtual_game_pointer_local(lx : Float32, ly : Float32) : Point?
+    view = @presented.try { |frame| frame.game.same?(game) ? frame.game_view : nil } || @painted_game
+    view.try &.pointer(lx, ly)
+  end
+
+  private def virtual_game_pointer(event : U::Event) : Point?
+    point = event.local_position || return
+    virtual_game_pointer_local(point[0], point[1])
+  end
+
+  private def forward_game_pointer_move(event : U::Event) : Nil
+    return if paused? || @game.nil?
+    if pos = virtual_game_pointer(event)
+      @game_pointer_inside = true
+      @play_input.try &.move(pos[0], pos[1], event.pointer)
+      game_input_devices.try &.mouse_move(pos[0], pos[1], event.pointer)
+    else
+      @play_input.try &.move(-1_f32, -1_f32, event.pointer)
+      if @game_pointer_inside
+        @game_pointer_inside = false
+        game_input_devices.try &.mouse_leave
+      end
     end
+  end
+
+  private def forward_game_pointer_button(event : U::Event, transition : Garnet::Input::Transition) : Nil
+    return if paused? || @game.nil?
+    pos = virtual_game_pointer(event)
+    if transition.press?
+      return unless pos
+      event.prevent_default if event.button.right?
+      @game_pointer_inside = true
+      @pressed_game_buttons << event.button
+      @play_input.try &.move(pos[0], pos[1], event.pointer)
+      @play_input.try &.down(event.pointer, event.button)
+      if devices = game_input_devices
+        devices.mouse_move(pos[0], pos[1], event.pointer)
+        devices.mouse_button(event.button, transition, event.modifiers, event.pointer)
+      end
+    else
+      was_pressed = @pressed_game_buttons.delete(event.button)
+      return unless pos || was_pressed
+      if pos
+        @game_pointer_inside = true
+        @play_input.try &.move(pos[0], pos[1], event.pointer)
+        game_input_devices.try &.mouse_move(pos[0], pos[1], event.pointer)
+      end
+      @play_input.try &.up(event.pointer, event.button)
+      game_input_devices.try &.mouse_button(event.button, transition, event.modifiers, event.pointer)
+    end
+  end
+
+  private def leave_game_pointer : Nil
+    @play_input.try &.move(-1_f32, -1_f32)
+    if @game_pointer_inside
+      @game_pointer_inside = false
+      game_input_devices.try &.mouse_leave
+    end
+  end
+
+  private def cancel_game_pointer : Nil
+    @play_input.try &.blur
+    if devices = game_input_devices
+      @pressed_game_buttons.each do |btn|
+        devices.mouse_button(btn, Garnet::Input::Transition::Release)
+      end
+      devices.mouse_leave if @game_pointer_inside
+    end
+    @pressed_game_buttons.clear
+    @game_pointer_inside = false
   end
 
   # A press in the scene view. Shift adds the node under the pointer to the
@@ -808,21 +948,18 @@ class Garnet::Editor::WorkshopViewport
   end
 
   private def line_2d(canvas : G::Recorder, a : Point, b : Point, color : Garnet::Color, stroke : Garnet::Vector::Stroke) : Nil
-    path = Garnet::Vector::Path.build do |pen|
-      pen.move_to(*a)
-      pen.line_to(*b)
-    end
-    canvas.stroke(path, color, stroke)
+    positions = Array(Float32).new(8)
+    indices = Array(UInt32).new(6)
+    push_segment_quad(positions, indices, a[0], a[1], b[0], b[1], stroke.width.to_f32 * 0.5_f32)
+    draw_solid_mesh(canvas, positions, indices, color)
   end
 
   private def stroke_polygon(canvas : G::Recorder, points : Array(Point), color : Garnet::Color, width : Float32) : Nil
     return if points.size < 2
-    path = Garnet::Vector::Path.build do |pen|
-      pen.move_to(*points.first)
-      points.each_with_index { |point, index| pen.line_to(*point) if index > 0 }
-      pen.close
-    end
-    canvas.stroke(path, color, Garnet::Vector::Stroke.new(width: width))
+    positions = Array(Float32).new(points.size * 4)
+    indices = Array(UInt32).new(points.size * 6)
+    push_closed_ribbon(positions, indices, points, width * 0.5_f32)
+    draw_solid_mesh(canvas, positions, indices, color)
   end
 
   # A node's outline in 2D world space: its sprite's rectangle, a fitted
@@ -997,8 +1134,7 @@ class Garnet::Editor::WorkshopViewport
     hovered = @hover_handle || return
     handle = handles.find { |item| {item.gizmo, item.id} == hovered } || return
     radius = {handle.radius * 0.75_f32, 6_f32}.max
-    canvas.stroke(Garnet::Vector::Path.circle(handle.point[0], handle.point[1], radius), Garnet::Color::WHITE,
-      Garnet::Vector::Stroke.new(width: 1.5_f32))
+    draw_circle_ring(canvas, handle.point[0], handle.point[1], radius, 1.5_f32, Garnet::Color::WHITE)
   end
 
   private def motion(point : Point) : Nil
@@ -1059,6 +1195,15 @@ class Garnet::Editor::WorkshopViewport
                     end
     highlight = selected && !selected[S::Highlight3D]? ? selected : nil
     highlight.try { |entity| entity << S::Highlight3D.new }
+    saved_cam_xform : S::Transform3D? = nil
+    applied_follow_xform = false
+    if preview_camera? && !active_camera.same?(@camera)
+      if follow_xform = Garnet::Scene::CameraFollow3DPlugin.resolve_transform(@scene, active_camera, instance.root)
+        saved_cam_xform = active_camera[S::Transform3D]?
+        active_camera << follow_xform
+        applied_follow_xform = true
+      end
+    end
     begin
       hide = hide_nodes(instance)
       frame = if custom = @scene_renderer
@@ -1073,6 +1218,13 @@ class Garnet::Editor::WorkshopViewport
               end
       projection = G::ViewportProjection.new(rect, frame)
     ensure
+      if applied_follow_xform
+        if prev = saved_cam_xform
+          active_camera << prev
+        else
+          active_camera.delete(S::Transform3D)
+        end
+      end
       highlight.try { |entity| entity.delete(S::Highlight3D) }
       hide.try { |hidden| show_nodes(hidden) }
     end
@@ -1119,11 +1271,50 @@ class Garnet::Editor::WorkshopViewport
     true
   end
 
-  private BACKDROP_DIM = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 0.55_f32)
+  private BACKDROP_DIM     = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 0.55_f32)
+  private EMPTY_PICK_DRAWS = [] of Tuple(String, G::Draw3D)
+
+  # Fast path for steady-state Preview frames where the editor UI layout is
+  # unchanged and there is no game HUD to re-lay out: invokes the host's
+  # `scene_renderer` to extract the next 3D game frame without re-running
+  # full UI layout. Returns `true` when extraction ran.
+  def extract_game_only : Bool
+    return false if paused? || !@play_view.nil?
+    return false unless (instance = game) && (custom = @scene_renderer)
+    bounds = @game_panel[U::Bounds]?.try(&.rect) || return false
+    w, h = bounds.width, bounds.height
+    return false unless w > 1 && h > 1
+    camera = instance[@camera_id]?.try { |entity| entity if entity[S::Camera3D]? } ||
+             find_camera(instance.root)
+    return false unless camera
+    preview = GameView.fit(w, h, game_resolution)
+    sync_game_screen(instance, preview)
+    size = if resolution = game_resolution
+             G::RenderTarget.new(*resolution)
+           else
+             target_for(preview.width, preview.height)
+           end
+    G::Drawing.record do |canvas|
+      custom.call(canvas, instance, camera, size, preview.rect, nil, EMPTY_PICK_DRAWS, false)
+    end
+    @painted_game = preview
+    true
+  end
+
+  private def sync_game_screen(instance : D::Instance, preview : GameView) : Nil
+    if world = instance.root.world
+      screen = world.resource(Garnet::Scene::Screen) { Garnet::Scene::Screen.new }
+      scale = @pixel_scale[0]
+      if screen.width != preview.width || screen.height != preview.height || screen.scale != scale
+        screen.resize(preview.width, preview.height, scale)
+      end
+    end
+  end
 
   private def draw_game(canvas : G::Recorder, w : Float32, h : Float32) : Nil
     return unless w > 1 && h > 1 && (instance = game)
     preview = GameView.fit(w, h, game_resolution)
+    sync_game_screen(instance, preview)
     camera = instance[@camera_id]?.try { |entity| entity if entity[S::Camera3D]? } ||
              find_camera(instance.root)
     if camera
@@ -1219,7 +1410,6 @@ class Garnet::Editor::WorkshopViewport
   # spaced out by doubling when the camera is far away.
   private def draw_ground_grid(canvas : G::Recorder, view : E::ViewportProjection) : Nil
     color = Garnet::Color.new(0.45_f32, 0.52_f32, 0.62_f32, 0.22_f32)
-    stroke = Garnet::Vector::Stroke.new(width: 1_f32)
     step = snap_settings.grid_size
     while step < @distance / 24
       step *= 2
@@ -1227,11 +1417,18 @@ class Garnet::Editor::WorkshopViewport
     lines = 24
     cx, cz = (@focus.x / step).round * step, (@focus.z / step).round * step
     extent = step * lines
+    positions = Array(Float32).new((lines * 2 + 1) * 16)
+    indices = Array(UInt32).new((lines * 2 + 1) * 12)
     (-lines..lines).each do |index|
       offset = index * step
-      draw_segment(canvas, view, V.new(cx + offset, 0_f32, cz - extent), V.new(cx + offset, 0_f32, cz + extent), color, stroke)
-      draw_segment(canvas, view, V.new(cx - extent, 0_f32, cz + offset), V.new(cx + extent, 0_f32, cz + offset), color, stroke)
+      if (pa = view.project(V.new(cx + offset, 0_f32, cz - extent))) && (pb = view.project(V.new(cx + offset, 0_f32, cz + extent)))
+        push_segment_quad(positions, indices, pa[0], pa[1], pb[0], pb[1], 0.5_f32)
+      end
+      if (pa = view.project(V.new(cx - extent, 0_f32, cz + offset))) && (pb = view.project(V.new(cx + extent, 0_f32, cz + offset)))
+        push_segment_quad(positions, indices, pa[0], pa[1], pb[0], pb[1], 0.5_f32)
+      end
     end
+    draw_solid_mesh(canvas, positions, indices, color)
   end
 
   private def draw_scene_guides(canvas : G::Recorder, view : E::ViewportProjection, instance : D::Instance,
@@ -1245,15 +1442,9 @@ class Garnet::Editor::WorkshopViewport
         if pt = view.project(pos)
           markers << {node.id, pt}
           col = is_sel ? Garnet::Color.new(1.0_f32, 0.90_f32, 0.35_f32, 1.0_f32) : Garnet::Color.new(1.0_f32, 0.78_f32, 0.30_f32, 0.92_f32)
-          diamond = Garnet::Vector::Path.build do |pen|
-            pen.move_to(pt[0], pt[1] - 7_f32)
-            pen.line_to(pt[0] + 7_f32, pt[1])
-            pen.line_to(pt[0], pt[1] + 7_f32)
-            pen.line_to(pt[0] - 7_f32, pt[1])
-            pen.close
-          end
-          canvas.fill(diamond, Garnet::Color.new(col.red, col.green, col.blue, 0.35_f32))
-          canvas.stroke(diamond, col, Garnet::Vector::Stroke.new(width: is_sel ? 2.2_f32 : 1.4_f32))
+          diamond = [{pt[0], pt[1] - 7_f32}, {pt[0] + 7_f32, pt[1]}, {pt[0], pt[1] + 7_f32}, {pt[0] - 7_f32, pt[1]}]
+          draw_convex_fill(canvas, diamond, Garnet::Color.new(col.red, col.green, col.blue, 0.35_f32))
+          stroke_polygon(canvas, diamond, col, is_sel ? 2.2_f32 : 1.4_f32)
           if is_sel && light_comp.light.range > 0
             draw_ring_3d(canvas, view, pos, light_comp.light.range, 1, Garnet::Color.new(1.0_f32, 0.82_f32, 0.35_f32, 0.55_f32), 1.4_f32)
           end
@@ -1262,7 +1453,7 @@ class Garnet::Editor::WorkshopViewport
         if pt = view.project(pos)
           markers << {node.id, pt}
           col = is_sel ? Garnet::Color.new(0.40_f32, 0.92_f32, 1.0_f32, 1.0_f32) : Garnet::Color.new(0.32_f32, 0.76_f32, 0.96_f32, 0.85_f32)
-          canvas.stroke(Garnet::Vector::Path.circle(pt[0], pt[1], 6_f32), col, Garnet::Vector::Stroke.new(width: 1.6_f32))
+          draw_circle_ring(canvas, pt[0], pt[1], 6_f32, 1.6_f32, col)
           wm = @scene.world_transform_3d(entity)
           fwd = V.new(-wm[0, 2], -wm[1, 2], -wm[2, 2]).normalized? || V.new(0_f32, 0_f32, -1_f32)
           draw_segment(canvas, view, pos, pos + fwd * 2.2_f32, col, Garnet::Vector::Stroke.new(width: 1.5_f32))
@@ -1297,8 +1488,8 @@ class Garnet::Editor::WorkshopViewport
         end
         if pt = view.project(pos + V.new(0_f32, 0.35_f32, 0_f32))
           markers << {node.id, pt}
-          canvas.fill(Garnet::Vector::Path.circle(pt[0], pt[1], 5_f32), col)
-          canvas.stroke(Garnet::Vector::Path.circle(pt[0], pt[1], 7.5_f32), col, Garnet::Vector::Stroke.new(width: 1.2_f32))
+          draw_circle_fill(canvas, pt[0], pt[1], 5_f32, col)
+          draw_circle_ring(canvas, pt[0], pt[1], 7.5_f32, 1.2_f32, col)
         end
       end
     end
@@ -1309,7 +1500,7 @@ class Garnet::Editor::WorkshopViewport
     draw_ring_3d(canvas, view, pos + V.new(0_f32, 0.05_f32, 0_f32), 0.75_f32, 1, col, 2.0_f32)
     draw_segment(canvas, view, pos, pos + V.new(0_f32, 1.4_f32, 0_f32), col, Garnet::Vector::Stroke.new(width: 1.8_f32))
     if pt = view.project(pos)
-      canvas.fill(Garnet::Vector::Path.circle(pt[0], pt[1], 3.5_f32), Garnet::Color::WHITE)
+      draw_circle_fill(canvas, pt[0], pt[1], 3.5_f32, Garnet::Color::WHITE)
     end
   end
 
@@ -1317,12 +1508,7 @@ class Garnet::Editor::WorkshopViewport
                            axis : Int32, color : Garnet::Color, width : Float32) : Nil
     pts = project_ring(view, center, radius, axis, 24)
     return if pts.size < 3
-    path = Garnet::Vector::Path.build do |pen|
-      pen.move_to(*pts.first)
-      pts.each_with_index { |pt, idx| pen.line_to(*pt) if idx > 0 }
-      pen.close
-    end
-    canvas.stroke(path, color, Garnet::Vector::Stroke.new(width: width))
+    stroke_polygon(canvas, pts, color, width)
   end
 
   private def draw_segment(canvas : G::Recorder, view : E::ViewportProjection, a : V, b : V,
@@ -1330,11 +1516,117 @@ class Garnet::Editor::WorkshopViewport
     pa = view.project(a)
     pb = view.project(b)
     return unless pa && pb
-    path = Garnet::Vector::Path.build do |pen|
-      pen.move_to(*pa)
-      pen.line_to(*pb)
+    line_2d(canvas, pa, pb, color, stroke)
+  end
+
+  private def draw_solid_mesh(canvas : G::Recorder, positions : Array(Float32), indices : Array(UInt32), color : Garnet::Color) : Nil
+    return if indices.empty?
+    mesh = G::Mesh.new(
+      G::Stream(Float32).new(positions),
+      G::Stream(Float32).new(Array(Float32).new(positions.size, 0_f32)),
+      G::Stream(UInt32).new(indices),
+    )
+    canvas.draw_mesh(mesh, G::Material.new(G::TextureRegion.new(G::Drawing.white), tint: color))
+  end
+
+  private def push_segment_quad(positions : Array(Float32), indices : Array(UInt32),
+                                ax : Float32, ay : Float32, bx : Float32, by : Float32, half_width : Float32) : Nil
+    dx = bx - ax
+    dy = by - ay
+    len = ::Math.sqrt(dx * dx + dy * dy).to_f32
+    return if len < 1e-4_f32
+    nx = -dy / len * half_width
+    ny = dx / len * half_width
+    base = (positions.size // 2).to_u32
+    positions << (ax + nx) << (ay + ny)
+    positions << (ax - nx) << (ay - ny)
+    positions << (bx - nx) << (by - ny)
+    positions << (bx + nx) << (by + ny)
+    indices << base << (base + 1) << (base + 2) << base << (base + 2) << (base + 3)
+  end
+
+  private def push_closed_ribbon(positions : Array(Float32), indices : Array(UInt32),
+                                 points : Array(Point), half_width : Float32) : Nil
+    count = points.size
+    return if count < 2
+    base = (positions.size // 2).to_u32
+    count.times do |idx|
+      prev = points[(idx - 1) % count]
+      curr = points[idx]
+      nxt = points[(idx + 1) % count]
+      nx, ny = miter_normal(prev, curr, nxt, half_width)
+      positions << (curr[0] + nx) << (curr[1] + ny)
+      positions << (curr[0] - nx) << (curr[1] - ny)
     end
-    canvas.stroke(path, color, stroke)
+    count.times do |idx|
+      a = base + (idx * 2).to_u32
+      b = base + (((idx + 1) % count) * 2).to_u32
+      indices << a << (a + 1) << (b + 1) << a << (b + 1) << b
+    end
+  end
+
+  private def miter_normal(prev : Point, curr : Point, nxt : Point, half_width : Float32) : Point
+    d0x, d0y = curr[0] - prev[0], curr[1] - prev[1]
+    l0 = ::Math.sqrt(d0x * d0x + d0y * d0y).to_f32
+    d1x, d1y = nxt[0] - curr[0], nxt[1] - curr[1]
+    l1 = ::Math.sqrt(d1x * d1x + d1y * d1y).to_f32
+    n0x, n0y = l0 > 1e-4_f32 ? {-d0y / l0, d0x / l0} : {0_f32, 1_f32}
+    n1x, n1y = l1 > 1e-4_f32 ? {-d1y / l1, d1x / l1} : {n0x, n0y}
+    mx, my = n0x + n1x, n0y + n1y
+    ml = ::Math.sqrt(mx * mx + my * my).to_f32
+    return {n0x * half_width, n0y * half_width} if ml < 1e-4_f32
+    mx /= ml
+    my /= ml
+    dot = mx * n0x + my * n0y
+    scale = dot > 0.35_f32 ? half_width / dot : half_width * 2.5_f32
+    {mx * scale, my * scale}
+  end
+
+  private def draw_convex_fill(canvas : G::Recorder, points : Array(Point), color : Garnet::Color) : Nil
+    return if points.size < 3
+    positions = Array(Float32).new(points.size * 2)
+    points.each { |pt| positions << pt[0] << pt[1] }
+    indices = Array(UInt32).new((points.size - 2) * 3)
+    (1...(points.size - 1)).each do |idx|
+      indices << 0_u32 << idx.to_u32 << (idx + 1).to_u32
+    end
+    draw_solid_mesh(canvas, positions, indices, color)
+  end
+
+  private def draw_circle_fill(canvas : G::Recorder, cx : Float32, cy : Float32, radius : Float32,
+                               color : Garnet::Color, segments : Int32 = 16) : Nil
+    positions = Array(Float32).new((segments + 1) * 2)
+    positions << cx << cy
+    segments.times do |idx|
+      angle = (2.0 * ::Math::PI * idx / segments).to_f32
+      positions << (cx + ::Math.cos(angle).to_f32 * radius) << (cy + ::Math.sin(angle).to_f32 * radius)
+    end
+    indices = Array(UInt32).new(segments * 3)
+    segments.times do |idx|
+      indices << 0_u32 << (idx + 1).to_u32 << (((idx + 1) % segments) + 1).to_u32
+    end
+    draw_solid_mesh(canvas, positions, indices, color)
+  end
+
+  private def draw_circle_ring(canvas : G::Recorder, cx : Float32, cy : Float32, radius : Float32,
+                               width : Float32, color : Garnet::Color, segments : Int32 = 20) : Nil
+    inner = {radius - width * 0.5_f32, 0_f32}.max
+    outer = radius + width * 0.5_f32
+    positions = Array(Float32).new(segments * 4)
+    segments.times do |idx|
+      angle = (2.0 * ::Math::PI * idx / segments).to_f32
+      ca = ::Math.cos(angle).to_f32
+      sa = ::Math.sin(angle).to_f32
+      positions << (cx + ca * outer) << (cy + sa * outer)
+      positions << (cx + ca * inner) << (cy + sa * inner)
+    end
+    indices = Array(UInt32).new(segments * 6)
+    segments.times do |idx|
+      a = (idx * 2).to_u32
+      b = (((idx + 1) % segments) * 2).to_u32
+      indices << a << (a + 1) << (b + 1) << a << (b + 1) << b
+    end
+    draw_solid_mesh(canvas, positions, indices, color)
   end
 
   private def target_for(width : Float32, height : Float32) : G::RenderTarget

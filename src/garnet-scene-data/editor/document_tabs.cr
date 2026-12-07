@@ -64,7 +64,7 @@ module Garnet::Editor
 
     private def show(title : Entity, close : Entity, tab : DocumentTab, closable : Bool) : Nil
       if row = title.parent
-        row << U::BoxStyle.new(fill: tab.active ? :accent : nil, radius: 3_f32,
+        row << U::BoxStyle.new(fill: tab.active ? :accent : nil, corners: {3_f32, 3_f32, 0_f32, 0_f32},
           bottom: tab.active ? U::Border.new(2_f32, :primary) : nil)
       end
       text = tab.dirty ? "#{tab.title} •" : tab.title

@@ -57,6 +57,7 @@ module Garnet::SceneData
         .register(DataDocumentType.new("material", default_schema: "garnet.material_asset", default_table: false))
         .register(AnimClipDocumentType.new)
         .register(AnimGraphDocumentType.new)
+        .register(BudgetDocumentType.new)
     end
 
     # Registers *type* under its `#kind`, replacing any previous registration

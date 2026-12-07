@@ -14,6 +14,11 @@ end
 # The inspector's field layout: groups, conditions, read-only values,
 # tooltips and structured editing of arrays and records.
 class Garnet::Editor::Workspace
+  # Arrays larger than this (such as terrain heightfields) show a compact
+  # summary instead of per-element controls so the inspector stays fast and
+  # within the UI tree node limit.
+  MAX_INLINE_ARRAY_ITEMS = 32
+
   @field_tooltip : Entity?
   @tooltip_target : Entity?
 
@@ -78,7 +83,11 @@ class Garnet::Editor::Workspace
   private def read_only_value(row : Entity, info : D::Field, current : JSON::Any?) : Nil
     row << field_name(info)
     row << spacer
-    text = field_text(current)
+    text = if (arr = current.try(&.as_a?)) && arr.size > MAX_INLINE_ARRAY_ITEMS
+             "#{arr.size} items"
+           else
+             field_text(current)
+           end
     row << label(info.units ? "#{text} #{info.units}" : text, size: 12_f32)
   end
 
@@ -233,6 +242,10 @@ class Garnet::Editor::Workspace
   private def array_items(box : Entity, info : D::Field, items : Array(JSON::Any), path : String,
                           commit : Proc(JSON::Any, Nil)) : Nil
     element = info.element || raise D::Error.new("Array field #{info.key} has no element field")
+    if items.size > MAX_INLINE_ARRAY_ITEMS
+      large_array_summary(box, element, items, path)
+      return
+    end
     items.each_with_index do |item, index|
       item_row = inline
       set = ->(updated : JSON::Any) do
@@ -261,6 +274,28 @@ class Garnet::Editor::Workspace
     box << button("+ Add #{field_label(element)}", variant: :quiet, test_id: "array-add:#{path}") do
       commit.call(JSON::Any.new(items + [blank_value(element)]))
     end
+  end
+
+  private def large_array_summary(box : Entity, element : D::Field, items : Array(JSON::Any), path : String) : Nil
+    summary = large_array_label(element, items)
+    row = inline
+    text = label(summary, muted: true, size: 12_f32)
+    text << U::Semantics.new(:text, summary, test_id: "array-summary:#{path}")
+    row << text
+    box << row
+  end
+
+  private def large_array_label(element : D::Field, items : Array(JSON::Any)) : String
+    return "#{items.size} items" unless element.kind.number?
+    lo = Float64::INFINITY
+    hi = -Float64::INFINITY
+    items.each do |item|
+      number = D::Properties.number(item) || next
+      lo = number if number < lo
+      hi = number if number > hi
+    end
+    return "#{items.size} items" unless lo <= hi
+    "#{items.size} values (#{lo.round(2)} .. #{hi.round(2)})"
   end
 
   private def moved(items : Array(JSON::Any), index : Int32, offset : Int32) : Array(JSON::Any)

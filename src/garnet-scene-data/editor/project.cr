@@ -3,6 +3,7 @@ require "garnet-cli/project"
 require "garnet-content"
 require "../../garnet-scene-data"
 require "../material_assets"
+require "../scene_thumbnail"
 require "./file_commit"
 
 module Garnet::Editor

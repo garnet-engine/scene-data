@@ -262,7 +262,7 @@ module Garnet::Editor
     # Turns the camera around `#focus` by *yaw* and *pitch* radians.
     def orbit(yaw : Number, pitch : Number) : Nil
       @yaw += yaw.to_f32
-      @pitch = (@pitch + pitch.to_f32).clamp(-1.45_f32, 1.45_f32)
+      @pitch = (@pitch + pitch.to_f32).clamp(-1.55_f32, 1.55_f32)
       update_camera
     end
 

@@ -69,11 +69,13 @@ module Garnet::Editor
         true
       end
 
-      # Stops the process (the build, or the player it runs).
+      # Stops the process (the build, or the player it runs). Profiling runs
+      # get a graceful termination signal so the player can flush its `.gprof`
+      # session on exit.
       protected def stop : Nil
         @lock.synchronize do
           process = @process || return
-          process.terminate(graceful: false) unless process.terminated?
+          process.terminate(graceful: @kind == "profile") unless process.terminated?
         rescue RuntimeError
         end
       end

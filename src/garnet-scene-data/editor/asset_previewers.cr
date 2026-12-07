@@ -49,8 +49,10 @@ module Garnet::Editor
   # runs every frame and when it closes.
   class AssetPreview
     getter view : Garnet::Entity
+    getter controls : Garnet::Entity?
 
-    def initialize(@view : Garnet::Entity, *, @refresh : Proc(Nil)? = nil, @close : Proc(Nil)? = nil)
+    def initialize(@view : Garnet::Entity, *, @controls : Garnet::Entity? = nil,
+                   @refresh : Proc(Nil)? = nil, @close : Proc(Nil)? = nil)
     end
 
     # Called every frame while the preview shows.
@@ -78,10 +80,10 @@ module Garnet::Editor
     def open(context : Context, entry : Content::AssetDatabase::Entry) : AssetPreview
       database = context.assets || raise ArgumentError.new("Previewing an asset needs an open project")
       texture = context.load_image(File.join(database.root, entry.path))
-      view = UI::Widgets.panel(UI::Style.new(layout: Layout::Style.new(grow: 1_f32, gap: 6_f32, min_height: 0_f32)))
+      view = UI::Widgets.panel(UI::Style.new(layout: Layout::Style.new(grow: 1_f32, padding: 6_f32, gap: 6_f32, min_width: 0_f32, min_height: 0_f32)))
       view << UI::Semantics.new(:image, entry.path, test_id: "asset-preview-image")
       UI.build(view, context.font) do |gui|
-        canvas = gui.panel(UI::Style.new(layout: Layout::Style.new(grow: 1_f32, min_height: 0_f32, basis: 0_f32)))
+        canvas = gui.panel(UI::Style.new(layout: Layout::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
         canvas << UI::ContentPaint.new do |recorder, width, height|
           image = texture || context.thumbnails.texture(database, entry.guid)
           ImagePreviewer.draw_fitted(recorder, image, width, height) if image
@@ -118,18 +120,110 @@ module Garnet::Editor
     end
 
     def open(context : Context, entry : Content::AssetDatabase::Entry) : AssetPreview
-      stage = context.open_sandbox(floor: true, lighting: true)
+      is_model = entry.kind == "model"
+      stage = context.open_sandbox(floor: !is_model, lighting: true)
+      subject_id = ""
       begin
-        StagePreviewer.place(stage, entry)
+        StagePreviewer.add_fill_light(stage) if is_model
+        subject_id = StagePreviewer.place(stage, entry)
         stage.start
         stage.frame
+        stage.advance(0.0)
       rescue error
         context.close_sandbox(stage)
         raise error
       end
+      framed = StagePreviewer.frame_loaded_bounds(stage, subject_id)
       view = context.sandbox_view(stage)
       view << UI::Semantics.new(:image, entry.path, test_id: "asset-preview-stage")
-      AssetPreview.new(view, close: -> { context.close_sandbox(stage) })
+      refresh_proc = -> do
+        framed = StagePreviewer.frame_loaded_bounds(stage, subject_id) unless framed
+        nil
+      end
+      AssetPreview.new(view, refresh: refresh_proc, close: -> { context.close_sandbox(stage) })
+    end
+
+    # Adds a soft underside/back fill light so models stay readable as the user
+    # orbits around them in any direction.
+    def self.add_fill_light(stage : SandboxStage) : Nil
+      return unless stage.registry.schema?("garnet.light3d")
+      stage.place(name: "Fill Light") do |draft, id|
+        draft.add_component(id, "garnet.light3d", {
+          "kind"      => JSON::Any.new("directional"),
+          "direction" => JSON::Any.new([JSON::Any.new(0.55), JSON::Any.new(-0.45), JSON::Any.new(-0.65)]),
+          "intensity" => JSON::Any.new(0.95),
+          "color"     => JSON::Any.new([JSON::Any.new(0.78), JSON::Any.new(0.86), JSON::Any.new(1.0), JSON::Any.new(1.0)]),
+        })
+      end
+    end
+
+    # Fits *stage*'s orbit camera to *subject_id*'s loaded 3D mesh bounds,
+    # returning true once geometry was present and framed.
+    def self.frame_loaded_bounds(stage : SandboxStage, subject_id : String) : Bool
+      root = stage.instance.try(&.[subject_id]?) || return false
+      bounds = collect_bounds(root, Garnet::Math::Mat4.identity) || return false
+      min_pt, max_pt = bounds
+      center = Garnet::Math::Vec3.new(
+        (min_pt.x + max_pt.x) * 0.5_f32,
+        (min_pt.y + max_pt.y) * 0.5_f32,
+        (min_pt.z + max_pt.z) * 0.5_f32)
+      half = Garnet::Math::Vec3.new(
+        (max_pt.x - min_pt.x) * 0.5_f32,
+        (max_pt.y - min_pt.y) * 0.5_f32,
+        (max_pt.z - min_pt.z) * 0.5_f32)
+      radius = ::Math.sqrt(half.x.to_f64 * half.x + half.y.to_f64 * half.y + half.z.to_f64 * half.z).to_f32
+      return false unless radius > 1e-4_f32
+      half_fov = 21.0 * ::Math::PI / 180.0
+      distance = ((radius / ::Math.sin(half_fov)) * 1.15).to_f32.clamp(0.8_f32, 200_f32)
+      stage.look_at(center, distance)
+      true
+    end
+
+    private def self.collect_bounds(entity : Garnet::Entity, parent : Garnet::Math::Mat4) : {Garnet::Math::Vec3, Garnet::Math::Vec3}?
+      return nil if entity.dead?
+      world = if transform = entity[Garnet::Scene::Components::Transform3D]?
+                parent * transform.matrix
+              else
+                parent
+              end
+      acc : {Garnet::Math::Vec3, Garnet::Math::Vec3}? = nil
+      if drawables = entity[Garnet::Scene::Components::Drawables3D]?
+        drawables.each do |draw|
+          acc = merge_mesh_bounds(acc, draw.mesh.bounds, world * draw.transform)
+        end
+      end
+      entity.children.each do |child|
+        if child_bounds = collect_bounds(child, world)
+          acc = merge_pair(acc, child_bounds)
+        end
+      end
+      acc
+    end
+
+    private def self.merge_mesh_bounds(acc : {Garnet::Math::Vec3, Garnet::Math::Vec3}?,
+                                       bounds : Garnet::Math::Bounds3D,
+                                       matrix : Garnet::Math::Mat4) : {Garnet::Math::Vec3, Garnet::Math::Vec3}
+      lo, hi = bounds.minimum, bounds.maximum
+      origin = matrix.transform_point(lo)
+      result = merge_pair(acc, {origin, origin})
+      {lo.x, hi.x}.each do |corner_x|
+        {lo.y, hi.y}.each do |corner_y|
+          {lo.z, hi.z}.each do |corner_z|
+            pt = matrix.transform_point(Garnet::Math::Vec3.new(corner_x, corner_y, corner_z))
+            result = merge_pair(result, {pt, pt})
+          end
+        end
+      end
+      result
+    end
+
+    private def self.merge_pair(acc : {Garnet::Math::Vec3, Garnet::Math::Vec3}?,
+                                other : {Garnet::Math::Vec3, Garnet::Math::Vec3}) : {Garnet::Math::Vec3, Garnet::Math::Vec3}
+      return other unless acc
+      {
+        Garnet::Math::Vec3.new({acc[0].x, other[0].x}.min, {acc[0].y, other[0].y}.min, {acc[0].z, other[0].z}.min),
+        Garnet::Math::Vec3.new({acc[1].x, other[1].x}.max, {acc[1].y, other[1].y}.max, {acc[1].z, other[1].z}.max),
+      }
     end
 
     # Puts *entry* on *stage*: a scene as a placed instance, a model on a
@@ -145,3 +239,7 @@ module Garnet::Editor
     end
   end
 end
+
+require "./spine_previewer"
+require "./audio_thumbnails"
+require "./audio_previewer"

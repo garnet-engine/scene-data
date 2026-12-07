@@ -77,6 +77,7 @@ class Garnet::Editor::Workspace
 
   @live_game : D::Instance?
   @live_game_generation = 0_u64
+  @live_values_cache = {} of Tuple(Garnet::Entity, String) => Tuple(UInt64, D::Registry::Values?)
 
   # Counts the Preview scenes seen so far. Component revisions only grow
   # within one World, so this plus the revision tells sources apart without
@@ -86,6 +87,7 @@ class Garnet::Editor::Workspace
     unless @live_game.same?(game)
       @live_game = game
       @live_game_generation &+= 1
+      @live_values_cache.clear
     end
     @live_game_generation
   end
@@ -93,7 +95,7 @@ class Garnet::Editor::Workspace
   # Changes whenever the field's source may have: the running component's
   # World revision, or the document's.
   private def field_revision(id : String, type : String) : UInt64
-    if (entity = live_entity(id, type)) && (revision = @registry.live_revision(entity, type))
+    if docks.active?(:inspector) && (entity = live_entity(id, type)) && (revision = @registry.live_revision(entity, type))
       {1, revision, live_game_generation}.hash
     else
       {0, document.revision}.hash
@@ -101,11 +103,21 @@ class Garnet::Editor::Workspace
   end
 
   private def field_value(id : String, type : String, key : String, property : E::Property) : JSON::Any?
-    if (entity = live_entity(id, type)) && (values = @registry.live_values(entity, type))
-      values[key]?
-    else
-      property.value
+    if docks.active?(:inspector) && (entity = live_entity(id, type))
+      if revision = @registry.live_revision(entity, type)
+        cache_key = {entity, type}
+        cached = @live_values_cache[cache_key]?
+        values = if cached && cached[0] == revision
+                   cached[1]
+                 else
+                   fresh = @registry.live_values(entity, type)
+                   @live_values_cache[cache_key] = {revision, fresh}
+                   fresh
+                 end
+        return values[key]? if values
+      end
     end
+    property.value
   rescue D::Error
     nil # the component went; the inspector rebuilds without this field
   end
@@ -114,6 +126,8 @@ class Garnet::Editor::Workspace
   # runtime state), and to the authored document as an undoable edit.
   private def write_field(id : String, type : String, key : String, property : E::Property, value : JSON::Any?) : Nil
     value ||= JSON::Any.new(nil)
+    view.attention.acknowledge(Workspace.field_element(id, type, key))
+    view.attention.acknowledge(Workspace.component_element(id, type))
     if (game = viewport.game) && (entity = game[id]?) && @registry.live_editable?(type)
       values = @registry.live_values(entity, type) || authored_values(id, type)
       values[key] = value

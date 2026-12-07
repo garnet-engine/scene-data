@@ -41,14 +41,20 @@ class Garnet::Editor::Workspace
     end
 
     def toggle_hidden(row : E::TreeRow) : Nil
-      @workspace.visibility.toggle_hidden(@workspace.tree_targets(row))
+      targets = @workspace.tree_targets(row)
+      targets.each { |id| @workspace.view.attention.acknowledge(Workspace.node_element(id)) }
+      @workspace.visibility.toggle_hidden(targets)
     end
 
     def toggle_locked(row : E::TreeRow) : Nil
-      @workspace.visibility.toggle_locked(@workspace.tree_targets(row))
+      targets = @workspace.tree_targets(row)
+      targets.each { |id| @workspace.view.attention.acknowledge(Workspace.node_element(id)) }
+      @workspace.visibility.toggle_locked(targets)
     end
 
     def rename(row : E::TreeRow, name : String) : Nil
+      @workspace.view.attention.acknowledge(Workspace.node_element(row.key))
+      @workspace.view.attention.acknowledge(Workspace.entity_element(row.key))
       @workspace.rename_node(row.key, name)
     end
 

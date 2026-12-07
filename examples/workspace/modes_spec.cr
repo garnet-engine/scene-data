@@ -82,7 +82,7 @@ it "lists every mode of the build in the top bar and switches to a plugin mode's
   router = Garnet::UI::Router.new
   frame = editor.frame(1260_f32, 820_f32)
   switcher = frame.accessibility.select { |node| node.test_id.try(&.starts_with?("mode:")) }
-  switcher.map(&.test_id).should eq(["mode:scenes", "mode:code", "mode:sprites"])
+  switcher.map(&.test_id).should eq(["mode:scenes", "mode:assets", "mode:code", "mode:profiler", "mode:sprites"])
   frame.find(test_id: "sprites-view").should be_empty
   frame.find(role: :tab, label: "Fixture").size.should eq(1)
 
@@ -154,9 +154,11 @@ it "opens a command palette of the commands available in the active mode" do
   editor.set_mode("sprites")
   editor.open_command_palette
   frame = editor.frame(1260_f32, 820_f32)
+  search = frame.accessibility.find! { |node| node.role.text_field? && node.label == "Search commands" }
+  search.entity[Garnet::UI::Editable].field.buffer.replace_all("sprite")
+  frame = editor.frame(1260_f32, 820_f32)
   items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)
   items.any?(&.starts_with?("Sprites: Import Sprite")).should be_true
-  search = frame.accessibility.find! { |node| node.role.text_field? && node.label == "Search commands" }
   search.entity[Garnet::UI::Editable].field.buffer.replace_all("grid")
   frame = editor.frame(1260_f32, 820_f32)
   items = frame.accessibility.select(&.role.menu_item?).compact_map(&.label)

@@ -27,12 +27,15 @@ class Garnet::Editor::Workspace
     together; list_jobs, get_job and cancel_job follow background jobs
     (bakes, simulations, batch work); data_schemas, get_data,
     create_data, import_csv and apply_operations with a document id also work
-    for data assets; get_preview, set_system and
-    keep_runtime_values inspect and steer the scene running in Preview;
-    list_profile_sessions, open_profile_session, get_profile_summary and
-    get_profile_timeline read profiling sessions recorded by player builds,
-    and pull_profile_sessions copies them off an Android or iOS device or
-    simulator; list_build_profiles, create_build_profile,
+    for data assets; start_preview, stop_preview, get_preview, set_system and
+    keep_runtime_values run, inspect and steer the scene in Preview (pass
+    profile: true to start_preview to record a live profile);
+    list_profile_sessions, open_profile_session, get_profile_summary,
+    get_profile_frames, find_hitches, get_profile_call_tree, get_profile_gpu
+    and get_profile_timeline explore recorded player .gprof sessions and live
+    Preview profiles (CPU call trees, caller stacks, GPU passes, VRAM, GC and
+    timing breakdowns), and pull_profile_sessions copies them off an Android
+    or iOS device or simulator; list_build_profiles, create_build_profile,
     check_build_profile, build_profile, list_builds, get_build, run_build,
     run_build_with_profiling and cancel_build drive saved build profiles
     (edit them as documents with get_document and apply_document_operations)
@@ -84,7 +87,7 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools + release_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + profile_capture_tools + release_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -100,26 +103,126 @@ class Garnet::Editor::Workspace
         profile_errors { open_profile_session(path) }
         reply.call(MCP::Reply.json(profile_summary_json))
       end,
-      tool("get_profile_summary", "Statistics of a recorded profiling session: frame-time percentiles and histogram, hitches, " \
-                                  "per-system and per-phase times, render passes and draws, GC pauses, heap and allocation, " \
-                                  "jobs, markers and counters. Defaults to the session open in the Profiler.",
-        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session"},
+      tool("get_profile_summary", "Statistics of a recorded or live profiling session: frame-time percentiles and histogram, hitches, " \
+                                  "CPU execution contexts, per-system and per-phase times, GPU pass/draw summary, GC pauses, heap, " \
+                                  "VRAM usage, allocation, jobs, markers, counters, stack count, and budget violations. Defaults to " \
+                                  "the open session or live Preview buffer.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
          "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
          "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
-         "hitch_ms"   => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+         "range"      => {"type" => "object", "properties" => {
+           "start_frame" => {"type" => "integer", "minimum" => 0},
+           "end_frame"   => {"type" => "integer", "minimum" => 0},
+         }},
+         "platform" => {"type" => "string", "enum" => ["desktop", "ios", "android", "web", "*"],
+                        "description" => "Platform budget target to evaluate against"},
+         "hitch_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+        range = args["range"]?.try(&.as_h?)
+        from_frame = args["from_frame"]?.try(&.as_i?) || range.try(&.["start_frame"]?).try(&.as_i?)
+        to_frame = args["to_frame"]?.try(&.as_i?) || range.try(&.["end_frame"]?).try(&.as_i?)
         summary = profile_errors do
-          profile_summary_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?),
-            args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
+          profile_summary_json(args["path"]?.try(&.as_s?), from_frame, to_frame,
+            optional_float_arg(args, "hitch_ms"), args["platform"]?.try(&.as_s?))
         end
         reply.call(MCP::Reply.json(summary))
       end,
-      tool("get_profile_timeline", "One frame of a recorded profiling session laid out in time: a lane per thread (the World " \
-                                   "thread and each Jobs worker) with every system and Profile.measure span at its start, a GC " \
-                                   "lane, markers and the frame's render passes. Defaults to the slowest frame of the open session.",
+      tool("get_profile_frames", "Per-frame timing and resource table for a recorded or live profiling session: interval_ms, " \
+                                 "cpu_work_ms, gpu_ms, unaccounted_ms, gc_pause_ms, heap_mb, allocated_kb, vram_mb, draws, " \
+                                 "triangles, and jobs. Filter by frame range and sort by interval, cpu, gpu, gc, alloc, vram, or index.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
+         "sort_by"    => {"type" => "string", "enum" => ["index", "interval", "cpu", "gpu", "gc", "alloc", "vram"],
+                       "description" => "Metric to sort frames by (default index)"},
+         "descending" => {"type" => "boolean", "description" => "Sort descending (defaults to false for index, true for metrics)"},
+         "limit"      => {"type" => "integer", "minimum" => 1, "maximum" => 500, "description" => "Max frames to return (default 50)"}}) do |args, reply|
+        result = profile_errors do
+          profile_frames_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?),
+            sort_by: args["sort_by"]?.try(&.as_s?) || "index", descending: args["descending"]?.try(&.as_bool?),
+            limit: args["limit"]?.try(&.as_i?) || 50)
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_call_tree", "Hierarchical CPU call tree (Execution Context -> Phase -> System -> Nested Profile.measure -> " \
+                                    "Callers) with total_ms, self_ms, share_pct, and calls. Inspect a single frame, a frame range, " \
+                                    "or the full profile.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "frame"      => {"type" => "integer", "minimum" => 0, "description" => "Inspect one specific frame"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index (when frame is omitted)"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index (when frame is omitted)"},
+         "max_depth"  => {"type" => "integer", "minimum" => 1, "maximum" => 32, "description" => "Maximum tree depth (default 8)"},
+         "min_ms"     => {"type" => "number", "minimum" => 0, "description" => "Prune leaf nodes faster than this in ms (default 0.01)"}}) do |args, reply|
+        result = profile_errors do
+          profile_call_tree_json(args["path"]?.try(&.as_s?), args["frame"]?.try(&.as_i?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?),
+            max_depth: args["max_depth"]?.try(&.as_i?) || 8, min_ms: optional_float_arg(args, "min_ms") || 0.01)
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_gpu", "GPU pass execution queue and VRAM breakdown for a frame, frame range, or full profile: pass order, " \
+                              "GPU ms, CPU submit ms, share %, draws, instances, triangles, target size/MSAA/format, vertex vs " \
+                              "fragment GPU time, overdraw, and shader/material buckets.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "frame"      => {"type" => "integer", "minimum" => 0, "description" => "Inspect one specific frame"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index (when frame is omitted)"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index (when frame is omitted)"}}) do |args, reply|
+        result = profile_errors do
+          profile_gpu_json(args["path"]?.try(&.as_s?), args["frame"]?.try(&.as_i?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_timeline", "One frame of a recorded or live profiling session laid out in time: timing breakdown " \
+                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, thread lanes with every " \
+                                   "system, Profile.measure span, caller stack, GC pauses, markers, and GPU passes. Defaults to the slowest frame.",
         {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
-         "path"  => {"type" => "string", "description" => "Session file; defaults to the open session"}}) do |args, reply|
+         "path"  => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"}}) do |args, reply|
         timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
         reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("find_hitches", "Ranked frame hitches exceeding threshold_ms with interval/CPU/GPU/GC/unaccounted breakdown, heap/alloc/VRAM, " \
+                           "top contributing CPU spans (with lane & caller stack), top GPU passes, markers, and root cause.",
+        {"threshold_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"},
+         "limit"        => {"type" => "integer", "minimum" => 1, "description" => "Maximum number of hitches to return"},
+         "path"         => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "from_frame"   => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
+         "to_frame"     => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"}}) do |args, reply|
+        limit = args["limit"]?.try(&.as_i?) || 20
+        result = profile_errors do
+          find_hitches_json(optional_float_arg(args, "threshold_ms"), limit, args["path"]?.try(&.as_s?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+    ]
+  end
+
+  private def profile_capture_tools : Array(MCP::Tool)
+    [
+      tool("get_frame_capture", "Returns the Frame Debugger capture (.gframe model): ordered draw submission list, passes, " \
+                                "pipelines, shaders, bound textures, uniforms, and vertex/triangle counts for a frame.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Optional frame number to capture or inspect"}}) do |args, reply|
+        reply.call(MCP::Reply.json(frame_capture_json(args["frame"]?.try(&.as_i?))))
+      end,
+      tool("compare_profile_sessions", "Compares a baseline .gprof session against the open session (or another path) with deltas.",
+        {"baseline_path" => {"type" => "string", "description" => "Baseline .gprof file; defaults to loaded baseline"},
+         "current_path"  => {"type" => "string", "description" => "Current .gprof file; defaults to open session or live buffer"}}) do |args, reply|
+        result = profile_errors do
+          compare_profile_sessions_json(args["baseline_path"]?.try(&.as_s?), args["current_path"]?.try(&.as_s?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("export_profile_trace", "Exports the open or live profiling session (plus latest frame dump) to Chrome/Perfetto JSON.",
+        {"path" => {"type" => "string", "description" => "Destination file path; defaults to .garnet/profile-trace.perfetto.json"}}) do |args, reply|
+        written = profile_errors { export_perfetto(args["path"]?.try(&.as_s?)) }
+        reply.call(MCP::Reply.json(JSON::Any.new({"path" => JSON::Any.new(written)})))
+      end,
+      tool("record_player_profile", "Builds and runs the project with -Dgarnet_profile (garnet run --profiling) and opens the recorded " \
+                                    ".gprof session when the player exits. Uses a saved build profile if available or the default target.",
+        {"profile" => {"type" => "string", "description" => "Optional saved build profile id"}}) do |args, reply|
+        record_player_profile(args["profile"]?.try(&.as_s?)) do |result|
+          reply_profile_job(reply, result, "Recording player profile failed")
+        end
       end,
       tool("pull_profile_sessions", "Copies the profiling sessions a profiling build (garnet build --profiling) recorded on a " \
                                     "device into .garnet/profiles, as garnet profile pull does, and opens the newest in the " \
@@ -130,13 +233,21 @@ class Garnet::Editor::Workspace
          "latest" => {"type" => "boolean", "description" => "Copy only the newest session"}}) do |args, reply|
         pull_profile_sessions(args["platform"]?.try(&.as_s?), args["device"]?.try(&.as_s?),
           latest: args["latest"]?.try(&.as_bool?) || false) do |result|
-          case result
-          in JSON::Any then reply.call(MCP::Reply.json(result))
-          in Exception then reply.call(MCP::Reply.failure(result.message || "Pulling profile sessions failed"))
-          end
+          reply_profile_job(reply, result, "Pulling profile sessions failed")
         end
       end,
     ]
+  end
+
+  private def optional_float_arg(args : Hash(String, JSON::Any), key : String) : Float64?
+    args[key]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) }
+  end
+
+  private def reply_profile_job(reply : Proc(MCP::Reply, Nil), result : JSON::Any | Exception, fallback : String) : Nil
+    case result
+    in JSON::Any then reply.call(MCP::Reply.json(result))
+    in Exception then reply.call(MCP::Reply.failure(result.message || fallback))
+    end
   end
 
   # Reports unreadable session files to the agent as tool errors.
@@ -269,6 +380,26 @@ class Garnet::Editor::Workspace
 
   private def preview_tools : Array(MCP::Tool)
     [
+      tool("start_preview", "Starts the in-editor Preview of the open scene. Pass profile: true to capture a live profile into the " \
+                            "Profiler buffer (automatically switching to the Profiler tab when stopped).",
+        {"profile" => {"type" => "boolean", "description" => "Record a live profile during Preview (default false)"}}) do |args, reply|
+        profile = args["profile"]?.try(&.as_bool?) || false
+        profile ? play_with_profile : play
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "running"   => JSON::Any.new(!viewport.game.nil?),
+          "profiling" => JSON::Any.new(profile),
+          "mode"      => JSON::Any.new(mode),
+        })))
+      end,
+      tool("stop_preview", "Stops the running in-editor Preview. If started with profile: true, freezes the captured live profile " \
+                           "and opens it in the Profiler tab.") do |_args, reply|
+        stop
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "running"         => JSON::Any.new(!viewport.game.nil?),
+          "mode"            => JSON::Any.new(mode),
+          "captured_frames" => JSON::Any.new(@live_profiler.size.to_i64),
+        })))
+      end,
       tool("get_preview", "The scene running in Preview: whether it runs and is paused, its systems in dispatch order " \
                           "(name, phase, enabled, last run time) and its entities (scene node id, label, depth, components).") do |_args, reply|
         reply.call(MCP::Reply.json(preview_state))

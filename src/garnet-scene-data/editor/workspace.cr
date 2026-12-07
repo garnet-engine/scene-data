@@ -64,7 +64,9 @@ class Garnet::Editor::Workspace
   alias Entity = Garnet::Entity
 
   private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :runtime, :diagnostics]
-  private THEME            = U::Theme.palette(0x262a30, 0x3e444e, 0xfbf8f2, 0xd8d0c3, 0xf6b47c, 0x795c4d, 0x646b76, 0xf5a18e)
+  private THEME            = U::Theme.palette(0x1e2228, 0x262a30, 0xfbf8f2, 0xb8c0ce, 0xf6b47c, 0x795c4d, 0x3b424d, 0xf5a18e)
+  private TOP_BAR_FILL     = Garnet::Color.hex(0x3e444e)
+  private TOP_BAR_BORDER   = Garnet::Color.hex(0x646b76)
   private DISCLOSURE_WIDTH = L::Length.points(19_f32)
   private DISCLOSURE_RIGHT = Garnet::Vector::Path.build do |path|
     path.move_to(0, 0)
@@ -82,6 +84,8 @@ class Garnet::Editor::Workspace
   getter document : D::Document, viewport : WorkshopViewport, view : U::Root, docks : U::DockLayout
   getter code_pane : Garnet::CodeEditor::CodePane
   getter file_navigator : Garnet::CodeEditor::FileNavigator
+  getter code_side_panel : Garnet::CodeEditor::CodeSidePanel
+  getter code_diagnostics_panel : Garnet::CodeEditor::DiagnosticsPanel
   # The editor command bus, keymap and the modes and plugins of this build.
   getter commands = E::Commands.new
   getter keymap : E::Keymap
@@ -158,6 +162,8 @@ class Garnet::Editor::Workspace
   @console_sequence = 0_u64
   @console_dirty = true
   @errors_only = false
+  getter? preview_with_profile = false
+  @profiling_preview_active = false
   @seen_revision : UInt64?
   @seen_selection : String?
   @asset_selected : String?
@@ -192,6 +198,13 @@ class Garnet::Editor::Workspace
   @play_request : Tuple(String, String)?
   @player_started = false
   @profile : String?
+  # Host-supplied revision covering external UI inputs (pointer/keyboard router,
+  # active text editing, offscreen viewport texture reallocation). When set,
+  # steady-state Preview frames whose UI state is unchanged skip full UI layout
+  # and only extract the next 3D game frame.
+  property ui_external_revision : Proc(UInt64)?
+  @last_ui_layout_key : UInt64? = nil
+  @last_presentation : WorkshopViewport::Presentation? = nil
 
   def initialize(source : String, @font : Garnet::Text::FontFamily, @output : String, @layout_path : String? = nil,
                  *, @extensions = E::Extensions.new, registry : D::Registry? = nil, @project_session : E::ProjectSession? = nil,
@@ -238,14 +251,31 @@ class Garnet::Editor::Workspace
     @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font, collapsible: true)
     @code_pane = Garnet::CodeEditor::CodePane.new(code_font || @font, @font,
       workspace_root: code_root, sidebar: @file_navigator.entity)
-    # The code pane, with the debug panel under it while a debugger is attached.
+    @code_pane.on_shard_added = ->(shard_name : String) { log("Added #{shard_name} to shard.yml") }
+    # The code pane, with the debug panel under it while a debugger is attached,
+    # and a collapsible tabbed right sidebar (Diagnostics tab for now).
     code_column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, gap: 4_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
     code_column << @code_pane.entity
     debug_view = debug_panel.entity
     debug_view << debug_view[U::Style].with_display(false)
     code_column << debug_view
+    @code_side_panel = Garnet::CodeEditor::CodeSidePanel.new(@font)
+    @code_diagnostics_panel = Garnet::CodeEditor::DiagnosticsPanel.new(@code_pane, @font,
+      workspace_root: code_root,
+      on_badge_change: ->(badge : String?) { @code_side_panel.set_tab_badge("diagnostics", badge) })
+    @code_side_panel.add_tab("diagnostics", "Diagnostics", @code_diagnostics_panel.entity)
+    @code_side_panel.on_close = -> { @code_pane.set_side_panel_open(false); nil }
+    @code_side_panel.entity << U::Collapsed.new
+    @code_pane.right_sidebar = @code_side_panel.entity
+    @code_pane.sync_status_controls
+    configure_code_linter
+    code_body = U::Widgets.split_pane(
+      code_column, @code_side_panel.entity, 0.72_f32,
+      divider: 6_f32, minimum: 0.45_f32, maximum: 0.88_f32,
+      collapsed_extent: 0_f32,
+      layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, code_column, 0.19_f32,
+      @file_navigator.entity, code_body, 0.19_f32,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
       collapsed_extent: 0_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
@@ -261,7 +291,7 @@ class Garnet::Editor::Workspace
     @runtime = list
     @diagnostics_panel = list
     @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
-    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: THEME.color(:background)))
+    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: TOP_BAR_FILL))
     @scene_tools = toolbar("Scene tools")
     @game_tools = toolbar("Preview controls")
     scene_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
@@ -294,18 +324,43 @@ class Garnet::Editor::Workspace
       collapsible_panels: [:hierarchy, :inspector, :palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys,
       hide_collapsed_sidebars: true)
     @docks.restore(default_layout)
-    stage = U::Widgets.panel(U::Style.new(background: THEME.color(:background)))
+    stage = U::Widgets.panel(U::Style.new(background: THEME.color(:surface)))
     stage << @toolbar
     stage << @docks.entity
     stage << @code_workspace
     stage << @status_bar
     @code_pane.attach_overlay_root(stage)
+    @file_navigator.attach_overlay_root(stage)
+    @file_navigator.on_rename_path = ->(old_path : String, new_path : String) do
+      @code_pane.update_renamed_path(old_path, new_path)
+      log("Renamed #{File.basename(old_path)} to #{File.basename(new_path)}")
+      nil
+    end
+    @file_navigator.on_delete_path = ->(deleted_path : String) do
+      @code_pane.close_paths_under(deleted_path)
+      log("Deleted #{File.basename(deleted_path)}")
+      nil
+    end
+    @file_navigator.on_copy_path = ->(rel : String) do
+      {% if flag?(:darwin) %}
+        Process.run("pbcopy", input: IO::Memory.new(rel)) rescue nil
+      {% end %}
+      log("Copied path: #{rel}")
+      nil
+    end
+    @file_navigator.on_error = ->(message : String) do
+      log(message)
+      nil
+    end
     stage << U::Styles.new(U::StyleSheet.standard(THEME) + Workspace.stylesheet)
     @ui_world.adopt(stage)
     @view = U::Root.new(stage, THEME)
     @ui_world.add_plugin(U::Systems.new(@view))
     @game_start << label("Preview the open scene", size: 16_f32)
-    @game_start << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
+    start_row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, gap: 8_f32, align: :center, shrink: 0_f32)))
+    start_row << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
+    start_row << button("Preview with Profile", variant: :command, test_id: "game-preview-profile-start") { play_with_profile }
+    @game_start << start_row
     @file_navigator.on_open_file = ->(path : String) do
       open_code_file(path)
       nil
@@ -454,9 +509,9 @@ class Garnet::Editor::Workspace
     end
     actions = @commands.available(@mode_id).map do |entry|
       shortcut = @keymap.keys(entry.id).first?.try { |chord| "   #{E::Chord.display(chord)}" } || ""
-      U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil })
+      U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil }, enabled: entry.enabled?)
     end
-    palette = U::Widgets.command_palette(view.entity, actions, @font)
+    palette = U::Widgets.command_palette(view.entity, actions, @font, width: 480_f32, height: 360_f32)
     palette << U::Shown.new(true)
     @command_palette = palette
   end
@@ -478,6 +533,7 @@ class Garnet::Editor::Workspace
     c.register("workspace.undo", "Undo", category: "Edit", keys: ["mod+z"]) { history(true) }
     c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
     c.register("preview.keep_runtime_values", "Keep Runtime Values of the Selection", category: "Preview") { keep_runtime_values }
+    c.register("preview.with_profile", "Preview with Profile", category: "Preview") { play_with_profile }
     c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
     @plugins.modes.each do |info|
       c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id, switch: true) }
@@ -558,45 +614,107 @@ class Garnet::Editor::Workspace
     end
   end
 
+  def ui_world : Garnet::World
+    @ui_world
+  end
+
   def frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : U::Frame
     view = prepare_frame(width, height, pixel_scale, delta)
     viewport.present(view)
     view.frame
   end
 
+  private def measure_host_span(name : String, active : Bool, frame_origin : Time::Instant, &)
+    return yield unless active
+    started = Time.instant
+    alloc_before = GC.stats.total_bytes.to_i64
+    result = yield
+    elapsed_ms = (Time.instant - started).total_milliseconds
+    alloc_delta = (GC.stats.total_bytes.to_i64 - alloc_before).clamp(0_i64, Int64::MAX)
+    if elapsed_ms > 0.0 || alloc_delta > 0
+      @live_profiler.add_span(Profiler::SpanInput.new(
+        name, "editor", (started - frame_origin).total_milliseconds, elapsed_ms, 1,
+        Profiler::EDITOR_LANE, allocated_bytes: alloc_delta
+      ))
+    end
+    result
+  end
+
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
-    command { poll_jobs }
-    command { poll_background_jobs }
-    sync_materials
-    apply_pending_material_slots
-    poll_code_tools
-    poll_game_sources
-    process_mcp
-    sync_gpu_timings
-    diagnostics.measure(:scene_sync) do
-      viewport.sync
-      sync_preview
+    frame_origin = Time.instant
+    profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
+    @ui_world.schedule.profiling = profiling_preview
+    measure_host_span("host.poll_and_sync", profiling_preview, frame_origin) do
+      command { poll_jobs }
+      command { poll_background_jobs }
+      poll_player_profile_run
+      sync_materials
+      apply_pending_material_slots
+      poll_code_tools
+      poll_game_sources
+      process_mcp
+      sync_gpu_timings
+      diagnostics.measure(:scene_sync) do
+        viewport.sync
+        sync_preview
+      end
     end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
     advance_sandboxes(delta.total_seconds)
-    view.advance(delta)
+    measure_host_span("host.view.advance", profiling_preview, frame_origin) do
+      view.advance(delta)
+    end
     diagnostics.measure(:panel_update) do
-      refresh
-      refresh_status_bar
-      refresh_field_tooltip
-      refresh_drag_label
+      measure_host_span("host.refresh", profiling_preview, frame_origin) do
+        refresh
+        refresh_status_bar
+        refresh_field_tooltip
+        refresh_drag_label
+      end
     end
     # States, bindings, attention and styles, once the panels are current.
     @ui_world.frame(delta.total_seconds.to_f32)
     horizontal, vertical = pixel_scale
-    diagnostics.measure(:layout_and_extract) do
-      viewport.prepare do
-        laid_out = view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32)
-        remember_frame(laid_out)
-        laid_out
+    ext_rev = @ui_external_revision
+    ui_key = ext_rev ? {
+      @ui_world.revision, width, height, horizontal, vertical, mode,
+      docks.active?(:game), docks.active?(:scene),
+      viewport.game.try(&.object_id) || 0_u64, viewport.paused?,
+      viewport.game_resolution, viewport.show_ui_bounds?, ext_rev.call,
+    }.hash : nil
+    presentation = diagnostics.measure(:layout_and_extract) do
+      if ui_key && ui_key == @last_ui_layout_key && !view.needs_frame? &&
+         (prev = @last_presentation) && mode == "scenes" &&
+         docks.active?(:game) && !docks.active?(:scene) &&
+         viewport.running? && !viewport.paused? &&
+         measure_host_span("host.scene.extract_3d", profiling_preview, frame_origin) { viewport.extract_game_only }
+        prev
+      else
+        built = measure_host_span("host.layout", profiling_preview, frame_origin) do
+          viewport.prepare do
+            laid_out = view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32)
+            remember_frame(laid_out)
+            laid_out
+          end
+        end
+        if ext_rev
+          @last_ui_layout_key = {
+            @ui_world.revision, width, height, horizontal, vertical, mode,
+            docks.active?(:game), docks.active?(:scene),
+            viewport.game.try(&.object_id) || 0_u64, viewport.paused?,
+            viewport.game_resolution, viewport.show_ui_bounds?, ext_rev.call,
+          }.hash
+          @last_presentation = built
+        else
+          @last_ui_layout_key = nil
+          @last_presentation = nil
+        end
+        built
       end
     end
+    sample_live_profiler
+    presentation
   end
 
   def select_node(id : String?) : Nil
@@ -662,6 +780,7 @@ class Garnet::Editor::Workspace
     # What the command changed there shows as a dot on the mode's tab.
     return if @acting_mode && !switch
     viewport.cancel
+    @file_navigator.close_context_menu
     visible_mode.deactivated
     @mode_views[@mode_id]?.try { |previous| previous << previous[U::Style].with_display(false) }
     @mode_id = id
@@ -724,11 +843,13 @@ class Garnet::Editor::Workspace
 
   def close : Nil
     stop_mcp
+    cancel_player_profile
     @mode_context.try(&.releases?).try(&.close)
     @job_runner.try &.close
     close_sandboxes
     detach_debugger
     stop_language_server
+    clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
     if path = @layout_path
@@ -758,6 +879,24 @@ class Garnet::Editor::Workspace
     log(undo ? "Undid scene edit" : "Redid scene edit") if changed
   end
 
+  def select_preview_action(with_profile : Bool) : Nil
+    return if @preview_with_profile == with_profile
+    @preview_with_profile = with_profile
+    build_toolbar
+  end
+
+  def play_with_profile : Nil
+    @preview_with_profile = true
+    @profiling_preview_active = true
+    close_profile_session
+    @last_saved_preview_profile_path = nil
+    @live_profiler.clear
+    begin_live_frame_snapshots
+    @live_profiler.record
+    play
+    log("Started profiled play session")
+  end
+
   def play : Nil
     set_mode("scenes")
     viewport.cancel
@@ -769,11 +908,40 @@ class Garnet::Editor::Workspace
   end
 
   def stop : Nil
+    profiled = @profiling_preview_active
+    @profiling_preview_active = false
     viewport.stop
     reset_preview_sync
-    docks.select(:scene)
-    log("Stopped play session")
+    if profiled
+      @live_profiler.pause
+      @frame_profiler.try(&.enabled = false)
+      @gpu_timings.try(&.enabled = false)
+      if !@live_profiler.empty?
+        save_live_profile_session rescue nil
+      else
+        clear_live_frame_snapshots
+      end
+      log("Stopped profiled play session (#{@live_profiler.size} frames)")
+      set_mode("profiler", switch: true)
+    else
+      docks.select(:scene)
+      log("Stopped play session")
+    end
     build_toolbar
+  end
+
+  # Pixel-space bounds `{x, y, width, height}` of the Game Preview panel for
+  # 2D preview thumbnail capture fallback (when no offscreen 3D game texture exists).
+  def game_panel_pixel_rect(pixel_scale : Tuple(Float32, Float32)) : Tuple(Int32, Int32, Int32, Int32)?
+    bounds = viewport.game_panel[U::Bounds]?.try(&.rect) || return
+    return if bounds.width <= 1_f32 || bounds.height <= 1_f32
+    sx, sy = pixel_scale
+    {
+      (bounds.x * sx).round.to_i32,
+      (bounds.y * sy).round.to_i32,
+      (bounds.width * sx).round.to_i32,
+      (bounds.height * sy).round.to_i32,
+    }
   end
 
   # Returns the running build or player job, if any.
@@ -1047,7 +1215,12 @@ class Garnet::Editor::Workspace
     end
     entity << U::Current.new if marked
     state = entity[U::Interactive].state
-    state.on(:click) { |event| event.defer { command { block.call } } }
+    state.on(:click) do |event|
+      event.defer do
+        view.attention.acknowledge(element) if element
+        command { block.call }
+      end
+    end
     entity
   end
 
@@ -1156,6 +1329,7 @@ class Garnet::Editor::Workspace
     @toolbar_menus.each &.kill!
     @toolbar_menus.clear
     top = toolbar("Project commands")
+    top << U::BoxStyle.new(fill: TOP_BAR_FILL, bottom: U::Border.new(1_f32, TOP_BAR_BORDER))
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
     top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
     can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
@@ -1335,10 +1509,45 @@ class Garnet::Editor::Workspace
     view_options.concat(view_mode_actions)
     view_label += " · #{Workspace.view_mode_title(viewport.debug_view)}" unless viewport.debug_view.lit?
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
-    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
+    @scene_tools << build_preview_split_button
+  end
+
+  private def build_preview_split_button : Entity
+    group = tool_group
+    caption = @preview_with_profile ? "Preview + Profile" : "Preview"
+    primary = button(caption, variant: @project_session ? :command : :primary, test_id: "play",
       element: Workspace.command_element("scene.preview")) do
-      viewport.game ? docks.select(:game) : play
+      if viewport.game
+        docks.select(:game)
+      elsif @preview_with_profile
+        play_with_profile
+      else
+        play
+      end
     end
+    group << primary
+
+    divider = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(1_f32),
+      height: L::Length.points(16_f32), shrink: 0_f32), background: THEME.color(:border)))
+    group << divider
+
+    chevron = button("", variant: :quiet, test_id: "preview-mode-menu") { }
+    chevron.delete(U::Caption)
+    chevron << chevron[U::Style].with_layout(L::Style.new(direction: :row, align: :center, justify: :center,
+      width: L::Length.points(22_f32), height: L::Length.points(26_f32), shrink: 0_f32))
+    symbol = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32),
+      height: L::Length.points(5_f32), shrink: 0_f32)))
+    symbol << U::Icon.new(DISCLOSURE_DOWN, :muted)
+    chevron << symbol
+    chevron << U::Semantics.new(:combo_box, "Preview action", test_id: "preview-mode-menu")
+
+    actions = [
+      menu_action(@preview_with_profile ? "Preview" : "✓ Preview") { select_preview_action(false) },
+      menu_action(@preview_with_profile ? "✓ Preview with Profile" : "Preview with Profile") { select_preview_action(true) },
+    ]
+    @toolbar_menus << U::Widgets.dropdown_menu(view.entity, chevron, actions, width: 196_f32)
+    group << chevron
+    group
   end
 
   # The menu and command title of a 3D scene view mode.
@@ -1466,7 +1675,8 @@ class Garnet::Editor::Workspace
       build_toolbar
     end
     @game_tools << button("Step", enabled: viewport.paused?) { viewport.step }
-    @game_tools << button("Stop") { stop }
+    stop_caption = @profiling_preview_active ? "Stop & View Profile" : "Stop"
+    @game_tools << button(stop_caption, marked: @profiling_preview_active, test_id: "stop-preview") { stop }
     @game_tools << spacer
     sizes = {"Fit" => nil, "16:9" => {960, 540}, "4:3" => {640, 480}, "Portrait" => {360, 640}}
     active = sizes.key_for?(viewport.game_resolution) || "Fit"
@@ -2916,8 +3126,11 @@ class Garnet::Editor::Workspace
       scale = size / {texture.width, texture.height}.max
       w, h = texture.width * scale, texture.height * scale
       drawing = G::Drawing.record do |canvas|
-        canvas.translate((size - w) / 2, (size - h) / 2)
-        canvas.draw_image(G::TextureRegion.new(texture), w, h)
+        canvas.save do
+          canvas.translate((size - w) / 2, (size - h) / 2)
+          canvas.draw_image(G::TextureRegion.new(texture), w, h)
+        end
+        E::AudioThumbnail.paint_badge(canvas, size, size, asset.kind, asset.path)
       end
       picture = U::Widgets.picture(drawing, style)
       picture << U::Semantics.new(:image, "#{asset.reference} thumbnail", test_id: "thumbnail:#{asset.reference}")
@@ -3108,6 +3321,9 @@ class Garnet::Editor::Workspace
       state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
+      # Always open Scenes on the Scene viewport rather than a stale Game tab
+      # saved from an earlier preview session.
+      docks.select(:scene) if viewport.game.nil?
     end
   rescue error : ArgumentError | JSON::ParseException | KeyError | TypeCastError | IO::Error
     docks.restore(default_layout)
@@ -3176,6 +3392,8 @@ require "./workspace_asset_drag"
 require "./material_view"
 require "./profile_sessions"
 require "./document_target"
+require "./assets_mode"
+require "./profiler_mode"
 require "./transaction_view"
 require "./jobs_view"
 require "./sandbox_view"
