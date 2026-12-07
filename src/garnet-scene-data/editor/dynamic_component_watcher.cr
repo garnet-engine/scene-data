@@ -108,12 +108,12 @@ module Garnet::Editor
 
     # OS PID of the active loader child process, if running.
     def active_pid : Int64?
-      @active.try { |w| w.alive? ? w.process.pid : nil }
+      @active.try { |worker| worker.alive? ? worker.process.pid : nil }
     end
 
     def load_all(files : Array(String)) : Update
       t0 = Time.instant
-      expanded = files.map { |f| File.expand_path(f) }.uniq.sort!
+      expanded = files.map { |path| File.expand_path(path) }.uniq!.sort!
       if expanded.empty?
         reset_active
         return Update.new([] of Garnet::Reflect::TypeInfo, [] of ErrorDiagnostic, 2, 0.0, true)
@@ -137,72 +137,83 @@ module Garnet::Editor
     def reload(path : String, all_files : Array(String)) : Update
       t0 = Time.instant
       expanded_path = File.expand_path(path)
-      expanded_all = all_files.map { |f| File.expand_path(f) }.uniq.sort!
+      expanded_all = all_files.map { |file| File.expand_path(file) }.uniq!.sort!
 
       unless File.file?(expanded_path)
         return remove(expanded_path, expanded_all.reject(&.==(expanded_path)))
       end
 
-      existing = @active
-      resp = if existing && existing.alive?
-               existing.rpc({
-                 "cmd"  => JSON::Any.new("reload"),
-                 "path" => JSON::Any.new(expanded_path),
-               })
-             else
-               existing.try &.close
-               @active = nil
-               nil
-             end
-
-      event = resp.try(&.["event"]?.try(&.as_s?))
-      case event
-      when "schemas"
-        parse_response(resp, default_tier: 1, elapsed_ms: (Time.instant - t0).total_milliseconds, full_sync: true)
-      when "error"
-        err = parse_single_error(resp.not_nil!, expanded_path)
-        Update.new([] of Garnet::Reflect::TypeInfo, [err], 1, (Time.instant - t0).total_milliseconds, false)
-      else
-        # Tier 2 (or crashed/uninitialized active worker): evaluate full set on a pre-warmed standby.
-        candidate = take_or_spawn_worker
-        cresp = load_batch_on(candidate, expanded_all)
-
-        if cresp && cresp["event"]?.try(&.as_s?) == "batch_error"
-          err = parse_single_error(cresp["error"], expanded_path)
-          failed = cresp["failed_path"]?.try(&.as_s?) || err.path
-          failed_is_edited = !failed.empty? && File.expand_path(failed) == expanded_path
-          if failed_is_edited
-            candidate.close
-            warm_standby_async
-            return Update.new([] of Garnet::Reflect::TypeInfo, [err], 2, (Time.instant - t0).total_milliseconds, false)
-          end
-          # Another sibling file is broken; still load the edited file + healthy siblings!
-          old = @active
-          @active = candidate
-          old.try &.close
-          return recover_partial_batch(expanded_all, cresp, t0)
+      if resp = request_tier1_reload(expanded_path)
+        case resp["event"]?.try(&.as_s?)
+        when "schemas"
+          return parse_response(resp, default_tier: 1, elapsed_ms: (Time.instant - t0).total_milliseconds, full_sync: true)
+        when "error"
+          err = parse_single_error(resp, expanded_path)
+          return Update.new([] of Garnet::Reflect::TypeInfo, [err], 1, (Time.instant - t0).total_milliseconds, false)
         end
-
-        update = parse_response(cresp, default_tier: 2, elapsed_ms: (Time.instant - t0).total_milliseconds, full_sync: true)
-        # If the edited file itself failed to compile, preserve the previous
-        # healthy active REPL and schemas while surfacing the diagnostics.
-        if !update.errors.empty? && update.errors.any? { |e| !e.path.empty? && (File.expand_path(e.path) == expanded_path || e.path == "<extract>") }
-          candidate.close
-          warm_standby_async
-          return Update.new([] of Garnet::Reflect::TypeInfo, update.errors, 2, update.elapsed_ms, false)
-        end
-
-        old = @active
-        @active = candidate
-        old.try &.close
-        warm_standby_async
-        update
       end
+
+      perform_tier2_reload(expanded_path, expanded_all, t0)
+    end
+
+    private def request_tier1_reload(expanded_path : String) : JSON::Any?
+      existing = @active
+      if existing && existing.alive?
+        return existing.rpc({
+          "cmd"  => JSON::Any.new("reload"),
+          "path" => JSON::Any.new(expanded_path),
+        })
+      end
+      existing.try &.close
+      @active = nil
+      nil
+    end
+
+    private def perform_tier2_reload(expanded_path : String, expanded_all : Array(String), t0 : Time::Instant) : Update
+      candidate = take_or_spawn_worker
+      cresp = load_batch_on(candidate, expanded_all)
+
+      if cresp && cresp["event"]?.try(&.as_s?) == "batch_error"
+        return handle_tier2_batch_error(candidate, expanded_path, expanded_all, cresp, t0)
+      end
+
+      update = parse_response(cresp, default_tier: 2, elapsed_ms: (Time.instant - t0).total_milliseconds, full_sync: true)
+      if update.errors.any? { |err| !err.path.empty? && (File.expand_path(err.path) == expanded_path || err.path == "<extract>") }
+        candidate.close
+        warm_standby_async
+        return Update.new([] of Garnet::Reflect::TypeInfo, update.errors, 2, update.elapsed_ms, false)
+      end
+
+      old = @active
+      @active = candidate
+      old.try &.close
+      warm_standby_async
+      update
+    end
+
+    private def handle_tier2_batch_error(
+      candidate : WorkerProcess,
+      expanded_path : String,
+      expanded_all : Array(String),
+      cresp : JSON::Any,
+      t0 : Time::Instant,
+    ) : Update
+      err = parse_single_error(cresp["error"], expanded_path)
+      failed = cresp["failed_path"]?.try(&.as_s?) || err.path
+      if !failed.empty? && File.expand_path(failed) == expanded_path
+        candidate.close
+        warm_standby_async
+        return Update.new([] of Garnet::Reflect::TypeInfo, [err], 2, (Time.instant - t0).total_milliseconds, false)
+      end
+      old = @active
+      @active = candidate
+      old.try &.close
+      recover_partial_batch(expanded_all, cresp, t0)
     end
 
     def remove(path : String, remaining_files : Array(String)) : Update
       t0 = Time.instant
-      expanded_all = remaining_files.map { |f| File.expand_path(f) }.uniq.sort!
+      expanded_all = remaining_files.map { |file| File.expand_path(file) }.uniq!.sort!
       if expanded_all.empty?
         reset_active
         warm_standby_async
@@ -244,7 +255,7 @@ module Garnet::Editor
     private def load_batch_on(worker : WorkerProcess, files : Array(String)) : JSON::Any?
       worker.rpc({
         "cmd"   => JSON::Any.new("load_all"),
-        "files" => JSON::Any.new(files.map { |f| JSON::Any.new(f) }),
+        "files" => JSON::Any.new(files.map { |path| JSON::Any.new(path) }),
       })
     end
 
@@ -422,10 +433,10 @@ module Garnet::Editor
   # when needed, and queues parsed `Garnet::Reflect::TypeInfo` updates for the
   # editor UI thread to consume via `#poll`.
   class DynamicComponentWatcher
-    IDLE_NATIVE_TICK       =  10.milliseconds
-    ACTIVE_COALESCE_TICK   =   5.milliseconds
+    IDLE_NATIVE_TICK       = 10.milliseconds
+    ACTIVE_COALESCE_TICK   = 5.milliseconds
     FALLBACK_SCAN_INTERVAL = 500.milliseconds
-    DEBOUNCE_SPAN          =  25.milliseconds
+    DEBOUNCE_SPAN          = 25.milliseconds
     EMPTY_FILE_DEBOUNCE    = 100.milliseconds
 
     private record FileStamp, mtime : Time, size : Int64, hash : UInt64
@@ -469,20 +480,33 @@ module Garnet::Editor
       nil
     end
 
+    @@stdlib_paths_lock = Mutex.new
+    @@stdlib_paths : Array(String)? = nil
+
+    private def self.stdlib_crystal_paths : Array(String)
+      @@stdlib_paths_lock.synchronize do
+        if cached = @@stdlib_paths
+          return cached.dup
+        end
+        found = [] of String
+        stdlib_out = IO::Memory.new
+        status = Process.run("crystal", ["env", "CRYSTAL_PATH"], output: stdlib_out, error: Process::Redirect::Close)
+        if status.success?
+          stdlib_out.to_s.strip.split(Process::PATH_DELIMITER).each do |entry|
+            next if entry.empty? || entry == "lib"
+            found << entry if Dir.exists?(entry)
+          end
+        end
+        @@stdlib_paths = found
+        found.dup
+      end
+    end
+
     # Builds a pure-Crystal `CRYSTAL_PATH` for `garnet-component-loader` with
     # Crystal's stdlib FIRST (so shard files like `ecs/src/system.cr` never
     # shadow stdlib) followed by pure-Crystal Garnet shards and project `src/`.
     def self.build_crystal_path(project_root : String, checkout_root : String?) : String
-      paths = [] of String
-
-      stdlib_out = IO::Memory.new
-      status = Process.run("crystal", ["env", "CRYSTAL_PATH"], output: stdlib_out, error: Process::Redirect::Close)
-      if status.success?
-        stdlib_out.to_s.strip.split(Process::PATH_DELIMITER).each do |entry|
-          next if entry.empty? || entry == "lib"
-          paths << entry if Dir.exists?(entry)
-        end
-      end
+      paths = stdlib_crystal_paths
 
       if checkout = checkout_root
         %w[math color reflect jobs ecs].each do |shard|
@@ -544,7 +568,7 @@ module Garnet::Editor
             return target
           else
             File.delete?(staging)
-            first_err = err_io.to_s.lines.find { |l| l.includes?("Error:") } || err_io.to_s.strip
+            first_err = err_io.to_s.lines.find(&.includes?("Error:")) || err_io.to_s.strip
             on_log.call(true, "Failed to build dynamic component loader: #{first_err}")
             return nil
           end
@@ -680,7 +704,7 @@ module Garnet::Editor
         end
       end
 
-      !desired.empty? && desired.all? { |d| @native_watches[d]?.try(&.active?) || false }
+      !desired.empty? && desired.all? { |dir| @native_watches[dir]?.try(&.active?) || false }
     end
 
     private def native_changed? : Bool
@@ -737,86 +761,17 @@ module Garnet::Editor
           if fs_event || periodic_due
             all_native = sync_native_watches
             last_full_scan = now
-            current = scan_stamps(force_hash: true)
-            if !current.empty?
-              if client = ensure_client
-                @known_stamps = current
-                @initial_loaded = true
-                @native_watches.each_value(&.refresh)
-                update = client.load_all(current.keys.sort!)
-                push_update(update)
-              else
-                @initial_loaded = true
-              end
-            end
+            attempt_initial_load
           end
-        else
-          should_scan = fs_event || periodic_due || !@pending_changes.empty?
-          if should_scan
-            if periodic_due
-              all_native = sync_native_watches
-              last_full_scan = now
-            end
-            # Force content hashing when OS watcher reported a filesystem event
-            # or on periodic fallback so same-second + same-size edits are never missed.
-            current = scan_stamps(force_hash: fs_event || periodic_due)
-            @native_watches.each_value(&.refresh) if fs_event
-
-            # Detect added or content-modified files.
-            current.each do |path, stamp|
-              prev = @known_stamps[path]?
-              if prev.nil? || prev.hash != stamp.hash || prev.size != stamp.size
-                # If a previously non-empty file transiently became 0 bytes
-                # (truncate-before-write save), wait slightly longer for the write.
-                debounce = (prev && prev.size > 0 && stamp.size == 0) ? EMPTY_FILE_DEBOUNCE : DEBOUNCE_SPAN
-                @known_stamps[path] = stamp
-                @pending_changes[path] = {now, debounce}
-              elsif prev.mtime != stamp.mtime
-                # Metadata-only touch with identical content: update mtime without reloading.
-                @known_stamps[path] = stamp
-              end
-            end
-
-            # Detect removed files.
-            removed = @known_stamps.keys.reject { |p| current.has_key?(p) }
-            removed.each do |path|
-              @known_stamps.delete(path)
-              @pending_changes[path] = {now, DEBOUNCE_SPAN}
-            end
-
-            # Flush debounced changes whose coalesce window has elapsed.
-            unless @pending_changes.empty?
-              ready_paths = @pending_changes.select { |_, pair| (now - pair[0]) >= pair[1] }.keys.sort!
-              unless ready_paths.empty?
-                ready_paths.each { |p| @pending_changes.delete(p) }
-                if client = ensure_client
-                  all_files = @known_stamps.keys.sort!
-                  if ready_paths.size == 1
-                    changed = ready_paths.first
-                    update = if current.has_key?(changed)
-                               client.reload(changed, all_files)
-                             else
-                               client.remove(changed, all_files)
-                             end
-                    push_update(update)
-                  else
-                    update = client.load_all(all_files)
-                    push_update(update)
-                  end
-                end
-              end
-            end
+        elsif fs_event || periodic_due || !@pending_changes.empty?
+          if periodic_due
+            all_native = sync_native_watches
+            last_full_scan = now
           end
+          poll_component_changes(now, fs_event, periodic_due)
         end
 
-        tick = if !@pending_changes.empty?
-                 ACTIVE_COALESCE_TICK
-               elsif all_native
-                 IDLE_NATIVE_TICK
-               else
-                 50.milliseconds
-               end
-        sleep tick
+        sleep next_loop_tick(all_native)
       end
     rescue ex
       push_log(true, "Dynamic component watcher stopped: #{ex.message}")
@@ -824,6 +779,65 @@ module Garnet::Editor
       close_native_watches
       @client.try &.close
       @client = nil
+    end
+
+    private def next_loop_tick(all_native : Bool) : Time::Span
+      return ACTIVE_COALESCE_TICK unless @pending_changes.empty?
+      all_native ? IDLE_NATIVE_TICK : 50.milliseconds
+    end
+
+    private def attempt_initial_load : Nil
+      current = scan_stamps(force_hash: true)
+      return if current.empty?
+      if client = ensure_client
+        @known_stamps = current
+        @initial_loaded = true
+        @native_watches.each_value(&.refresh)
+        push_update(client.load_all(current.keys.sort!))
+      else
+        @initial_loaded = true
+      end
+    end
+
+    private def poll_component_changes(now : Time::Instant, fs_event : Bool, periodic_due : Bool) : Nil
+      current = scan_stamps(force_hash: fs_event || periodic_due)
+      @native_watches.each_value(&.refresh) if fs_event
+      record_component_diffs(current, now)
+      flush_ready_component_changes(current, now) unless @pending_changes.empty?
+    end
+
+    private def record_component_diffs(current : Hash(String, FileStamp), now : Time::Instant) : Nil
+      current.each do |path, stamp|
+        prev = @known_stamps[path]?
+        if prev.nil? || prev.hash != stamp.hash || prev.size != stamp.size
+          debounce = (prev && prev.size > 0 && stamp.size == 0) ? EMPTY_FILE_DEBOUNCE : DEBOUNCE_SPAN
+          @known_stamps[path] = stamp
+          @pending_changes[path] = {now, debounce}
+        elsif prev.mtime != stamp.mtime
+          @known_stamps[path] = stamp
+        end
+      end
+
+      removed = @known_stamps.keys.reject { |path| current.has_key?(path) }
+      removed.each do |path|
+        @known_stamps.delete(path)
+        @pending_changes[path] = {now, DEBOUNCE_SPAN}
+      end
+    end
+
+    private def flush_ready_component_changes(current : Hash(String, FileStamp), now : Time::Instant) : Nil
+      ready_paths = @pending_changes.select { |_, pair| (now - pair[0]) >= pair[1] }.keys.sort!
+      return if ready_paths.empty?
+      ready_paths.each { |path| @pending_changes.delete(path) }
+      client = ensure_client || return
+      all_files = @known_stamps.keys.sort!
+      update = if ready_paths.size == 1
+                 changed = ready_paths.first
+                 current.has_key?(changed) ? client.reload(changed, all_files) : client.remove(changed, all_files)
+               else
+                 client.load_all(all_files)
+               end
+      push_update(update)
     end
   end
 end

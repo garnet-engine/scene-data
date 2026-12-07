@@ -154,6 +154,9 @@ class Garnet::Editor::WorkshopViewport
   # `Workspace#edit_in_context`). The placement itself is left out.
   property backdrop : Backdrop?
   property on_place : Proc(V, Nil)?
+  property on_play_world : Proc(Garnet::World, D::Instance, Nil)?
+  property on_stop_world : Proc(Nil)?
+  property on_world_exit : Proc(Nil)?
   getter scene_time : Float32 = 0_f32
   @scene = Garnet::Scene.new
   @camera = Garnet::Entity.new
@@ -312,8 +315,12 @@ class Garnet::Editor::WorkshopViewport
     dt = delta.total_seconds.to_f32.clamp(0_f32, 0.05_f32)
     @scene_time += dt if @live_scene || (!@game.nil? && !paused?)
     if (!@game.nil? && !paused?) && (playing = game)
-      playing.root.world.not_nil!.schedule.advance(dt)
+      world = playing.root.world.not_nil!
+      world.schedule.advance(dt)
       @play_view.try &.advance(delta)
+      if world.exiting?
+        @on_world_exit.try &.call
+      end
     end
   end
 
@@ -324,6 +331,7 @@ class Garnet::Editor::WorkshopViewport
     world.adopt(instance.root)
     world.require_plugin(Garnet::Input::Plugin)
     world.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
+    @on_play_world.try &.call(world, instance)
     @game = instance
     @play_view = hud(instance).try { |node| U::Root.new(node) }
     @play_input = U::Router.new(on_error: @on_error)
@@ -332,6 +340,7 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def stop : Nil
+    @on_stop_world.try &.call
     blur_game_input
     @play_input.try &.close
     @play_view.try &.close
@@ -478,11 +487,18 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def scroll(x : Float32, y : Float32, delta : Float32) : Nil
-    if inside_scene?(x, y) && view2d?
+    if !paused? && !@game.nil? && inside_game?(x, y)
+      game_input_devices.try &.scroll(0_f32, delta)
+    elsif inside_scene?(x, y) && view2d?
       zoom_2d(x, y, delta)
     elsif inside_scene?(x, y)
       @distance = (@distance * ::Math.exp((delta * 0.004_f32).clamp(-2_f32, 2_f32))).clamp(1.6_f32, 120_f32)
     end
+  end
+
+  def inside_game?(x : Float32, y : Float32) : Bool
+    rect = @game_panel[U::Bounds]?.try(&.rect)
+    !!rect && rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
   end
 
   def inside_scene?(x : Float32, y : Float32) : Bool

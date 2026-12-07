@@ -761,6 +761,7 @@ module Garnet::Editor
                  placeables : Array(Placeable) = [] of Placeable,
                  texture_resolver : Proc(String, G::Texture?)? = nil,
                  extensions : Extensions = Extensions.new,
+                 configure_preview : Proc(Garnet::World, Nil)? = nil,
                  &configure_registry : SceneData::Registry ->) : Nil
       run_host(
         project_dir: project_dir,
@@ -772,6 +773,7 @@ module Garnet::Editor
         placeables: placeables,
         texture_resolver: texture_resolver,
         extensions: extensions,
+        configure_preview: configure_preview,
         configure_registry: ->(r : SceneData::Registry) { configure_registry.call(r); nil },
       )
     end
@@ -786,7 +788,8 @@ module Garnet::Editor
                  capture_dir : String? = ENV["GARNET_EDITOR_CAPTURE"]?,
                  placeables : Array(Placeable) = [] of Placeable,
                  texture_resolver : Proc(String, G::Texture?)? = nil,
-                 extensions : Extensions = Extensions.new) : Nil
+                 extensions : Extensions = Extensions.new,
+                 configure_preview : Proc(Garnet::World, Nil)? = nil) : Nil
       run_host(
         project_dir: project_dir,
         scene: scene,
@@ -797,6 +800,7 @@ module Garnet::Editor
         placeables: placeables,
         texture_resolver: texture_resolver,
         extensions: extensions,
+        configure_preview: configure_preview,
         configure_registry: nil,
       )
     end
@@ -811,6 +815,7 @@ module Garnet::Editor
                               placeables : Array(Placeable),
                               texture_resolver : Proc(String, G::Texture?)?,
                               extensions : Extensions,
+                              configure_preview : Proc(Garnet::World, Nil)?,
                               configure_registry : Proc(SceneData::Registry, Nil)?) : Nil
       resolved_dir = project_dir || ENV["GARNET_PROJECT"]? || CLI::Project.find(Dir.current) ||
                      raise Error.new("No #{CLI::Project::FILENAME} found")
@@ -992,11 +997,23 @@ rescue
             pw.require_plugin(Garnet::Scene::CharacterController3DPlugin)
             pw.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
             pw.require_plugin(Garnet::Scene::FloatingPopupPlugin)
+            {% if Garnet.has_constant?(:Behaviors) && Garnet::Behaviors.has_constant?(:Plugins) %}
+              pw.add_plugins(Garnet::Behaviors::Plugins.new)
+            {% end %}
+            configure_preview.try &.call(pw)
           end
           pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model))
           nil
         end
         editor.sandbox_world_setup = ->(pw : Garnet::World) { install_world3d.call(pw, true) }
+        editor.preview_world_setup = ->(pw : Garnet::World, _inst : SceneData::Instance) do
+          unless world_times.has_key?(pw)
+            install_world3d.call(pw, true)
+            world_times[pw] = 0_f32
+            pw.frame(0.001_f32)
+          end
+          nil
+        end
 
         sync_world3d = ->(instance : SceneData::Instance, scene_time : Float32, editor_mode : Bool) do
           root = instance.root

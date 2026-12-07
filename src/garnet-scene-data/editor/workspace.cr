@@ -2,6 +2,7 @@ require "./workspace_viewport"
 require "./session"
 require "./build"
 require "./dynamic_component_watcher"
+require "./dynamic_preview_bridge"
 require "garnet-runtime/diagnostics"
 require "garnet-code-editor"
 require "./builtin_modes"
@@ -197,6 +198,8 @@ class Garnet::Editor::Workspace
   @sequence = 0
   @build : E::BuildJob?
   @dynamic_components : E::DynamicComponentWatcher?
+  @dynamic_preview : E::DynamicPreviewBridge?
+  property preview_world_setup : Proc(Garnet::World, D::Instance, Nil)?
   @dynamic_component_errors = [] of E::DynamicComponentClient::ErrorDiagnostic
   @seen_dynamic_revision : UInt64 = 0_u64
   @play_request : Tuple(String, String)?
@@ -246,6 +249,19 @@ class Garnet::Editor::Workspace
       camera_id: camera_id, hud_id: hud_id)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
     @viewport.on_select_many = ->(ids : Array(String)) { select_nodes(ids); nil }
+    @viewport.on_play_world = ->(world : Garnet::World, instance : D::Instance) do
+      @preview_world_setup.try &.call(world, instance)
+      @dynamic_preview.try &.attach_preview(world, instance)
+      nil
+    end
+    @viewport.on_stop_world = -> do
+      @dynamic_preview.try &.detach_preview
+      nil
+    end
+    @viewport.on_world_exit = -> do
+      stop
+      nil
+    end
     @viewport.hidden = -> { visibility.hidden_in(document) }
     @viewport.locked = -> { visibility.locked_in(document) }
     @viewport.view2d = Workspace.two_d_scene?(@document)
@@ -295,7 +311,8 @@ class Garnet::Editor::Workspace
     @project = list
     @project_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 5_f32, shrink: 0_f32)))
     @console = list
-    @runtime = list
+    @runtime = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
+      basis: 0_f32, padding: 8_f32, gap: 6_f32)))
     @diagnostics_panel = list
     @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
     @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: TOP_BAR_FILL))
@@ -410,6 +427,9 @@ class Garnet::Editor::Workspace
       watcher = E::DynamicComponentWatcher.new(proj_session.project)
       watcher.start
       @dynamic_components = watcher
+      preview_bridge = E::DynamicPreviewBridge.new(proj_session.project)
+      preview_bridge.start
+      @dynamic_preview = preview_bridge
     end
     start_modes(code_root, keymap_path)
   end
@@ -863,6 +883,8 @@ class Garnet::Editor::Workspace
     stop_language_server
     @dynamic_components.try &.close
     @dynamic_components = nil
+    @dynamic_preview.try &.close
+    @dynamic_preview = nil
     clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
@@ -1979,10 +2001,22 @@ class Garnet::Editor::Workspace
   # whenever schemas or diagnostics arrive (e.g. `-> { window.wake_events }`).
   def dynamic_components_wake=(callback : Proc(Nil)?) : Proc(Nil)?
     @dynamic_components.try &.on_wake = callback
+    @dynamic_preview.try &.on_wake = callback
     callback
   end
 
   private def poll_dynamic_components : Nil
+    if bridge = @dynamic_preview
+      bridge.poll_logs do |is_err, msg|
+        if is_err
+          @log.error { msg }
+          @console_dirty = true
+        else
+          log(msg)
+        end
+      end
+    end
+
     watcher = @dynamic_components
     return unless watcher
 
