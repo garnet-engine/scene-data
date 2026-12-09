@@ -210,6 +210,27 @@ module Garnet::SceneData
       @[Property(min: 0.0, max: 4.0, label: "Mist Falloff")]
       getter ground_fog_falloff : Float32 = 0.65_f32
 
+      @[Property(asset: "texture", label: "Environment Map (IBL)")]
+      getter environment_map : String?
+
+      @[Property(min: 0.0, max: 4.0, label: "Specular IBL Intensity")]
+      getter specular_intensity : Float32 = 0.85_f32
+
+      @[Property(min: 0.0, max: 4.0, label: "Diffuse Probe Intensity")]
+      getter diffuse_probe_intensity : Float32 = 0.55_f32
+
+      @[Property(label: "Hemisphere Bounce Probe")]
+      getter? hemisphere_enabled : Bool = false
+
+      @[Property(label: "Sky Irradiance")]
+      getter sky_color : Garnet::Color = Garnet::Color.new(0.42_f32, 0.64_f32, 0.92_f32, 1.0_f32)
+
+      @[Property(label: "Horizon Irradiance")]
+      getter horizon_color : Garnet::Color = Garnet::Color.new(0.86_f32, 0.84_f32, 0.78_f32, 1.0_f32)
+
+      @[Property(label: "Ground Bounce")]
+      getter ground_color : Garnet::Color = Garnet::Color.new(0.46_f32, 0.38_f32, 0.28_f32, 1.0_f32)
+
       def initialize(@ambient = Garnet::Color.new(0.32_f32, 0.36_f32, 0.44_f32, 1.0_f32),
                      @fog_enabled = true,
                      @fog_color = Garnet::Color.new(0.68_f32, 0.78_f32, 0.86_f32, 1.0_f32),
@@ -218,15 +239,32 @@ module Garnet::SceneData
                      @ground_fog_enabled = false,
                      @ground_fog_color = Garnet::Color.new(0.76_f32, 0.86_f32, 0.90_f32, 1.0_f32),
                      @ground_fog_density = 0.018_f32, @ground_fog_height = 0.8_f32,
-                     @ground_fog_falloff = 0.65_f32)
+                     @ground_fog_falloff = 0.65_f32,
+                     @environment_map = nil, @specular_intensity = 0.85_f32,
+                     @diffuse_probe_intensity = 0.55_f32, @hemisphere_enabled = false,
+                     @sky_color = Garnet::Color.new(0.42_f32, 0.64_f32, 0.92_f32, 1.0_f32),
+                     @horizon_color = Garnet::Color.new(0.86_f32, 0.84_f32, 0.78_f32, 1.0_f32),
+                     @ground_color = Garnet::Color.new(0.46_f32, 0.38_f32, 0.28_f32, 1.0_f32))
       end
 
-      def component : S::Environment3D
+      def component(resolver : Proc(String, G::Texture?)? = nil) : S::Environment3D
         fog = fog_enabled? && fog_density > 0 ? G::Fog3D.new(fog_color, fog_density, fog_height, fog_falloff,
           scatter: fog_scatter, anisotropy: fog_anisotropy) : nil
         ground = ground_fog_enabled? && ground_fog_density > 0 ? G::Fog3D.new(ground_fog_color,
           ground_fog_density, ground_fog_height, ground_fog_falloff) : nil
-        S::Environment3D.new(G::Environment3D.new(ambient, [] of G::Light3D, fog, ground))
+        env_tex = (id = environment_map) ? resolver.try(&.call(id)) : nil
+        spec_env = env_tex && specular_intensity > 0 ? G::SpecularEnvironment3D.new(env_tex.with_mipmaps, specular_intensity) : nil
+        S::Environment3D.new(G::Environment3D.new(ambient, [] of G::Light3D, fog, ground,
+          diffuse_probe: resolve_diffuse_probe(env_tex), specular_environment: spec_env))
+      end
+
+      private def resolve_diffuse_probe(env_tex : G::Texture?) : G::DiffuseProbe3D?
+        return nil unless diffuse_probe_intensity > 0
+        if hemisphere_enabled?
+          G::DiffuseProbe3D.hemisphere(sky_color, horizon_color, ground_color, intensity: diffuse_probe_intensity)
+        elsif env_tex
+          G::DiffuseProbe3D.from_texture(env_tex, intensity: diffuse_probe_intensity)
+        end
       end
     end
 
@@ -573,7 +611,7 @@ module Garnet::SceneData
       registry.register(ScreenCamera3D, S::ScreenCamera3D, live: true) { |c| c.component }
       registry.register(Scene3DRoot, S::Scene3DRoot, live: true) { |r| r.component }
       registry.register(Light3D, S::Light3D, live: true) { |l| l.component }
-      registry.register(Environment3D, S::Environment3D, live: true) { |e| e.component }
+      registry.register(Environment3D, S::Environment3D, live: true) { |e| e.component(texture_resolver) }
       registry.register(CascadedShadow3D, S::CascadedShadow3D, live: true) { |s| s.component }
       registry.register(SSAO3D, S::SSAO3D, live: true) { |s| s.component }
       registry.register(Edges3D, S::Edges3D, live: true) { |e| e.component }
