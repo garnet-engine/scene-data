@@ -827,6 +827,7 @@ module Garnet::Editor
       end
       resolved_tex = texture_resolver || default_texture_resolver(project, resolve_asset)
       resolved_model = default_model_loader(project, resolve_asset)
+      resolved_lod_model = default_lod_model_loader(project, resolve_asset)
 
       registry_factory = ->(_proj : Project) do
         reg = SceneData::Registry.new
@@ -1002,7 +1003,7 @@ rescue
             {% end %}
             configure_preview.try &.call(pw)
           end
-          pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model))
+          pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model, lod_loader: resolved_lod_model))
           nil
         end
         editor.sandbox_world_setup = ->(pw : Garnet::World) { install_world3d.call(pw, true) }
@@ -1410,6 +1411,42 @@ rescue Exception
           )
           draws = asset.pose.draws
           lock.synchronize { cache[key] = draws }
+        rescue Exception
+          nil
+        end
+      {% else %}
+        nil
+      {% end %}
+    end
+
+    private def self.default_lod_model_loader(project : Project,
+                                              resolve_asset : Proc(String, String?)? = nil) : Garnet::Scene::Model3DLoaderPlugin::LODLoader?
+      {% if Garnet.has_constant?(:GLTF) %}
+        lock = Thread::Mutex.new
+        cache = {} of Tuple(String, Time) => Array(Garnet::Scene::Components::LODDrawablesLevel3D)
+        decoder = {% if Garnet::Graphics.has_constant?(:STBDecoder) %}G::STBDecoder.new{% else %}nil{% end %}
+        ->(id : String) : Array(Garnet::Scene::Components::LODDrawablesLevel3D)? do
+          path = (resolve_asset ? resolve_asset.call(id) : project.resolve_asset_file?(id)) || return nil
+          mtime = File.info(path).modification_time
+          key = {path, mtime}
+          cached = lock.synchronize { cache[key]? }
+          return cached if cached
+          base_dir = File.dirname(path)
+          asset = Garnet::GLTF.load(
+            Garnet::Content::FileSource.new(path),
+            resolve: ->(uri : String) : Garnet::Content::Source {
+              Garnet::Content::FileSource.new(File.expand_path(uri, base_dir))
+            },
+            decoder: decoder,
+          )
+          levels = if asset.has_lods?
+                     asset.pose.lod_chain.map do |tier|
+                       Garnet::Scene::Components::LODDrawablesLevel3D.new(tier.draws, tier.min_screen_fraction, tier.error)
+                     end
+                   else
+                     [Garnet::Scene::Components::LODDrawablesLevel3D.new(asset.pose.draws, 0_f32, 0_f32)]
+                   end
+          lock.synchronize { cache[key] = levels }
         rescue Exception
           nil
         end
