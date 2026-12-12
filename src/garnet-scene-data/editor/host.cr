@@ -81,6 +81,7 @@ module Garnet::Editor
       @queue = Deque(Tuple(String, G::Image)).new
       @writing = false
       @stop = false
+      @stopped = false
       @thread : Garnet::OwnerThread? = nil
 
       def initialize
@@ -112,8 +113,10 @@ module Garnet::Editor
         @mutex.synchronize do
           @stop = true
           @cond.signal
+          until @stopped
+            @idle_cond.wait(@mutex)
+          end
         end
-        @thread.try &.join
         @thread = nil
       end
 
@@ -144,6 +147,11 @@ module Garnet::Editor
               end
             end
           end
+        end
+      ensure
+        @mutex.synchronize do
+          @stopped = true
+          @idle_cond.broadcast
         end
       end
     end
@@ -235,6 +243,7 @@ module Garnet::Editor
       @latest_game_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
       @game_tex_alloc_version = Atomic(UInt64).new(0_u64)
       @stop = false
+      @stopped = false
       @ready = false
       @init_error : Exception?
       @thread : Garnet::OwnerThread?
@@ -337,8 +346,10 @@ module Garnet::Editor
           @stop = true
           @cond.signal
           @done_cond.broadcast
+          until @stopped
+            @done_cond.wait(@queue_mutex)
+          end
         end
-        @thread.try &.join
         @thread = nil
       end
 
@@ -383,6 +394,7 @@ module Garnet::Editor
         cached_ui_w = 0
         cached_ui_h = 0
         cached_ui_draws : Array(G::Draw)? = nil
+        cached_ui_ephemeral = [] of G::Mesh
         non_simple_ui_drawing : G::Drawing? = nil
         begin
           r = create_renderer
@@ -458,6 +470,8 @@ module Garnet::Editor
               if reallocated
                 cached_ui_drawing = nil
                 cached_ui_draws = nil
+                cached_ui_ephemeral.each { |mesh| r.release(mesh) }
+                cached_ui_ephemeral.clear
                 non_simple_ui_drawing = nil
                 @window.wake_events
               end
@@ -468,31 +482,32 @@ module Garnet::Editor
                   snap_path = pkt.snapshot_path
                   need_2d_snap = !snap_path.nil? && cur_game_tex.nil?
                   direct_draws : Array(G::Draw)? = nil
-                  {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                    unless capture || need_2d_snap
-                      if pkt.drawing.same?(cached_ui_drawing) && pkt.width == cached_ui_w && pkt.height == cached_ui_h && (cached = cached_ui_draws)
-                        direct_draws = cached
-                      elsif !pkt.drawing.same?(non_simple_ui_drawing)
-                        if flattened = r.flatten_simple_2d?(pkt.drawing, pkt.width, pkt.height)
-                          cached_ui_drawing = pkt.drawing
-                          cached_ui_w = pkt.width
-                          cached_ui_h = pkt.height
-                          cached_ui_draws = flattened
-                          direct_draws = flattened
-                        else
-                          non_simple_ui_drawing = pkt.drawing
-                        end
+                  unless capture || need_2d_snap
+                    if pkt.drawing.same?(cached_ui_drawing) && pkt.width == cached_ui_w && pkt.height == cached_ui_h && (cached = cached_ui_draws)
+                      direct_draws = cached
+                    elsif !pkt.drawing.same?(non_simple_ui_drawing)
+                      if flattened = r.flatten_simple_2d?(pkt.drawing, pkt.width, pkt.height)
+                        cached_ui_ephemeral.each { |mesh| r.release(mesh) }
+                        cached_ui_ephemeral.clear
+                        batched = G::DrawBatcher2D.batch(flattened, cached_ui_ephemeral)
+                        cached_ui_drawing = pkt.drawing
+                        cached_ui_w = pkt.width
+                        cached_ui_h = pkt.height
+                        cached_ui_draws = batched
+                        direct_draws = batched
+                      else
+                        non_simple_ui_drawing = pkt.drawing
                       end
                     end
-                  {% end %}
-                  if draws = direct_draws
-                    r.with_pass_hint("editor.ui") do
-                      r.present(draws, pkt.width, pkt.height)
-                    end
-                  else
+                  end
+                  {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
                     r.with_frame_targets do
                       img = r.with_pass_hint("editor.ui") do
-                        r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                        if draws = direct_draws
+                          r.render(draws, G::RenderTarget.new(pkt.width, pkt.height))
+                        else
+                          r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                        end
                       end
                       if capture
                         readback = r.readback(img)
@@ -502,17 +517,38 @@ module Garnet::Editor
                         end
                         @window.wake_events
                       end
-                      {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
-                        @presenter.try &.present(r, img)
-                      {% else %}
-                        r.present(img, pkt.width, pkt.height)
-                      {% end %}
+                      @presenter.try &.present(r, img)
                       if need_2d_snap && (spath = snap_path) && (writer = @snapshot_writer)
                         thumb_tex, thumb_img = Host.capture_preview_thumbnail(r, img, pkt.game_rect, thumb_tex)
                         writer.enqueue(spath, thumb_img) if thumb_img
                       end
                     end
-                  end
+                  {% else %}
+                    if draws = direct_draws
+                      r.with_pass_hint("editor.ui") do
+                        r.present(draws, pkt.width, pkt.height)
+                      end
+                    else
+                      r.with_frame_targets do
+                        img = r.with_pass_hint("editor.ui") do
+                          r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                        end
+                        if capture
+                          readback = r.readback(img)
+                          @queue_mutex.synchronize do
+                            @captured = readback
+                            @capture_wanted = false
+                          end
+                          @window.wake_events
+                        end
+                        r.present(img, pkt.width, pkt.height)
+                        if need_2d_snap && (spath = snap_path) && (writer = @snapshot_writer)
+                          thumb_tex, thumb_img = Host.capture_preview_thumbnail(r, img, pkt.game_rect, thumb_tex)
+                          writer.enqueue(spath, thumb_img) if thumb_img
+                        end
+                      end
+                    end
+                  {% end %}
                   r.end_profile_frame(profiling_frame)
                   profile_ended = true
                   if !need_2d_snap && (spath = snap_path) && (gtex = cur_game_tex) && (writer = @snapshot_writer)
@@ -536,6 +572,8 @@ module Garnet::Editor
               STDERR.puts "Garnet::Editor::Host frame render error: #{ex.inspect_with_backtrace}"
               cached_ui_drawing = nil
               cached_ui_draws = nil
+              cached_ui_ephemeral.each { |mesh| r.release(mesh) }
+              cached_ui_ephemeral.clear
               non_simple_ui_drawing = nil
               @queue_mutex.synchronize do
                 @capture_wanted = false
@@ -564,6 +602,8 @@ module Garnet::Editor
             @latest_scene_tex.publish(nil)
             @latest_game_tex.publish(nil)
             with_gpu_lock do
+              cached_ui_ephemeral.each { |mesh| r.release(mesh) }
+              cached_ui_ephemeral.clear
               r.release(cur_tex) if cur_tex
               r.release(prev_tex) if prev_tex
               r.release(cur_game_tex) if cur_game_tex
@@ -576,6 +616,10 @@ module Garnet::Editor
           {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
             @window.detach_gl_context
           {% end %}
+          @queue_mutex.synchronize do
+            @stopped = true
+            @done_cond.broadcast
+          end
         end
       end
     end
