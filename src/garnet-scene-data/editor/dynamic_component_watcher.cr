@@ -662,6 +662,10 @@ module Garnet::Editor
       batch.each { |is_err, msg| yield is_err, msg }
     end
 
+    def request_stop : Nil
+      @stop.set(true)
+    end
+
     def close : Nil
       @stop.set(true)
       @thread.try &.join

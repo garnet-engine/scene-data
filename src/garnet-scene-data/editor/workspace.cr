@@ -927,6 +927,8 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    @dynamic_components.try &.request_stop
+    @dynamic_preview.try &.request_stop
     stop_mcp
     cancel_player_profile
     @mode_context.try(&.releases?).try(&.close)

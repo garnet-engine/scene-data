@@ -243,8 +243,10 @@ module Garnet::Editor
       @latest_game_tex = Garnet::SnapshotCell(G::Texture?).new(nil)
       @game_tex_alloc_version = Atomic(UInt64).new(0_u64)
       @stop = false
+      @stop_flag = Atomic(Bool).new(false)
       @stopped = false
       @ready = false
+      @renderer_ref : Renderer? = nil
       @init_error : Exception?
       @thread : Garnet::OwnerThread?
       @capture_wanted = false
@@ -342,8 +344,13 @@ module Garnet::Editor
       end
 
       def stop : Nil
+        @stop_flag.set(true, :release)
         @queue_mutex.synchronize do
           @stop = true
+          @pending = nil
+          {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            @renderer_ref.try &.request_abort
+          {% end %}
           @cond.signal
           @done_cond.broadcast
           until @stopped
@@ -407,6 +414,7 @@ module Garnet::Editor
           @gpu_timings = r.gpu_timings
           @frame_profiler = r.frame_profiler
           @queue_mutex.synchronize do
+            @renderer_ref = r
             @ready = true
             @ready_cond.signal
           end
@@ -457,6 +465,7 @@ module Garnet::Editor
                   {% end %}
                 end
               end
+              break if @stop_flag.get(:acquire)
               if job = pkt.scene_job
                 if (existing = cur_tex) && existing.width == job.width && existing.height == job.height
                   with_gpu_lock do
@@ -476,6 +485,7 @@ module Garnet::Editor
                   reallocated = true
                 end
               end
+              break if @stop_flag.get(:acquire)
               if gjob = pkt.game_job
                 if (existing = cur_game_tex) && existing.width == gjob.width && existing.height == gjob.height
                   with_gpu_lock do
@@ -495,6 +505,7 @@ module Garnet::Editor
                   reallocated = true
                 end
               end
+              break if @stop_flag.get(:acquire)
               if reallocated
                 cached_ui_drawing = nil
                 cached_ui_draws = nil
@@ -504,7 +515,7 @@ module Garnet::Editor
                 @window.wake_events
               end
 
-              if pkt.width > 0 && pkt.height > 0
+              if pkt.width > 0 && pkt.height > 0 && !@stop_flag.get(:acquire)
                 with_gpu_lock do
                   capture = @queue_mutex.synchronize { @capture_wanted }
                   snap_path = pkt.snapshot_path
@@ -594,6 +605,9 @@ module Garnet::Editor
                 end
               end
             rescue ex
+              {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                break if ex.is_a?(Garnet::Metal::AbortedError)
+              {% end %}
               # Log and recover on the next frame instead of letting a
               # transient single-frame error permanently exit the render
               # thread and freeze the editor window.
@@ -626,6 +640,7 @@ module Garnet::Editor
           end
           STDERR.puts "Garnet::Editor::Host render thread error: #{ex.inspect_with_backtrace}" if @ready
         ensure
+          @queue_mutex.synchronize { @renderer_ref = nil }
           if r = renderer
             @latest_scene_tex.publish(nil)
             @latest_game_tex.publish(nil)
@@ -1472,6 +1487,7 @@ rescue
                             end
           end
         ensure
+          window.visible = false unless capture_dir
           render_thread.try &.stop
           if sr = sync_renderer
             if st = sync_thumb_tex
