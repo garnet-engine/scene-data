@@ -681,24 +681,67 @@ class Garnet::Editor::Workspace
     result
   end
 
+  # Runs lightweight background polls (jobs, MCP, file watchers, debounced
+  # layout autosave, and scene sync) without triggering UI layout or rendering.
+  def poll_idle : Nil
+    poll_and_sync
+    maybe_autosave_layout
+  end
+
+  # Fingerprint of workspace state relevant to whether a new UI/scene frame
+  # needs to be laid out and presented when no input events arrived.
+  def idle_state_key : UInt64
+    {
+      @ui_world.revision,
+      document.revision,
+      selection_revision,
+      @mode_id,
+      viewport.running?,
+      viewport.scene_time,
+      viewport.tool,
+      viewport.show_grid?,
+      viewport.show_guides?,
+      viewport.show_ui_bounds?,
+      viewport.view2d?,
+      viewport.planar?,
+      viewport.preview_camera?,
+      viewport.debug_view,
+      viewport.camera_state_hash,
+      docks.layout_signature,
+      @hierarchy_dirty,
+      @inspector_dirty,
+      @palette_dirty,
+      @console_dirty,
+      @log_buffer.sequence,
+      view.needs_frame?,
+      jobs_pending?,
+      @sandboxes.any?(&.running?),
+      document.preview.root.world.try(&.structure_revision) || 0_u64,
+    }.hash
+  end
+
+  private def poll_and_sync : Nil
+    command { poll_jobs }
+    command { poll_background_jobs }
+    poll_player_profile_run
+    sync_materials
+    apply_pending_material_slots
+    poll_code_tools
+    poll_game_sources
+    process_mcp
+    sync_gpu_timings
+    diagnostics.measure(:scene_sync) do
+      viewport.sync
+      sync_preview
+    end
+  end
+
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     frame_origin = Time.instant
     profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
     @ui_world.schedule.profiling = profiling_preview
     measure_host_span("host.poll_and_sync", profiling_preview, frame_origin) do
-      command { poll_jobs }
-      command { poll_background_jobs }
-      poll_player_profile_run
-      sync_materials
-      apply_pending_material_slots
-      poll_code_tools
-      poll_game_sources
-      process_mcp
-      sync_gpu_timings
-      diagnostics.measure(:scene_sync) do
-        viewport.sync
-        sync_preview
-      end
+      poll_and_sync
     end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)

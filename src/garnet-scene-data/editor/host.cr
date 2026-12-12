@@ -472,6 +472,7 @@ module Garnet::Editor
                   cur_tex = new_tex
                   @latest_scene_tex.publish(new_tex)
                   @scene_jobs_rendered.add(1_u64, :release)
+                  @window.wake_events
                   reallocated = true
                 end
               end
@@ -1046,6 +1047,8 @@ rescue
 
         scene_helper = Garnet::Scene.new
         world_times = {} of Garnet::World => Float32
+        world_doc_revs = {} of Garnet::World => UInt64
+        scene_settle_until = Time.instant + 2.seconds
         cached_scene_key : SceneCacheKey? = nil
         cached_scene_draws = [] of Tuple(String, G::Draw3D)
         cached_scene_frame : G::Frame3D? = nil
@@ -1113,6 +1116,7 @@ rescue
           if first_sync
             install_world3d.call(pw, !editor_mode)
             world_times[pw] = scene_time
+            scene_settle_until = Time.instant + 2.seconds if editor_mode
           end
           # In Preview mode (!editor_mode), `viewport.advance(delta)` (or
           # `viewport.step`) already advances `pw.schedule` once per frame.
@@ -1122,10 +1126,23 @@ rescue
             pw.frame(0.001_f32) if first_sync
             return
           end
+          doc_rev = editor.document.revision
+          doc_changed = world_doc_revs[pw]? != doc_rev
+          if doc_changed
+            world_doc_revs[pw] = doc_rev
+            scene_settle_until = Time.instant + 1.5.seconds
+          end
+          now_sync = Time.instant
+          should_tick = first_sync || doc_changed || editor.viewport.live_scene? || now_sync < scene_settle_until
+          return unless should_tick
+          prev_struct = pw.structure_revision
           prev_t = world_times[pw]
           dt = (scene_time - prev_t).clamp(0_f32, 0.1_f32)
           world_times[pw] = scene_time
           pw.frame(dt > 0_f32 ? dt : 0.001_f32)
+          if pw.structure_revision != prev_struct
+            scene_settle_until = now_sync + 1.second
+          end
         end
 
         game_tick = 0
@@ -1260,6 +1277,7 @@ rescue
           cached_scaled_src : G::Drawing? = nil
           cached_scaled_factor = {0_f32, 0_f32}
           cached_scaled_drawing : G::Drawing? = nil
+          last_idle_key : UInt64? = nil
 
           until window.closed?
             # A camera drag (right or middle button, routed as UI events) keeps frames coming.
@@ -1275,7 +1293,9 @@ rescue
                              end
               window.wait_events(wait_timeout)
             end
+            had_events = false
             window.poll_events do |event|
+              had_events = true
               if preview_active.call
                 case event.kind
                 when .key?
@@ -1321,6 +1341,20 @@ rescue
                fb_w <= 0 || fb_h <= 0 || lw <= 0 || lh <= 0
               immediate = active = false
               next
+            end
+
+            # True idle fast-path: when no input events arrived, nothing is
+            # animating, and background polls didn't change any state, skip full
+            # UI layout, 3D scene extraction, and GPU presentation completely.
+            if capture_dir.nil? && !immediate && !had_events && !active && !settling &&
+               !editor.viewport.running? && screenshots.empty? && !router.editing_text? &&
+               Time.instant >= scene_settle_until
+              editor.poll_idle
+              scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
+              game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
+              scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
+              idle_key = {fb_w, fb_h, lw, lh, router.input_revision, scene_tex_ver, game_tex_ver, scene_jobs_done, editor.idle_state_key}.hash
+              next if idle_key == last_idle_key
             end
 
             now_preview = preview_active.call
@@ -1424,6 +1458,14 @@ rescue
             frame_capture.try { |capture| screenshots << capture.saver if capture.frame_drawn }
             active = editor.viewport.running? || editor.jobs_pending? || settling || !screenshots.empty? || editor.view.needs_frame?
             immediate = !screenshots.empty? || (!sync_renderer.nil? && editor.viewport.running?)
+            last_idle_key = if pending_scene_job.nil? && pending_game_job.nil? && !active && !immediate
+                              scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
+                              game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
+                              scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
+                              {fb_w, fb_h, lw, lh, router.input_revision, scene_tex_ver, game_tex_ver, scene_jobs_done, editor.idle_state_key}.hash
+                            else
+                              nil
+                            end
           end
         ensure
           render_thread.try &.stop
@@ -1478,6 +1520,8 @@ rescue Exception
       {% if Garnet.has_constant?(:GLTF) %}
         lock = Thread::Mutex.new
         cache = {} of Tuple(String, Time) => Array(G::Draw3D)
+        tex_cache = {} of String => G::Texture
+        tex_lock = Mutex.new
         decoder = {% if Garnet::Graphics.has_constant?(:STBDecoder) %}G::STBDecoder.new{% else %}nil{% end %}
         ->(id : String) : Array(G::Draw3D)? do
           path = (resolve_asset ? resolve_asset.call(id) : project.resolve_asset_file?(id)) || return nil
@@ -1492,6 +1536,8 @@ rescue Exception
               Garnet::Content::FileSource.new(File.expand_path(uri, base_dir))
             },
             decoder: decoder,
+            texture_cache: tex_cache,
+            texture_cache_lock: tex_lock,
           )
           draws = asset.pose.draws
           lock.synchronize { cache[key] = draws }
@@ -1508,6 +1554,8 @@ rescue Exception
       {% if Garnet.has_constant?(:GLTF) %}
         lock = Thread::Mutex.new
         cache = {} of Tuple(String, Time) => Array(Garnet::Scene::Components::LODDrawablesLevel3D)
+        tex_cache = {} of String => G::Texture
+        tex_lock = Mutex.new
         decoder = {% if Garnet::Graphics.has_constant?(:STBDecoder) %}G::STBDecoder.new{% else %}nil{% end %}
         ->(id : String) : Array(Garnet::Scene::Components::LODDrawablesLevel3D)? do
           path = (resolve_asset ? resolve_asset.call(id) : project.resolve_asset_file?(id)) || return nil
@@ -1522,6 +1570,8 @@ rescue Exception
               Garnet::Content::FileSource.new(File.expand_path(uri, base_dir))
             },
             decoder: decoder,
+            texture_cache: tex_cache,
+            texture_cache_lock: tex_lock,
           )
           levels = if asset.has_lods?
                      asset.pose.lod_chain.map do |tier|

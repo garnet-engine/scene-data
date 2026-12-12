@@ -294,6 +294,16 @@ describe "Garnet::Editor::Workspace layout persistence and Yoga sidebar constrai
           (box.x + box.width).should be <= inspector_box.x + inspector_box.width + 0.5_f32
           (box.x + box.width).should be <= 1440_f32
         end
+
+        # Repeated idle frames with an entity selected must NOT churn world.structure_revision
+        # (Highlight3D stays attached persistently rather than being added/deleted each frame).
+        world = editor.document.preview.root.world || raise "Expected preview world"
+        rev_after_first = world.structure_revision
+        editor.frame(1440_f32, 900_f32)
+        world.structure_revision.should eq(rev_after_first)
+        key1 = editor.idle_state_key
+        editor.poll_idle
+        editor.idle_state_key.should eq(key1)
       ensure
         editor.close
       end
