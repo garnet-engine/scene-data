@@ -1079,9 +1079,14 @@ module Garnet::Editor
         clip: true, rounded_clip: false,
       ))
 
-      actions_panel = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(direction: :row, gap: 4_f32, align: :center, wrap: true, shrink: 0_f32),
+      actions_holder = U::Widgets.panel(U::Style.new(
+        layout: L::Style.new(direction: :row, shrink: 0_f32),
       ))
+      actions_panel = U::Widgets.panel(U::Style.new(
+        layout: L::Style.new(direction: :row, gap: 4_f32, align: :center, wrap: true,
+          grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, shrink: 0_f32),
+      ))
+      actions_holder << actions_panel
 
       filter_field = U::TextField.new("", context.font, 11.5_f32)
       @snapshot_filter_field = filter_field
@@ -1104,7 +1109,7 @@ module Garnet::Editor
         direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 6_f32,
       ))
 
-      sidebar_body << actions_panel
+      sidebar_body << actions_holder
       sidebar_body << filter_box
       sidebar_body << list_panel
       sidebar << header_slot

@@ -1247,6 +1247,18 @@ class Garnet::Editor::Workspace
     row
   end
 
+  # A flex-wrap row nested inside a shrink-0 container with `basis: 0` so Yoga
+  # wraps items across multiple lines instead of inflating an auto-sized
+  # sidebar's minimum width to the single-line sum of all items.
+  private def wrapping_row(*, padding : Float32 = 2_f32, gap : Float32 = 4_f32) : Tuple(Entity, Entity)
+    holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    inner = U::Widgets.panel(U::Style.new(layout: L::Style.new(
+      direction: :row, wrap: true, padding: padding, gap: gap,
+      grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, shrink: 0_f32)))
+    holder << inner
+    {holder, inner}
+  end
+
   private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
                      element : String? = nil, &block : ->) : Entity
     entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(:foreground)),
@@ -2531,14 +2543,14 @@ class Garnet::Editor::Workspace
         {"Shadow", [0.24, 0.30, 0.42, 1.0]},
         {"White", [1.0, 1.0, 1.0, 1.0]},
       ]
-      swatch_row = bar
+      holder, swatch_row = wrapping_row(padding: 4_f32, gap: 5_f32)
       presets.each do |(pname, rgba)|
         btn = button(pname, variant: :quiet) do
           submit_property(property, JSON::Any.new(rgba.map { |c| JSON::Any.new(c) }))
         end
         swatch_row << btn
       end
-      section << swatch_row
+      section << holder
     end
     # Scene entity picker for Entity references
     if info.kind.entity?
@@ -2564,13 +2576,13 @@ class Garnet::Editor::Workspace
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
       if assets.size <= 6
-        options = bar
+        holder, options = wrapping_row(padding: 4_f32, gap: 5_f32)
         assets.each do |asset|
           options << button(asset, marked: current.try(&.as_s?) == asset) do
             submit_property(property, JSON::Any.new(asset))
           end
         end
-        section << options unless options.children.empty?
+        section << holder unless options.children.empty?
       elsif @open_asset_picker == picker_key
         choices = assets.map { |asset| E::ReferenceChoice.new(asset, asset) }
         picker = E::ReferencePicker.new(-> { choices }, -> { current.try(&.as_s?) }, @font,
@@ -2808,7 +2820,7 @@ class Garnet::Editor::Workspace
     options = info.options || [] of String
     if extra_rows
       row << spacer
-      pills = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
+      holder, pills = wrapping_row(padding: 2_f32, gap: 4_f32)
       options.each do |option|
         pretty = option.gsub('_', ' ').split.map(&.capitalize).join(' ')
         pills << button(pretty, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
@@ -2816,7 +2828,7 @@ class Garnet::Editor::Workspace
           on_commit.try &.call(JSON::Any.new(option))
         end
       end
-      extra_rows << pills
+      extra_rows << holder
     else
       shown = label(current.try(&.as_s?) || "Unset", size: 12_f32)
       row << shown

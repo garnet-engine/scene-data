@@ -30,6 +30,9 @@ private module LayoutPersistenceFixture
       "test.model", 1,
       [
         D::Field.new("asset", :asset, label: "Model Asset", reference_type: "model"),
+        D::Field.new("material", :asset, label: "Material", reference_type: "material"),
+        D::Field.new("shape", :enum, default: JSON::Any.new("box"), label: "Shape",
+          options: %w[box sphere capsule cylinder cone convex_hull triangle_mesh]),
         D::Field.new("cast_shadow", :boolean, default: JSON::Any.new(true), label: "Cast Shadow"),
       ],
       description: "Renders a static or skinned 3D glTF model asset with PBR materials and automatic LOD support across wide viewports.",
@@ -37,6 +40,9 @@ private module LayoutPersistenceFixture
     registry.register(schema, MockModel) { |fields| MockModel.new(fields.text("asset")) }
     registry.asset("meshes/arch_med_townhouse_plaza_highres.glb", "model")
     7.times { |i| registry.asset("meshes/prop_variant_#{i}.glb", "model") }
+    registry.asset("tideweave.materials.sun_bleached_wood", "material")
+    registry.asset("tideweave.materials.weathered_wood", "material")
+    registry.asset("tideweave.materials.coastal_limestone", "material")
     registry
   end
 
@@ -69,7 +75,7 @@ private module LayoutPersistenceFixture
               "name": "Bench Beach",
               "components": [
                 {"type": "#{E::Transform::TYPE}", "version": 1, "values": {"x": 1.0, "y": 2.0, "z": 3.0}},
-                {"type": "test.model", "version": 1, "values": {"asset": "meshes/arch_med_townhouse_plaza_highres.glb", "cast_shadow": true}}
+                {"type": "test.model", "version": 1, "values": {"asset": "meshes/arch_med_townhouse_plaza_highres.glb", "material": "tideweave.materials.weathered_wood", "shape": "cylinder", "cast_shadow": true}}
               ]
             }
           ]
@@ -268,8 +274,18 @@ describe "Garnet::Editor::Workspace layout persistence and Yoga sidebar constrai
 
         inspector_box = LayoutPersistenceFixture.panel_box(editor, frame, :inspector)
         inspector_box.width.should be > 180_f32
-        # Wrapping descriptions should not inflate the Inspector to an unreasonable single-line width.
-        inspector_box.width.should be < 460_f32
+        # Wrapping descriptions, material lists, and enum choice rows should wrap instead of inflating the Inspector.
+        inspector_box.width.should be < 360_f32
+
+        # Material quick-pick buttons wrap onto separate lines rather than stretching horizontally.
+        mat1 = frame.box(frame.find(role: :button, label: "tideweave.materials.sun_bleached_wood").first)
+        mat2 = frame.box(frame.find(role: :button, label: "tideweave.materials.weathered_wood").first)
+        mat2.y.should be > mat1.y
+
+        # Enum shape pills also wrap across lines.
+        shape_first = frame.box(frame.find(test_id: "field:test.model:shape:box").first)
+        shape_last = frame.box(frame.find(test_id: "field:test.model:shape:triangle_mesh").first)
+        shape_last.y.should be > shape_first.y
 
         # Every Inspector component action button must fit cleanly inside the Inspector & window.
         ["copy:#{Garnet::Editor::Transform::TYPE}", "reset:#{Garnet::Editor::Transform::TYPE}",
