@@ -1133,7 +1133,11 @@ rescue
             scene_settle_until = Time.instant + 1.5.seconds
           end
           now_sync = Time.instant
-          should_tick = first_sync || doc_changed || editor.viewport.live_scene? || now_sync < scene_settle_until
+          jobs_busy = !pw.jobs.idle?
+          if jobs_busy
+            scene_settle_until = now_sync + 0.75.seconds
+          end
+          should_tick = first_sync || doc_changed || editor.viewport.live_scene? || jobs_busy || now_sync < scene_settle_until
           return unless should_tick
           prev_struct = pw.structure_revision
           prev_t = world_times[pw]
