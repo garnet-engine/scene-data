@@ -61,6 +61,9 @@ module Garnet::Editor
     private POPOVER_EST_H  =  96_f32
 
     @root : Entity?
+    @sidebar_split : Entity?
+    @detail_split : Entity?
+    @pending_layout : JSON::Any?
     @sidebar_panel : Entity?
     @sidebar_header_slot : Entity?
     @sidebar_actions_panel : Entity?
@@ -111,6 +114,49 @@ module Garnet::Editor
       register_session_commands
       register_navigation_commands
       wire_canvas_callbacks
+    end
+
+    def layout_state : JSON::Any?
+      if (sidebar_split = @sidebar_split) && !sidebar_split.dead?
+        fields = {
+          "sidebar_collapsed" => JSON::Any.new(@sidebar_collapsed),
+        }
+        if ext = sidebar_split[U::SplitExtent]?.try(&.value)
+          fields["sidebar_extent"] = JSON::Any.new(ext.to_f64)
+        end
+        if (detail_split = @detail_split) && !detail_split.dead? && (dext = detail_split[U::SplitExtent]?.try(&.value))
+          fields["detail_extent"] = JSON::Any.new(dext.to_f64)
+        end
+        return JSON::Any.new(fields)
+      end
+      @pending_layout
+    end
+
+    def restore_layout_state(state : JSON::Any) : Nil
+      @pending_layout = state
+      apply_layout_state(state) if @sidebar_split
+    end
+
+    def layout_signature : UInt64
+      s_ext = @sidebar_split.try { |split| split.dead? ? nil : split[U::SplitExtent]?.try(&.value) }
+      d_ext = @detail_split.try { |split| split.dead? ? nil : split[U::SplitExtent]?.try(&.value) }
+      {@sidebar_collapsed, s_ext, d_ext}.hash
+    end
+
+    private def apply_layout_state(state : JSON::Any) : Nil
+      apply_split_extent(@sidebar_split, state["sidebar_extent"]?)
+      apply_split_extent(@detail_split, state["detail_extent"]?)
+      unless (collapsed = state["sidebar_collapsed"]?.try(&.as_bool?)).nil?
+        set_sidebar_collapsed(collapsed)
+      end
+    end
+
+    private def apply_split_extent(split : Entity?, value : JSON::Any?) : Nil
+      return unless split && !split.dead?
+      return unless ext = value.try(&.as_f?).try(&.to_f32)
+      return unless ext.finite? && ext >= 0_f32
+      split.delete(U::Amount) if split[U::Amount]?
+      split << U::SplitExtent.new(ext)
     end
 
     def select_tab(tab : ViewTab) : Nil
@@ -1161,8 +1207,9 @@ module Garnet::Editor
       detail_card << detail_filter_bar
       detail_card << detail_body_scroll
 
-      vertical_split = U::Widgets.split_pane(timeline_card, detail_card, 0.52_f32,
+      vertical_split = U::Widgets.split_pane(timeline_card, detail_card, nil,
         vertical: true, minimum: 0.20_f32, maximum: 0.80_f32, collapsed_extent: 0_f32,
+        priority: :first, extent: 280_f32,
         layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
 
       session_host << compare_banner_slot
@@ -1198,8 +1245,14 @@ module Garnet::Editor
       @detail_body_scroll = detail_body_scroll
       @hover_popover = popover
 
-      split = U::Widgets.split_pane(sidebar, main_area, 0.22_f32, collapsed_extent: 0_f32,
+      split = U::Widgets.split_pane(sidebar, main_area, nil, minimum: 0.12_f32, maximum: 0.45_f32,
+        collapsed_extent: 0_f32, priority: :second, extent: 260_f32,
         layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
+      @sidebar_split = split
+      @detail_split = vertical_split
+      if pending = @pending_layout
+        apply_layout_state(pending)
+      end
       root << split
       root << popover
       root

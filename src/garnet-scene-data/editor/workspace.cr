@@ -93,9 +93,13 @@ class Garnet::Editor::Workspace
   getter keymap : E::Keymap
   getter plugins : E::PluginSet
   getter code_workspace : Entity
+  getter code_body : Entity
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
+  @pending_modes_layout = {} of String => JSON::Any
+  @last_layout_signature : UInt64? = nil
+  @layout_dirty_at : Time::Instant? = nil
   # The mode a remote command acts in (see `#run_remote_command`).
   @acting_mode : String?
   @command_palette : Entity?
@@ -122,6 +126,7 @@ class Garnet::Editor::Workspace
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
   @code_workspace : Entity
+  @code_body : Entity
   @hierarchy : Entity
   # Holds the scene tab strip over the Scene view (see `#scene_tab_strip`).
   @scene_tab_holder : Entity
@@ -292,15 +297,15 @@ class Garnet::Editor::Workspace
     @code_pane.right_sidebar = @code_side_panel.entity
     @code_pane.sync_status_controls
     configure_code_linter
-    code_body = U::Widgets.split_pane(
-      code_column, @code_side_panel.entity, 0.72_f32,
+    @code_body = U::Widgets.split_pane(
+      code_column, @code_side_panel.entity, nil,
       divider: 6_f32, minimum: 0.45_f32, maximum: 0.88_f32,
-      collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32, priority: :first, extent: 320_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, code_body, 0.19_f32,
+      @file_navigator.entity, @code_body, nil,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
-      collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32, priority: :second, extent: 220_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
     @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
@@ -454,6 +459,9 @@ class Garnet::Editor::Workspace
     @mode_id = @plugins.modes.first?.try(&.id) || raise "This editor build has no modes" unless @plugins.mode?(@mode_id)
     @plugins.modes.each do |info|
       info.mode.attach(context)
+      if saved = @pending_modes_layout.delete(info.id)
+        info.mode.restore_layout_state(saved)
+      end
       mode_view = info.mode.view
       unless mode_view.parent
         # A plugin mode's view fills the area below the top bar.
@@ -467,6 +475,7 @@ class Garnet::Editor::Workspace
       mode_view << Garnet::Name.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
+    @last_layout_signature = current_layout_signature
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
     @plugins.plugins(E::WorkbenchPlugin).each(&.contribute(context))
     viewport.overlay = ->(overlay : E::OverlayContext) { draw_overlays(overlay); nil }
@@ -746,6 +755,7 @@ class Garnet::Editor::Workspace
       end
     end
     sample_live_profiler
+    maybe_autosave_layout
     presentation
   end
 
@@ -888,11 +898,7 @@ class Garnet::Editor::Workspace
     clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
-    if path = @layout_path
-      path = File.expand_path(path)
-      Dir.mkdir_p(File.dirname(path))
-      E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
-    end
+    save_layout
   ensure
     viewport.close
     view.close
@@ -1113,7 +1119,7 @@ class Garnet::Editor::Workspace
     views = U::DockStackState.new([:scene, :game], :scene)
     default_bottom = @placeables.empty? ? :project : :palette
     bottom = U::DockStackState.new([:palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys, default_bottom)
-    middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
+    middle = U::DockSplitState.new(views, bottom, vertical: true, priority: :first, extent: 220_f32)
     U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, priority: :first), priority: :second)
   end
 
@@ -1229,6 +1235,16 @@ class Garnet::Editor::Workspace
     color = THEME.color(muted ? :muted : :foreground)
     U::Widgets.label(U::Label.new(text, @font, size, color),
       U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
+  end
+
+  # A wrapping paragraph label that fills the available width without inflating
+  # an auto-sized sidebar's Yoga minimum content width.
+  private def wrapping_label(text : String, *, muted = false, size = 13_f32) : Entity
+    row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    node = label(text, muted: muted, size: size)
+    node << node[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, padding: 3_f32))
+    row << node
+    row
   end
 
   private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
@@ -1858,7 +1874,7 @@ class Garnet::Editor::Workspace
     end
     unless id = selection
       @inspector << label("No selection", size: 16_f32)
-      @inspector << label("Select an entity in the scene or hierarchy to edit it.", muted: true)
+      @inspector << wrapping_label("Select an entity in the scene or hierarchy to edit it.", muted: true)
       return
     end
     if @nodes.ids.size > 1
@@ -1958,7 +1974,7 @@ class Garnet::Editor::Workspace
       section << heading
       unless collapsed
         if desc = schema.description
-          section << label(desc, muted: true, size: 11_f32)
+          section << wrapping_label(desc, muted: true, size: 11_f32)
         end
         node_diags = all_dynamic_diags.select { |d| d.node_id == id && d.component_id == type }
         unless node_diags.empty?
@@ -2065,11 +2081,11 @@ class Garnet::Editor::Workspace
       structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
     end
     section << heading
-    section << label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
+    section << wrapping_label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
     raw = document.raw_component_values(id, type)
     if raw && !raw.empty?
       raw.each do |k, v|
-        section << label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
+        section << wrapping_label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
       end
     end
     @inspector << section
@@ -2079,7 +2095,7 @@ class Garnet::Editor::Workspace
                                          diags : Array(D::DynamicDiagnostic), revision : UInt64) : Nil
     extra_keys = [] of String
     diags.each do |diag|
-      section << label("Warning: #{diag.message}", muted: true, size: 11_f32)
+      section << wrapping_label("Warning: #{diag.message}", muted: true, size: 11_f32)
       if diag.code == "unknown_property" && (field_key = diag.field)
         extra_keys << field_key
       end
@@ -2440,8 +2456,10 @@ class Garnet::Editor::Workspace
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
     elsif asset_type
       row << field_name(info)
-      row << spacer
-      row << label(asset_title(current.try(&.as_s?)), size: 12_f32)
+      asset_lbl = label(asset_title(current.try(&.as_s?)), size: 12_f32)
+      asset_lbl << asset_lbl[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
+        min_width: L::Length.points(48_f32), padding: 3_f32))
+      row << asset_lbl
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
@@ -3459,17 +3477,121 @@ class Garnet::Editor::Workspace
     @console_dirty = true
   end
 
-  # The saved layout: the docks and the viewport's snap, space and pivot
-  # settings.
+  # Writes the persisted workspace layout file immediately when `@layout_path` is set.
+  def save_layout : Nil
+    @layout_dirty_at = nil
+    @last_layout_signature = current_layout_signature
+    return unless path = @layout_path
+    path = File.expand_path(path)
+    Dir.mkdir_p(File.dirname(path))
+    E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
+  rescue IO::Error
+  end
+
+  private def maybe_autosave_layout : Nil
+    return unless @layout_path
+    sig = current_layout_signature
+    if @last_layout_signature.nil?
+      @last_layout_signature = sig
+      return
+    end
+    if sig != @last_layout_signature
+      @last_layout_signature = sig
+      @layout_dirty_at = Time.instant
+    elsif (dirty_at = @layout_dirty_at) && (Time.instant - dirty_at) >= 400.milliseconds
+      save_layout
+    end
+  end
+
+  private def current_layout_signature : UInt64
+    hasher = Crystal::Hasher.new
+    hasher = docks.layout_signature.hash(hasher)
+    hasher = code_layout_signature.hash(hasher)
+    @plugins.modes.each do |info|
+      hasher = info.id.hash(hasher)
+      hasher = info.mode.layout_signature.hash(hasher)
+    end
+    hasher.result
+  end
+
+  private def code_layout_signature : UInt64
+    left_ext = @code_workspace[U::SplitExtent]?.try(&.value)
+    right_ext = @code_body[U::SplitExtent]?.try(&.value)
+    left_collapsed = !@file_navigator.entity[U::Collapsed]?.nil?
+    right_collapsed = !@code_side_panel.entity[U::Collapsed]?.nil?
+    {left_ext, right_ext, left_collapsed, right_collapsed}.hash
+  end
+
+  # The saved layout: the docks, code and mode panel layouts, and the
+  # viewport's snap, space and pivot settings.
   private def layout_json : JSON::Any
-    JSON::Any.new({
-      "docks"      => dock_json(docks.snapshot),
-      "snap"       => JSON.parse(viewport.snap_settings.to_json),
-      "space"      => JSON::Any.new(viewport.space.to_s.downcase),
-      "pivot"      => JSON::Any.new(viewport.pivot.to_s.downcase),
-      "session"    => session_json,
-      "visibility" => visibility_json,
-    })
+    fields = {
+      "docks"       => dock_json(docks.snapshot),
+      "code_layout" => code_layout_json,
+      "snap"        => JSON.parse(viewport.snap_settings.to_json),
+      "space"       => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot"       => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "session"     => session_json,
+      "visibility"  => visibility_json,
+    }
+    modes = modes_layout_json
+    fields["modes_layout"] = modes unless modes.as_h.empty?
+    JSON::Any.new(fields)
+  end
+
+  private def code_layout_json : JSON::Any
+    fields = {
+      "left_collapsed"  => JSON::Any.new(!@file_navigator.entity[U::Collapsed]?.nil?),
+      "right_collapsed" => JSON::Any.new(!@code_side_panel.entity[U::Collapsed]?.nil?),
+    }
+    if ext = @code_workspace[U::SplitExtent]?.try(&.value)
+      fields["left_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    if ext = @code_body[U::SplitExtent]?.try(&.value)
+      fields["right_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    JSON::Any.new(fields)
+  end
+
+  private def modes_layout_json : JSON::Any
+    saved = {} of String => JSON::Any
+    @pending_modes_layout.each { |id, value| saved[id] = value }
+    @plugins.modes.each do |info|
+      if state = info.mode.layout_state
+        saved[info.id] = state
+      end
+    end
+    JSON::Any.new(saved)
+  end
+
+  private def restore_code_layout(layout : JSON::Any) : Nil
+    return unless code = layout["code_layout"]?.try(&.as_h?)
+    if ext = code["left_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_workspace.delete(U::Amount) if @code_workspace[U::Amount]?
+      @code_workspace << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    if ext = code["right_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_body.delete(U::Amount) if @code_body[U::Amount]?
+      @code_body << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    unless (collapsed = code["left_collapsed"]?.try(&.as_bool?)).nil?
+      files = @file_navigator.entity
+      collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
+    end
+    unless (collapsed = code["right_collapsed"]?.try(&.as_bool?)).nil?
+      @code_pane.set_side_panel_open(!collapsed)
+    end
+  end
+
+  private def restore_modes_layout(layout : JSON::Any) : Nil
+    return unless modes = layout["modes_layout"]?.try(&.as_h?)
+    modes.each do |id, state|
+      if @mode_context && (info = @plugins.mode?(id))
+        info.mode.restore_layout_state(state)
+      else
+        @pending_modes_layout[id] = state
+      end
+    end
   end
 
   private def dock_json(state : U::DockState) : JSON::Any
@@ -3486,6 +3608,9 @@ class Garnet::Editor::Workspace
       if ratio = state.ratio
         fields["ratio"] = JSON::Any.new(ratio.to_f64)
       end
+      if extent = state.extent
+        fields["extent"] = JSON::Any.new(extent.to_f64)
+      end
       unless state.priority.none?
         fields["priority"] = JSON::Any.new(state.priority.to_s.downcase)
       end
@@ -3500,8 +3625,12 @@ class Garnet::Editor::Workspace
       layout = JSON.parse(File.read(path))
       # Layouts written before the snap settings hold just the docks.
       docks_json = layout["docks"]? || layout
-      restore_tool_settings(layout) if layout["docks"]?
-      restore_visibility(layout) if layout["docks"]?
+      if layout["docks"]?
+        restore_tool_settings(layout)
+        restore_visibility(layout)
+        restore_code_layout(layout)
+        restore_modes_layout(layout)
+      end
       state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
@@ -3538,7 +3667,7 @@ class Garnet::Editor::Workspace
       U::DockStackState.new(state.panels.to_a + added, state.active, collapsed: state.collapsed?)
     when U::DockSplitState
       U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio,
-        vertical: state.vertical?, priority: state.priority)
+        vertical: state.vertical?, priority: state.priority, extent: state.extent)
     else
       state
     end
@@ -3551,13 +3680,14 @@ class Garnet::Editor::Workspace
         collapsed: state["collapsed"]?.try(&.as_bool) || false)
     else
       ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
+      extent = state["extent"]?.try(&.as_f?).try(&.to_f32)
       priority = case state["priority"]?.try(&.as_s?)
                  when "first"  then U::SplitPriority::First
                  when "second" then U::SplitPriority::Second
                  else               U::SplitPriority::None
                  end
       U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
-        ratio, vertical: state["vertical"].as_bool, priority: priority)
+        ratio, vertical: state["vertical"].as_bool, priority: priority, extent: extent)
     end
   end
 
