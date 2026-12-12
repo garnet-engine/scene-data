@@ -371,6 +371,11 @@ module Garnet::Editor
         {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
           created = Garnet::Metal::Renderer.new
           created.auto_collect_interval = 3.seconds
+          created.parallel_for = ->(count : Int32, body : Proc(Int32, Nil)) do
+            Garnet::Jobs.shared.parallel_for(count, chunk_size: 1) do |range, _|
+              range.each { |idx| body.call(idx) }
+            end
+          end
           created
         {% else %}
           @window.make_gl_context_current
@@ -430,6 +435,28 @@ module Garnet::Editor
             profiling_frame = r.begin_profile_frame
             profile_ended = false
             begin
+              # Present the editor UI immediately on the very first frame so
+              # the window never sits blank while initial 3D scene shaders and
+              # textures warm up.
+              if @frames_rendered.get(:relaxed) == 0_u64 && pkt.width > 0 && pkt.height > 0 && (!pkt.scene_job.nil? || !pkt.game_job.nil?)
+                with_gpu_lock do
+                  {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+                    r.with_frame_targets do
+                      img = r.with_pass_hint("editor.ui") do
+                        r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                      end
+                      @presenter.try &.present(r, img)
+                    end
+                  {% else %}
+                    r.with_frame_targets do
+                      img = r.with_pass_hint("editor.ui") do
+                        r.render(pkt.drawing, G::RenderTarget.new(pkt.width, pkt.height), samples: 1)
+                      end
+                      r.present(img, pkt.width, pkt.height)
+                    end
+                  {% end %}
+                end
+              end
               if job = pkt.scene_job
                 if (existing = cur_tex) && existing.width == job.width && existing.height == job.height
                   with_gpu_lock do
@@ -993,6 +1020,11 @@ rescue
         else
           sync_renderer = Renderer.new
           {% if flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
+            sync_renderer.parallel_for = ->(count : Int32, body : Proc(Int32, Nil)) do
+              Garnet::Jobs.shared.parallel_for(count, chunk_size: 1) do |range, _|
+                range.each { |idx| body.call(idx) }
+              end
+            end
             sync_presenter = MetalLayerPresenter.new(window.native_handles.metal_layer) if capture_dir.nil?
           {% end %}
         end
@@ -1136,8 +1168,9 @@ rescue
             cam_settings = camera[Garnet::Scene::Components::Camera3D]?
             root_id = instance.node_id?(instance.root) || "world"
             sel_id = selected.try { |e| instance.node_id?(e) }
+            world_struct_rev = instance.root.world.try(&.structure_revision) || 0_u64
             key = SceneCacheKey.new(
-              editor_mode ? editor.document.revision : (instance.root.world.try(&.revision) || 0_u64),
+              editor_mode ? {editor.document.revision, world_struct_rev}.hash : (instance.root.world.try(&.revision) || 0_u64),
               editor_mode ? nil : instance.root, root_id, sel_id, camera,
               (cam_world[0, 3] * 100_f32).round.to_i,
               (cam_world[1, 3] * 100_f32).round.to_i,
