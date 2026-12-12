@@ -805,6 +805,7 @@ module Garnet::Editor
                  placeables : Array(Placeable) = [] of Placeable,
                  texture_resolver : Proc(String, G::Texture?)? = nil,
                  extensions : Extensions = Extensions.new,
+                 configure_scene : Proc(Garnet::World, Nil)? = nil,
                  configure_preview : Proc(Garnet::World, Nil)? = nil,
                  &configure_registry : SceneData::Registry ->) : Nil
       run_host(
@@ -817,6 +818,7 @@ module Garnet::Editor
         placeables: placeables,
         texture_resolver: texture_resolver,
         extensions: extensions,
+        configure_scene: configure_scene,
         configure_preview: configure_preview,
         configure_registry: ->(r : SceneData::Registry) { configure_registry.call(r); nil },
       )
@@ -833,6 +835,7 @@ module Garnet::Editor
                  placeables : Array(Placeable) = [] of Placeable,
                  texture_resolver : Proc(String, G::Texture?)? = nil,
                  extensions : Extensions = Extensions.new,
+                 configure_scene : Proc(Garnet::World, Nil)? = nil,
                  configure_preview : Proc(Garnet::World, Nil)? = nil) : Nil
       run_host(
         project_dir: project_dir,
@@ -844,6 +847,7 @@ module Garnet::Editor
         placeables: placeables,
         texture_resolver: texture_resolver,
         extensions: extensions,
+        configure_scene: configure_scene,
         configure_preview: configure_preview,
         configure_registry: nil,
       )
@@ -859,6 +863,7 @@ module Garnet::Editor
                               placeables : Array(Placeable),
                               texture_resolver : Proc(String, G::Texture?)?,
                               extensions : Extensions,
+                              configure_scene : Proc(Garnet::World, Nil)?,
                               configure_preview : Proc(Garnet::World, Nil)?,
                               configure_registry : Proc(SceneData::Registry, Nil)?) : Nil
       resolved_dir = project_dir || ENV["GARNET_PROJECT"]? || CLI::Project.find(Dir.current) ||
@@ -1046,6 +1051,8 @@ rescue
               pw.add_plugins(Garnet::Behaviors::Plugins.new)
             {% end %}
             configure_preview.try &.call(pw)
+          else
+            configure_scene.try &.call(pw)
           end
           pw.add_plugin(Garnet::Scene::Model3DLoaderPlugin.new(resolved_model, lod_loader: resolved_lod_model))
           nil
