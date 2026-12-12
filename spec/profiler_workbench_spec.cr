@@ -1576,11 +1576,13 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           scrolled = mode.detail_scroll_position.offset
           scrolled.should be > 50_f32
 
-          target_row = driver.frame.accessibility.find! { |n| n.test_id == "profiler-bu-row:bu:sys.work_10" }
+          # Column header stays pinned above the scrolled rows while only value rows scroll.
+          driver.frame.find(test_id: "profiler-sort-self").size.should eq(1)
+          target_row = driver.frame.accessibility.find! { |n| n.test_id == "profiler-bu-row:bu:sys.work_14" }
           driver.click(test_id: target_row.test_id.to_s)
           mode.refresh
           driver.refresh
-          mode.selected_timeline_item.try(&.name).should eq("sys.work_10")
+          mode.selected_timeline_item.try(&.name).should eq("sys.work_14")
           mode.detail_scroll_position.offset.should be_close(scrolled, 1.0_f32)
 
           # Clicking the same row again unselects it without jumping back to the top.

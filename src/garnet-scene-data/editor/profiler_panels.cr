@@ -354,21 +354,14 @@ module Garnet::Editor::Profiler
         U::Style.new(layout: L::Style.new(width: L::Length.points(44_f32), shrink: 0_f32), clip: true))
     end
 
-    # Renders the floating mouse-following hover popover contents.
+    # Renders the floating mouse-following hover popover using shared `garnet-ui-charts`.
     def self.populate_hover_popover(popover : Garnet::Entity, font : Garnet::Text::FontFamily, tip : HoverTip) : Nil
-      popover.children.to_a.each(&.kill!)
-      UI.build(popover, font, text_size: 11.5_f32, text_color: FG) do |gui|
-        gui.row(gap: 6_f32, align: :center, shrink: 0_f32) do
-          gui.add(U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(width: L::Length.points(4_f32), height: L::Length.points(13_f32), shrink: 0_f32),
-            background: tip.accent,
-          )))
-          label(gui, tip.title, size: 12_f32, color: FG, test_id: "profiler-hover-title")
-        end
-        tip.lines.each_with_index do |line, idx|
-          label(gui, line, size: 11_f32, color: MUTED, test_id: "profiler-hover-line:#{idx}")
-        end
-      end
+      Garnet::UI::Charts::HoverPopover.populate(
+        popover, tip,
+        sans: font,
+        palette: Garnet::UI::Charts::Palette.dark,
+        title_test_id: "profiler-hover-title"
+      )
     end
 
     private def self.build_gpu_header(

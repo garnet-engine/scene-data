@@ -43,6 +43,8 @@ module Garnet::Editor
     getter? activity_regex : Bool = false
     @bottom_up_sort : P::ActivitySort = P::ActivitySort::SelfTime
     @call_tree_sort : P::ActivitySort = P::ActivitySort::TotalTime
+    getter event_log_sort_col : Int32 = 0
+    getter? event_log_sort_asc : Bool = true
     getter last_export_path : String? = nil
     getter last_perfetto_path : String? = nil
     getter? choosing : Bool = false
@@ -189,6 +191,13 @@ module Garnet::Editor
         return if @bottom_up_sort == sort
         @bottom_up_sort = sort
       end
+      bump_ui
+    end
+
+    def toggle_event_log_sort(col : Int32) : Nil
+      @event_log_sort_col, @event_log_sort_asc = Garnet::UI::Charts::PinnedTable.next_sort(
+        P::DevToolsPanels::EVENT_LOG_COLUMNS, @event_log_sort_col, @event_log_sort_asc, col
+      )
       bump_ui
     end
 
@@ -797,6 +806,8 @@ module Garnet::Editor
         @activity_grouping,
         @bottom_up_sort,
         @call_tree_sort,
+        @event_log_sort_col,
+        @event_log_sort_asc,
         @activity_case_sensitive,
         @activity_regex,
         @selected_lane_id,
@@ -843,7 +854,7 @@ module Garnet::Editor
       root_rect = @root.try(&.[U::Bounds]?.try(&.rect))
       rx = root_rect ? (tip.x - root_rect.x) : tip.x
       ry = root_rect ? (tip.y - root_rect.y) : tip.y
-      est_h = 26_f32 + tip.lines.size * 16_f32
+      est_h = 30_f32 + (tip.lines.size + tip.rows.size) * 18_f32
       max_w = root_rect ? root_rect.width : 1280_f32
       max_h = root_rect ? root_rect.height : 860_f32
 
@@ -1153,8 +1164,8 @@ module Garnet::Editor
       detail_filter_bar << filter_right_slot
 
       detail_body_scroll = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(direction: :column, grow: 1_f32, min_height: L::Length.points(0_f32), padding: 6_f32, gap: 4_f32),
-        clip: true,
+        layout: L::Style.new(direction: :column, grow: 1_f32, min_height: L::Length.points(0_f32), padding: 4_f32, gap: 2_f32),
+        clip: true, rounded_clip: false,
       ))
 
       detail_card << detail_tab_bar_slot
@@ -1601,13 +1612,13 @@ module Garnet::Editor
           show_grouping: true, match_count: rows.size)
         panel = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :column, grow: 1_f32, min_height: 0_f32, gap: 2_f32),
-          clip: true,
+          clip: true, rounded_clip: false,
         ))
-        panel << U::Scroll.new(@detail_scroll_positions[ViewTab::BottomUp])
         panel << U::Semantics.new(:status, "Bottom-Up Activity", test_id: "profiler-bottom-up-panel")
         P::DevToolsPanels.build_activity_table(panel, self, rows,
           empty_text: "No activities match the current filter.", test_prefix: "profiler-bu",
-          show_gpu_columns: gpu_selected)
+          show_gpu_columns: gpu_selected,
+          scroll_position: @detail_scroll_positions[ViewTab::BottomUp])
         body << panel
       in .call_tree?
         gpu_selected = @selected_lane_id == "gpu"
@@ -1618,13 +1629,13 @@ module Garnet::Editor
           show_grouping: true, match_count: rows.size)
         panel = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :column, grow: 1_f32, min_height: 0_f32, gap: 2_f32),
-          clip: true,
+          clip: true, rounded_clip: false,
         ))
-        panel << U::Scroll.new(@detail_scroll_positions[ViewTab::CallTree])
         panel << U::Semantics.new(:status, "Call Tree", test_id: "profiler-cpu-panel")
         P::DevToolsPanels.build_activity_table(panel, self, rows,
           empty_text: "No call tree entries match the current filter.", test_prefix: "profiler-ct",
-          show_gpu_columns: gpu_selected)
+          show_gpu_columns: gpu_selected,
+          scroll_position: @detail_scroll_positions[ViewTab::CallTree])
         body << panel
       in .event_log?
         markers = (@selected_lane_id.nil? || @selected_lane_id == "frames") ? (timeline ? timeline.markers : [] of Garnet::Profile::TimelineSpan) : [] of Garnet::Profile::TimelineSpan
@@ -1633,11 +1644,11 @@ module Garnet::Editor
           show_grouping: false, match_count: entries.size)
         panel = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :column, grow: 1_f32, min_height: 0_f32, gap: 2_f32),
-          clip: true,
+          clip: true, rounded_clip: false,
         ))
-        panel << U::Scroll.new(@detail_scroll_positions[ViewTab::EventLog])
         panel << U::Semantics.new(:status, "Event Log", test_id: "profiler-events-panel")
-        P::DevToolsPanels.build_event_log_panel(panel, self, entries)
+        P::DevToolsPanels.build_event_log_panel(panel, self, entries,
+          scroll_position: @detail_scroll_positions[ViewTab::EventLog])
         body << panel
       in .diff?
         panel = U::Widgets.panel(U::Style.new(
@@ -1801,14 +1812,36 @@ module Garnet::Editor
       @frame_strip.selected_frame = @selected_range ? nil : @timeline_frame
       @frame_strip.selected_range = @selected_range
 
+      wrapper = U::Widgets.panel(U::Style.new(
+        layout: L::Style.new(direction: :column, gap: 2_f32, shrink: 0_f32),
+      ))
+      legend = U::Widgets.panel(U::Style.new(
+        layout: L::Style.new(direction: :row, gap: 12_f32, align: :center, shrink: 0_f32),
+      ))
+      Garnet::UI::Charts::LegendBar.populate(
+        legend,
+        "FRAME STRIP",
+        [
+          Garnet::UI::Charts::LegendItem.new("On Budget", P::CanvasDraw::GREEN),
+          Garnet::UI::Charts::LegendItem.new("Over Budget", P::CanvasDraw::AMBER),
+          Garnet::UI::Charts::LegendItem.new("Hitch", P::CanvasDraw::RED),
+          Garnet::UI::Charts::LegendItem.new("GC", P::CanvasDraw::MAGENTA),
+          Garnet::UI::Charts::LegendItem.new("GPU", P::CanvasDraw::CYAN, line: true),
+        ],
+        sans: context.font,
+        palette: Garnet::UI::Charts::Palette.dark
+      )
+
       strip = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(height: L::Length.points(92_f32), shrink: 0_f32),
+        layout: L::Style.new(height: L::Length.points(76_f32), shrink: 0_f32),
         clip: true, rounded_clip: false,
       ))
       strip << U::Semantics.new(:status, "Frame Strip", test_id: "profiler-frame-strip")
       strip << U::CursorHint.new(:hand)
       @frame_strip.attach(strip)
-      strip
+      wrapper << legend
+      wrapper << strip
+      wrapper
     end
 
     private def compute_frame_vram(session : Garnet::Profile::Session) : Hash(UInt32, Float64)
