@@ -654,7 +654,7 @@ module Garnet::Editor
       folders_stack = U::DockStackState.new([:folders], :folders)
       browser_stack = U::DockStackState.new([:browser], :browser)
       inspector_stack = U::DockStackState.new([:inspector], :inspector)
-      docks.restore(U::DockSplitState.new(folders_stack, U::DockSplitState.new(browser_stack, inspector_stack, 0.72_f32), 0.19_f32))
+      docks.restore(U::DockSplitState.new(folders_stack, U::DockSplitState.new(browser_stack, inspector_stack, priority: :first), priority: :second))
       @docks = docks
 
       rebuild_browser_if_needed

@@ -1114,7 +1114,7 @@ class Garnet::Editor::Workspace
     default_bottom = @placeables.empty? ? :project : :palette
     bottom = U::DockStackState.new([:palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys, default_bottom)
     middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
-    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
+    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, priority: :first), priority: :second)
   end
 
   # Reads the compile timings the last build of *profile* wrote (`garnet build --timings`).
@@ -1263,6 +1263,7 @@ class Garnet::Editor::Workspace
   private def field(input : U::TextField, name : String, *, grow = 1_f32, test_id : String? = nil) : Entity
     entity = U::Widgets.text_field(input, U::Style.new(
       layout: L::Style.new(height: L::Length.points(27_f32), min_height: L::Length.points(27_f32),
+        min_width: grow > 0_f32 ? L::Length.points(44_f32) : nil,
         padding: 4_f32, grow: grow, shrink: grow == 0_f32 ? 0_f32 : 1_f32),
       background: THEME.color(:background), rounded_clip: false))
     entity << U::Semantics.new(:text_field, name, test_id: test_id)
@@ -2121,7 +2122,7 @@ class Garnet::Editor::Workspace
           viewport.cancel
           binding.write(JSON::Any.new(number))
         end
-        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(0_f32), gap: 2_f32)))
+        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(44_f32), gap: 2_f32)))
         axis_label = %w(X Y Z)[axis]
         if inherited && document.overridden?(id, E::Transform::TYPE, key)
           column << button("#{axis_label} · Reset", variant: :quiet) { viewport.cancel; property.reset }
@@ -3477,8 +3478,18 @@ class Garnet::Editor::Workspace
       JSON::Any.new({"panels" => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
                      "active" => JSON::Any.new(state.active.to_s), "collapsed" => JSON::Any.new(state.collapsed?)})
     when U::DockSplitState
-      JSON::Any.new({"first" => dock_json(state.first), "second" => dock_json(state.second),
-                     "ratio" => JSON::Any.new(state.ratio.to_f64), "vertical" => JSON::Any.new(state.vertical?)})
+      fields = {
+        "first"    => dock_json(state.first),
+        "second"   => dock_json(state.second),
+        "vertical" => JSON::Any.new(state.vertical?),
+      }
+      if ratio = state.ratio
+        fields["ratio"] = JSON::Any.new(ratio.to_f64)
+      end
+      unless state.priority.none?
+        fields["priority"] = JSON::Any.new(state.priority.to_s.downcase)
+      end
+      JSON::Any.new(fields)
     else
       raise ArgumentError.new("Unknown dock layout")
     end
@@ -3526,7 +3537,8 @@ class Garnet::Editor::Workspace
       return state unless state.panels.includes?(:project)
       U::DockStackState.new(state.panels.to_a + added, state.active, collapsed: state.collapsed?)
     when U::DockSplitState
-      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio, vertical: state.vertical?)
+      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio,
+        vertical: state.vertical?, priority: state.priority)
     else
       state
     end
@@ -3538,8 +3550,14 @@ class Garnet::Editor::Workspace
       U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s) }, panel_id(state["active"].as_s),
         collapsed: state["collapsed"]?.try(&.as_bool) || false)
     else
+      ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
+      priority = case state["priority"]?.try(&.as_s?)
+                 when "first"  then U::SplitPriority::First
+                 when "second" then U::SplitPriority::Second
+                 else               U::SplitPriority::None
+                 end
       U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
-        state["ratio"].as_f.to_f32, vertical: state["vertical"].as_bool)
+        ratio, vertical: state["vertical"].as_bool, priority: priority)
     end
   end
 
