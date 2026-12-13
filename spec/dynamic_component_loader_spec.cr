@@ -150,9 +150,8 @@ describe Garnet::Editor::DynamicComponentClient do
       registry.schemas.any?(&.id.==("game.health")).should be_false
       doc.refresh_dynamic_schemas
       doc.raw_component_values("hero", "game.health").try(&.["hp"]?.try(&.as_f)).should eq 80.0
-
-      client.close
     ensure
+      client.try &.close
       FileUtils.rm_rf(dir)
     end
   end
