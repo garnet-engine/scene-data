@@ -86,17 +86,17 @@ describe "Garnet::SceneData dynamic components" do
     dyn = entity[Garnet::SceneData::DynamicComponents]
     dyn.has?("game.health").should be_true
     dyn.has?("game.stamina").should be_true
-    dyn.get?("game.health").not_nil!["hp"].as_f.should eq(80.0)
-    dyn.get?("game.stamina").not_nil!["max"].as_f.should eq(60.0)
+    (dyn.get?("game.health") || fail "Missing component with hp")["hp"].as_f.should eq(80.0)
+    (dyn.get?("game.stamina") || fail "Missing component with max")["max"].as_f.should eq(60.0)
 
     # Live edit updates only the targeted dynamic component without clobbering siblings.
     doc.apply(Garnet::SceneData::Operation.set("player", "game.health", "hp", JSON::Any.new(45.0)))
     updated = doc.preview["player"][Garnet::SceneData::DynamicComponents]
-    updated.get?("game.health").not_nil!["hp"].as_f.should eq(45.0)
-    updated.get?("game.stamina").not_nil!["max"].as_f.should eq(60.0)
+    (updated.get?("game.health") || fail "Missing component with hp")["hp"].as_f.should eq(45.0)
+    (updated.get?("game.stamina") || fail "Missing component with max")["max"].as_f.should eq(60.0)
 
     # Live read-back via Registry#live_values works identically to compiled components.
-    registry.live_values(doc.preview["player"], "game.health").not_nil!["hp"].as_f.should eq(45.0)
+    (registry.live_values(doc.preview["player"], "game.health") || fail "Missing component with hp")["hp"].as_f.should eq(45.0)
 
     # Removing one dynamic component leaves the other intact.
     doc.apply(Garnet::SceneData::Operation.remove_component("player", "game.stamina"))
@@ -145,10 +145,10 @@ describe "Garnet::SceneData dynamic components" do
 
     # Existing node immediately sees the newly added field's default!
     doc.property?("hero", "game.health", "shield").should eq(JSON::Any.new(25.0))
-    doc.preview["hero"][Garnet::SceneData::DynamicComponents].get?("game.health").not_nil!["shield"].as_f.should eq(25.0)
+    (doc.preview["hero"][Garnet::SceneData::DynamicComponents].get?("game.health") || fail "Missing component with shield")["shield"].as_f.should eq(25.0)
 
     diags2 = registry.dynamic_diagnostics(doc)
-    diags2.map(&.code).sort.should eq(["out_of_range", "unknown_property"])
+    diags2.map(&.code).sort!.should eq(["out_of_range", "unknown_property"])
 
     # Removing game.health in code tombstones it: hidden from picker, preserved on node, reported in diagnostics.
     res3 = registry.sync_dynamic_schemas([make_dynamic_stamina])
@@ -162,6 +162,6 @@ describe "Garnet::SceneData dynamic components" do
     diags3[0].code.should eq("removed_component")
     diags3[0].component_id.should eq("game.health")
     # Authored values stay preserved non-destructively!
-    doc.raw_component_values("hero", "game.health").not_nil!["hp"].as_f.should eq(80.0)
+    (doc.raw_component_values("hero", "game.health") || fail "Missing component with hp")["hp"].as_f.should eq(80.0)
   end
 end

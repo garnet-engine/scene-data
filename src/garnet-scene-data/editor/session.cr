@@ -592,7 +592,7 @@ module Garnet::Editor
     def sync_dynamic_schemas(infos : Enumerable(Garnet::Reflect::TypeInfo)) : SceneData::DynamicSyncResult
       result = @registry.sync_dynamic_schemas(infos)
       if result.changed?
-        @scenes.each_value { |scene_file| scene_file.document.refresh_dynamic_schemas }
+        @scenes.each_value(&.document.refresh_dynamic_schemas)
       end
       result
     end

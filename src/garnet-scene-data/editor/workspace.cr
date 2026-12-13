@@ -93,9 +93,13 @@ class Garnet::Editor::Workspace
   getter keymap : E::Keymap
   getter plugins : E::PluginSet
   getter code_workspace : Entity
+  getter code_body : Entity
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
+  @pending_modes_layout = {} of String => JSON::Any
+  @last_layout_signature : UInt64? = nil
+  @layout_dirty_at : Time::Instant? = nil
   # The mode a remote command acts in (see `#run_remote_command`).
   @acting_mode : String?
   @command_palette : Entity?
@@ -122,6 +126,7 @@ class Garnet::Editor::Workspace
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
   @code_workspace : Entity
+  @code_body : Entity
   @hierarchy : Entity
   # Holds the scene tab strip over the Scene view (see `#scene_tab_strip`).
   @scene_tab_holder : Entity
@@ -291,16 +296,18 @@ class Garnet::Editor::Workspace
     @code_side_panel.entity << U::Collapsed.new
     @code_pane.right_sidebar = @code_side_panel.entity
     @code_pane.sync_status_controls
-    configure_code_linter
-    code_body = U::Widgets.split_pane(
-      code_column, @code_side_panel.entity, 0.72_f32,
+    # CodePane polls even while hidden. Keep autocomplete rooted, but defer
+    # the first project-wide Ameba pass until someone requests code tools.
+    @code_pane.linter.workspace_root = nil
+    @code_body = U::Widgets.split_pane(
+      code_column, @code_side_panel.entity, nil,
       divider: 6_f32, minimum: 0.45_f32, maximum: 0.88_f32,
-      collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32, priority: :first, extent: 320_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, code_body, 0.19_f32,
+      @file_navigator.entity, @code_body, nil,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
-      collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32, priority: :second, extent: 220_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
     @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
@@ -432,6 +439,7 @@ class Garnet::Editor::Workspace
       @dynamic_preview = preview_bridge
     end
     start_modes(code_root, keymap_path)
+    code_mode_opened if @mode_id == "code"
   end
 
   # The editor context modes and plugins receive.
@@ -454,6 +462,9 @@ class Garnet::Editor::Workspace
     @mode_id = @plugins.modes.first?.try(&.id) || raise "This editor build has no modes" unless @plugins.mode?(@mode_id)
     @plugins.modes.each do |info|
       info.mode.attach(context)
+      if saved = @pending_modes_layout.delete(info.id)
+        info.mode.restore_layout_state(saved)
+      end
       mode_view = info.mode.view
       unless mode_view.parent
         # A plugin mode's view fills the area below the top bar.
@@ -467,6 +478,7 @@ class Garnet::Editor::Workspace
       mode_view << Garnet::Name.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
+    @last_layout_signature = current_layout_signature
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
     @plugins.plugins(E::WorkbenchPlugin).each(&.contribute(context))
     viewport.overlay = ->(overlay : E::OverlayContext) { draw_overlays(overlay); nil }
@@ -672,24 +684,67 @@ class Garnet::Editor::Workspace
     result
   end
 
+  # Runs lightweight background polls (jobs, MCP, file watchers, debounced
+  # layout autosave, and scene sync) without triggering UI layout or rendering.
+  def poll_idle : Nil
+    poll_and_sync
+    maybe_autosave_layout
+  end
+
+  # Fingerprint of workspace state relevant to whether a new UI/scene frame
+  # needs to be laid out and presented when no input events arrived.
+  def idle_state_key : UInt64
+    {
+      @ui_world.revision,
+      document.revision,
+      selection_revision,
+      @mode_id,
+      viewport.running?,
+      viewport.scene_time,
+      viewport.tool,
+      viewport.show_grid?,
+      viewport.show_guides?,
+      viewport.show_ui_bounds?,
+      viewport.view2d?,
+      viewport.planar?,
+      viewport.preview_camera?,
+      viewport.debug_view,
+      viewport.camera_state_hash,
+      docks.layout_signature,
+      @hierarchy_dirty,
+      @inspector_dirty,
+      @palette_dirty,
+      @console_dirty,
+      @log_buffer.sequence,
+      view.needs_frame?,
+      jobs_pending?,
+      @sandboxes.any?(&.running?),
+      document.preview.root.world.try(&.structure_revision) || 0_u64,
+    }.hash
+  end
+
+  private def poll_and_sync : Nil
+    command { poll_jobs }
+    command { poll_background_jobs }
+    poll_player_profile_run
+    sync_materials
+    apply_pending_material_slots
+    poll_code_tools
+    poll_game_sources
+    process_mcp
+    sync_gpu_timings
+    diagnostics.measure(:scene_sync) do
+      viewport.sync
+      sync_preview
+    end
+  end
+
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
     frame_origin = Time.instant
     profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
     @ui_world.schedule.profiling = profiling_preview
     measure_host_span("host.poll_and_sync", profiling_preview, frame_origin) do
-      command { poll_jobs }
-      command { poll_background_jobs }
-      poll_player_profile_run
-      sync_materials
-      apply_pending_material_slots
-      poll_code_tools
-      poll_game_sources
-      process_mcp
-      sync_gpu_timings
-      diagnostics.measure(:scene_sync) do
-        viewport.sync
-        sync_preview
-      end
+      poll_and_sync
     end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
@@ -746,6 +801,7 @@ class Garnet::Editor::Workspace
       end
     end
     sample_live_profiler
+    maybe_autosave_layout
     presentation
   end
 
@@ -874,6 +930,8 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    @dynamic_components.try &.request_stop
+    @dynamic_preview.try &.request_stop
     stop_mcp
     cancel_player_profile
     @mode_context.try(&.releases?).try(&.close)
@@ -888,11 +946,7 @@ class Garnet::Editor::Workspace
     clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
-    if path = @layout_path
-      path = File.expand_path(path)
-      Dir.mkdir_p(File.dirname(path))
-      E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
-    end
+    save_layout
   ensure
     viewport.close
     view.close
@@ -1113,8 +1167,8 @@ class Garnet::Editor::Workspace
     views = U::DockStackState.new([:scene, :game], :scene)
     default_bottom = @placeables.empty? ? :project : :palette
     bottom = U::DockStackState.new([:palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys, default_bottom)
-    middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
-    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
+    middle = U::DockSplitState.new(views, bottom, vertical: true, priority: :first, extent: 220_f32)
+    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, priority: :first), priority: :second)
   end
 
   # Reads the compile timings the last build of *profile* wrote (`garnet build --timings`).
@@ -1160,7 +1214,7 @@ class Garnet::Editor::Workspace
 
   # The renderer's per-pass GPU timings, or `nil` when its backend cannot
   # measure them. The host sets it from the renderer it creates; the
-  # workspace measures only while the Diagnostics dock is showing.
+  # workspace measures for the Diagnostics dock or an active capture.
   getter gpu_timings : G::GPUTimings?
 
   # Sets `#gpu_timings` and shows them in Diagnostics.
@@ -1178,7 +1232,7 @@ class Garnet::Editor::Workspace
   private def sync_gpu_timings : Nil
     timings = @gpu_timings || return
     showing = docks.active?(:diagnostics)
-    timings.enabled = showing
+    timings.enabled = showing || recording_live_profile?
     return unless showing && timings.frames != @gpu_frames_shown
     now = Time.instant
     return if (shown = @gpu_shown_at) && now - shown < GPU_REFRESH
@@ -1231,6 +1285,28 @@ class Garnet::Editor::Workspace
       U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
   end
 
+  # A wrapping paragraph label that fills the available width without inflating
+  # an auto-sized sidebar's Yoga minimum content width.
+  private def wrapping_label(text : String, *, muted = false, size = 13_f32) : Entity
+    row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    node = label(text, muted: muted, size: size)
+    node << node[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, padding: 3_f32))
+    row << node
+    row
+  end
+
+  # A flex-wrap row nested inside a shrink-0 container with `basis: 0` so Yoga
+  # wraps items across multiple lines instead of inflating an auto-sized
+  # sidebar's minimum width to the single-line sum of all items.
+  private def wrapping_row(*, padding : Float32 = 2_f32, gap : Float32 = 4_f32) : Tuple(Entity, Entity)
+    holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    inner = U::Widgets.panel(U::Style.new(layout: L::Style.new(
+      direction: :row, wrap: true, padding: padding, gap: gap,
+      grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, shrink: 0_f32)))
+    holder << inner
+    {holder, inner}
+  end
+
   private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
                      element : String? = nil, &block : ->) : Entity
     entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(:foreground)),
@@ -1263,6 +1339,7 @@ class Garnet::Editor::Workspace
   private def field(input : U::TextField, name : String, *, grow = 1_f32, test_id : String? = nil) : Entity
     entity = U::Widgets.text_field(input, U::Style.new(
       layout: L::Style.new(height: L::Length.points(27_f32), min_height: L::Length.points(27_f32),
+        min_width: grow > 0_f32 ? L::Length.points(44_f32) : nil,
         padding: 4_f32, grow: grow, shrink: grow == 0_f32 ? 0_f32 : 1_f32),
       background: THEME.color(:background), rounded_clip: false))
     entity << U::Semantics.new(:text_field, name, test_id: test_id)
@@ -1857,7 +1934,7 @@ class Garnet::Editor::Workspace
     end
     unless id = selection
       @inspector << label("No selection", size: 16_f32)
-      @inspector << label("Select an entity in the scene or hierarchy to edit it.", muted: true)
+      @inspector << wrapping_label("Select an entity in the scene or hierarchy to edit it.", muted: true)
       return
     end
     if @nodes.ids.size > 1
@@ -1957,7 +2034,7 @@ class Garnet::Editor::Workspace
       section << heading
       unless collapsed
         if desc = schema.description
-          section << label(desc, muted: true, size: 11_f32)
+          section << wrapping_label(desc, muted: true, size: 11_f32)
         end
         node_diags = all_dynamic_diags.select { |d| d.node_id == id && d.component_id == type }
         unless node_diags.empty?
@@ -2064,11 +2141,11 @@ class Garnet::Editor::Workspace
       structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
     end
     section << heading
-    section << label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
+    section << wrapping_label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
     raw = document.raw_component_values(id, type)
     if raw && !raw.empty?
       raw.each do |k, v|
-        section << label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
+        section << wrapping_label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
       end
     end
     @inspector << section
@@ -2078,7 +2155,7 @@ class Garnet::Editor::Workspace
                                          diags : Array(D::DynamicDiagnostic), revision : UInt64) : Nil
     extra_keys = [] of String
     diags.each do |diag|
-      section << label("Warning: #{diag.message}", muted: true, size: 11_f32)
+      section << wrapping_label("Warning: #{diag.message}", muted: true, size: 11_f32)
       if diag.code == "unknown_property" && (field_key = diag.field)
         extra_keys << field_key
       end
@@ -2121,7 +2198,7 @@ class Garnet::Editor::Workspace
           viewport.cancel
           binding.write(JSON::Any.new(number))
         end
-        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(0_f32), gap: 2_f32)))
+        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(44_f32), gap: 2_f32)))
         axis_label = %w(X Y Z)[axis]
         if inherited && document.overridden?(id, E::Transform::TYPE, key)
           column << button("#{axis_label} · Reset", variant: :quiet) { viewport.cancel; property.reset }
@@ -2439,8 +2516,10 @@ class Garnet::Editor::Workspace
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
     elsif asset_type
       row << field_name(info)
-      row << spacer
-      row << label(asset_title(current.try(&.as_s?)), size: 12_f32)
+      asset_lbl = label(asset_title(current.try(&.as_s?)), size: 12_f32)
+      asset_lbl << asset_lbl[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
+        min_width: L::Length.points(48_f32), padding: 3_f32))
+      row << asset_lbl
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
@@ -2512,14 +2591,14 @@ class Garnet::Editor::Workspace
         {"Shadow", [0.24, 0.30, 0.42, 1.0]},
         {"White", [1.0, 1.0, 1.0, 1.0]},
       ]
-      swatch_row = bar
+      holder, swatch_row = wrapping_row(padding: 4_f32, gap: 5_f32)
       presets.each do |(pname, rgba)|
         btn = button(pname, variant: :quiet) do
           submit_property(property, JSON::Any.new(rgba.map { |c| JSON::Any.new(c) }))
         end
         swatch_row << btn
       end
-      section << swatch_row
+      section << holder
     end
     # Scene entity picker for Entity references
     if info.kind.entity?
@@ -2545,13 +2624,13 @@ class Garnet::Editor::Workspace
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
       if assets.size <= 6
-        options = bar
+        holder, options = wrapping_row(padding: 4_f32, gap: 5_f32)
         assets.each do |asset|
           options << button(asset, marked: current.try(&.as_s?) == asset) do
             submit_property(property, JSON::Any.new(asset))
           end
         end
-        section << options unless options.children.empty?
+        section << holder unless options.children.empty?
       elsif @open_asset_picker == picker_key
         choices = assets.map { |asset| E::ReferenceChoice.new(asset, asset) }
         picker = E::ReferencePicker.new(-> { choices }, -> { current.try(&.as_s?) }, @font,
@@ -2789,7 +2868,7 @@ class Garnet::Editor::Workspace
     options = info.options || [] of String
     if extra_rows
       row << spacer
-      pills = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
+      holder, pills = wrapping_row(padding: 2_f32, gap: 4_f32)
       options.each do |option|
         pretty = option.gsub('_', ' ').split.map(&.capitalize).join(' ')
         pills << button(pretty, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
@@ -2797,7 +2876,7 @@ class Garnet::Editor::Workspace
           on_commit.try &.call(JSON::Any.new(option))
         end
       end
-      extra_rows << pills
+      extra_rows << holder
     else
       shown = label(current.try(&.as_s?) || "Unset", size: 12_f32)
       row << shown
@@ -3458,17 +3537,121 @@ class Garnet::Editor::Workspace
     @console_dirty = true
   end
 
-  # The saved layout: the docks and the viewport's snap, space and pivot
-  # settings.
+  # Writes the persisted workspace layout file immediately when `@layout_path` is set.
+  def save_layout : Nil
+    @layout_dirty_at = nil
+    @last_layout_signature = current_layout_signature
+    return unless path = @layout_path
+    path = File.expand_path(path)
+    Dir.mkdir_p(File.dirname(path))
+    E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
+  rescue IO::Error
+  end
+
+  private def maybe_autosave_layout : Nil
+    return unless @layout_path
+    sig = current_layout_signature
+    if @last_layout_signature.nil?
+      @last_layout_signature = sig
+      return
+    end
+    if sig != @last_layout_signature
+      @last_layout_signature = sig
+      @layout_dirty_at = Time.instant
+    elsif (dirty_at = @layout_dirty_at) && (Time.instant - dirty_at) >= 400.milliseconds
+      save_layout
+    end
+  end
+
+  private def current_layout_signature : UInt64
+    hasher = Crystal::Hasher.new
+    hasher = docks.layout_signature.hash(hasher)
+    hasher = code_layout_signature.hash(hasher)
+    @plugins.modes.each do |info|
+      hasher = info.id.hash(hasher)
+      hasher = info.mode.layout_signature.hash(hasher)
+    end
+    hasher.result
+  end
+
+  private def code_layout_signature : UInt64
+    left_ext = @code_workspace[U::SplitExtent]?.try(&.value)
+    right_ext = @code_body[U::SplitExtent]?.try(&.value)
+    left_collapsed = !@file_navigator.entity[U::Collapsed]?.nil?
+    right_collapsed = !@code_side_panel.entity[U::Collapsed]?.nil?
+    {left_ext, right_ext, left_collapsed, right_collapsed}.hash
+  end
+
+  # The saved layout: the docks, code and mode panel layouts, and the
+  # viewport's snap, space and pivot settings.
   private def layout_json : JSON::Any
-    JSON::Any.new({
-      "docks"      => dock_json(docks.snapshot),
-      "snap"       => JSON.parse(viewport.snap_settings.to_json),
-      "space"      => JSON::Any.new(viewport.space.to_s.downcase),
-      "pivot"      => JSON::Any.new(viewport.pivot.to_s.downcase),
-      "session"    => session_json,
-      "visibility" => visibility_json,
-    })
+    fields = {
+      "docks"       => dock_json(docks.snapshot),
+      "code_layout" => code_layout_json,
+      "snap"        => JSON.parse(viewport.snap_settings.to_json),
+      "space"       => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot"       => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "session"     => session_json,
+      "visibility"  => visibility_json,
+    }
+    modes = modes_layout_json
+    fields["modes_layout"] = modes unless modes.as_h.empty?
+    JSON::Any.new(fields)
+  end
+
+  private def code_layout_json : JSON::Any
+    fields = {
+      "left_collapsed"  => JSON::Any.new(!@file_navigator.entity[U::Collapsed]?.nil?),
+      "right_collapsed" => JSON::Any.new(!@code_side_panel.entity[U::Collapsed]?.nil?),
+    }
+    if ext = @code_workspace[U::SplitExtent]?.try(&.value)
+      fields["left_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    if ext = @code_body[U::SplitExtent]?.try(&.value)
+      fields["right_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    JSON::Any.new(fields)
+  end
+
+  private def modes_layout_json : JSON::Any
+    saved = {} of String => JSON::Any
+    @pending_modes_layout.each { |id, value| saved[id] = value }
+    @plugins.modes.each do |info|
+      if state = info.mode.layout_state
+        saved[info.id] = state
+      end
+    end
+    JSON::Any.new(saved)
+  end
+
+  private def restore_code_layout(layout : JSON::Any) : Nil
+    return unless code = layout["code_layout"]?.try(&.as_h?)
+    if ext = code["left_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_workspace.delete(U::Amount) if @code_workspace[U::Amount]?
+      @code_workspace << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    if ext = code["right_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_body.delete(U::Amount) if @code_body[U::Amount]?
+      @code_body << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    unless (collapsed = code["left_collapsed"]?.try(&.as_bool?)).nil?
+      files = @file_navigator.entity
+      collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
+    end
+    unless (collapsed = code["right_collapsed"]?.try(&.as_bool?)).nil?
+      @code_pane.set_side_panel_open(!collapsed)
+    end
+  end
+
+  private def restore_modes_layout(layout : JSON::Any) : Nil
+    return unless modes = layout["modes_layout"]?.try(&.as_h?)
+    modes.each do |id, state|
+      if @mode_context && (info = @plugins.mode?(id))
+        info.mode.restore_layout_state(state)
+      else
+        @pending_modes_layout[id] = state
+      end
+    end
   end
 
   private def dock_json(state : U::DockState) : JSON::Any
@@ -3477,8 +3660,21 @@ class Garnet::Editor::Workspace
       JSON::Any.new({"panels" => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
                      "active" => JSON::Any.new(state.active.to_s), "collapsed" => JSON::Any.new(state.collapsed?)})
     when U::DockSplitState
-      JSON::Any.new({"first" => dock_json(state.first), "second" => dock_json(state.second),
-                     "ratio" => JSON::Any.new(state.ratio.to_f64), "vertical" => JSON::Any.new(state.vertical?)})
+      fields = {
+        "first"    => dock_json(state.first),
+        "second"   => dock_json(state.second),
+        "vertical" => JSON::Any.new(state.vertical?),
+      }
+      if ratio = state.ratio
+        fields["ratio"] = JSON::Any.new(ratio.to_f64)
+      end
+      if extent = state.extent
+        fields["extent"] = JSON::Any.new(extent.to_f64)
+      end
+      unless state.priority.none?
+        fields["priority"] = JSON::Any.new(state.priority.to_s.downcase)
+      end
+      JSON::Any.new(fields)
     else
       raise ArgumentError.new("Unknown dock layout")
     end
@@ -3489,8 +3685,12 @@ class Garnet::Editor::Workspace
       layout = JSON.parse(File.read(path))
       # Layouts written before the snap settings hold just the docks.
       docks_json = layout["docks"]? || layout
-      restore_tool_settings(layout) if layout["docks"]?
-      restore_visibility(layout) if layout["docks"]?
+      if layout["docks"]?
+        restore_tool_settings(layout)
+        restore_visibility(layout)
+        restore_code_layout(layout)
+        restore_modes_layout(layout)
+      end
       state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
@@ -3526,7 +3726,8 @@ class Garnet::Editor::Workspace
       return state unless state.panels.includes?(:project)
       U::DockStackState.new(state.panels.to_a + added, state.active, collapsed: state.collapsed?)
     when U::DockSplitState
-      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio, vertical: state.vertical?)
+      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio,
+        vertical: state.vertical?, priority: state.priority, extent: state.extent)
     else
       state
     end
@@ -3538,8 +3739,15 @@ class Garnet::Editor::Workspace
       U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s) }, panel_id(state["active"].as_s),
         collapsed: state["collapsed"]?.try(&.as_bool) || false)
     else
+      ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
+      extent = state["extent"]?.try(&.as_f?).try(&.to_f32)
+      priority = case state["priority"]?.try(&.as_s?)
+                 when "first"  then U::SplitPriority::First
+                 when "second" then U::SplitPriority::Second
+                 else               U::SplitPriority::None
+                 end
       U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
-        state["ratio"].as_f.to_f32, vertical: state["vertical"].as_bool)
+        ratio, vertical: state["vertical"].as_bool, priority: priority, extent: extent)
     end
   end
 

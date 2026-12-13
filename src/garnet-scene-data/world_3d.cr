@@ -634,6 +634,36 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.lod_settings3d", version: 1, label: "LOD Settings 3D", category: "Rendering",
+      description: "Scene-root automatic LOD quality and distant-object crushing policy")]
+    struct LODSettings3D
+      include Authored
+
+      @[Property(min: 0.1, max: 4.0, label: "LOD Bias")]
+      getter lod_bias : Float32 = 1.0_f32
+
+      @[Property(min: 0, max: 5, label: "Min LOD")]
+      getter min_lod : Int32 = 0
+
+      @[Property(min: 0.0, max: 0.5, label: "Cull Screen Fraction")]
+      getter cull_fraction : Float32 = 0.008_f32
+
+      @[Property(min: 0, max: 4, label: "Shadow LOD Bias")]
+      getter shadow_lod_bias : Int32 = 1
+
+      @[Property(min: 0.0, max: 0.5, label: "Shadow Cull Fraction")]
+      getter shadow_cull_fraction : Float32 = 0.02_f32
+
+      def initialize(@lod_bias = 1.0_f32, @min_lod = 0, @cull_fraction = 0.008_f32,
+                     @shadow_lod_bias = 1, @shadow_cull_fraction = 0.02_f32)
+      end
+
+      def component : S::LODSettings3D
+        S::LODSettings3D.new(lod_bias, min_lod: min_lod, cull_fraction: cull_fraction,
+          shadow_lod_bias: shadow_lod_bias, shadow_cull_fraction: shadow_cull_fraction)
+      end
+    end
+
     @[Component(id: "garnet.floating_popup", version: 1, label: "Floating Popup", category: "UI",
       description: "Temporary rising text callout in 3D space")]
     struct FloatingPopup
@@ -679,6 +709,7 @@ module Garnet::SceneData
       registry.register(CharacterController3D, S::CharacterController3D, live: true) { |c| c.component }
       registry.register(CameraFollow3D, S::CameraFollow3D, live: true) { |c| c.component }
       registry.register(Model3D, S::Model3D, live: true) { |m| m.component }
+      registry.register(LODSettings3D, S::LODSettings3D, live: true) { |l| l.component }
       registry.register(FloatingPopup, S::FloatingPopup, live: true) { |p| p.component }
       registry.register_action(SetMoodTriggerAction) unless registry.action_schema?("garnet.set_mood")
       registry.register_action(CycleMoodTriggerAction) unless registry.action_schema?("garnet.cycle_mood")

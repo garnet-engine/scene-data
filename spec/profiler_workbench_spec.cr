@@ -611,11 +611,14 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         profiler = Garnet::Graphics::FrameProfiler.new("gl", dump_path: nil)
         editor.frame_profiler = profiler
 
+        gpu = Garnet::Graphics::GPUTimings.new
+        editor.gpu_timings = gpu
         # In Scenes mode with recording paused, FrameProfiler stays off (zero overhead).
         editor.mode.should eq("scenes")
         editor.live_profiler.recording?.should be_false
         editor.frame(1200_f32, 800_f32)
         profiler.enabled?.should be_false
+        gpu.enabled?.should be_false
         editor.live_profiler.empty?.should be_true
 
         # Opening Profiler even when a previous .gprof dump exists on disk does NOT
@@ -627,6 +630,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         editor.live_profiler.recording?.should be_false
         editor.frame(1200_f32, 800_f32)
         profiler.enabled?.should be_false
+        gpu.enabled?.should be_false
         editor.live_profiler.empty?.should be_true
 
         mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
@@ -665,6 +669,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           profiler.end_frame(nil)
           editor.frame(1200_f32, 800_f32, {1_f32, 1_f32}, 16.milliseconds)
         end
+        gpu.enabled?.should be_true
         recorded = editor.active_profile_session || fail "Expected Preview recorded session"
         recorded.names.should contain("spec.ai_tick")
         recorded.names.should contain("scene.opaque")
@@ -674,6 +679,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         editor.live_profiler.pause
         editor.frame(1200_f32, 800_f32)
         profiler.enabled?.should be_false
+        gpu.enabled?.should be_false
       ensure
         editor.close
       end
@@ -1133,7 +1139,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
 
           # Helper to right-click a snapshot card and activate a context menu item by label.
           open_menu_and_pick = ->(card_test_id : String, action_label : String) do
-            node = driver.frame.accessibility.find! { |n| n.test_id == card_test_id }
+            node = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == card_test_id }
             b = node.bounds
             driver.router.move(b.x + b.width * 0.8_f32, b.y + b.height * 0.75_f32)
             driver.router.context_menu
@@ -1157,7 +1163,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           editor.profile_snapshots.first.pinned.should be_true
 
           # Clicking anywhere on the card (including lower-right metrics area) selects `after-opt.gprof`.
-          after_card = driver.frame.accessibility.find! { |n| n.test_id == "profiler-snapshot:after-opt.gprof" }
+          after_card = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-snapshot:after-opt.gprof" }
           ab = after_card.bounds
           driver.pointer_click(ab.x + ab.width * 0.85_f32, ab.y + ab.height * 0.8_f32)
           mode.refresh
@@ -1168,7 +1174,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           open_menu_and_pick.call("profiler-snapshot:before-opt.gprof", "Set as Baseline")
 
           driver.frame.find(test_id: "profiler-compare-banner").size.should eq(1)
-          labels = driver.frame.accessibility.find! { |n| n.test_id == "profiler-compare-labels" }
+          labels = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-compare-labels" }
           labels.label.should eq("Before Bloom Fix  ->  after-opt")
 
           # Open the Diff sub-tab and verify KPI deltas and system/GPU diff rows render.
@@ -1184,7 +1190,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           driver.click(test_id: "profiler-compare-swap")
           mode.refresh
           driver.refresh
-          swapped = driver.frame.accessibility.find! { |n| n.test_id == "profiler-compare-labels" }
+          swapped = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-compare-labels" }
           swapped.label.should eq("after-opt  ->  Before Bloom Fix")
 
           driver.click(test_id: "profiler-compare-clear")
@@ -1261,11 +1267,11 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         driver = Garnet::UI::TestDriver.new(editor.view.entity, 1280_f32, 860_f32)
         begin
           # 1. Collapsing Main Thread shrinks its height to single-row flattened strip height.
-          main_lane = mode.timeline_canvas.lanes.find! { |l| l.id == "0" }
+          main_lane = mode.timeline_canvas.lanes.find! { |lane| lane.id == "0" }
           expanded_h = mode.timeline_canvas.lane_height(main_lane)
           expanded_h.should be > Garnet::Editor::Profiler::TimelineCanvasState::COLLAPSED_LANE_HEIGHT
 
-          timeline_node = driver.frame.accessibility.find! { |n| n.test_id == "profiler-timeline-canvas" }
+          timeline_node = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-timeline-canvas" }
           tb = timeline_node.bounds
           toggle_box = mode.timeline_canvas.lane_toggle_boxes.find! { |b| b.lane_id == "0" }
           driver.pointer_click(tb.x + toggle_box.x + toggle_box.width * 0.5_f32, tb.y + toggle_box.y + toggle_box.height * 0.5_f32)
@@ -1283,7 +1289,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           mode.lane_collapsed?("0").should be_false
 
           # 2. Selecting a track header scopes Bottom-Up to that track (e.g. Job Worker or GPU).
-          worker_lane = mode.timeline_canvas.lanes.find! { |l| l.kind == :worker }
+          worker_lane = mode.timeline_canvas.lanes.find! { |lane| lane.kind == :worker }
           worker_hdr = mode.timeline_canvas.lane_header_boxes.find! { |b| b.lane_id == worker_lane.id }
           driver.pointer_click(tb.x + worker_hdr.x + worker_hdr.width * 0.5_f32, tb.y + worker_hdr.y + worker_hdr.height * 0.5_f32)
           mode.refresh
@@ -1298,7 +1304,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           mode.toggle_lane_collapsed("0")
           mode.refresh
           driver.refresh
-          timeline_node = driver.frame.accessibility.find! { |n| n.test_id == "profiler-timeline-canvas" }
+          timeline_node = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-timeline-canvas" }
           tb = timeline_node.bounds
           gpu_hdr = mode.timeline_canvas.lane_header_boxes.find! { |b| b.lane_id == "gpu" }
           driver.pointer_click(tb.x + gpu_hdr.x + 40_f32, tb.y + gpu_hdr.y + gpu_hdr.height * 0.5_f32)
@@ -1317,13 +1323,13 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
 
           # 3. Bottom-Up self-time ranking, Grouping modes, and Case/Regex filtering.
           driver.frame.find(test_id: "profiler-bu-row:bu:raycast").size.should eq(1)
-          mode.set_activity_grouping(Garnet::Editor::Profiler::ActivityGrouping::Category)
+          mode.activity_grouping = Garnet::Editor::Profiler::ActivityGrouping::Category
           mode.refresh
           driver.refresh
           driver.frame.find(test_id: "profiler-bu-row:bu-grp:Physics").size.should eq(1)
 
-          mode.set_activity_grouping(Garnet::Editor::Profiler::ActivityGrouping::None)
-          mode.set_activity_filter_query("^ray")
+          mode.activity_grouping = Garnet::Editor::Profiler::ActivityGrouping::None
+          mode.activity_filter_query = "^ray"
           mode.toggle_activity_regex
           mode.refresh
           driver.refresh
@@ -1421,7 +1427,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           # GPU passes sit past the 50% horizontal midpoint (10.0 ms / 18.5 ms), NOT at x = 0.
           shadow_box = mode.timeline_canvas.hit_boxes.find! { |b| b.selection.kind == :gpu && b.selection.pass_index == 0 }
           scene_box = mode.timeline_canvas.hit_boxes.find! { |b| b.selection.kind == :gpu && b.selection.pass_index == 1 }
-          timeline_w = driver.frame.accessibility.find! { |n| n.test_id == "profiler-timeline-canvas" }.bounds.width
+          timeline_w = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-timeline-canvas" }.bounds.width
           shadow_box.x.should be > timeline_w * 0.45_f32
           scene_box.x.should be > shadow_box.x + shadow_box.width - 1_f32
 
@@ -1529,7 +1535,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         mode.refresh
         mode.lane_collapsed?("frames").should be_false
         mode.timeline_canvas.frame_thumbs.size.should eq(3)
-        mode.timeline_canvas.frame_thumbs.all? { |t| !t.texture.nil? }.should be_true
+        mode.timeline_canvas.frame_thumbs.all? { |track| !track.texture.nil? }.should be_true
 
         # 3. Perfetto export converts raw .grtf frames into PNG Screenshot events on demand.
         trace_path = File.join(root, ".garnet", "perfetto-raw-frames.json")
@@ -1576,7 +1582,7 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
           scrolled = mode.detail_scroll_position.offset
           scrolled.should be > 50_f32
 
-          target_row = driver.frame.accessibility.find! { |n| n.test_id == "profiler-bu-row:bu:sys.work_10" }
+          target_row = driver.frame.accessibility.find! { |entry_node| entry_node.test_id == "profiler-bu-row:bu:sys.work_10" }
           driver.click(test_id: target_row.test_id.to_s)
           mode.refresh
           driver.refresh

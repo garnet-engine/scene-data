@@ -113,6 +113,7 @@ module Garnet::Editor
 
     @root : Entity?
     @docks : U::DockLayout?
+    @pending_layout : JSON::Any?
     @folder_tree : HierarchyTree?
     @pick_banner : Entity?
     @toolbar : Entity?
@@ -654,12 +655,100 @@ module Garnet::Editor
       folders_stack = U::DockStackState.new([:folders], :folders)
       browser_stack = U::DockStackState.new([:browser], :browser)
       inspector_stack = U::DockStackState.new([:inspector], :inspector)
-      docks.restore(U::DockSplitState.new(folders_stack, U::DockSplitState.new(browser_stack, inspector_stack, 0.72_f32), 0.19_f32))
+      docks.restore(U::DockSplitState.new(folders_stack, U::DockSplitState.new(browser_stack, inspector_stack, priority: :first), priority: :second))
       @docks = docks
+      if pending = @pending_layout
+        apply_dock_layout(docks, pending)
+        @pending_layout = nil
+      end
 
       rebuild_browser_if_needed
       rebuild_inspector_if_needed
       docks.entity
+    end
+
+    def layout_state : JSON::Any?
+      if docks = @docks
+        return encode_dock_state(docks.snapshot)
+      end
+      @pending_layout
+    end
+
+    def restore_layout_state(state : JSON::Any) : Nil
+      if docks = @docks
+        apply_dock_layout(docks, state)
+      else
+        @pending_layout = state
+      end
+    end
+
+    def layout_signature : UInt64
+      @docks.try(&.layout_signature) || 0_u64
+    end
+
+    private def encode_dock_state(state : U::DockState) : JSON::Any
+      case state
+      when U::DockStackState
+        JSON::Any.new({
+          "panels"    => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
+          "active"    => JSON::Any.new(state.active.to_s),
+          "collapsed" => JSON::Any.new(state.collapsed?),
+        })
+      when U::DockSplitState
+        fields = {
+          "first"    => encode_dock_state(state.first),
+          "second"   => encode_dock_state(state.second),
+          "vertical" => JSON::Any.new(state.vertical?),
+        }
+        if ratio = state.ratio
+          fields["ratio"] = JSON::Any.new(ratio.to_f64)
+        end
+        if extent = state.extent
+          fields["extent"] = JSON::Any.new(extent.to_f64)
+        end
+        unless state.priority.none?
+          fields["priority"] = JSON::Any.new(state.priority.to_s.downcase)
+        end
+        JSON::Any.new(fields)
+      else
+        JSON::Any.new(nil)
+      end
+    end
+
+    private def apply_dock_layout(docks : U::DockLayout, json : JSON::Any) : Nil
+      docks.restore(decode_dock_state(json))
+    rescue ArgumentError | JSON::ParseException | KeyError | TypeCastError
+      nil
+    end
+
+    private def decode_dock_state(state : JSON::Any, depth : Int32 = 0) : U::DockState
+      raise ArgumentError.new("Dock layout too deep") if depth > 8
+      if panels = state["panels"]?
+        valid = {:folders, :browser, :inspector}
+        ids = panels.as_a.map do |value|
+          name = value.as_s
+          valid.find { |id| id.to_s == name } || raise ArgumentError.new("Unknown panel #{name}")
+        end
+        active_name = state["active"].as_s
+        active = valid.find { |id| id.to_s == active_name } || ids.first
+        U::DockStackState.new(ids, active, collapsed: state["collapsed"]?.try(&.as_bool?) || false)
+      else
+        ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
+        extent = state["extent"]?.try(&.as_f?).try(&.to_f32)
+        priority = case state["priority"]?.try(&.as_s?)
+                   when "first"  then U::SplitPriority::First
+                   when "second" then U::SplitPriority::Second
+                   else               U::SplitPriority::None
+                   end
+        U::DockSplitState.new(
+          decode_dock_state(state["first"], depth + 1),
+          decode_dock_state(state["second"], depth + 1),
+          ratio,
+          vertical: state["vertical"].as_bool,
+          priority: priority,
+          extent: extent,
+        )
+      end
     end
 
     # --- Browser rendering ---
@@ -1021,7 +1110,7 @@ module Garnet::Editor
     private def virtual_thumbnail_texture(index : Int32) : G::Texture?
       entry = @visible_entries[index]?
       database = context.assets
-      return nil unless entry && database
+      return unless entry && database
       context.thumbnails.texture(database, entry.reference)
     end
 
@@ -1451,9 +1540,8 @@ module Garnet::Editor
     private def detail_row(section : Entity, key : String, value : String) : Nil
       row = make_inline
       row << make_label(key, muted: true, size: 11.5_f32)
-      row << make_spacer
       val = make_label(value, size: 11.5_f32)
-      val << val[U::Style].with_layout(L::Style.new(min_width: 0_f32, shrink: 1_f32, padding: 2_f32))
+      val << val[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, padding: 2_f32))
       row << val
       section << row
     end

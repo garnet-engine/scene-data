@@ -92,7 +92,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
           ]
         }
       }
-    JSON
+      JSON
 
     dir = make_playable_project("FullLoop", scene_json)
     health_path = File.join(dir, "src", "components", "health.cr")
@@ -108,7 +108,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
         getter max_hp : Float32 = 100_f32
         def initialize(@hp = 50_f32, @max_hp = 100_f32); end
       end
-    CR
+      CR
 
     File.write(plugin_path, <<-CR)
       class PlayerControlPlugin
@@ -152,7 +152,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
           end
         end
       end
-    CR
+      CR
 
     ws = open_playable_workspace(dir)
     begin
@@ -274,7 +274,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
             end
           end
         end
-      CR
+        CR
 
       # Wait for the live hot-swap log and verify hero accelerates to 60 m/s seamlessly
       # from its current position without restarting Preview!
@@ -317,7 +317,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
             end
           end
         end
-      CR
+        CR
       File.write(File.join(dir, "src", "plugins", "gravity_plugin.cr"), <<-CR)
         class GravityPlugin
           include Garnet::Plugin
@@ -330,7 +330,7 @@ describe "Playable Editor Preview with live dynamic plugins" do
             end
           end
         end
-      CR
+        CR
 
       x_before_tier2 = hero[Garnet::Scene::Components::Transform3D].position.x
       preview_wait_until do

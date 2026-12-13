@@ -3,6 +3,53 @@ require "file_utils"
 require "../src/garnet-scene-data/runtime"
 
 describe Garnet::SceneData::LoaderPlugin do
+  it "leaves unrelated scenes and media unopened when a player supplies a runtime catalog" do
+    root = File.join(Dir.tempdir, "garnet-catalog-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(root)
+    File.write(File.join(root, "jetty.json"), %({"version":1,"root":{"id":"mooring"}}))
+    assets = Garnet::Content::Manifest.new([
+      Garnet::Content::Asset.new("harbor", "jetty.json", kind: "scene"),
+      Garnet::Content::Asset.new("inland", "town.json", kind: "scene", guid: "town-guid"),
+      Garnet::Content::Asset.new("apple", "apple.glb", kind: "model"),
+    ])
+    world = Garnet::World.new
+    world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, assets))
+    registry = Garnet::SceneData::Registry.new
+    manager = Garnet::SceneData::SceneManager.new(world, registry)
+    manager.load("harbor")["mooring"].dead?.should be_false
+    registry.asset_kind?("apple").should eq("model")
+    registry.scene_assets.should contain("inland")
+    manager.database.should be_nil
+    # The far scene did not exist at startup. Its nested prefab is read
+    # when the scene is requested, even when using the GUID or path.
+    File.write(File.join(root, "town.json"), %({"version":1,"root":{"id":"town","children":[{"id":"pier","instance":"harbor"}]}}))
+    load = manager.load_async("town-guid")
+    deadline = Time.instant + 5.seconds
+    until load.done?
+      manager.poll
+      fail "Timed out loading town" if Time.instant > deadline
+      Fiber.yield
+    end
+    load.state.loaded?.should be_true
+    (load.scene || fail "Missing town").instance["pier"].dead?.should be_false
+    manager.load("town.json")["town"].dead?.should be_false
+    registry.replace_scene_asset("inland", %({"version":1,"root":{"id":"lighthouse"}}))
+    manager.load("inland")["lighthouse"].dead?.should be_false
+  ensure
+    world.try &.close
+    FileUtils.rm_rf(root) if root
+  end
+
+  it "rejects a scene alias that could load two different scenes" do
+    assets = Garnet::Content::Manifest.new([
+      Garnet::Content::Asset.new("port", "harbor.json", kind: "scene"),
+      Garnet::Content::Asset.new("harbor.json", "village.json", kind: "scene"),
+    ])
+    expect_raises(ArgumentError, "Ambiguous scene reference harbor.json") do
+      Garnet::SceneData::RuntimeCatalog.new(Dir.current, assets)
+    end
+  end
+
   it "starts with the plugin's scene, then GARNET_SCENE, then the scene a build profile compiled in" do
     plugin = Garnet::SceneData::LoaderPlugin
     plugin.startup_scene("menu", "debug_room", "title").should eq "menu"
