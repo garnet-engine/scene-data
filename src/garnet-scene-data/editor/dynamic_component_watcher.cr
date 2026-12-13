@@ -1,8 +1,20 @@
 require "json"
 require "file_utils"
 require "./project"
+require "./dynamic_worker"
 
 module Garnet::Editor
+  # Both single-threaded CLI entry points require the same output adapter.
+  module DynamicWorkerBinary
+    def self.current?(target : String, source : String) : Bool
+      return false unless File.file?(target) && File.file?(source)
+      built = File.info(target).modification_time
+      return false if File.info(source).modification_time > built
+      shared = File.join(File.dirname(source), "worker_output.cr")
+      !File.file?(shared) || File.info(shared).modification_time <= built
+    end
+  end
+
   # Manages one active `garnet-component-loader` child process plus a pre-warmed
   # standby process for fast Tier 2 reloads without memory accumulation.
   #
@@ -38,66 +50,12 @@ module Garnet::Editor
       elapsed_ms : Float64,
       full_sync : Bool
 
-    private class WorkerProcess
-      getter process : Process
-      getter boot_ms : Float64
-      @closed = false
-
-      def initialize(@process : Process, @boot_ms : Float64)
-      end
-
-      def alive? : Bool
-        !@closed && !@process.terminated?
-      end
-
-      def rpc(payload : Hash(String, JSON::Any)) : JSON::Any?
-        return unless alive?
-        @process.input.puts(payload.to_json)
-        @process.input.flush
-        line = @process.output.gets
-        return unless line
-        JSON.parse(line)
-      rescue IO::Error | JSON::ParseException
-        nil
-      end
-
-      def close : Nil
-        return if @closed
-        @closed = true
-        begin
-          unless @process.terminated?
-            @process.input.puts(%({"cmd":"quit"}))
-            @process.input.flush
-          end
-        rescue IO::Error
-        end
-        begin
-          @process.input.close
-        rescue IO::Error
-        end
-        begin
-          @process.output.close
-        rescue IO::Error
-        end
-        unless @process.terminated?
-          begin
-            @process.terminate(graceful: false)
-          rescue RuntimeError | IO::Error
-          end
-        end
-        begin
-          @process.wait
-        rescue RuntimeError | IO::Error
-        end
-      end
-    end
-
     getter loader_path : String
     getter crystal_path : String
     getter last_boot_ms : Float64 = 0.0
 
-    @active : WorkerProcess? = nil
-    @standby : WorkerProcess? = nil
+    @active : DynamicWorker? = nil
+    @standby : DynamicWorker? = nil
     @standby_thread : Garnet::OwnerThread? = nil
     @standby_lock = Thread::Mutex.new
     @standby_warming = false
@@ -192,7 +150,7 @@ module Garnet::Editor
     end
 
     private def handle_tier2_batch_error(
-      candidate : WorkerProcess,
+      candidate : DynamicWorker,
       expanded_path : String,
       expanded_all : Array(String),
       cresp : JSON::Any,
@@ -252,7 +210,7 @@ module Garnet::Editor
       standby.try &.close
     end
 
-    private def load_batch_on(worker : WorkerProcess, files : Array(String)) : JSON::Any?
+    private def load_batch_on(worker : DynamicWorker, files : Array(String)) : JSON::Any?
       worker.rpc({
         "cmd"   => JSON::Any.new("load_all"),
         "files" => JSON::Any.new(files.map { |path| JSON::Any.new(path) }),
@@ -296,7 +254,7 @@ module Garnet::Editor
       @active = nil
     end
 
-    private def acquire_active : WorkerProcess
+    private def acquire_active : DynamicWorker
       if existing = @active
         return existing if existing.alive?
         existing.close
@@ -305,7 +263,7 @@ module Garnet::Editor
       @active = take_or_spawn_worker
     end
 
-    private def swap_to_fresh_active : WorkerProcess
+    private def swap_to_fresh_active : DynamicWorker
       old = @active
       fresh = take_or_spawn_worker
       @active = fresh
@@ -313,7 +271,7 @@ module Garnet::Editor
       fresh
     end
 
-    private def take_or_spawn_worker : WorkerProcess
+    private def take_or_spawn_worker : DynamicWorker
       ready = @standby_lock.synchronize do
         s = @standby
         @standby = nil
@@ -360,23 +318,10 @@ module Garnet::Editor
       @standby_lock.synchronize { @standby_thread = thread }
     end
 
-    private def spawn_worker : WorkerProcess
-      proc = Process.new(
-        @loader_path,
-        env: {"CRYSTAL_PATH" => @crystal_path},
-        input: Process::Redirect::Pipe,
-        output: Process::Redirect::Pipe,
-        error: Process::Redirect::Close,
-      )
-      line = proc.output.gets
-      unless line
-        proc.wait rescue nil
-        raise IO::Error.new("garnet-component-loader exited before becoming ready")
-      end
-      msg = JSON.parse(line)
-      boot_ms = msg["boot_ms"]?.try(&.as_f?) || 0.0
-      @last_boot_ms = boot_ms
-      WorkerProcess.new(proc, boot_ms)
+    private def spawn_worker : DynamicWorker
+      worker = DynamicWorker.start(@loader_path, @crystal_path)
+      @last_boot_ms = worker.boot_ms
+      worker
     end
 
     private def parse_response(resp : JSON::Any?, *, default_tier : Int32, elapsed_ms : Float64, full_sync : Bool) : Update
@@ -546,7 +491,7 @@ module Garnet::Editor
         bin_name = {% if flag?(:win32) %} "garnet-component-loader.exe" {% else %} "garnet-component-loader" {% end %}
         target = File.join(checkout, ".garnet", "bin", bin_name)
 
-        if File.file?(target) && File.file?(source) && File.info(target).modification_time >= File.info(source).modification_time
+        if DynamicWorkerBinary.current?(target, source)
           return target
         end
 

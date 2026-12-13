@@ -1767,5 +1767,8 @@ helpers in child processes. Use a Garnet checkout with sibling CLI, math,
 color, reflect, jobs, ECS, input and scene shards. The helpers are compiled
 without the multithreading flags and need LLVM development libraries. Set
 `LLVM_CONFIG` if needed, or point `GARNET_COMPONENT_LOADER` and
-`GARNET_PREVIEW_RUNNER` at prebuilt helpers. CI builds both from the same
-sources installed by Shards.
+`GARNET_PREVIEW_RUNNER` at prebuilt helpers. The editor rebuilds cached helpers
+when their entry point or shared `cli/src/worker_output.cr` changes. CI builds
+both from the same sources installed by Shards. Each child keeps its pipes on
+one fiber while a standby moves from the background loader to the editor.
+The worker must send a `ready` event before it can be used.

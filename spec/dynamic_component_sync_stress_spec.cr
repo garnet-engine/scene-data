@@ -6,6 +6,16 @@ require "../src/garnet-scene-data/editor/workspace"
 
 # Exercise the real child termination path on both Windows and POSIX.
 class Garnet::Editor::DynamicComponentClient
+  # Force the handoff. Without this join a fast test may start a fresh
+  # worker on the caller while the standby is still booting.
+  def prepare_standby_for_spec : Int64
+    warm_standby_async
+    thread = @standby_lock.synchronize { @standby_thread } || raise "Standby did not start"
+    thread.join
+    worker = @standby_lock.synchronize { @standby } || raise "Standby did not become ready"
+    worker.process.pid
+  end
+
   def crash_loader_for_spec : Nil
     worker = @active || raise "No active loader to terminate"
     worker.process.terminate(graceful: false)
@@ -224,8 +234,10 @@ describe "Dynamic component synchronization stress & resilience" do
         end
         CR
 
+      standby_pid = client.prepare_standby_for_spec
       u1 = client.load_all([a_enemy, z_types])
       u1.errors.should be_empty
+      client.active_pid.should eq standby_pid
       # Only Enemy is a component; HitBox (role: :record) should NOT appear as top-level component
       u1.types.map(&.id).should eq ["game.enemy"]
       u1.types.first.fields.find!(&.key.==("damage_kind")).options.should eq ["fire", "ice"]
@@ -329,9 +341,8 @@ describe "Dynamic component synchronization stress & resilience" do
       u7.errors.should be_empty
       u7.full_sync.should be_true
       u7.types.map(&.id).should eq ["game.enemy"]
-
-      client.close
     ensure
+      client.try &.close
       FileUtils.rm_rf(dir)
     end
   end
