@@ -1,6 +1,50 @@
 require "json"
 
 module Garnet::Editor
+  # Both single-threaded CLI entry points require the same output adapter.
+  module DynamicWorkerBinary
+    private def self.current?(target : String, source : String) : Bool
+      return false unless File.file?(target)
+      built = File.info(target).modification_time
+      return false if File.info(source).modification_time > built
+      shared = File.join(File.dirname(source), "worker_output.cr")
+      !File.file?(shared) || File.info(shared).modification_time <= built
+    end
+
+    def self.build(source : String, target : String, description : String, release : Bool, &on_log : Bool, String ->) : String?
+      return target if current?(target, source)
+      on_log.call(false, "Building dynamic #{description}...")
+      dir = File.dirname(target)
+      Dir.mkdir_p(dir)
+      staging = File.tempname("garnet-worker", ".tmp#{File.extname(target)}", dir: dir)
+      log = "#{staging}.log"
+      args = ["build", source, "-o", staging, "--no-debug"]
+      args << "--release" if release
+
+      # MSVC can leave background helpers holding inherited pipe handles.
+      # A file lets us finish as soon as the compiler exits.
+      status = File.open(log, "w") do |file|
+        Process.run("crystal", args, output: Process::Redirect::Close, error: file)
+      end
+      if status.success? && File.file?(staging)
+        File.rename(staging, target)
+        on_log.call(false, "Dynamic #{description} built")
+        return target
+      end
+      diagnostics = File.read(log)
+      first_error = diagnostics.lines.find(&.includes?("Error:")) || diagnostics.strip
+      on_log.call(true, "Failed to build dynamic #{description}: #{first_error}")
+      nil
+    ensure
+      File.delete?(staging) if staging
+      begin
+        File.delete?(log) if log
+      rescue File::Error
+        # A compiler helper can still own the log on Windows.
+      end
+    end
+  end
+
   # Keep process creation, pipe I/O and reaping in one long-lived fiber.
   # Windows binds asynchronous pipes to the creating context's completion
   # port. The isolated thread warming a standby exits before its first RPC.

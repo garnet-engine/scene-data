@@ -37,6 +37,21 @@ describe "Dynamic editor worker cache" do
       Garnet::Editor::DynamicComponentWatcher.ensure_loader_binary(checkout, release: false) { |_, msg| logs << msg }.should eq loader
       Garnet::Editor::DynamicPreviewBridge.ensure_runner_binary(checkout, release: false) { |_, msg| logs << msg }.should eq runner
       logs.should be_empty
+
+      # A broken edit must report the compiler's error and leave the last
+      # usable binary in place, without publishing a partial replacement.
+      previous = loader || fail "Missing previously built loader"
+      File.touch(previous, old)
+      File.write(File.join(src, "worker_output.cr"), "missing_worker_helper\n")
+      result = Garnet::Editor::DynamicComponentWatcher.ensure_loader_binary(checkout, release: false) do |error, msg|
+        logs << msg if error
+      end
+      result.should be_nil
+      logs.size.should eq 1
+      logs.first.should contain("missing_worker_helper")
+      output = IO::Memory.new
+      Process.run(previous, output: output).success?.should be_true
+      output.to_s.strip.should eq "updated"
     ensure
       overrides.each { |key, value| ENV[key] = value if value }
       FileUtils.rm_rf(checkout)
