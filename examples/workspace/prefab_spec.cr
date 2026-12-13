@@ -134,6 +134,20 @@ describe "placed scenes in the editor" do
       saved["root"]["instance"].should eq("workshop.beacon")
       saved["root"]["added_nodes"]["stand"][0]["id"].should eq("bolt")
 
+      # The source knows every scene that places it: the placement lists
+      # the others, the asset inspector all of them, and MCP says too.
+      session.scenes_placing("workshop.beacon").should eq(%w[workshop.main workshop.tall_beacon])
+      overrides = PrefabFixture.call(editor, url, "get_overrides", {"node" => JSON::Any.new("signal")})["structuredContent"]
+      overrides["placed_in"].as_a.map(&.as_s).should eq(%w[workshop.main workshop.tall_beacon])
+      editor.select_node("signal")
+      shown = editor.frame(1260_f32, 2400_f32)
+      shown.find(test_id: "placed-in:workshop.tall_beacon").size.should eq(1)
+      shown.find(test_id: "placed-in:workshop.main").should be_empty
+      editor.inspect_asset("workshop.beacon")
+      shown = editor.frame(1260_f32, 2400_f32)
+      shown.find(test_id: "placed-in:workshop.main").size.should eq(1)
+      shown.find(test_id: "placed-in:workshop.tall_beacon").size.should eq(1)
+
       applied = PrefabFixture.call(editor, url, "apply_to_source", {"node" => JSON::Any.new("signal")})
       applied["isError"].as_bool.should be_false
       applied["structuredContent"]["source"].should eq("workshop.beacon")
@@ -142,6 +156,42 @@ describe "placed scenes in the editor" do
       stand = PrefabFixture.beacon(root)["root"]["children"].as_a.find!(&.["id"].==("stand"))
       stand["children"][0]["id"].should eq("bolt")
       editor.document.instance_overrides("signal").try(&.as_h.empty?).should be_true
+    end
+  end
+
+  it "edits a source scene in the context of the scene placing it" do
+    with_prefab_project do |editor, _url, _root, session|
+      router = Garnet::UI::Router.new
+      editor.select_node("signal/lamp")
+      PrefabFixture.click(editor, router, "edit-in-context")
+      session.active_id.should eq("workshop.beacon")
+      editor.editing_context.should eq({"workshop.main", "signal"})
+      backdrop = editor.viewport.backdrop || fail "No backdrop"
+      backdrop.placement.should eq("signal")
+      shown = editor.frame(1260_f32, 820_f32)
+      shown.find(test_id: "exit-context").size.should eq(1)
+      # The backdrop leaves the placement out only while it draws.
+      backdrop.instance["signal"][Garnet::Scene::Components::Visibility]?.should be_nil
+      # Picking sees only the edited scene's nodes.
+      view = editor.viewport.scene_view || fail "No scene drawn"
+      view.draws.map(&.[0]).uniq!.each { |id| editor.document.preview[id]?.should_not be_nil }
+
+      # Edits land in the source and show in the placing scene.
+      editor.document.apply(Garnet::SceneData::Operation.set("lamp", PrefabFixture::MESH, "g", JSON::Any.new(0.8)))
+      PrefabFixture.click(editor, router, "exit-context")
+      session.active_id.should eq("workshop.main")
+      editor.selection.should eq("signal")
+      editor.editing_context.should be_nil
+      editor.viewport.backdrop.should be_nil
+      editor.document.property?("signal/lamp", PrefabFixture::MESH, "g").should eq(JSON::Any.new(0.8))
+
+      # Switching to another scene leaves the context too.
+      editor.run_command("scene.edit_in_context").should be_true
+      editor.editing_context.should_not be_nil
+      editor.open_scene("workshop.main")
+      editor.frame(1260_f32, 820_f32)
+      editor.editing_context.should be_nil
+      router.close
     end
   end
 

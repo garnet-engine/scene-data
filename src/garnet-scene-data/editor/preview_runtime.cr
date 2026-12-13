@@ -72,10 +72,13 @@ class Garnet::Editor::Workspace
     operations
   end
 
-  # Enables or disables the Preview world's systems named *name*.
+  # Enables or disables the Preview world's systems named *name* (native or dynamic).
   def set_preview_system(name : String, enabled : Bool) : Nil
     schedule = preview_schedule || raise ArgumentError.new("Start Preview to change its systems")
     found = enabled ? schedule.enable(name) : schedule.disable(name)
+    unless found
+      found = @dynamic_preview.try(&.set_system(name, enabled)) || false
+    end
     raise ArgumentError.new("Preview has no system #{name}") unless found
     log("#{enabled ? "Enabled" : "Disabled"} Preview system #{name}")
     @runtime_seen = nil
@@ -93,6 +96,11 @@ class Garnet::Editor::Workspace
       entry = {"name" => JSON::Any.new(info.name), "phase" => JSON::Any.new(info.phase.to_s.underscore), "enabled" => JSON::Any.new(info.enabled)}
       info.last_duration.try { |span| entry["last_ms"] = JSON::Any.new(span.total_milliseconds.round(3)) }
       JSON::Any.new(entry)
+    end
+    @dynamic_preview.try &.systems.each do |dyn_sys|
+      entry = {"name" => JSON::Any.new(dyn_sys.name), "phase" => JSON::Any.new(dyn_sys.phase), "enabled" => JSON::Any.new(dyn_sys.enabled), "dynamic" => JSON::Any.new(true)}
+      dyn_sys.last_ms.try { |duration_ms| entry["last_ms"] = JSON::Any.new(duration_ms.round(3)) }
+      systems << JSON::Any.new(entry)
     end
     entities = runtime_rows(game).map do |(entity, depth)|
       entry = {"label" => JSON::Any.new(runtime_label(game, entity)), "depth" => JSON::Any.new(depth.to_i64),
@@ -114,7 +122,8 @@ class Garnet::Editor::Workspace
     game = viewport.game
     world = game.try(&.root.world)
     systems = world.try(&.schedule.systems.map { |info| {info.name, info.enabled} })
-    seen = { {world.try(&.entity_count), systems, viewport.paused?, selection}.hash, game }
+    dyn_systems = @dynamic_preview.try(&.systems.map { |info| {info.name, info.enabled} })
+    seen = { {world.try(&.entity_count), systems, dyn_systems, viewport.paused?, selection}.hash, game }
     stale = !game.nil? && !viewport.paused? && Time.instant - @runtime_built_at > RUNTIME_REFRESH
     return if seen == @runtime_seen && !stale
     @runtime_seen = seen
@@ -140,33 +149,79 @@ class Garnet::Editor::Workspace
     controls << button("Step", enabled: viewport.paused?, test_id: "runtime-step") { viewport.step }
     controls << button("Keep Values", variant: :quiet, enabled: !selection.nil?, test_id: "runtime-keep") { keep_runtime_values }
     panel << controls
-    panel << label("Systems", size: 14_f32)
-    schedule.systems.each do |info|
-      row = inline
-      name = info.name
-      row << label(name || "(unnamed)", muted: !info.enabled, size: 12_f32)
-      row << label(info.phase.to_s, muted: true, size: 11_f32)
-      info.last_duration.try { |span| row << label("#{span.total_milliseconds.round(2)} ms", muted: true, size: 11_f32) }
-      row << spacer
-      if name
-        row << button(info.enabled ? "On" : "Off", variant: :quiet, marked: info.enabled, test_id: "runtime-system:#{name}") do
-          set_preview_system(name, !info.enabled)
-        end
-      end
-      panel << row
+    columns = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 12_f32)))
+    columns << build_runtime_systems_column(schedule)
+    columns << build_runtime_entities_column(game)
+    panel << columns
+  end
+
+  private def build_runtime_systems_column(schedule : Garnet::Schedule) : Entity
+    systems_col = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 4_f32)))
+    systems_col << label("Systems", size: 14_f32)
+    systems_list = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 2_f32))
+    @dynamic_preview.try &.systems.each do |dyn_sys|
+      systems_list << build_dynamic_system_row(dyn_sys)
     end
+    native_systems = schedule.systems
+    user_native = native_systems.reject { |info| runtime_engine_system?(info.name) }
+    engine_native = native_systems.select { |info| runtime_engine_system?(info.name) }
+    (user_native + engine_native).each do |info|
+      systems_list << build_native_system_row(info)
+    end
+    systems_col << systems_list
+    systems_col
+  end
+
+  private def runtime_engine_system?(name : String?) : Bool
+    !!name && (name.starts_with?("garnet.") || name.starts_with?("input."))
+  end
+
+  private def build_dynamic_system_row(dyn_sys : E::DynamicPreviewClient::SystemInfo) : Entity
+    row = inline
+    row << label("#{dyn_sys.name} (dynamic)", muted: !dyn_sys.enabled, size: 12_f32)
+    row << label(dyn_sys.phase, muted: true, size: 11_f32)
+    dyn_sys.last_ms.try { |duration_ms| row << label("#{duration_ms.round(2)} ms", muted: true, size: 11_f32) }
+    row << spacer
+    sys_name = dyn_sys.name
+    sys_enabled = dyn_sys.enabled
+    row << button(sys_enabled ? "On" : "Off", variant: :quiet, marked: sys_enabled, test_id: "runtime-system:#{sys_name}") do
+      set_preview_system(sys_name, !sys_enabled)
+    end
+    row
+  end
+
+  private def build_native_system_row(info : Garnet::Schedule::SystemInfo) : Entity
+    row = inline
+    name = info.name
+    row << label(name || "(unnamed)", muted: !info.enabled, size: 12_f32)
+    row << label(info.phase.to_s, muted: true, size: 11_f32)
+    info.last_duration.try { |span| row << label("#{span.total_milliseconds.round(2)} ms", muted: true, size: 11_f32) }
+    row << spacer
+    if name
+      row << button(info.enabled ? "On" : "Off", variant: :quiet, marked: info.enabled, test_id: "runtime-system:#{name}") do
+        set_preview_system(name, !info.enabled)
+      end
+    end
+    row
+  end
+
+  private def build_runtime_entities_column(game : D::Instance) : Entity
+    entities_col = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 4_f32)))
     rows = runtime_rows(game)
-    panel << label("Entities (#{game.root.world.try(&.entity_count) || 0})", size: 14_f32)
+    entities_col << label("Entities (#{game.root.world.try(&.entity_count) || 0})", size: 14_f32)
+    entities_list = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 2_f32))
     rows.each do |(entity, depth)|
       node = game.node_id?(entity)
       text = "#{"  " * depth}#{runtime_label(game, entity)}"
       if node
-        panel << button(text, variant: :quiet, marked: node == selection, test_id: "runtime-entity:#{node}") { select_node(node) }
+        entities_list << button(text, variant: :quiet, marked: node == selection, test_id: "runtime-entity:#{node}") { select_node(node) }
       else
-        panel << label(text, muted: true, size: 12_f32)
+        entities_list << label(text, muted: true, size: 12_f32)
       end
     end
-    panel << label("Showing the first #{RUNTIME_ENTITY_LIMIT} entities", muted: true, size: 11_f32) if rows.size >= RUNTIME_ENTITY_LIMIT
+    entities_list << label("Showing the first #{RUNTIME_ENTITY_LIMIT} entities", muted: true, size: 11_f32) if rows.size >= RUNTIME_ENTITY_LIMIT
+    entities_col << entities_list
+    entities_col
   end
 
   # The Preview world's entities, depth first from each root (the scene

@@ -2,6 +2,7 @@ require "./mcp"
 require "./headless"
 require "./workspace"
 require "./profile_sessions"
+require "./release_tools"
 
 class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
@@ -26,10 +27,19 @@ class Garnet::Editor::Workspace
     together; list_jobs, get_job and cancel_job follow background jobs
     (bakes, simulations, batch work); data_schemas, get_data,
     create_data, import_csv and apply_operations with a document id also work
-    for data assets; get_preview, set_system and
-    keep_runtime_values inspect and steer the scene running in Preview;
-    list_profile_sessions, open_profile_session and get_profile_summary read
-    profiling sessions recorded by player builds; get_logs reads the console;
+    for data assets; start_preview, stop_preview, get_preview, set_system and
+    keep_runtime_values run, inspect and steer the scene in Preview (pass
+    profile: true to start_preview to record a live profile);
+    list_profile_sessions, open_profile_session, get_profile_summary,
+    get_profile_frames, find_hitches, get_profile_call_tree, get_profile_gpu
+    and get_profile_timeline explore recorded player .gprof sessions and live
+    Preview profiles (CPU call trees, caller stacks, GPU passes, VRAM, GC and
+    timing breakdowns), and pull_profile_sessions copies them off an Android
+    or iOS device or simulator; list_build_profiles, create_build_profile,
+    check_build_profile, build_profile, list_builds, get_build, run_build,
+    run_build_with_profiling and cancel_build drive saved build profiles
+    (edit them as documents with get_document and apply_document_operations)
+    and the build history; get_logs reads the console;
     get_ui and screenshot show what is on screen.
     Your changes appear in the editor immediately (values that changed glow
     when the user next sees them) and can be undone with the workspace.undo
@@ -77,7 +87,7 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + profile_capture_tools + release_tools
   end
 
   private def profile_tools : Array(MCP::Tool)
@@ -93,20 +103,151 @@ class Garnet::Editor::Workspace
         profile_errors { open_profile_session(path) }
         reply.call(MCP::Reply.json(profile_summary_json))
       end,
-      tool("get_profile_summary", "Statistics of a recorded profiling session: frame-time percentiles and histogram, hitches, " \
-                                  "per-system and per-phase times, render passes and draws, GC pauses, heap and allocation, " \
-                                  "jobs, markers and counters. Defaults to the session open in the Profiler.",
-        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session"},
+      tool("get_profile_summary", "Statistics of a recorded or live profiling session: frame-time percentiles and histogram, hitches, " \
+                                  "CPU execution contexts, per-system and per-phase times, GPU pass/draw summary, GC pauses, heap, " \
+                                  "VRAM usage, allocation, jobs, markers, counters, stack count, and budget violations. Defaults to " \
+                                  "the open session or live Preview buffer.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
          "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
          "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
-         "hitch_ms"   => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+         "range"      => {"type" => "object", "properties" => {
+           "start_frame" => {"type" => "integer", "minimum" => 0},
+           "end_frame"   => {"type" => "integer", "minimum" => 0},
+         }},
+         "platform" => {"type" => "string", "enum" => ["desktop", "ios", "android", "web", "*"],
+                        "description" => "Platform budget target to evaluate against"},
+         "hitch_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"}}) do |args, reply|
+        range = args["range"]?.try(&.as_h?)
+        from_frame = args["from_frame"]?.try(&.as_i?) || range.try(&.["start_frame"]?).try(&.as_i?)
+        to_frame = args["to_frame"]?.try(&.as_i?) || range.try(&.["end_frame"]?).try(&.as_i?)
         summary = profile_errors do
-          profile_summary_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?),
-            args["to_frame"]?.try(&.as_i?), args["hitch_ms"]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) })
+          profile_summary_json(args["path"]?.try(&.as_s?), from_frame, to_frame,
+            optional_float_arg(args, "hitch_ms"), args["platform"]?.try(&.as_s?))
         end
         reply.call(MCP::Reply.json(summary))
       end,
+      tool("get_profile_frames", "Per-frame timing and resource table for a recorded or live profiling session: interval_ms, " \
+                                 "cpu_work_ms, gpu_ms, unaccounted_ms, gc_pause_ms, heap_mb, allocated_kb, vram_mb, draws, " \
+                                 "triangles, and jobs. Filter by frame range and sort by interval, cpu, gpu, gc, alloc, vram, or index.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"},
+         "sort_by"    => {"type" => "string", "enum" => ["index", "interval", "cpu", "gpu", "gc", "alloc", "vram"],
+                       "description" => "Metric to sort frames by (default index)"},
+         "descending" => {"type" => "boolean", "description" => "Sort descending (defaults to false for index, true for metrics)"},
+         "limit"      => {"type" => "integer", "minimum" => 1, "maximum" => 500, "description" => "Max frames to return (default 50)"}}) do |args, reply|
+        result = profile_errors do
+          profile_frames_json(args["path"]?.try(&.as_s?), args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?),
+            sort_by: args["sort_by"]?.try(&.as_s?) || "index", descending: args["descending"]?.try(&.as_bool?),
+            limit: args["limit"]?.try(&.as_i?) || 50)
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_call_tree", "Hierarchical CPU call tree (Execution Context -> Phase -> System -> Nested Profile.measure -> " \
+                                    "Callers) with total_ms, self_ms, share_pct, and calls. Inspect a single frame, a frame range, " \
+                                    "or the full profile.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "frame"      => {"type" => "integer", "minimum" => 0, "description" => "Inspect one specific frame"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index (when frame is omitted)"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index (when frame is omitted)"},
+         "max_depth"  => {"type" => "integer", "minimum" => 1, "maximum" => 32, "description" => "Maximum tree depth (default 8)"},
+         "min_ms"     => {"type" => "number", "minimum" => 0, "description" => "Prune leaf nodes faster than this in ms (default 0.01)"}}) do |args, reply|
+        result = profile_errors do
+          profile_call_tree_json(args["path"]?.try(&.as_s?), args["frame"]?.try(&.as_i?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?),
+            max_depth: args["max_depth"]?.try(&.as_i?) || 8, min_ms: optional_float_arg(args, "min_ms") || 0.01)
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_gpu", "GPU pass execution queue and VRAM breakdown for a frame, frame range, or full profile: pass order, " \
+                              "GPU ms, CPU submit ms, share %, draws, instances, triangles, target size/MSAA/format, vertex vs " \
+                              "fragment GPU time, overdraw, and shader/material buckets.",
+        {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "frame"      => {"type" => "integer", "minimum" => 0, "description" => "Inspect one specific frame"},
+         "from_frame" => {"type" => "integer", "minimum" => 0, "description" => "First frame index (when frame is omitted)"},
+         "to_frame"   => {"type" => "integer", "minimum" => 0, "description" => "Last frame index (when frame is omitted)"}}) do |args, reply|
+        result = profile_errors do
+          profile_gpu_json(args["path"]?.try(&.as_s?), args["frame"]?.try(&.as_i?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("get_profile_timeline", "One frame of a recorded or live profiling session laid out in time: timing breakdown " \
+                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, thread lanes with every " \
+                                   "system, Profile.measure span, caller stack, GC pauses, markers, and GPU passes. Defaults to the slowest frame.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
+         "path"  => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"}}) do |args, reply|
+        timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
+        reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("find_hitches", "Ranked frame hitches exceeding threshold_ms with interval/CPU/GPU/GC/unaccounted breakdown, heap/alloc/VRAM, " \
+                           "top contributing CPU spans (with lane & caller stack), top GPU passes, markers, and root cause.",
+        {"threshold_ms" => {"type" => "number", "exclusiveMinimum" => 0, "description" => "Frames slower than this are hitches"},
+         "limit"        => {"type" => "integer", "minimum" => 1, "description" => "Maximum number of hitches to return"},
+         "path"         => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
+         "from_frame"   => {"type" => "integer", "minimum" => 0, "description" => "First frame index to include"},
+         "to_frame"     => {"type" => "integer", "minimum" => 0, "description" => "Last frame index to include"}}) do |args, reply|
+        limit = args["limit"]?.try(&.as_i?) || 20
+        result = profile_errors do
+          find_hitches_json(optional_float_arg(args, "threshold_ms"), limit, args["path"]?.try(&.as_s?),
+            args["from_frame"]?.try(&.as_i?), args["to_frame"]?.try(&.as_i?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
     ]
+  end
+
+  private def profile_capture_tools : Array(MCP::Tool)
+    [
+      tool("get_frame_capture", "Returns the Frame Debugger capture (.gframe model): ordered draw submission list, passes, " \
+                                "pipelines, shaders, bound textures, uniforms, and vertex/triangle counts for a frame.",
+        {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Optional frame number to capture or inspect"}}) do |args, reply|
+        reply.call(MCP::Reply.json(frame_capture_json(args["frame"]?.try(&.as_i?))))
+      end,
+      tool("compare_profile_sessions", "Compares a baseline .gprof session against the open session (or another path) with deltas.",
+        {"baseline_path" => {"type" => "string", "description" => "Baseline .gprof file; defaults to loaded baseline"},
+         "current_path"  => {"type" => "string", "description" => "Current .gprof file; defaults to open session or live buffer"}}) do |args, reply|
+        result = profile_errors do
+          compare_profile_sessions_json(args["baseline_path"]?.try(&.as_s?), args["current_path"]?.try(&.as_s?))
+        end
+        reply.call(MCP::Reply.json(result))
+      end,
+      tool("export_profile_trace", "Exports the open or live profiling session (plus latest frame dump) to Chrome/Perfetto JSON.",
+        {"path" => {"type" => "string", "description" => "Destination file path; defaults to .garnet/profile-trace.perfetto.json"}}) do |args, reply|
+        written = profile_errors { export_perfetto(args["path"]?.try(&.as_s?)) }
+        reply.call(MCP::Reply.json(JSON::Any.new({"path" => JSON::Any.new(written)})))
+      end,
+      tool("record_player_profile", "Builds and runs the project with -Dgarnet_profile (garnet run --profiling) and opens the recorded " \
+                                    ".gprof session when the player exits. Uses a saved build profile if available or the default target.",
+        {"profile" => {"type" => "string", "description" => "Optional saved build profile id"}}) do |args, reply|
+        record_player_profile(args["profile"]?.try(&.as_s?)) do |result|
+          reply_profile_job(reply, result, "Recording player profile failed")
+        end
+      end,
+      tool("pull_profile_sessions", "Copies the profiling sessions a profiling build (garnet build --profiling) recorded on a " \
+                                    "device into .garnet/profiles, as garnet profile pull does, and opens the newest in the " \
+                                    "Profiler. Uses adb (Android), devicectl (iOS devices) or simctl (simulators); runs as a job.",
+        {"platform" => {"type" => "string", "enum" => ["android", "ios", "ios-simulator"],
+                        "description" => "Defaults to the one platform with a connected device or booted simulator"},
+         "device" => {"type" => "string", "description" => "adb serial, device UDID or simulator UDID"},
+         "latest" => {"type" => "boolean", "description" => "Copy only the newest session"}}) do |args, reply|
+        pull_profile_sessions(args["platform"]?.try(&.as_s?), args["device"]?.try(&.as_s?),
+          latest: args["latest"]?.try(&.as_bool?) || false) do |result|
+          reply_profile_job(reply, result, "Pulling profile sessions failed")
+        end
+      end,
+    ]
+  end
+
+  private def optional_float_arg(args : Hash(String, JSON::Any), key : String) : Float64?
+    args[key]?.try { |value| value.as_f? || value.as_i?.try(&.to_f64) }
+  end
+
+  private def reply_profile_job(reply : Proc(MCP::Reply, Nil), result : JSON::Any | Exception, fallback : String) : Nil
+    case result
+    in JSON::Any then reply.call(MCP::Reply.json(result))
+    in Exception then reply.call(MCP::Reply.failure(result.message || fallback))
+    end
   end
 
   # Reports unreadable session files to the agent as tool errors.
@@ -150,7 +291,9 @@ class Garnet::Editor::Workspace
   private def library_tools : Array(MCP::Tool)
     operations_schema = {"type" => "array", "items" => {"type" => "object"},
                          "description" => "Asset operations: set_settings, set_platform_override, replace_settings, move, " \
-                                          "rename, trash, restore, reimport (see Garnet::Editor::AssetOperations)"}
+                                          "rename, trash, restore, reimport, move_folder, rename_folder, set_labels, " \
+                                          "replace_labels, apply_preset, compact_settings, add_files, remove_files " \
+                                          "(see Garnet::Editor::AssetOperations)"}
     [
       tool("find_assets", "Searches the project's assets: bare words match the path or logical ID; kind:, ext:, in: (folder), " \
                           "id:, uses:, usedby: and is:used|named|failed|stale|missing filter, and a leading - negates a term.",
@@ -212,11 +355,51 @@ class Garnet::Editor::Workspace
         trashed = JSON.parse(asset_session.database.trashed(library.trash_directory).to_json)
         reply.call(MCP::Reply.json(JSON::Any.new({"trashed" => trashed})))
       end,
+      tool("validate_assets", "Problems the project's validators find in its assets (unresolved references, failed imports, " \
+                              "sidecars repeating defaults or without an asset, and plugin rules), errors first. Each has a " \
+                              "domain and code and may carry fixes: asset operations to pass to apply_asset_operations.",
+        {"query" => {"type" => "string", "description" => "Words to match, and severity:error|warning|note, code: or validator: fields"},
+         "limit" => {"type" => "integer", "description" => "At most this many problems (default 200)"}}) do |args, reply|
+        asset_session
+        problems = mode_context.asset_problems
+        problems = E::AssetValidation.filter(problems, args["query"]?.try(&.as_s?) || "")
+        limit = args["limit"]?.try(&.as_i?) || 200
+        reply.call(MCP::Reply.json(JSON.parse({total: problems.size, problems: problems.first(limit)}.to_json)))
+      end,
+      tool("get_asset_library", "The project's import presets (settings to apply to assets of one kind with the apply_preset " \
+                                "operation) and saved searches (collections). Change them with apply_document_operations on " \
+                                "document #{E::AssetLibraryDocument::FILE} (ops set_preset, remove_preset, set_collection, remove_collection).") do |_args, reply|
+        document = asset_session.asset_library.document
+        sections = {"presets", "collections"}.to_h { |key| {key, document.tree[key]? || JSON::Any.new({} of String => JSON::Any)} }
+        reply.call(MCP::Reply.json(JSON::Any.new({"document" => JSON::Any.new(E::AssetLibraryDocument::FILE),
+                                                  "revision" => JSON::Any.new(document.revision.to_i64),
+                                                  "library"  => JSON::Any.new(sections)})))
+      end,
     ]
   end
 
   private def preview_tools : Array(MCP::Tool)
     [
+      tool("start_preview", "Starts the in-editor Preview of the open scene. Pass profile: true to capture a live profile into the " \
+                            "Profiler buffer (automatically switching to the Profiler tab when stopped).",
+        {"profile" => {"type" => "boolean", "description" => "Record a live profile during Preview (default false)"}}) do |args, reply|
+        profile = args["profile"]?.try(&.as_bool?) || false
+        profile ? play_with_profile : play
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "running"   => JSON::Any.new(!viewport.game.nil?),
+          "profiling" => JSON::Any.new(profile),
+          "mode"      => JSON::Any.new(mode),
+        })))
+      end,
+      tool("stop_preview", "Stops the running in-editor Preview. If started with profile: true, freezes the captured live profile " \
+                           "and opens it in the Profiler tab.") do |_args, reply|
+        stop
+        reply.call(MCP::Reply.json(JSON::Any.new({
+          "running"         => JSON::Any.new(!viewport.game.nil?),
+          "mode"            => JSON::Any.new(mode),
+          "captured_frames" => JSON::Any.new(@live_profiler.size.to_i64),
+        })))
+      end,
       tool("get_preview", "The scene running in Preview: whether it runs and is paused, its systems in dispatch order " \
                           "(name, phase, enabled, last run time) and its entities (scene node id, label, depth, components).") do |_args, reply|
         reply.call(MCP::Reply.json(preview_state))
@@ -247,7 +430,7 @@ class Garnet::Editor::Workspace
     [
       tool("get_overrides", "How a placed scene instance differs from its source: the placement's stored overrides " \
                             "(field overrides, removed and added nodes and components), and the scene operations that " \
-                            "apply_to_source would make to the source scene.", scope, ["node"]) do |args, reply|
+                            "apply_to_source would make to the source scene, and the scenes that place the same source (placed_in).", scope, ["node"]) do |args, reply|
         reply.call(MCP::Reply.json(overrides_json(args["node"].as_s, args["component"]?.try(&.as_s?), args["key"]?.try(&.as_s?))))
       end,
       tool("apply_to_source", "Applies a placed instance's overrides to its source scene (saving it) and reverts them in the " \
@@ -300,7 +483,11 @@ class Garnet::Editor::Workspace
     if origin
       placement = origin[0]
       result["placement"] = JSON::Any.new(placement)
-      result["source"] = JSON::Any.new(document.instance_asset(placement))
+      source = document.instance_asset(placement)
+      result["source"] = JSON::Any.new(source)
+      if source && (session = @project_session)
+        result["placed_in"] = JSON.parse(session.scenes_placing(source).to_json)
+      end
       result["overrides"] = document.instance_overrides(placement) || JSON::Any.new({} of String => JSON::Any)
       result["modified"] = JSON::Any.new(document.modified?(node))
       result["changes"] = JSON::Any.new(document.instance_changes(placement).map do |change|
@@ -355,7 +542,6 @@ class Garnet::Editor::Workspace
                raise ArgumentError.new("Pass a CSV path or csv text")
         count = file.document.import_csv(text, replace: replace)
         log("An agent imported #{count} row#{count == 1 ? "" : "s"} into #{file.reference}")
-        @data_seen = nil
         reply.call(MCP::Reply.json(data_json(file).tap { |result| result.as_h["rows_read"] = JSON::Any.new(count.to_i64) }))
       end,
       tool("export_csv", "A data table as CSV: an id column, then one column per field key.",
@@ -383,7 +569,8 @@ class Garnet::Editor::Workspace
                              "together with the registered document kinds.",
         {"kind" => {"type" => "string", "description" => "Filter by asset kind (see kinds in the response)"}}) do |args, reply|
         session = asset_session
-        entries = session.editable_assets(args["kind"]?.try(&.as_s?))
+        wanted = args["kind"]?.try(&.as_s?)
+        entries = wanted == E::BuildProfileDocument::KIND ? [] of Content::AssetDatabase::Entry : session.editable_assets(wanted)
         docs = entries.map do |entry|
           open_file = session.open_document?(entry.reference)
           item = {
@@ -398,8 +585,21 @@ class Garnet::Editor::Workspace
           end
           JSON::Any.new(item)
         end
+        if wanted.nil? || wanted == E::BuildProfileDocument::KIND
+          CLI::BuildProfile.ids(session.project.definition).each do |id|
+            reference = CLI::BuildProfile.reference(id)
+            open_file = session.open_document?(reference)
+            item = {"id" => JSON::Any.new(reference), "kind" => JSON::Any.new(E::BuildProfileDocument::KIND),
+                    "path" => JSON::Any.new(reference), "open" => JSON::Any.new(!open_file.nil?)}
+            if open_file
+              item["dirty"] = JSON::Any.new(open_file.dirty?)
+              item["revision"] = JSON::Any.new(open_file.asset_document.revision.to_i64)
+            end
+            docs << JSON::Any.new(item)
+          end
+        end
         reply.call(MCP::Reply.json(JSON::Any.new({
-          "kinds"     => JSON.parse(session.documents.kinds.to_json),
+          "kinds"     => JSON.parse((session.documents.kinds + [E::BuildProfileDocument::KIND]).to_json),
           "documents" => JSON::Any.new(docs),
         })))
       end,
@@ -420,14 +620,12 @@ class Garnet::Editor::Workspace
         {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
         file = asset_session.document(args["document"].as_s)
         undid = file.asset_document.undo
-        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
         reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["undid"] = JSON::Any.new(undid) }))
       end,
       tool("redo_document", "Redoes the last undone edit on an open editable asset document.",
         {"document" => {"type" => "string", "description" => "An asset id from list_documents"}}, ["document"]) do |args, reply|
         file = asset_session.document(args["document"].as_s)
         redid = file.asset_document.redo
-        @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
         reply.call(MCP::Reply.json(document_json(file).tap { |res| res.as_h["redid"] = JSON::Any.new(redid) }))
       end,
       tool("save_document", "Saves an open editable asset document to disk.",
@@ -459,7 +657,8 @@ class Garnet::Editor::Workspace
          "errors"     => {"type" => "boolean", "description" => "Return the kind's error codes instead of a schema"},
          "schema"     => {"type" => "string", "description" => "Optional sub-schema id (required for kind data)"}}, ["kind"]) do |args, reply|
         session = asset_session
-        type = session.documents[args["kind"].as_s]
+        kind = args["kind"].as_s
+        type = kind == E::BuildProfileDocument::KIND ? E::BuildProfileType.new(session.project.definition) : session.documents[kind]
         schema = if args["errors"]?.try(&.as_bool?)
                    type.error_catalog
                  elsif args["operations"]?.try(&.as_bool?)
@@ -488,7 +687,6 @@ class Garnet::Editor::Workspace
     ops = args["operations"].as_a
     expected = args["revision"]?.try(&.as_i64?).try(&.to_u64)
     inverse = doc.apply_json(ops, expected_revision: expected)
-    @data_seen = nil if E::DATA_KINDS.includes?(file.kind)
     log("An agent applied #{ops.size} #{file.kind} operation#{ops.size == 1 ? "" : "s"} to #{file.reference}")
     document_json(file, inverse: inverse)
   end
@@ -586,6 +784,11 @@ class Garnet::Editor::Workspace
         end
         select_nodes(ids)
         reply.call(MCP::Reply.json(JSON::Any.new({"selection" => JSON.parse(@nodes.ids.to_json)})))
+      end,
+      tool("find_nodes", "IDs of the open scene's nodes matching a hierarchy search: words match IDs and names, " \
+                         "t:word a component type or label (t:light), and -term negates.",
+        {"query" => {"type" => "string"}}, ["query"]) do |args, reply|
+        reply.call(MCP::Reply.json(JSON::Any.new({"ids" => JSON.parse(document.find_nodes(args["query"].as_s).to_json)})))
       end,
       tool("get_schema", "JSON Schema of this project's scene documents (scene), scene operations (operations), " \
                          "data assets of one data schema (data, with schema) or data operations (data_operations).",
