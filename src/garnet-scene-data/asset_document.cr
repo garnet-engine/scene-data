@@ -55,9 +55,12 @@ module Garnet::SceneData
     end
 
     # Side files: payloads too heavy for the JSON tree (meshes, baked
-    # lighting, height fields), saved beside the main file. Keys are suffixes
-    # the kind declares in `DocumentType#side_files`; values are the bytes
-    # to write. A declared suffix left out has its file removed on save.
+    # lighting, height fields, recorded takes), saved beside the main file.
+    # Keys are suffixes appended to the main file's path, each matching one
+    # of the kind's side-file patterns (`DocumentRegistry#side_files`), such
+    # as `".heights.bin"` or `".takes/intro.flac"`; values are the bytes to
+    # write. A side file on disk that the document no longer lists is
+    # removed on save.
     #
     # The editor writes side files with the main file as one `Editor::FileCommit`,
     # each stamped with the main file's revision (see `SideFile`), and
@@ -68,7 +71,8 @@ module Garnet::SceneData
     end
 
     # Receives the side files found next to the main file when the document
-    # is opened, keyed by suffix (missing ones are absent). Called once,
+    # is opened, keyed by suffix (missing ones are absent; a wildcard pattern
+    # contributes one key per matching file). Called once,
     # after `DocumentType#open`. Raise `Error` to reject them.
     def load_side_files(files : Hash(String, Bytes)) : Nil
     end
@@ -101,11 +105,13 @@ module Garnet::SceneData
       raise Error.new("Document kind #{kind} does not support creating blank documents")
     end
 
-    # Suffixes of the side files documents of this kind keep beside the main
-    # file (see `AssetDocument#side_files`), such as `".mesh.bin"` for
-    # `level.terrain.json.mesh.bin`. Each starts with a dot and holds only
-    # letters, digits, `.`, `_` and `-`. Pick suffixes no importer claims, or
-    # the asset database tracks the side files as assets of their own.
+    # Patterns of the side files documents of this kind keep beside the main
+    # file (see `AssetDocument#side_files` and `SideFile::Pattern`): a
+    # suffix appended to the main file's path, such as `".mesh.bin"` for
+    # `level.terrain.json.mesh.bin`, or a folder of them with `*` standing
+    # for one file name, such as `".takes/*.flac"`. Other shards add patterns
+    # to a kind with `DocumentRegistry#register_side_files`. The editor's
+    # asset database leaves side files out, so importers never claim them.
     def side_files : Array(String)
       [] of String
     end
@@ -175,10 +181,84 @@ module Garnet::SceneData
       payload
     end
 
-    # Raises `ArgumentError` unless *suffix* is a valid side-file suffix.
+    # Raises `ArgumentError` unless *suffix* names one valid side file: a
+    # pattern (see `Pattern`) without `*`.
     def self.check_suffix(suffix : String) : Nil
-      unless suffix.matches?(/\A\.[A-Za-z0-9._-]+\z/) && suffix != Content::AssetDatabase::SIDECAR
-        raise ArgumentError.new("Invalid side file suffix #{suffix.inspect}")
+      Pattern.check(suffix)
+      raise ArgumentError.new("Invalid side file suffix #{suffix.inspect}") if suffix.includes?('*')
+    end
+
+    # Which side files a document kind keeps beside a main file: a suffix
+    # appended to the main file's path. It starts with `.`, and its
+    # `/`-separated segments hold letters, digits, `.`, `_` and `-` (never
+    # `.` or `..` alone). The last segment may use `*` for any run of those
+    # characters not starting with `.`. So `".heights.bin"` names
+    # `hills.json.heights.bin`, and `".takes/*.flac"` names every FLAC file
+    # in the `hills.json.takes/` folder.
+    struct Pattern
+      NAME = "[A-Za-z0-9_-][A-Za-z0-9._-]*"
+
+      getter source : String
+      @regex : Regex
+      @trailing : Regex
+
+      def initialize(@source : String)
+        Pattern.check(@source)
+        body = @source.split('*').map { |part| Regex.escape(part) }.join(NAME)
+        @regex = Regex.new("\\A#{body}\\z")
+        @trailing = Regex.new("#{body}\\z")
+      end
+
+      # Raises `ArgumentError` unless *source* is a valid pattern.
+      def self.check(source : String) : Nil
+        segments = source.split('/')
+        valid = source.starts_with?('.') && !source.ends_with?(Content::AssetDatabase::SIDECAR) &&
+                segments.all? { |segment| segment.matches?(/\A[A-Za-z0-9._*-]+\z/) && !segment.in?(".", "..") } &&
+                segments[0...-1].none?(&.includes?('*'))
+        raise ArgumentError.new("Invalid side file pattern #{source.inspect}") unless valid
+      end
+
+      # Whether the pattern names more than one file.
+      def wildcard? : Bool
+        @source.includes?('*')
+      end
+
+      # Whether *suffix* names a side file of this pattern.
+      def matches?(suffix : String) : Bool
+        @regex.matches?(suffix) && !suffix.ends_with?(Content::AssetDatabase::SIDECAR)
+      end
+
+      # The main file *path* names a side file of, or nil when it names none.
+      def main_path(path : String) : String?
+        return unless match = @trailing.match(path)
+        main = path[0, match.begin(0)]
+        main if !main.empty? && !main.ends_with?('/') && matches?(path[main.size..])
+      end
+
+      # The suffixes of this pattern's side files beside main file *path*
+      # on disk, sorted.
+      def existing(path : String) : Array(String)
+        unless wildcard?
+          return File.file?(path + @source) ? [@source] : [] of String
+        end
+        directory = File.dirname(path + @source)
+        return [] of String unless Dir.exists?(directory)
+        base = File.basename(path)
+        slash = @source.rindex('/')
+        Dir.children(directory).compact_map do |name|
+          # A folder pattern lists the folder; otherwise the files beside
+          # the main file share its name.
+          suffix = slash ? @source[0, slash + 1] + name : (name[base.size..] if name.starts_with?(base))
+          suffix if suffix && matches?(suffix) && File.file?(path + suffix)
+        end.sort!
+      end
+
+      def ==(other : Pattern) : Bool
+        @source == other.source
+      end
+
+      def hash(hasher)
+        @source.hash(hasher)
       end
     end
   end

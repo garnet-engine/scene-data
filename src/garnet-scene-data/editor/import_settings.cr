@@ -231,7 +231,9 @@ module Garnet::Editor
   # An asset's sidecar opened for editing its import settings. Its
   # reference is the sidecar's asset path (`textures/hero.png.garnet.json`,
   # see `ProjectSession#sidecar_reference`); saving rewrites the sidecar's
-  # `settings`, keeping its GUID, kind and logical ID.
+  # `settings`, keeping its GUID, kind, logical ID, labels and any other
+  # field. Only a change to the settings on disk since they were opened
+  # stops a save: labels and IDs change in place without conflict.
   class SidecarFile
     include EditableFile
 
@@ -239,13 +241,13 @@ module Garnet::Editor
     getter reference : String, path : String, guid : String
     getter document : ImportSettingsDocument
     @saved : JSON::Any
-    @disk_revision : String
+    @disk_settings : JSON::Any?
 
     # *saved_hook* runs after each save that wrote the sidecar.
     def initialize(@reference : String, @path : String, @guid : String, @document : ImportSettingsDocument,
                    *, @saved_hook : Proc(Nil) = -> { })
       @saved = @document.tree
-      @disk_revision = Content::FileSource.new(@path).revision
+      @disk_settings = disk_settings
     end
 
     def kind : String
@@ -262,7 +264,7 @@ module Garnet::Editor
 
     def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
-      unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
+      unless File.file?(path) && disk_settings == @disk_settings
         raise IO::Error.new("#{path} changed on disk since it was opened")
       end
       sidecar = JSON.parse(File.read(path)).as_h? || raise IO::Error.new("#{path} is not a sidecar object")
@@ -271,11 +273,18 @@ module Garnet::Editor
       saved = @document.tree
       commit.write(path) { |file| file << value }
       -> do
-        @disk_revision = Content.sha256(value)
+        @disk_settings = saved
         @saved = saved
         @saved_hook.call
         nil
       end
+    end
+
+    # The settings the sidecar on disk holds, or nil when it can't be read.
+    private def disk_settings : JSON::Any?
+      JSON.parse(File.read(@path))["settings"]?
+    rescue IO::Error | JSON::ParseException
+      nil
     end
   end
 end

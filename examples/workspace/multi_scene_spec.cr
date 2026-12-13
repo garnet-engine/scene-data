@@ -89,14 +89,22 @@ describe "multi-document transactions in the editor" do
       editor.run_command("workspace.redo").should be_true
       {name.call("workshop.main", "crate"), name.call("workshop.beacon", "lamp")}.should eq({"Beacon crate", "Crate lamp"})
 
-      # An edit of its own in the beacon scene: Undo there acts on that edit,
-      # and the transaction can no longer be undone as a whole.
+      # An edit of its own in the beacon scene: Undo there acts on that edit.
+      # The scene is then back where the transaction left it, so the
+      # transaction still undoes as a whole.
       editor.open_scene("workshop.beacon")
       editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Lone lamp"))
       editor.run_command("workspace.undo").should be_true
       name.call("workshop.beacon", "lamp").should eq("Crate lamp")
       name.call("workshop.main", "crate").should eq("Beacon crate")
       editor.commands["transaction.undo"].enabled?.should be_true
+      editor.undo_transaction.try(&.label).should eq("Link crate and lamp")
+      name.call("workshop.main", "crate").should_not eq("Beacon crate")
+      name.call("workshop.beacon", "lamp").should_not eq("Crate lamp")
+      editor.redo_transaction.try(&.label).should eq("Link crate and lamp")
+
+      # An edit that stays: the transaction can no longer be undone as a whole.
+      editor.document.apply(Garnet::SceneData::Operation.rename("lamp", "Lone lamp"))
       expect_raises(Garnet::SceneData::Error, /changed since/) { editor.undo_transaction }
       editor.commands["transaction.undo"].enabled?.should be_false
     end

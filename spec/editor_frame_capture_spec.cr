@@ -32,6 +32,18 @@ describe Garnet::Editor::FrameCapture do
     capture.drawn.should eq(4)
   end
 
+  it "keeps an idle editor drawing until it queues the requested frame" do
+    capture = FC.new(30)
+    29.times do
+      capture.needs_frame?.should be_true
+      capture.frame_drawn.should be_false
+    end
+    capture.needs_frame?.should be_true
+    capture.frame_drawn.should be_true
+    capture.needs_frame?.should be_false
+    capture.frame_drawn.should be_false
+  end
+
   it "is done once the screenshot is saved" do
     dir = File.join(Dir.tempdir, "garnet-frame-capture-#{Process.pid}-#{Random.rand(100_000)}")
     capture = FC.new(1, dir)

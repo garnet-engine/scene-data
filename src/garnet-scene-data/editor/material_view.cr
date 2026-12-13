@@ -118,6 +118,7 @@ class Garnet::Editor::Workspace
     values["unlit"] = JSON::Any.new(true) if material.unlit?
     values["double_sided"] = JSON::Any.new(false) unless material.double_sided?
     values["casts_shadow"] = JSON::Any.new(false) unless material.casts_shadow?
+    values["uv_set"] = JSON::Any.new(material.uv_set.to_i64) unless material.uv_set == 0
     values
   end
 end

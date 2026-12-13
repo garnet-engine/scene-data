@@ -221,6 +221,7 @@ module Garnet::SceneData
       field.doc.try { |text| result["description"] = string(text) }
       result["readOnly"] = JSON::Any.new(true) if field.read_only?
       field.default.try { |value| result["default"] = value }
+      attach_garnet_extensions(result, field)
       if field.doc.nil? && (type = field.reference_type) && (field.kind.entity? || field.kind.asset?)
         result["description"] = string(field.kind.entity? ? "ID of a node with a #{type} component" : "ID of a #{type} asset")
       end
@@ -231,31 +232,74 @@ module Garnet::SceneData
       end
     end
 
+    private def self.attach_garnet_extensions(result : Hash(String, JSON::Any), field : Field) : Nil
+      field.group.try { |group| result["x-garnet-group"] = string(group) }
+      field.step.try { |step| result["x-garnet-step"] = JSON::Any.new(step) }
+      field.units.try { |units| result["x-garnet-units"] = string(units) }
+      if expr = field.visible_if_expr
+        result["x-garnet-visible-if"] = string(expr)
+      elsif cond = field.visible_if
+        result["x-garnet-visible-if"] = object({"field" => string(cond[0]), "equals" => cond[1]})
+      end
+    end
+
     private def self.value_schema(field : Field) : Hash(String, JSON::Any)
       kind = field.kind
-      if kind.vector2? || kind.vector3? || kind.color? || kind.quaternion?
-        vector_schema(field)
-      elsif kind.enum?
+      return vector_schema(field) if kind.components
+      collection_schema(field) || structured_schema(field) || scalar_schema(field)
+    end
+
+    private def self.collection_schema(field : Field) : Hash(String, JSON::Any)?
+      case field.kind
+      when .enum?
         {"enum" => strings(field.options || [] of String)}
-      elsif kind.array?
-        {"type" => string("array"), "items" => field.element.try { |element| field_schema(element) } || object({} of String => JSON::Any)}
-      elsif kind.record?
-        children = field.fields
-        {"type"       => string("object"),
-         "properties" => JSON::Any.new(children.to_h { |child| {child.key, field_schema(child)} }),
-         "required"   => strings(children.select { |child| child.required? && child.default.nil? }.map(&.key))}
-      else
-        scalar_schema(field)
+      when .bit_flags?
+        {"type" => string("array"), "items" => object({"enum" => strings(field.options || [] of String)}), "uniqueItems" => JSON::Any.new(true)}
+      when .array?, .set?
+        schema = {"type" => string("array"), "items" => field.element.try { |element| field_schema(element) } || object({} of String => JSON::Any)}
+        schema["uniqueItems"] = JSON::Any.new(true) if field.kind.set?
+        schema
+      when .map?
+        {"type" => string("object"), "additionalProperties" => field.element.try { |element| field_schema(element) } || object({} of String => JSON::Any)}
       end
+    end
+
+    private def self.structured_schema(field : Field) : Hash(String, JSON::Any)?
+      case field.kind
+      when .record?       then record_schema(field.fields)
+      when .tagged_union? then tagged_union_schema(field)
+      end
+    end
+
+    private def self.record_schema(children : Array(Field)) : Hash(String, JSON::Any)
+      {"type"       => string("object"),
+       "properties" => JSON::Any.new(children.to_h { |child| {child.key, field_schema(child)} }),
+       "required"   => strings(children.select { |child| child.required? && child.default.nil? }.map(&.key))}
+    end
+
+    private def self.tagged_union_schema(field : Field) : Hash(String, JSON::Any)
+      disc = field.tag_field || "type"
+      options = (field.variants || [] of VariantField).map do |variant|
+        props = {disc => object({"const" => string(variant.tag)})}
+        req = [disc]
+        variant.fields.each do |child|
+          props[child.key] = field_schema(child)
+          req << child.key if child.required? && child.default.nil?
+        end
+        object({"type" => string("object"), "properties" => JSON::Any.new(props), "required" => strings(req), "additionalProperties" => JSON::Any.new(false)})
+      end
+      {"oneOf" => JSON::Any.new(options)}
     end
 
     private def self.scalar_schema(field : Field) : Hash(String, JSON::Any)
       case field.kind
-      when .boolean?         then {"type" => string("boolean")}
-      when .number?          then bounded({"type" => string("number")}, field)
-      when .asset?, .entity? then {"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}
-      when .action?          then {"type" => string("object")}
-      else                        {"type" => string("string")}
+      when .boolean?                                           then {"type" => string("boolean")}
+      when .integer?                                           then bounded({"type" => string("integer")}, field)
+      when .number?, .time_span?                               then bounded({"type" => string("number")}, field)
+      when .asset?, .entity?, .persistent_ref?, .gameplay_tag? then {"type" => string("string"), "minLength" => JSON::Any.new(1_i64)}
+      when .tag_container?                                     then {"type" => string("array"), "items" => object({"type" => string("string"), "minLength" => JSON::Any.new(1_i64)})}
+      when .action?, .curve?, .gradient?                       then {"type" => string("object")}
+      else                                                          {"type" => string("string")}
       end
     end
 
@@ -263,7 +307,8 @@ module Garnet::SceneData
     private def self.vector_schema(field : Field) : Hash(String, JSON::Any)
       count = (field.kind.components || 0).to_i64
       low = field.kind.color? ? 3_i64 : count
-      items = field.kind.color? || field.kind.quaternion? ? {"type" => string("number")} : bounded({"type" => string("number")}, field)
+      elem_type = field.kind.i_vec2? ? "integer" : "number"
+      items = field.kind.color? || field.kind.quaternion? ? {"type" => string(elem_type)} : bounded({"type" => string(elem_type)}, field)
       {"type" => string("array"), "items" => JSON::Any.new(items), "minItems" => JSON::Any.new(low), "maxItems" => JSON::Any.new(count)}
     end
 
