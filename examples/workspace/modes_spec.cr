@@ -200,6 +200,45 @@ ensure
   editor.try &.close
 end
 
+it "keeps toolbar shortcuts and focused composer input out of running Preview" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  field = Garnet::UI::TextField.new("", ModesFixture.font, multiline: true)
+  node = Garnet::UI::Widgets.text_field(field)
+  editor.install_sidebar(node, poll: -> { nil }, close: -> { nil })
+  editor.mode_context.commands.register("fixture.toggle_agent", "Agent", keys: ["mod+shift+a"]) do
+    editor.show_sidebar(!editor.sidebar_open?)
+    node << Garnet::UI::RequestFocus.new if editor.sidebar_open?
+  end
+  editor.mode_context.contributions.toolbar_item("fixture.toggle_agent", "Agent")
+  editor.play
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.preview_keyboard?(router).should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router, repeat: true).should be_true
+  editor.sidebar_open?.should be_true
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.preview_keyboard?(router).should be_false
+  router.text_input("Where is Koa?").should be_true
+  field.buffer.text.should eq("Where is Koa?")
+  editor.dispatch_toolbar_shortcut("mod+a", router).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+g", router).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.preview_keyboard?(router).should be_true
+  editor.set_mode("code")
+  editor.preview_keyboard?(router).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  editor.sidebar_open?.should be_true
+  editor.open_command_palette
+  router.present(editor.frame(1440_f32, 900_f32))
+  router.modal?.should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_false
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
 it "idles with the sidebar composer focused and wakes for typing or a draft change" do
   editor = mode_editor
   router = Garnet::UI::Router.new

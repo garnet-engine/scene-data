@@ -558,6 +558,21 @@ class Garnet::Editor::Workspace
     ran
   end
 
+  # App-wide toolbar shortcuts are available from an editor field or a
+  # running Preview. Leave unmodified keys, modal dialogs and mode-specific
+  # bindings to the usual input path. Ignore repeat events for toggles.
+  def dispatch_toolbar_shortcut(chord : String, router : U::Router, *, repeat : Bool = false) : Bool
+    return false if router.modal? || !chord.starts_with?("mod+")
+    entry = @keymap.resolve(chord, @mode_id) || return false
+    return false if entry.mode
+    return false unless contributions.try(&.toolbar_items.any? { |item| item.mode.nil? && item.command == entry.id })
+    repeat || run_command(entry.id)
+  end
+
+  def preview_keyboard?(router : U::Router) : Bool
+    mode == "scenes" && docks.active?(:game) && !viewport.game.nil? && !viewport.paused? && !router.captures_keyboard?
+  end
+
   # Opens the command palette with the commands available now.
   def open_command_palette : Nil
     if previous = @command_palette

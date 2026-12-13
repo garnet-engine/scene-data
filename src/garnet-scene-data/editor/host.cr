@@ -1265,14 +1265,10 @@ rescue
           end
         end
 
-        preview_active = -> do
-          editor.mode == "scenes" && editor.docks.active?(:game) && !editor.viewport.game.nil? && !editor.viewport.paused?
-        end
-
         input = Garnet::Platform::UIInput.new(window, router, escape_closes: false,
           on_blur: -> { editor.viewport.blur_game_input },
           on_unhandled_key: ->(key : Garnet::Input::Key, transition : Garnet::Input::Transition, mods : Garnet::Input::Modifiers) {
-            if transition.press? && !preview_active.call
+            if transition.press? && !editor.preview_keyboard?(router)
               handle_shortcut(editor, key, mods)
             end
           },
@@ -1325,7 +1321,10 @@ rescue
             had_events = false
             window.poll_events do |event|
               had_events = true
-              if preview_active.call
+              if event.kind.key? && !event.transition.release? && (event.modifiers.super? || event.modifiers.control?)
+                next if editor.dispatch_toolbar_shortcut(chord(event.key, event.modifiers), router, repeat: event.transition.repeat?)
+              end
+              if editor.preview_keyboard?(router)
                 case event.kind
                 when .key?
                   router.blur if router.focused?
@@ -1382,7 +1381,7 @@ rescue
               next if last_idle_key && idle_key.call(fb_w, fb_h, lw, lh) == last_idle_key
             end
 
-            now_preview = preview_active.call
+            now_preview = editor.preview_keyboard?(router)
             if was_preview_active && !now_preview
               editor.viewport.blur_game_input
             end
