@@ -148,27 +148,31 @@ describe "Garnet::Editor::Workspace layout persistence and Yoga sidebar constrai
 
       # 3. Assets mode: customize folders & inspector extents + collapsed state.
       assets_mode = plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode)
-      assets_mode.restore_layout_state(JSON.parse(%({
-        "first": {"panels": ["folders"], "active": "folders", "collapsed": true},
-        "second": {
-          "first": {"panels": ["browser"], "active": "browser", "collapsed": false},
-          "second": {"panels": ["inspector"], "active": "inspector", "collapsed": false},
+      assets_mode.restore_layout_state(JSON.parse(<<-JSON))
+        {
+          "first": {"panels": ["folders"], "active": "folders", "collapsed": true},
+          "second": {
+            "first": {"panels": ["browser"], "active": "browser", "collapsed": false},
+            "second": {"panels": ["inspector"], "active": "inspector", "collapsed": false},
+            "vertical": false,
+            "priority": "first",
+            "extent": 350.0
+          },
           "vertical": false,
-          "priority": "first",
-          "extent": 350.0
-        },
-        "vertical": false,
-        "priority": "second",
-        "extent": 240.0
-      })))
+          "priority": "second",
+          "extent": 240.0
+        }
+        JSON
 
       # 4. Profiler mode: customize left sidebar & bottom detail extents + collapsed state.
       profiler_mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
-      profiler_mode.restore_layout_state(JSON.parse(%({
-        "sidebar_extent": 295.0,
-        "sidebar_collapsed": true,
-        "detail_extent": 310.0
-      })))
+      profiler_mode.restore_layout_state(JSON.parse(<<-JSON))
+        {
+          "sidebar_extent": 295.0,
+          "sidebar_collapsed": true,
+          "detail_extent": 310.0
+        }
+        JSON
 
       editor.frame(1440_f32, 900_f32)
       editor.close

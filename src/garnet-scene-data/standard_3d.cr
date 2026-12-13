@@ -259,7 +259,7 @@ module Garnet::SceneData
       end
 
       private def resolve_diffuse_probe(env_tex : G::Texture?) : G::DiffuseProbe3D?
-        return nil unless diffuse_probe_intensity > 0
+        return unless diffuse_probe_intensity > 0
         if hemisphere_enabled?
           G::DiffuseProbe3D.hemisphere(sky_color, horizon_color, ground_color, intensity: diffuse_probe_intensity)
         elsif env_tex

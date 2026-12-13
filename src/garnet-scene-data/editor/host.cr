@@ -1482,8 +1482,6 @@ rescue
                               game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
                               scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
                               {fb_w, fb_h, lw, lh, router.input_revision, scene_tex_ver, game_tex_ver, scene_jobs_done, editor.idle_state_key}.hash
-                            else
-                              nil
                             end
           end
         ensure

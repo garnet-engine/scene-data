@@ -152,7 +152,7 @@ module Garnet::Editor
     end
 
     private def apply_split_extent(split : Entity?, value : JSON::Any?) : Nil
-      return unless split && !split.dead?
+      return if !split || split.dead?
       return unless ext = value.try(&.as_f?).try(&.to_f32)
       return unless ext.finite? && ext >= 0_f32
       split.delete(U::Amount) if split[U::Amount]?
