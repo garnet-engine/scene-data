@@ -336,6 +336,9 @@ class Garnet::Editor::WorkshopViewport
     stop
     instance = registry.build(@document.to_json)
     world = Garnet::World.new
+    # Plugins may create an empty registry if the project one is missing.
+    # Streamed scene assets must resolve against the registry that built this instance.
+    world.add_resource(registry)
     world.adopt(instance.root)
     world.require_plugin(Garnet::Input::Plugin)
     world.require_plugin(Garnet::Scene::CameraFollow3DPlugin)

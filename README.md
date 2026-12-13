@@ -805,6 +805,10 @@ never ticks.
 
 ### Live values in Preview
 
+Preview and sandbox worlds receive the same `SceneData::Registry` used to
+build their scene before any setup callbacks run. Plugins can resolve
+streamed scenes and prefabs through `world.resource(Garnet::SceneData::Registry)`.
+
 Inspector fields are bound to their values (`UI::ValueBinding`) and kept in
 step by looking rather than being told. While Preview runs, a field shows
 the running scene's value. The registry reads it back from the live

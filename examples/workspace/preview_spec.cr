@@ -35,6 +35,23 @@ ensure
 end
 
 describe "the scene running in Preview" do
+  it "exposes the active project registry before plugins can create an empty one" do
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, PreviewFixture.font, "workshop-unused.json")
+    registry = editor.registry
+    registry.scene_asset("harbor", %({"version":1,"root":{"id":"pier"}}))
+    editor.preview_world_setup = ->(world : Garnet::World, _scene : Garnet::SceneData::Instance) do
+      live = world.resource(Garnet::SceneData::Registry) { Garnet::SceneData::Registry.new }
+      live.same?(registry).should be_true
+      live.scene_asset_source?("harbor").should_not be_nil
+      nil
+    end
+    editor.play
+    game = editor.viewport.game || fail "Preview did not start"
+    game.root.world.try(&.resource?(Garnet::SceneData::Registry)).should be(registry)
+  ensure
+    editor.try &.close
+  end
+
   it "takes edits without restarting and keeps values game code set" do
     with_preview do |editor, game|
       type = Garnet::Editor::Transform::TYPE

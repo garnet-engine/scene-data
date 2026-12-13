@@ -194,6 +194,7 @@ module Garnet::Editor
       stop
       instance = @registry.build(@document.to_json)
       world = Garnet::World.new
+      world.add_resource(@registry)
       @world_setup.try &.call(world)
       world.adopt(instance.root)
       @instance, @world = instance, world
