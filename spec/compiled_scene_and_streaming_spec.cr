@@ -120,3 +120,153 @@ describe Garnet::SceneData::CellStreamer do
     world.count(CompiledSceneSpec::Marker).should eq(2)
   end
 end
+
+describe Garnet::SceneData::CellStreamer do
+  it "spends a small mount budget at the focus before the neighboring cell registered first" do
+    registry = CompiledSceneSpec.registry
+    world = Garnet::World.new
+    streamer = Garnet::SceneData::CellStreamer.new(registry, max_entities_per_frame: 2, async: false)
+    neighbor = Garnet::SceneData::CellCoord.new(-1, 0)
+    near = Garnet::SceneData::CellCoord.new(0, 0)
+    streamer.register_cell(neighbor, CompiledSceneSpec.sample_scene("neighbor", 4))
+    streamer.register_cell(near, CompiledSceneSpec.sample_scene("near", 1))
+    streamer.update(world, 0_f32, 0_f32)
+    streamer.loaded_cells.should eq([near])
+    streamer.state(neighbor).mounting?.should be_true
+    streamer.unload_all(world)
+    world.count(CompiledSceneSpec::Marker).should eq(0)
+    world.close
+  end
+end
+
+describe Garnet::SceneData::CellStreamer do
+  it "builds cells on demand under the scene root and releases a partial mount on departure" do
+    registry = CompiledSceneSpec.registry
+    world = Garnet::World.new
+    parent = world.spawn
+    coord = Garnet::SceneData::CellCoord.new(-2, 0, 3)
+    streamer = Garnet::SceneData::CellStreamer.new(registry, parent: parent,
+      load_radius: 0, unload_radius: 1, max_entities_per_frame: 2, async: false)
+    built = 0
+    streamer.register_cell(coord) do
+      built += 1
+      registry.build(JSON.parse(CompiledSceneSpec.sample_scene("cliffs", 3)))
+    end
+
+    streamer.update(world, 0_f32, 0_f32)
+    built.should eq(0)
+    streamer.update(world, -65_f32, 0_f32, 193_f32)
+    built.should eq(1)
+    parent.children.size.should eq(1)
+    first = parent.children.first
+    first.children.size.should eq(1)
+    streamer.update(world, 0_f32, 0_f32)
+    first.dead?.should be_true
+    world.count(CompiledSceneSpec::Marker).should eq(0)
+    streamer.pending_count.should eq(0)
+
+    4.times { streamer.update(world, -65_f32, 0_f32, 193_f32) }
+    built.should eq(2)
+    streamer.loaded_cells.should eq([coord])
+    parent.children.first.children.size.should eq(3)
+    streamer.unload_all(world)
+    parent.children.size.should eq(0)
+    streamer.update(world, -65_f32, 0_f32, 193_f32)
+    built.should eq(3)
+    world.destroy(parent)
+    streamer.update(world, -65_f32, 0_f32, 193_f32)
+    streamer.pending_count.should eq(0)
+    world.count(CompiledSceneSpec::Marker).should eq(0)
+    world.close
+  end
+end
+
+describe Garnet::SceneData::CellStreamer do
+  it "forgets stale background loads and admits newly registered cells without moving the focus" do
+    registry = CompiledSceneSpec.registry
+    world = Garnet::World.new
+    parent = world.spawn
+    streamer = Garnet::SceneData::CellStreamer.new(registry, parent: parent, load_radius: 1)
+    # More sources than the number of coordinates covered by the load radius.
+    60.times do |i|
+      streamer.register_cell(Garnet::SceneData::CellCoord.new(i + 20, 0)) { raise "remote cell loaded" }
+    end
+    streamer.update(world, 0_f32, 0_f32)
+    here = Garnet::SceneData::CellCoord.new(0, 0)
+    streamer.register_cell(here) { registry.build(JSON.parse(CompiledSceneSpec.sample_scene("pier", 1))) }
+    streamer.update(world, 0_f32, 0_f32)
+    streamer.state(here).unloaded?.should be_false
+    streamer.update(world, -512_f32, 0_f32)
+    streamer.pending_count.should eq(0)
+    parent.children.size.should eq(0)
+    deadline = Time.instant + 5.seconds
+    until streamer.state(here).loaded?
+      raise "cell timed out" if Time.instant >= deadline
+      streamer.update(world, 0_f32, 0_f32)
+      Fiber.yield
+    end
+    parent.children.size.should eq(1)
+    world.count(CompiledSceneSpec::Marker).should eq(1)
+    world.close
+  end
+end
+
+describe Garnet::SceneData::CellStreamer do
+  it "changes view distance in place, preserving the focus even when stationary" do
+    registry = CompiledSceneSpec.registry
+    world = Garnet::World.new
+    parent = world.spawn
+    streamer = Garnet::SceneData::CellStreamer.new(registry, parent: parent, load_radius: 0, async: false)
+    5.times do |i|
+      streamer.register_cell(Garnet::SceneData::CellCoord.new(i, 0), CompiledSceneSpec.sample_scene("cell_#{i}", 1))
+    end
+    streamer.update(world, 0_f32, 0_f32)
+    focus = parent.children.first
+    streamer.set_radii(4)
+    streamer.update(world, 0_f32, 0_f32)
+    streamer.loaded_cells.size.should eq(5)
+    streamer.set_radii(1, 2)
+    streamer.update(world, 0_f32, 0_f32)
+    streamer.loaded_cells.size.should eq(3)
+    focus.dead?.should be_false
+    parent.children.first.should be(focus)
+    expect_raises(ArgumentError) { streamer.set_radii(-1) }
+    expect_raises(ArgumentError) { streamer.set_radii(4, 3) }
+    streamer.load_radius.should eq(1)
+    streamer.unload_radius.should eq(2)
+  ensure
+    world.try &.close
+  end
+end
+
+describe Garnet::SceneData::CellStreamer do
+  it "visits only the intersection with a large procedural grid, with explicit scene overrides" do
+    registry = CompiledSceneSpec.registry
+    world = Garnet::World.new
+    built = [] of Garnet::SceneData::CellCoord
+    streamer = Garnet::SceneData::CellStreamer.new(registry, cell_size: 1_f32, load_radius: 2, unload_radius: 2, async: false)
+    lower = Garnet::SceneData::CellCoord.new(-500_000, 0, -500_000)
+    upper = Garnet::SceneData::CellCoord.new(499_999, 0, 499_999)
+    streamer.register_grid(lower, upper) do |coord|
+      built << coord
+      Garnet::SceneData::Instance.new(Garnet::Entity.new, {} of String => Garnet::Entity)
+    end
+    origin = Garnet::SceneData::CellCoord.new(0, 0)
+    streamer.register_cell(origin, CompiledSceneSpec.sample_scene("port", 1))
+    streamer.update(world, 0_f32, 0_f32)
+    streamer.loaded_cells.size.should eq(25)
+    built.size.should eq(24)
+    built.should_not contain(origin)
+    world.count(CompiledSceneSpec::Marker).should eq(1)
+    streamer.update(world, -500_000_f32, 0_f32, -500_000_f32)
+    built.size.should eq(33)
+    built[24].should eq(lower)
+    streamer.loaded_cells.size.should eq(9)
+    world.count(CompiledSceneSpec::Marker).should eq(0)
+    streamer.update(world, -500_000_f32, 4_f32, -500_000_f32)
+    streamer.loaded_cells.should be_empty
+    expect_raises(ArgumentError) { streamer.register_grid(upper, lower) { raise "invalid grid" } }
+  ensure
+    world.try &.close
+  end
+end

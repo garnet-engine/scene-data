@@ -40,7 +40,42 @@ Graphical editing and reload policies can use the same schema metadata.
 
 Projects using `garnet-scene` can require `garnet-scene-data/transform3d` and call `Garnet::SceneData::Transform3D.register(registry)`. This registers the same position, rotation (degrees) and scale properties used by the editor, and constructs native scene Transform3D components at runtime.
 
+## Streaming a map
+
+Use `SceneData::CellStreamer` for grids of JSON scenes, compiled scenes or
+generated content. The optional `parent:` places the cells beneath a single
+scene root so its camera, lighting and visibility apply to every adopted
+subtree. Pass world X, zero and world Z for a horizontal map.
+
+```crystal
+cells = Garnet::SceneData::CellStreamer.new(registry, parent: level,
+  cell_size: 64_f32, load_radius: 2, unload_radius: 3, max_entities_per_frame: 12)
+cells.register_grid(Garnet::SceneData::CellCoord.new(-500, 0, -500),
+                    Garnet::SceneData::CellCoord.new(500, 0, 500)) do |coord|
+  registry.build(JSON.parse(File.read("map/#{coord.x}_#{coord.z}.json")))
+end
+cells.register_cell(Garnet::SceneData::CellCoord.new(4, 0, -1)) do
+  registry.build(JSON.parse(File.read("east-pier.json")))
+end
+cells.update(world, player.x, 0_f32, player.z)
+```
+
+Call `update` once per frame at a world boundary. A block returns a fresh,
+detached `Instance` on each visit and may run on a worker even after the
+player leaves. Keep World reads and writes out of it. Only cells in range
+start a load. Nearer ready cells mount first. The budget counts a root and
+its direct children, each with its entire subtree. Leaving the outer radius
+discards unfinished work and destroys any partial subtree. Call
+`unload_all(world)` to release a map before removing its scene.
+
+`register_grid` sets one inclusive range per streamer. Only its intersection
+with the load radius is enumerated. Individual registrations override the
+grid, as with the pier above. `set_radii(load, unload)` changes the view
+distance on the next update, retaining in-range instances even if the player
+has stopped moving.
+
 ## Annotated components
+
 
 Annotate a component and include `Garnet::SceneData::Authored`. The schema,
 decoder, encoder and live-edit binding are generated from the annotated
