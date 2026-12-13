@@ -834,6 +834,16 @@ component, **Keep Values** in the Runtime dock or the
 selection into the authored scene as one undoable edit. Agents get the same
 through `get_preview`, `set_system` and `keep_runtime_values`.
 
+### Workbench sidebar
+
+A `WorkbenchPlugin` can install a resizable right sidebar with
+`context.workspace.install_sidebar(panel, poll: ->{ refresh }, close: ->{ shutdown })`.
+The one workbench sidebar starts collapsed. Call `context.workspace.show_sidebar(true)`
+from a global toolbar command and `show_sidebar(false)` to return the space.
+Every mode, including plugin modes, occupies the remaining width. The sidebar
+stays mounted across mode switches. Keep `poll` cheap as it also runs when the
+editor is idle or the sidebar is collapsed. Release background work in `close`.
+
 ### Context and contributions
 
 Modes and plugins reach the running editor through their
