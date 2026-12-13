@@ -413,6 +413,27 @@ jobs run inline with the same results. The garnet-scene 3D plugins prepare
 models, terrain and foliage on workers too, so adopting a streamed scene
 stays cheap.
 
+### Starting a player from a manifest
+
+For a large world, add a read-only catalog before starting the World.
+
+```crystal
+manifest = Garnet::Content::Manifest.from_json(File.read(File.join(root, "manifest.json")))
+world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, manifest))
+```
+
+Use package-relative paths. Give scenes the kind `scene`, a unique ID and
+an optional GUID. The manager accepts any of the three as a scene reference.
+Prefab references use the registered ID. The catalog registers asset kinds
+and reads shared materials at startup. Loading or preloading a scene resolves
+its manifest dependencies and opens its source on demand. For asynchronous
+loads this work runs in the job. Media loaders still own the actual model,
+texture and audio data, so use the names your loaders expect.
+
+This path skips the editor database and import cache. The player needs
+runtime-ready files. Omit the resource for normal editor imports,
+validation and artifact generation.
+
 ## Asset database
 
 `registry.asset_database = database` makes `Field.asset` validation and
