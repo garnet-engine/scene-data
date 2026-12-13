@@ -51,11 +51,11 @@ module Garnet::Editor
       end
 
       def rpc(payload : Hash(String, JSON::Any)) : JSON::Any?
-        return nil unless alive?
+        return unless alive?
         @process.input.puts(payload.to_json)
         @process.input.flush
         line = @process.output.gets
-        return nil unless line
+        return unless line
         JSON.parse(line)
       rescue IO::Error | JSON::ParseException
         nil
@@ -343,21 +343,19 @@ module Garnet::Editor
       old_thread.try &.join
 
       thread = Garnet::OwnerThread.new("garnet-component-standby") do
-        begin
-          worker = spawn_worker
-          keep = @standby_lock.synchronize do
-            @standby_warming = false
-            if @closed.get || @standby
-              false
-            else
-              @standby = worker
-              true
-            end
+        worker = spawn_worker
+        keep = @standby_lock.synchronize do
+          @standby_warming = false
+          if @closed.get || @standby
+            false
+          else
+            @standby = worker
+            true
           end
-          worker.close unless keep
-        rescue
-          @standby_lock.synchronize { @standby_warming = false }
         end
+        worker.close unless keep
+      rescue
+        @standby_lock.synchronize { @standby_warming = false }
       end
       @standby_lock.synchronize { @standby_thread = thread }
     end
@@ -398,10 +396,8 @@ module Garnet::Editor
       types = [] of Garnet::Reflect::TypeInfo
       if arr = resp["types"]?.try(&.as_a?)
         arr.each do |entry|
-          begin
-            types << Garnet::Reflect::TypeInfo.from_json_any(entry)
-          rescue
-          end
+          types << Garnet::Reflect::TypeInfo.from_json_any(entry)
+        rescue
         end
       end
 
@@ -570,7 +566,7 @@ module Garnet::Editor
             File.delete?(staging)
             first_err = err_io.to_s.lines.find(&.includes?("Error:")) || err_io.to_s.strip
             on_log.call(true, "Failed to build dynamic component loader: #{first_err}")
-            return nil
+            return
           end
         end
       end
@@ -747,7 +743,7 @@ module Garnet::Editor
       loader = @loader_path ||= DynamicComponentWatcher.ensure_loader_binary(@checkout_root, release: @release_build) do |is_err, msg|
         push_log(is_err, msg)
       end
-      return nil unless loader
+      return unless loader
       cpath = @crystal_path ||= DynamicComponentWatcher.build_crystal_path(@project.root, @checkout_root)
       @client = DynamicComponentClient.new(loader, cpath)
     end

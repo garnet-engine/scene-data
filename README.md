@@ -1675,9 +1675,12 @@ tools:
 | `validate_assets`, `get_asset_library` | Problems the [validators](#asset-library-services) find, with quick fixes, and the project's import presets and collections |
 | `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
-| `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
+| `start_preview`, `stop_preview`, `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
 | `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
 | `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
+| `get_profile_frames`, `get_profile_call_tree`, `get_profile_gpu` | Inspect frame ranges, call trees and GPU passes |
+| `find_hitches`, `get_frame_capture`, `compare_profile_sessions` | Investigate long frames and compare recorded workloads |
+| `export_profile_trace`, `record_player_profile` | Export traces and start player captures |
 | `get_profile_timeline` | One frame of a session (default: the slowest) laid out in time: lanes per thread with each span's start and duration, GC, markers and passes |
 | `pull_profile_sessions` | Copy sessions off an Android device, iPhone/iPad or booted simulator into `.garnet/profiles/` and open the newest (answers when the job finishes) |
 | `list_build_profiles`, `create_build_profile`, `check_build_profile`, `build_profile`, `run_build`, `run_build_with_profiling`, `cancel_build`, `list_builds`, `get_build` | [Build profiles and releases](#build-profiles-and-releases): saved profiles (edit them with `get_document` / `apply_document_operations`, kind `build_profile`), prerequisite checks with fix-it hints, builds as jobs, the build history and reports |
@@ -1731,3 +1734,21 @@ scene transform component. Select a node in the hierarchy, edit its fields,
 and apply the changes to the live World preview. Add, move and delete nodes
 in the same scene document. Pass a scene JSON input path and a separate output
 path as positional arguments to show a Save button.
+
+## Testing the editor
+
+Opening a scene leaves the code linter idle. Opening Code or running
+`code.run_lint` starts the project lint pass.
+
+Run `crystal spec -Dpreview_mt -Dexecution_context` and then
+`crystal spec -Dpreview_mt -Dexecution_context examples/workspace` from
+this shard with its dependencies on `CRYSTAL_PATH`. The second suite
+registers fixture plugins and runs in its own process.
+
+The component reload and live preview specs run the CLI's Crystal interpreter
+helpers in child processes. Use a Garnet checkout with sibling CLI, math,
+color, reflect, jobs, ECS, input and scene shards. The helpers are compiled
+without the multithreading flags and need LLVM development libraries. Set
+`LLVM_CONFIG` if needed, or point `GARNET_COMPONENT_LOADER` and
+`GARNET_PREVIEW_RUNNER` at prebuilt helpers. CI builds both from the same
+sources installed by Shards.

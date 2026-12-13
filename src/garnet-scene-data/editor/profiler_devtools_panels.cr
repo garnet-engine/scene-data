@@ -90,8 +90,8 @@ module Garnet::Editor::Profiler
           pill << U::BoxStyle.new(fill: TRACK_PILL_BG, radius: 4_f32, border: U::Border.new(1_f32, TRACK_PILL_BORDER))
           pill << U::CursorHint.new(:hand)
           pill << U::Semantics.new(:button, "Clear execution context filter: #{track_name}", test_id: "profiler-track-scope-clear")
-          UI.build(pill, mode.context.font, text_size: 10.5_f32, text_color: Panels::FG) do |pg|
-            Panels.label(pg, "Context: #{track_name}  ×", size: 10.5_f32, color: Panels::FG)
+          UI.build(pill, mode.context.font, text_size: 10.5_f32, text_color: Panels::FG) do |panel_group|
+            Panels.label(panel_group, "Context: #{track_name}  ×", size: 10.5_f32, color: Panels::FG)
           end
           gui.add(pill)
         end
@@ -118,8 +118,8 @@ module Garnet::Editor::Profiler
       else
         btn << U::BoxStyle.new(fill: TAB_BAR_BG)
       end
-      UI.build(btn, font, text_size: 11.5_f32, text_color: active ? Panels::FG : Panels::MUTED) do |bg|
-        bg.label(label, size: 11.5_f32, color: active ? Panels::FG : Panels::MUTED, shrink: 0_f32)
+      UI.build(btn, font, text_size: 11.5_f32, text_color: active ? Panels::FG : Panels::MUTED) do |button_group|
+        button_group.label(label, size: 11.5_f32, color: active ? Panels::FG : Panels::MUTED, shrink: 0_f32)
       end
       gui.add(btn)
     end
@@ -154,14 +154,14 @@ module Garnet::Editor::Profiler
           grp_btn << U::CursorHint.new(:hand)
           grp_btn << Garnet::Editor::Button.new
           grp_btn << U::Current.new unless mode.activity_grouping.none?
-          UI.build(grp_btn, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |bg|
-            bg.label(mode.activity_grouping.label, size: 11.5_f32, color: Panels::FG, shrink: 0_f32)
+          UI.build(grp_btn, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |button_group|
+            button_group.label(mode.activity_grouping.label, size: 11.5_f32, color: Panels::FG, shrink: 0_f32)
             chev = U::Widgets.panel(U::Style.new(
               layout: L::Style.new(width: L::Length.points(8_f32), height: L::Length.points(8_f32),
                 align: :center, justify: :center, shrink: 0_f32),
             ))
             chev << U::Icon.new(CHEVRON_DOWN, Panels::MUTED)
-            bg.add(chev)
+            button_group.add(chev)
           end
           gui.add(grp_btn)
         end
@@ -218,15 +218,15 @@ module Garnet::Editor::Profiler
           left = U::Widgets.panel(U::Style.new(
             layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, basis: 0_f32, gap: 4_f32),
           ))
-          UI.build(left, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |lg|
+          UI.build(left, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |label_group|
             breakdown.each do |slice|
-              lg.row(gap: 8_f32, align: :center, shrink: 0_f32) do
-                add_color_swatch(lg, slice.color)
-                Panels.label(lg, slice.category, size: 11.5_f32, color: Panels::FG,
+              label_group.row(gap: 8_f32, align: :center, shrink: 0_f32) do
+                add_color_swatch(label_group, slice.color)
+                Panels.label(label_group, slice.category, size: 11.5_f32, color: Panels::FG,
                   test_id: "profiler-summary-cat:#{slice.category}")
-                lg.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-                Panels.label(lg, Panels.format_ms(slice.milliseconds), size: 11.5_f32, color: Panels::FG)
-                Panels.label(lg, "#{(slice.share * 100.0).round(1)}%", size: 11_f32, color: Panels::MUTED)
+                label_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+                Panels.label(label_group, Panels.format_ms(slice.milliseconds), size: 11.5_f32, color: Panels::FG)
+                Panels.label(label_group, "#{(slice.share * 100.0).round(1)}%", size: 11_f32, color: Panels::MUTED)
               end
             end
           end
@@ -270,29 +270,7 @@ module Garnet::Editor::Profiler
     ) : Nil
       UI.build(container, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |gui|
         if (pass_idx = mode.selected_gpu_pass_index) && (pass = gpu_passes.find { |item| item.index == pass_idx })
-          gpu_str = pass.gpu_ms.try { |ms| Panels.format_ms(ms) } || "n/a"
-          detail_parts = ["Selected GPU Pass: ##{pass.index + 1} #{pass.name}", "GPU #{gpu_str}", "CPU submit #{Panels.format_ms(pass.cpu_ms)}"]
-          if dump = pass.dump
-            if dump.width > 0 && dump.height > 0
-              msaa = dump.msaa > 1 ? " #{dump.msaa}x" : ""
-              detail_parts << "#{dump.width}x#{dump.height}#{msaa} #{dump.format}"
-            end
-            if (vtx = dump.vertex_gpu_milliseconds) && (frag = dump.fragment_gpu_milliseconds)
-              detail_parts << "vtx #{Panels.format_ms(vtx)} / frag #{Panels.format_ms(frag)}"
-            end
-            if (od = dump.overdraw) && od > 0.05
-              detail_parts << "#{od}x overdraw"
-            end
-          end
-          Panels.label(gui, detail_parts.join("  ·  "), size: 11.5_f32, color: Panels::ORANGE, test_id: "profiler-selected-gpu-pass")
-          Panels.label(gui, "#{pass.draws} draws  ·  #{pass.instances} inst  ·  #{CanvasDraw.format_count(pass.triangles)} tris",
-            size: 11_f32, color: Panels::MUTED)
-          if (dump = pass.dump) && !dump.materials.empty?
-            dump.materials.first(6).each do |mat|
-              Panels.label(gui, "#{mat.name}  (#{mat.draws}d · #{mat.instances}i · #{CanvasDraw.format_count(mat.triangles)} tris)",
-                size: 10.5_f32, color: Panels::FG, test_id: "profiler-material:#{mat.name}")
-            end
-          end
+          add_gpu_pass_details(gui, pass)
         elsif sel = mode.selected_timeline_item
           Panels.label(gui, "Selected: #{sel.name}", size: 12_f32, color: Panels::CYAN, test_id: "profiler-summary-selected")
           Panels.label(gui, "Context: #{sel.lane_name}  ·  Phase: #{sel.phase}", size: 11_f32, color: Panels::MUTED)
@@ -314,25 +292,55 @@ module Garnet::Editor::Profiler
             size: 11_f32, color: Panels::MUTED)
         end
 
-        if tex = frame_texture
-          preview = U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(height: L::Length.points(96_f32), shrink: 0_f32),
-          ))
-          preview << U::Semantics.new(:image, "Captured Frame Snapshot", test_id: "profiler-summary-frame-image")
-          preview << U::ContentPaint.new do |canvas, width, height|
-            CanvasDraw.fill_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BG_DARK)
-            if tex.width > 0 && tex.height > 0 && width > 4_f32 && height > 4_f32
-              scale = {(width - 4_f32) / tex.width, (height - 4_f32) / tex.height}.min
-              dw = tex.width * scale
-              dh = tex.height * scale
-              canvas.save do
-                canvas.translate((width - dw) * 0.5_f32, (height - dh) * 0.5_f32)
-                canvas.draw_image(G::TextureRegion.new(tex), dw, dh)
-              end
+        add_frame_preview(gui, frame_texture)
+      end
+    end
+
+    private def self.add_frame_preview(gui, frame_texture) : Nil
+      if tex = frame_texture
+        preview = U::Widgets.panel(U::Style.new(
+          layout: L::Style.new(height: L::Length.points(96_f32), shrink: 0_f32),
+        ))
+        preview << U::Semantics.new(:image, "Captured Frame Snapshot", test_id: "profiler-summary-frame-image")
+        preview << U::ContentPaint.new do |canvas, width, height|
+          CanvasDraw.fill_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BG_DARK)
+          if tex.width > 0 && tex.height > 0 && width > 4_f32 && height > 4_f32
+            scale = {(width - 4_f32) / tex.width, (height - 4_f32) / tex.height}.min
+            dw = tex.width * scale
+            dh = tex.height * scale
+            canvas.save do
+              canvas.translate((width - dw) * 0.5_f32, (height - dh) * 0.5_f32)
+              canvas.draw_image(G::TextureRegion.new(tex), dw, dh)
             end
-            CanvasDraw.stroke_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BORDER)
           end
-          gui.add(preview)
+          CanvasDraw.stroke_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BORDER)
+        end
+        gui.add(preview)
+      end
+    end
+
+    private def self.add_gpu_pass_details(gui, pass) : Nil
+      gpu_str = pass.gpu_ms.try { |duration_ms| Panels.format_ms(duration_ms) } || "n/a"
+      detail_parts = ["Selected GPU Pass: ##{pass.index + 1} #{pass.name}", "GPU #{gpu_str}", "CPU submit #{Panels.format_ms(pass.cpu_ms)}"]
+      if dump = pass.dump
+        if dump.width > 0 && dump.height > 0
+          msaa = dump.msaa > 1 ? " #{dump.msaa}x" : ""
+          detail_parts << "#{dump.width}x#{dump.height}#{msaa} #{dump.format}"
+        end
+        if (vtx = dump.vertex_gpu_milliseconds) && (frag = dump.fragment_gpu_milliseconds)
+          detail_parts << "vtx #{Panels.format_ms(vtx)} / frag #{Panels.format_ms(frag)}"
+        end
+        if (od = dump.overdraw) && od > 0.05
+          detail_parts << "#{od}x overdraw"
+        end
+      end
+      Panels.label(gui, detail_parts.join("  ·  "), size: 11.5_f32, color: Panels::ORANGE, test_id: "profiler-selected-gpu-pass")
+      Panels.label(gui, "#{pass.draws} draws  ·  #{pass.instances} inst  ·  #{CanvasDraw.format_count(pass.triangles)} tris",
+        size: 11_f32, color: Panels::MUTED)
+      if (dump = pass.dump) && !dump.materials.empty?
+        dump.materials.first(6).each do |mat|
+          Panels.label(gui, "#{mat.name}  (#{mat.draws}d · #{mat.instances}i · #{CanvasDraw.format_count(mat.triangles)} tris)",
+            size: 10.5_f32, color: Panels::FG, test_id: "profiler-material:#{mat.name}")
         end
       end
     end
@@ -355,19 +363,19 @@ module Garnet::Editor::Profiler
           layout: L::Style.new(direction: :row, gap: 6_f32, padding: 4_f32, align: :center, shrink: 0_f32),
         ))
         hdr << U::BoxStyle.new(fill: TABLE_HDR_BG, bottom: U::Border.new(1_f32, :border))
-        UI.build(hdr, mode.context.font, text_size: 11_f32, text_color: Panels::MUTED) do |hg|
+        UI.build(hdr, mode.context.font, text_size: 11_f32, text_color: Panels::MUTED) do |header_group|
           font = mode.context.font
-          add_sort_column_header(hg, font, "Self time", 118_f32, mode.activity_sort.self_time?, "profiler-sort-self") do
-            mode.set_activity_sort(ActivitySort::SelfTime)
+          add_sort_column_header(header_group, font, "Self time", 118_f32, mode.activity_sort.self_time?, "profiler-sort-self") do
+            mode.activity_sort = ActivitySort::SelfTime
           end
-          add_sort_column_header(hg, font, "Total time", 118_f32, mode.activity_sort.total_time?, "profiler-sort-total") do
-            mode.set_activity_sort(ActivitySort::TotalTime)
+          add_sort_column_header(header_group, font, "Total time", 118_f32, mode.activity_sort.total_time?, "profiler-sort-total") do
+            mode.activity_sort = ActivitySort::TotalTime
           end
-          Panels.label(hg, "Activity", size: 11_f32, color: Panels::MUTED)
+          Panels.label(header_group, "Activity", size: 11_f32, color: Panels::MUTED)
           if show_gpu_columns
-            hg.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-            add_fixed_label(hg, font, "Geometry", 172_f32, Panels::MUTED, test_id: "profiler-col-geometry")
-            add_fixed_label(hg, font, "CPU submit", 88_f32, Panels::MUTED, test_id: "profiler-col-cpu-submit")
+            header_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+            add_fixed_label(header_group, font, "Geometry", 172_f32, Panels::MUTED, test_id: "profiler-col-geometry")
+            add_fixed_label(header_group, font, "CPU submit", 88_f32, Panels::MUTED, test_id: "profiler-col-cpu-submit")
           end
         end
         gui.add(hdr)
@@ -400,15 +408,15 @@ module Garnet::Editor::Profiler
       btn[U::Interactive].state.on(:click) { |event| event.defer { block.call } }
       btn << U::CursorHint.new(:hand)
       btn << U::Semantics.new(:button, "Sort by #{title}", test_id: test_id)
-      UI.build(btn, font, text_size: 11_f32, text_color: active ? Panels::FG : Panels::MUTED) do |bg|
-        bg.label(title, size: 11_f32, color: active ? Panels::FG : Panels::MUTED, shrink: 0_f32)
+      UI.build(btn, font, text_size: 11_f32, text_color: active ? Panels::FG : Panels::MUTED) do |button_group|
+        button_group.label(title, size: 11_f32, color: active ? Panels::FG : Panels::MUTED, shrink: 0_f32)
         if active
           chev = U::Widgets.panel(U::Style.new(
             layout: L::Style.new(width: L::Length.points(7_f32), height: L::Length.points(7_f32),
               align: :center, justify: :center, shrink: 0_f32),
           ))
           chev << U::Icon.new(CHEVRON_DOWN, Panels::FG)
-          bg.add(chev)
+          button_group.add(chev)
         end
       end
       gui.add(btn)
@@ -425,6 +433,72 @@ module Garnet::Editor::Profiler
     ) : Int32
       return rendered if rendered >= MAX_ACTIVITY_ROWS
       expanded = row.expandable? && mode.activity_expanded?(row)
+      row_panel = build_activity_panel(mode, row, rendered, test_prefix)
+
+      UI.build(row_panel, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |row_group|
+        font = mode.context.font
+        add_metric_bar_cell(row_group, font, row.self_ms, row.self_share, 118_f32, SELF_BAR_TINT)
+        add_metric_bar_cell(row_group, font, row.total_ms, row.total_share, 118_f32, TOTAL_BAR_TINT)
+
+        # Activity hierarchy cell: indentation + chevron + color square + label + detail.
+        if depth > 0
+          row_group.add(U::Widgets.panel(U::Style.new(
+            layout: L::Style.new(width: L::Length.points((depth * 14).to_f32), shrink: 0_f32),
+          )))
+        end
+
+        if row.expandable?
+          toggle = U::Widgets.button(style: U::Style.new(
+            layout: L::Style.new(width: L::Length.points(16_f32), height: L::Length.points(16_f32),
+              align: :center, justify: :center, shrink: 0_f32),
+          ))
+          toggle[U::Interactive].state.on(:click) { |event| event.defer { mode.toggle_activity_node(row.id, expanded) } }
+          toggle << U::CursorHint.new(:hand)
+          toggle << U::Semantics.new(:button, expanded ? "Collapse #{row.label}" : "Expand #{row.label}",
+            test_id: "#{test_prefix}-toggle:#{row.id}")
+          chev = U::Widgets.panel(U::Style.new(
+            layout: L::Style.new(width: L::Length.points(7_f32), height: L::Length.points(7_f32),
+              align: :center, justify: :center, shrink: 0_f32),
+          ))
+          chev << U::Icon.new(expanded ? CHEVRON_DOWN : CHEVRON_RIGHT, Panels::MUTED)
+          toggle << chev
+          row_group.add(toggle)
+        else
+          row_group.add(U::Widgets.panel(U::Style.new(
+            layout: L::Style.new(width: L::Length.points(16_f32), shrink: 0_f32),
+          )))
+        end
+
+        add_color_swatch(row_group, row.color)
+        title = row.calls > 1 ? "#{row.label}  (#{row.calls}×)" : row.label
+        Panels.label(row_group, title, size: 11.5_f32, color: Panels::FG)
+        if detail = row.detail
+          Panels.label(row_group, detail, size: 10.5_f32, color: Panels::MUTED)
+        end
+
+        add_activity_gpu_columns(row_group, row, font) if show_gpu_columns
+      end
+
+      gui.add(row_panel)
+      count = rendered + 1
+      if expanded
+        row.children.each do |child|
+          break if count >= MAX_ACTIVITY_ROWS
+          count = render_activity_row(gui, mode, child, depth + 1, count, test_prefix, show_gpu_columns)
+        end
+      end
+      count
+    end
+
+    private def self.add_activity_gpu_columns(row_group, row, font) : Nil
+      row_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+      add_fixed_label(row_group, font, row.geometry_summary, 172_f32, Panels::MUTED)
+      cpu_text = row.cpu_submit_ms > 0.005 ? Panels.format_ms(row.cpu_submit_ms) : "—"
+      cpu_col = row.cpu_submit_ms > 0.005 ? Panels::CYAN : Panels::MUTED
+      add_fixed_label(row_group, font, cpu_text, 88_f32, cpu_col)
+    end
+
+    private def self.build_activity_panel(mode, row, rendered, test_prefix) : Garnet::Entity
       selected = if sel = row.selection
                    if sel.kind == :gpu && (sel_pass_idx = sel.pass_index)
                      sel_pass_idx == mode.selected_gpu_pass_index
@@ -461,66 +535,7 @@ module Garnet::Editor::Profiler
           end
         end
       end
-
-      UI.build(row_panel, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |rg|
-        font = mode.context.font
-        add_metric_bar_cell(rg, font, row.self_ms, row.self_share, 118_f32, SELF_BAR_TINT)
-        add_metric_bar_cell(rg, font, row.total_ms, row.total_share, 118_f32, TOTAL_BAR_TINT)
-
-        # Activity hierarchy cell: indentation + chevron + color square + label + detail.
-        if depth > 0
-          rg.add(U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(width: L::Length.points((depth * 14).to_f32), shrink: 0_f32),
-          )))
-        end
-
-        if row.expandable?
-          toggle = U::Widgets.button(style: U::Style.new(
-            layout: L::Style.new(width: L::Length.points(16_f32), height: L::Length.points(16_f32),
-              align: :center, justify: :center, shrink: 0_f32),
-          ))
-          toggle[U::Interactive].state.on(:click) { |event| event.defer { mode.toggle_activity_node(row.id, expanded) } }
-          toggle << U::CursorHint.new(:hand)
-          toggle << U::Semantics.new(:button, expanded ? "Collapse #{row.label}" : "Expand #{row.label}",
-            test_id: "#{test_prefix}-toggle:#{row.id}")
-          chev = U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(width: L::Length.points(7_f32), height: L::Length.points(7_f32),
-              align: :center, justify: :center, shrink: 0_f32),
-          ))
-          chev << U::Icon.new(expanded ? CHEVRON_DOWN : CHEVRON_RIGHT, Panels::MUTED)
-          toggle << chev
-          rg.add(toggle)
-        else
-          rg.add(U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(width: L::Length.points(16_f32), shrink: 0_f32),
-          )))
-        end
-
-        add_color_swatch(rg, row.color)
-        title = row.calls > 1 ? "#{row.label}  (#{row.calls}×)" : row.label
-        Panels.label(rg, title, size: 11.5_f32, color: Panels::FG)
-        if detail = row.detail
-          Panels.label(rg, detail, size: 10.5_f32, color: Panels::MUTED)
-        end
-
-        if show_gpu_columns
-          rg.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-          add_fixed_label(rg, font, row.geometry_summary, 172_f32, Panels::MUTED)
-          cpu_text = row.cpu_submit_ms > 0.005 ? Panels.format_ms(row.cpu_submit_ms) : "—"
-          cpu_col = row.cpu_submit_ms > 0.005 ? Panels::CYAN : Panels::MUTED
-          add_fixed_label(rg, font, cpu_text, 88_f32, cpu_col)
-        end
-      end
-
-      gui.add(row_panel)
-      count = rendered + 1
-      if expanded
-        row.children.each do |child|
-          break if count >= MAX_ACTIVITY_ROWS
-          count = render_activity_row(gui, mode, child, depth + 1, count, test_prefix, show_gpu_columns)
-        end
-      end
-      count
+      row_panel
     end
 
     # Renders a Chrome DevTools-style `0.2 ms   52.6%` cell with an inline
@@ -539,15 +554,15 @@ module Garnet::Editor::Profiler
         clip: true,
       ))
       clamped = share.clamp(0.0, 1.0).to_f32
-      cell << U::ContentPaint.new do |canvas, cw, ch|
+      cell << U::ContentPaint.new do |canvas, canvas_width, canvas_height|
         if clamped > 0.005_f32
-          bw = (cw * clamped).clamp(2_f32, cw)
-          CanvasDraw.fill_rect(canvas, cw - bw, 1_f32, bw, ch - 2_f32, bar_color)
+          bw = (canvas_width * clamped).clamp(2_f32, canvas_width)
+          CanvasDraw.fill_rect(canvas, canvas_width - bw, 1_f32, bw, canvas_height - 2_f32, bar_color)
         end
       end
-      UI.build(cell, font, text_size: 10.5_f32, text_color: Panels::FG) do |cg|
-        cg.label(Panels.format_ms(ms), size: 10.5_f32, color: Panels::FG, shrink: 0_f32)
-        cg.label("#{(share * 100.0).round(1)}%", size: 10_f32, color: Panels::MUTED, shrink: 0_f32)
+      UI.build(cell, font, text_size: 10.5_f32, text_color: Panels::FG) do |category_group|
+        category_group.label(Panels.format_ms(ms), size: 10.5_f32, color: Panels::FG, shrink: 0_f32)
+        category_group.label("#{(share * 100.0).round(1)}%", size: 10_f32, color: Panels::MUTED, shrink: 0_f32)
       end
       gui.add(cell)
     end
@@ -571,14 +586,14 @@ module Garnet::Editor::Profiler
           layout: L::Style.new(direction: :row, gap: 6_f32, padding: 4_f32, align: :center, shrink: 0_f32),
         ))
         hdr << U::BoxStyle.new(fill: TABLE_HDR_BG, bottom: U::Border.new(1_f32, :border))
-        UI.build(hdr, mode.context.font, text_size: 11_f32, text_color: Panels::MUTED) do |hg|
+        UI.build(hdr, mode.context.font, text_size: 11_f32, text_color: Panels::MUTED) do |header_group|
           font = mode.context.font
-          add_fixed_label(hg, font, "Start", 74_f32, Panels::MUTED)
-          add_fixed_label(hg, font, "Self time", 84_f32, Panels::MUTED)
-          add_fixed_label(hg, font, "Total time", 84_f32, Panels::MUTED)
-          Panels.label(hg, "Activity", size: 11_f32, color: Panels::MUTED)
-          hg.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-          add_fixed_label(hg, font, "Execution Context", 150_f32, Panels::MUTED)
+          add_fixed_label(header_group, font, "Start", 74_f32, Panels::MUTED)
+          add_fixed_label(header_group, font, "Self time", 84_f32, Panels::MUTED)
+          add_fixed_label(header_group, font, "Total time", 84_f32, Panels::MUTED)
+          Panels.label(header_group, "Activity", size: 11_f32, color: Panels::MUTED)
+          header_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+          add_fixed_label(header_group, font, "Execution Context", 150_f32, Panels::MUTED)
         end
         gui.add(hdr)
 
@@ -614,18 +629,18 @@ module Garnet::Editor::Profiler
             end
           end
 
-          UI.build(row, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |rg|
+          UI.build(row, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |row_group|
             font = mode.context.font
-            add_fixed_label(rg, font, "#{entry.start_ms.round(2)} ms", 74_f32, Panels::MUTED)
-            add_fixed_label(rg, font, Panels.format_ms(entry.self_ms), 84_f32, Panels::FG)
-            add_fixed_label(rg, font, Panels.format_ms(entry.total_ms), 84_f32, Panels::MUTED)
-            add_color_swatch(rg, entry.color)
-            Panels.label(rg, entry.label, size: 11.5_f32, color: Panels::FG)
+            add_fixed_label(row_group, font, "#{entry.start_ms.round(2)} ms", 74_f32, Panels::MUTED)
+            add_fixed_label(row_group, font, Panels.format_ms(entry.self_ms), 84_f32, Panels::FG)
+            add_fixed_label(row_group, font, Panels.format_ms(entry.total_ms), 84_f32, Panels::MUTED)
+            add_color_swatch(row_group, entry.color)
+            Panels.label(row_group, entry.label, size: 11.5_f32, color: Panels::FG)
             if detail = entry.detail
-              Panels.label(rg, detail, size: 10.5_f32, color: Panels::MUTED)
+              Panels.label(row_group, detail, size: 10.5_f32, color: Panels::MUTED)
             end
-            rg.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-            add_fixed_label(rg, font, entry.thread, 150_f32, Panels::MUTED)
+            row_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+            add_fixed_label(row_group, font, entry.thread, 150_f32, Panels::MUTED)
           end
           gui.add(row)
         end
@@ -646,8 +661,8 @@ module Garnet::Editor::Profiler
         clip: true,
       ))
       box << U::Semantics.new(:text, text, test_id: test_id) if test_id
-      UI.build(box, font, text_size: 10.5_f32, text_color: color) do |bg|
-        bg.label(text, size: 10.5_f32, color: color, shrink: 0_f32)
+      UI.build(box, font, text_size: 10.5_f32, text_color: color) do |button_group|
+        button_group.label(text, size: 10.5_f32, color: color, shrink: 0_f32)
       end
       gui.add(box)
     end

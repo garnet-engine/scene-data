@@ -94,7 +94,7 @@ module Garnet::Editor
     @hover_pos : Tuple(Float32, Float32)? = nil
     @expanded_nodes = Hash(String, Bool).new
     @expanded_activity_nodes = Hash(String, Bool).new
-    @detail_scroll_positions = Hash(ViewTab, U::ScrollPosition).new { |h, k| h[k] = U::ScrollPosition.new }
+    @detail_scroll_positions = Hash(ViewTab, U::ScrollPosition).new { |groups, k| groups[k] = U::ScrollPosition.new }
     @collapsed_lanes = Set(String).new
     @collapsed_initialized_for : String? = nil
     @frame_textures = Hash(String, Garnet::Graphics::Texture?).new
@@ -147,7 +147,7 @@ module Garnet::Editor
       apply_split_extent(@sidebar_split, state["sidebar_extent"]?)
       apply_split_extent(@detail_split, state["detail_extent"]?)
       unless (collapsed = state["sidebar_collapsed"]?.try(&.as_bool?)).nil?
-        set_sidebar_collapsed(collapsed)
+        self.sidebar_collapsed = collapsed
       end
     end
 
@@ -191,7 +191,7 @@ module Garnet::Editor
       @activity_filter_field.try(&.buffer.text) || ""
     end
 
-    def set_activity_filter_query(text : String) : Nil
+    def activity_filter_query=(text : String) : Nil
       if field = @activity_filter_field
         field.buffer.replace_all(text)
       end
@@ -199,7 +199,7 @@ module Garnet::Editor
     end
 
     def clear_activity_filter : Nil
-      set_activity_filter_query("")
+      self.activity_filter_query = ""
     end
 
     def activity_filter : P::ActivityFilter
@@ -216,7 +216,7 @@ module Garnet::Editor
       bump_ui
     end
 
-    def set_activity_grouping(grouping : P::ActivityGrouping) : Nil
+    def activity_grouping=(grouping : P::ActivityGrouping) : Nil
       return if @activity_grouping == grouping
       @activity_grouping = grouping
       @expanded_activity_nodes.clear
@@ -227,7 +227,7 @@ module Garnet::Editor
       @active_tab.call_tree? ? @call_tree_sort : @bottom_up_sort
     end
 
-    def set_activity_sort(sort : P::ActivitySort) : Nil
+    def activity_sort=(sort : P::ActivitySort) : Nil
       if @active_tab.call_tree?
         return if @call_tree_sort == sort
         @call_tree_sort = sort
@@ -254,7 +254,7 @@ module Garnet::Editor
         prefix = grp == @activity_grouping ? "✓ " : "   "
         U::MenuAction.new(
           U::Label.new("#{prefix}#{grp.label}", font, 12_f32),
-          -> { set_activity_grouping(grp); nil }
+          -> { self.activity_grouping = grp; nil }
         )
       end
       menu = U::Widgets.menu(context.workspace.view.entity, anchor, actions, width: 204_f32)
@@ -296,7 +296,7 @@ module Garnet::Editor
       bump_ui
     end
 
-    def set_sidebar_collapsed(collapsed : Bool) : Nil
+    def sidebar_collapsed=(collapsed : Bool) : Nil
       return if @sidebar_collapsed == collapsed
       @sidebar_collapsed = collapsed
       if sidebar = @sidebar_panel
@@ -312,7 +312,7 @@ module Garnet::Editor
     end
 
     def toggle_sidebar : Nil
-      set_sidebar_collapsed(!@sidebar_collapsed)
+      self.sidebar_collapsed = !@sidebar_collapsed
     end
 
     def snapshot_filter_query : String
@@ -795,7 +795,7 @@ module Garnet::Editor
       @frame_strip.reset_view
       @expanded_nodes.clear
       @expanded_activity_nodes.clear
-      @detail_scroll_positions.each_value { |pos| pos.offset = 0_f32 }
+      @detail_scroll_positions.each_value(&.offset=(0_f32))
       @collapsed_initialized_for = nil
       close_grouping_menu
       hide_hover_popover
@@ -1018,7 +1018,7 @@ module Garnet::Editor
       @timeline_canvas.on_select = ->(selection : P::TimelineSelection) { select_timeline_item(selection) }
       @timeline_canvas.on_select_gpu_pass = ->(pass_idx : Int32) { select_gpu_pass(pass_idx) }
       @timeline_canvas.on_select_frame = ->(frame : UInt32) { select_frame(frame) }
-      @timeline_canvas.on_toggle_lane = ->(lane_id : String) {
+      @timeline_canvas.on_toggle_lane = ->(_lane_id : String) {
         @collapsed_lanes = @timeline_canvas.collapsed_lanes
         bump_ui
       }
@@ -1271,7 +1271,7 @@ module Garnet::Editor
 
       clear_children(header_slot)
       header_slot << P::SidebarPanels.build_header(context.font, entries.size) do
-        set_sidebar_collapsed(true)
+        self.sidebar_collapsed = true
       end
 
       clear_children(actions_panel)
@@ -1312,24 +1312,10 @@ module Garnet::Editor
       return unless show_bar
 
       if (sidebar = @sidebar_panel) && @sidebar_collapsed
-        panel << P::SidebarPanels.build_expand_button(sidebar) { set_sidebar_collapsed(false) }
+        panel << P::SidebarPanels.build_expand_button(sidebar) { self.sidebar_collapsed = false }
       end
       U.build(panel, context.font, text_size: 12_f32, text_color: P::Panels::FG) do |gui|
-        gui.row(gap: 8_f32, align: :center, shrink: 0_f32) do
-          if has_session
-            title = workspace.profile_snapshot_label(workspace.profile_session_path || workspace.last_saved_preview_profile_path)
-            P::Panels.label(gui, title, size: 12.5_f32, color: P::Panels::FG, test_id: "profiler-active-title")
-          end
-          if workspace.profile_session.nil? && !rec.empty?
-            P::Panels.button(gui, "Save Snapshot", test_id: "profiler-save-snapshot") { save_live_session }
-            P::Panels.button(gui, "Clear", test_id: "profiler-clear") do
-              rec.clear
-              workspace.clear_live_frame_snapshots
-              reset_selection_for_new_session
-              bump_ui
-            end
-          end
-        end
+        build_session_actions(gui, workspace, rec, has_session)
 
         gui.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
 
@@ -1341,6 +1327,24 @@ module Garnet::Editor
 
         if has_session
           gui.add(P::SidebarPanels.build_export_button { export_perfetto })
+        end
+      end
+    end
+
+    private def build_session_actions(gui, workspace, rec, has_session) : Nil
+      gui.row(gap: 8_f32, align: :center, shrink: 0_f32) do
+        if has_session
+          title = workspace.profile_snapshot_label(workspace.profile_session_path || workspace.last_saved_preview_profile_path)
+          P::Panels.label(gui, title, size: 12.5_f32, color: P::Panels::FG, test_id: "profiler-active-title")
+        end
+        if workspace.profile_session.nil? && !rec.empty?
+          P::Panels.button(gui, "Save Snapshot", test_id: "profiler-save-snapshot") { save_live_session }
+          P::Panels.button(gui, "Clear", test_id: "profiler-clear") do
+            rec.clear
+            workspace.clear_live_frame_snapshots
+            reset_selection_for_new_session
+            bump_ui
+          end
         end
       end
     end
@@ -1440,13 +1444,7 @@ module Garnet::Editor
       vram_by_frame = compute_frame_vram(session)
       scope_vram = compute_scope_vram(scope, vram_by_frame)
 
-      snap_session_path = workspace.profile_session_path || workspace.last_saved_preview_profile_path
-      snapshot_files = if path = snap_session_path
-                         P::SnapshotLibrary.frame_snapshot_files(path)
-                       else
-                         P::SnapshotLibrary.frame_snapshot_files_in_dir(workspace.live_frames_dir)
-                       end
-      ensure_default_lane_collapse(snap_session_path || workspace.live_frames_dir || "live", snapshot_files)
+      snapshot_files = session_snapshot_files(workspace)
       frame_thumbs = build_frame_thumbs(scope, snapshot_files)
       unified_lanes = build_unified_lanes(timeline_cpu_lanes, gpu_passes, frame_thumbs)
 
@@ -1460,19 +1458,33 @@ module Garnet::Editor
       sync_canvas_data(timeline, unified_lanes, gpu_passes, frame_thumbs, rep_idx, budget_ms)
 
       comparison = workspace.active_profile_comparison
-      if slot = @compare_banner_slot
-        clear_children(slot)
-        if cmp = comparison
-          slot << P::SidebarPanels.build_compare_banner(context.font, self, cmp)
-        end
-      end
-
-      if slot = @frame_strip_slot
-        clear_children(slot)
-        slot << build_frame_strip_panel(session, budget_ms, vram_by_frame)
-      end
+      rebuild_session_header(comparison, session, budget_ms, vram_by_frame)
 
       # Unified timeline header + scrollable canvas.
+      rebuild_timeline(session, scope, timeline, gpu_passes, budget_ms)
+
+      # Scope bottom detail panels to the selected track when one is active.
+      # Feed the multi-level `timeline_cpu_lanes` (`Phase -> System -> nested spans`)
+      # so `Bottom-Up` and `Call Tree` reflect the real execution hierarchy as true inverses.
+      selected_track_label = @selected_lane_id.try { |id| unified_lanes.find { |lane| lane.id == id }.try(&.label) }
+      detail_lanes = scoped_detail_lanes(timeline_cpu_lanes, gpu_passes)
+      detail_gpu_passes = scoped_detail_gpu_passes(gpu_passes)
+      resource_text = frame_sample ? format_scope_resources(scope, frame_sample, scope_vram) : nil
+
+      if tab_slot = @detail_tab_bar_slot
+        clear_children(tab_slot)
+        P::DevToolsPanels.build_detail_tab_bar(tab_slot, self, comparison, selected_track_label, resource_text)
+      end
+
+      rebuild_detail_tab_content(
+        session, scope, timeline, frame_sample,
+        cpu_lanes, detail_lanes, gpu_passes, detail_gpu_passes,
+        scope_vram, budget_ms, comparison, selected_track_label,
+        rep_idx.try { |idx| load_frame_texture(snapshot_files[idx]?) },
+      )
+    end
+
+    private def rebuild_timeline(session, scope, timeline, gpu_passes, budget_ms) : Nil
       gpu_ms = gpu_passes.compact_map(&.gpu_ms).sum
       if hdr = @timeline_header_slot
         clear_children(hdr)
@@ -1506,26 +1518,31 @@ module Garnet::Editor
         @timeline_canvas.attach(canvas)
         scroll << canvas
       end
+    end
 
-      # Scope bottom detail panels to the selected track when one is active.
-      # Feed the multi-level `timeline_cpu_lanes` (`Phase -> System -> nested spans`)
-      # so `Bottom-Up` and `Call Tree` reflect the real execution hierarchy as true inverses.
-      selected_track_label = @selected_lane_id.try { |id| unified_lanes.find { |l| l.id == id }.try(&.label) }
-      detail_lanes = scoped_detail_lanes(timeline_cpu_lanes, gpu_passes)
-      detail_gpu_passes = scoped_detail_gpu_passes(gpu_passes)
-      resource_text = frame_sample ? format_scope_resources(scope, frame_sample, scope_vram) : nil
-
-      if tab_slot = @detail_tab_bar_slot
-        clear_children(tab_slot)
-        P::DevToolsPanels.build_detail_tab_bar(tab_slot, self, comparison, selected_track_label, resource_text)
+    private def rebuild_session_header(comparison, session, budget_ms, vram_by_frame) : Nil
+      if slot = @compare_banner_slot
+        clear_children(slot)
+        if cmp = comparison
+          slot << P::SidebarPanels.build_compare_banner(context.font, self, cmp)
+        end
       end
 
-      rebuild_detail_tab_content(
-        session, scope, timeline, frame_sample,
-        cpu_lanes, detail_lanes, gpu_passes, detail_gpu_passes,
-        scope_vram, budget_ms, comparison, selected_track_label,
-        rep_idx.try { |idx| load_frame_texture(snapshot_files[idx]?) },
-      )
+      if slot = @frame_strip_slot
+        clear_children(slot)
+        slot << build_frame_strip_panel(session, budget_ms, vram_by_frame)
+      end
+    end
+
+    private def session_snapshot_files(workspace)
+      snap_session_path = workspace.profile_session_path || workspace.last_saved_preview_profile_path
+      snapshot_files = if path = snap_session_path
+                         P::SnapshotLibrary.frame_snapshot_files(path)
+                       else
+                         P::SnapshotLibrary.frame_snapshot_files_in_dir(workspace.live_frames_dir)
+                       end
+      ensure_default_lane_collapse(snap_session_path || workspace.live_frames_dir || "live", snapshot_files)
+      snapshot_files
     end
 
     private def ensure_default_lane_collapse(session_key : String, snapshot_files : Hash(UInt32, String)) : Nil
@@ -1549,7 +1566,7 @@ module Garnet::Editor
                  scope
                else
                  step = (scope.size - 1).to_f64 / 11.0
-                 (0...12).map { |i| scope[(i * step).round.to_i.clamp(0, scope.size - 1)] }.uniq(&.index)
+                 (0...12).map { |i| scope[(i * step).round.to_i.clamp(0, scope.size - 1)] }.uniq!(&.index)
                end
       cursor = 0.0
       chosen.map do |sample|
@@ -1562,7 +1579,7 @@ module Garnet::Editor
     end
 
     private def load_frame_texture(path : String?) : Garnet::Graphics::Texture?
-      return nil unless path && File.file?(path)
+      return unless path && File.file?(path)
       return @frame_textures[path] if @frame_textures.has_key?(path)
       @frame_textures[path] = if P::RawFrameSnapshot.raw_file?(path)
                                 P::RawFrameSnapshot.to_texture(path)
@@ -1593,9 +1610,9 @@ module Garnet::Editor
       return [P::ActivityAnalyzer.gpu_lane_from_passes(gpu_passes)] if sel == "gpu"
       if sel.nil? || sel == "frames"
         world_has_nested_render = cpu_lanes.any? do |lane|
-          lane.kind == :cpu && lane.spans.any? { |sp| sp.kind == :render && !sp.group }
+          lane.kind == :cpu && lane.spans.any? { |span| span.kind == :render && !span.group }
         end
-        return world_has_nested_render ? cpu_lanes.reject { |l| l.id == P::RENDER_LANE.to_s } : cpu_lanes
+        return world_has_nested_render ? cpu_lanes.reject { |lane| lane.id == P::RENDER_LANE.to_s } : cpu_lanes
       end
       filtered = cpu_lanes.select { |lane| lane.id == sel }
       filtered.empty? ? cpu_lanes : filtered
@@ -1685,7 +1702,7 @@ module Garnet::Editor
           show_gpu_columns: gpu_selected)
         body << panel
       in .event_log?
-        markers = (@selected_lane_id.nil? || @selected_lane_id == "frames") ? (timeline ? timeline.markers : [] of Garnet::Profile::TimelineSpan) : [] of Garnet::Profile::TimelineSpan
+        markers = event_log_markers(timeline)
         entries = P::ActivityAnalyzer.build_event_log(detail_lanes, markers, detail_gpu_passes, filter: filter)
         P::DevToolsPanels.populate_filter_controls(left_slot, right_slot, self,
           show_grouping: false, match_count: entries.size)
@@ -1707,17 +1724,21 @@ module Garnet::Editor
       end
     end
 
+    private def event_log_markers(timeline) : Array(Garnet::Profile::TimelineSpan)
+      (@selected_lane_id.nil? || @selected_lane_id == "frames") ? (timeline ? timeline.markers : [] of Garnet::Profile::TimelineSpan) : [] of Garnet::Profile::TimelineSpan
+    end
+
     private def detail_base_ms(
       timeline : Garnet::Profile::Timeline?,
       lanes : Array(P::RenderedLane),
       gpu_passes : Array(P::GpuPassItem),
     ) : Float64
       if @selected_lane_id == "gpu"
-        gpu_total = gpu_passes.sum { |p| p.gpu_ms || p.cpu_ms }
+        gpu_total = gpu_passes.sum { |gpu_pass| gpu_pass.gpu_ms || gpu_pass.cpu_ms }
         return {gpu_total, 0.001}.max
       end
       if @selected_lane_id
-        lane_total = lanes.sum { |l| l.spans.select(&.depth.==(0)).sum(&.milliseconds) }
+        lane_total = lanes.sum { |lane| lane.spans.select(&.depth.==(0)).sum(&.milliseconds) }
         return {lane_total, 0.001}.max
       end
       timeline ? {timeline.work_ms, timeline.span_ms, 0.001}.max : 16.6
@@ -1767,7 +1788,7 @@ module Garnet::Editor
         timed_gpu = items.select { |item| item.gpu_ns >= 0 }
         avg_gpu = timed_gpu.empty? ? nil : ((timed_gpu.sum(&.gpu_ns) / 1e6) / count)
         start_offsets = items.compact_map do |item|
-          next nil if item.gpu_start_ns == Garnet::Profile::NO_START
+          next if item.gpu_start_ns == Garnet::Profile::NO_START
           (item.gpu_start_ns - frame_start_by_id[item.frame]).to_f64 / 1e6
         end
         avg_gpu_start = start_offsets.empty? ? nil : (start_offsets.sum / start_offsets.size.to_f64)
@@ -1809,7 +1830,7 @@ module Garnet::Editor
       @timeline_canvas.active_frame_index = rep_idx
       @timeline_canvas.collapsed_lanes = @collapsed_lanes
       @timeline_canvas.selected_lane_id = @selected_lane_id
-      gpu_max_end = gpu_passes.compact_map { |p| (gs = p.gpu_start_ms) ? (gs + (p.gpu_ms || p.cpu_ms)) : nil }.max? || 0.0
+      gpu_max_end = gpu_passes.compact_map { |gpu_pass| (gs = gpu_pass.gpu_start_ms) ? (gs + (gpu_pass.gpu_ms || gpu_pass.cpu_ms)) : nil }.max? || 0.0
       @timeline_canvas.span_ms = timeline ? {timeline.span_ms, cpu_lanes_end_ms(unified_lanes), gpu_max_end, 0.001}.max : 16.6
       @timeline_canvas.budget_ms = budget_ms
       @timeline_canvas.selected = @selected_timeline_item
@@ -1825,7 +1846,7 @@ module Garnet::Editor
     private def gpu_fallback_start_ms(lanes : Array(P::RenderedLane)) : Float64
       lanes.each do |lane|
         next unless lane.kind == :cpu
-        if rf = lane.spans.find { |sp| !sp.group && sp.name == "render.frame" }
+        if rf = lane.spans.find { |span| !span.group && span.name == "render.frame" }
           return rf.start_ms
         end
       end
@@ -2043,7 +2064,7 @@ module Garnet::Editor
       combined = [] of P::TimelineSelection
 
       # Depth 0: Enclosing contiguous phase spans (e.g. Startup, Input, Update, Prepare Render, Render).
-      top_spans = lane.spans.select(&.depth.==(0)).sort_by(&.start_ms)
+      top_spans = lane.spans.select(&.depth.==(0)).sort_by!(&.start_ms)
       idx = 0
       while idx < top_spans.size
         first = top_spans[idx]
@@ -2071,16 +2092,16 @@ module Garnet::Editor
       end
 
       # Depth 1+: All recorded spans (systems + nested Profile.measure spans).
-      lane.spans.each do |sp|
-        combined << sp
+      lane.spans.each do |span|
+        combined << span
         # On `World`, nest CPU render pass submissions beneath `render.frame` so
         # expanding `World` reveals `Render -> render.frame -> render.shadow / reflection / scene`.
-        if lane.kind == :cpu && sp.name == "render.frame" && sp.milliseconds > 0.01
+        if lane.kind == :cpu && span.name == "render.frame" && span.milliseconds > 0.01
           cpu_passes = timeline.passes.select { |pass| pass.cpu_ms > 0.0 }
           unless cpu_passes.empty?
             total_sub = cpu_passes.sum(&.cpu_ms)
-            scale = total_sub > sp.milliseconds ? (sp.milliseconds / total_sub) : 1.0
-            cursor = sp.start_ms
+            scale = total_sub > span.milliseconds ? (span.milliseconds / total_sub) : 1.0
+            cursor = span.start_ms
             cpu_passes.each_with_index do |pass, p_idx|
               dur = pass.cpu_ms * scale
               combined << P::TimelineSelection.new(
@@ -2123,7 +2144,7 @@ module Garnet::Editor
         )
         idx = j
       end
-      ordered.each { |sp| combined << sp }
+      ordered.each { |span| combined << span }
       laid_out, max_depth = P::TimelineCanvasState.layout_flame_depths(combined)
       P::RenderedLane.new(lane.id, lane.label, lane.kind, laid_out, lane.unavailable_note, max_depth)
     end

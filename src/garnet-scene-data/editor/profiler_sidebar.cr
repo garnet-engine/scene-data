@@ -213,26 +213,7 @@ module Garnet::Editor::Profiler
       is_baseline : Bool,
       budget_ms : Float64,
     ) : Garnet::Entity
-      editing = mode.renaming_path == entry.path || mode.confirm_delete_path == entry.path
-      card = if editing
-               U::Widgets.panel(U::Style.new(
-                 layout: L::Style.new(direction: :column, padding: 8_f32, gap: 5_f32, shrink: 0_f32),
-                 clip: true, rounded_clip: false))
-             else
-               U::Widgets.button(style: U::Style.new(
-                 layout: L::Style.new(direction: :column, padding: 8_f32, gap: 4_f32, shrink: 0_f32),
-                 clip: true, rounded_clip: false))
-             end
-
-      accent = if is_active
-                 ORANGE_ACCENT
-               elsif is_baseline
-                 CYAN_ACCENT
-               else
-                 SIDEBAR_BORDER
-               end
-      left_w = (is_active || is_baseline) ? 3_f32 : 1_f32
-      base_fill = is_active ? CARD_ACTIVE : CARD_BG
+      card, editing, accent, left_w, base_fill = snapshot_card_style(mode, entry, is_active, is_baseline)
 
       if editing
         card << U::BoxStyle.new(
@@ -315,6 +296,30 @@ module Garnet::Editor::Profiler
       end
 
       card
+    end
+
+    private def self.snapshot_card_style(mode, entry, is_active, is_baseline)
+      editing = mode.renaming_path == entry.path || mode.confirm_delete_path == entry.path
+      card = if editing
+               U::Widgets.panel(U::Style.new(
+                 layout: L::Style.new(direction: :column, padding: 8_f32, gap: 5_f32, shrink: 0_f32),
+                 clip: true, rounded_clip: false))
+             else
+               U::Widgets.button(style: U::Style.new(
+                 layout: L::Style.new(direction: :column, padding: 8_f32, gap: 4_f32, shrink: 0_f32),
+                 clip: true, rounded_clip: false))
+             end
+
+      accent = if is_active
+                 ORANGE_ACCENT
+               elsif is_baseline
+                 CYAN_ACCENT
+               else
+                 SIDEBAR_BORDER
+               end
+      left_w = (is_active || is_baseline) ? 3_f32 : 1_f32
+      base_fill = is_active ? CARD_ACTIVE : CARD_BG
+      {card, editing, accent, left_w, base_fill}
     end
 
     private def self.build_rename_row(
@@ -589,7 +594,7 @@ module Garnet::Editor::Profiler
         U::Style.new(layout: L::Style.new(width: L::Length.points(64_f32), shrink: 0_f32)))
       section << hdr
 
-      sorted = deltas.sort_by { |d| -d.p95_delta.abs }
+      sorted = deltas.sort_by { |diagnostic| -diagnostic.p95_delta.abs }
       sorted.first(24).each_with_index do |item, idx|
         row_bg = idx.even? ? Panels::ROW_BG : CanvasDraw::BG_DARK
         col = delta_color(item.p95_delta, item.regression)

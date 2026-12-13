@@ -64,8 +64,7 @@ module Garnet::Editor::Profiler
       File.open(path, "rb") do |io|
         header = StaticArray(UInt8, HEADER_SIZE).new(0_u8)
         return unless io.read(header.to_slice) == HEADER_SIZE
-        return unless header[0] == 'G'.ord.to_u8 && header[1] == 'R'.ord.to_u8 &&
-                      header[2] == 'T'.ord.to_u8 && header[3] == 'F'.ord.to_u8
+        return unless header.to_slice[0, 4] == MAGIC.to_slice
         w = IO::ByteFormat::LittleEndian.decode(UInt16, header.to_slice[4, 2]).to_i32
         h = IO::ByteFormat::LittleEndian.decode(UInt16, header.to_slice[6, 2]).to_i32
         return if w <= 0 || h <= 0
@@ -108,8 +107,8 @@ module Garnet::Editor::Profiler
         row = y * image.row_stride
         image.width.times do |x|
           i = row + x * 4
-          3.times do |c|
-            rgb[dst] = linear ? srgb[bytes[i + c]] : bytes[i + c]
+          3.times do |child|
+            rgb[dst] = linear ? srgb[bytes[i + child]] : bytes[i + child]
             dst += 1
           end
         end

@@ -1291,7 +1291,6 @@ rescue
           active = false
           allow_quit = false
           capture_frames = 0
-          settling = false
           was_preview_active = false
           cached_scaled_src : G::Drawing? = nil
           cached_scaled_factor = {0_f32, 0_f32}

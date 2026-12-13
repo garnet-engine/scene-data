@@ -296,7 +296,9 @@ class Garnet::Editor::Workspace
     @code_side_panel.entity << U::Collapsed.new
     @code_pane.right_sidebar = @code_side_panel.entity
     @code_pane.sync_status_controls
-    configure_code_linter
+    # CodePane polls even while hidden. Keep autocomplete rooted, but defer
+    # the first project-wide Ameba pass until someone requests code tools.
+    @code_pane.linter.workspace_root = nil
     @code_body = U::Widgets.split_pane(
       code_column, @code_side_panel.entity, nil,
       divider: 6_f32, minimum: 0.45_f32, maximum: 0.88_f32,
@@ -437,6 +439,7 @@ class Garnet::Editor::Workspace
       @dynamic_preview = preview_bridge
     end
     start_modes(code_root, keymap_path)
+    code_mode_opened if @mode_id == "code"
   end
 
   # The editor context modes and plugins receive.
@@ -1211,7 +1214,7 @@ class Garnet::Editor::Workspace
 
   # The renderer's per-pass GPU timings, or `nil` when its backend cannot
   # measure them. The host sets it from the renderer it creates; the
-  # workspace measures only while the Diagnostics dock is showing.
+  # workspace measures for the Diagnostics dock or an active capture.
   getter gpu_timings : G::GPUTimings?
 
   # Sets `#gpu_timings` and shows them in Diagnostics.
@@ -1229,7 +1232,7 @@ class Garnet::Editor::Workspace
   private def sync_gpu_timings : Nil
     timings = @gpu_timings || return
     showing = docks.active?(:diagnostics)
-    timings.enabled = showing
+    timings.enabled = showing || recording_live_profile?
     return unless showing && timings.frames != @gpu_frames_shown
     now = Time.instant
     return if (shown = @gpu_shown_at) && now - shown < GPU_REFRESH

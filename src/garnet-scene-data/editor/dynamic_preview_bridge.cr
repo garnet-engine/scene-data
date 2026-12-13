@@ -41,11 +41,11 @@ module Garnet::Editor
       end
 
       def rpc_raw(line_json : String) : JSON::Any?
-        return nil unless alive?
+        return unless alive?
         @process.input.puts(line_json)
         @process.input.flush
         line = @process.output.gets
-        return nil unless line
+        return unless line
         JSON.parse(line)
       rescue IO::Error | JSON::ParseException
         nil
@@ -153,7 +153,7 @@ module Garnet::Editor
 
     def step(dt : Float32, input_json : String?, sync_json : String?, *, want_systems : Bool = false) : JSON::Any?
       worker = @active
-      return nil unless worker && worker.alive?
+      return unless worker && worker.alive?
       payload = String.build do |io|
         io << %({"cmd":"step","dt":) << dt.to_f64
         if inp = input_json
@@ -192,7 +192,7 @@ module Garnet::Editor
 
     private def request_tier1_reload(expanded_path : String) : JSON::Any?
       existing = @active
-      return nil unless existing && existing.alive?
+      return unless existing && existing.alive?
       if File.file?(expanded_path)
         return existing.rpc({
           "cmd"  => JSON::Any.new("reload_plugin"),
@@ -200,7 +200,7 @@ module Garnet::Editor
         })
       end
       snap = existing.rpc({"cmd" => JSON::Any.new("snapshot")})
-      return nil unless snap && snap["running"]?.try(&.as_bool?) == true
+      return unless snap && snap["running"]?.try(&.as_bool?) == true
       JSON::Any.new({"event" => JSON::Any.new("need_fresh_repl"), "snapshot" => snap["entities"]})
     end
 
@@ -407,21 +407,19 @@ module Garnet::Editor
       old_thread.try &.join
 
       thread = Garnet::OwnerThread.new("garnet-preview-standby") do
-        begin
-          worker = spawn_worker
-          keep = @standby_lock.synchronize do
-            @standby_warming = false
-            if @closed.get || @standby
-              false
-            else
-              @standby = worker
-              true
-            end
+        worker = spawn_worker
+        keep = @standby_lock.synchronize do
+          @standby_warming = false
+          if @closed.get || @standby
+            false
+          else
+            @standby = worker
+            true
           end
-          worker.close unless keep
-        rescue
-          @standby_lock.synchronize { @standby_warming = false }
         end
+        worker.close unless keep
+      rescue
+        @standby_lock.synchronize { @standby_warming = false }
       end
       @standby_lock.synchronize { @standby_thread = thread }
     end
@@ -621,7 +619,7 @@ module Garnet::Editor
             File.delete?(staging)
             first_err = err_io.to_s.lines.find(&.includes?("Error:")) || err_io.to_s.strip
             on_log.call(true, "Failed to build dynamic preview runtime: #{first_err}")
-            return nil
+            return
           end
         end
       end
@@ -762,7 +760,7 @@ module Garnet::Editor
 
       resp = @client_lock.synchronize do
         client = @client
-        next nil unless client && @session_active.get
+        next unless client && @session_active.get
         client.step(dt, input_json, sync_json, want_systems: want_systems)
       end
       return unless resp
@@ -847,7 +845,7 @@ module Garnet::Editor
 
     private def serialize_input_snapshot(world : Garnet::World) : String?
       devices = world.resource?(Garnet::Input::Devices)
-      return nil unless devices
+      return unless devices
       kb = devices.keyboard
       mouse = devices.mouse
 
@@ -856,7 +854,7 @@ module Garnet::Editor
       txt = devices.text
       mods = kb.modifiers.value.to_i32
 
-      return nil if input_idle?(held_k, press_k, rel_k, held_b, press_b, rel_b, mouse, txt, mods)
+      return if input_idle?(held_k, press_k, rel_k, held_b, press_b, rel_b, mouse, txt, mods)
 
       JSON.build do |j|
         j.object do
@@ -987,24 +985,24 @@ module Garnet::Editor
     end
 
     private def diff_host_x3d(id : String, ent : Garnet::Entity) : X3D?
-      xf = ent[Garnet::Scene::Components::Transform3D]? || return nil
+      xf = ent[Garnet::Scene::Components::Transform3D]? || return
       packed = pack_x3d(xf)
-      return nil if @last_host_x3d[id]? == packed
+      return if @last_host_x3d[id]? == packed
       @last_host_x3d[id] = packed
       packed
     end
 
     private def diff_host_x2d(id : String, ent : Garnet::Entity) : X2D?
-      xf2 = ent[Garnet::Scene::Components::Transform]? || return nil
+      xf2 = ent[Garnet::Scene::Components::Transform]? || return
       packed = pack_x2d(xf2)
-      return nil if @last_host_x2d[id]? == packed
+      return if @last_host_x2d[id]? == packed
       @last_host_x2d[id] = packed
       packed
     end
 
     private def diff_host_vis(id : String, ent : Garnet::Entity) : Bool?
-      vis = ent[Garnet::Scene::Components::Visibility]? || return nil
-      return nil if @last_host_vis[id]? == vis.visible?
+      vis = ent[Garnet::Scene::Components::Visibility]? || return
+      return if @last_host_vis[id]? == vis.visible?
       @last_host_vis[id] = vis.visible?
       vis.visible?
     end
@@ -1247,7 +1245,7 @@ module Garnet::Editor
       return @client if @client
       runner = @runner_path
       cpath = @crystal_path
-      return nil unless runner && cpath
+      return unless runner && cpath
       @client = DynamicPreviewClient.new(runner, cpath)
     end
 
@@ -1392,7 +1390,7 @@ module Garnet::Editor
 
       res = @client_lock.synchronize do
         client = ensure_client_unlocked
-        next nil unless client
+        next unless client
         if !any_comp_changed && ready_paths.size == 1 && @known_plugin_stamps.has_key?(ready_paths.first)
           client.reload_plugin(ready_paths.first, all_comps, all_plugs)
         else

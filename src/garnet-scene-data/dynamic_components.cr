@@ -138,9 +138,16 @@ module Garnet::SceneData
         end
       end
 
+      retire_missing_schemas(incoming_ids, removed)
+
+      @dynamic_revision &+= 1_u64 unless added.empty? && updated.empty? && removed.empty?
+      DynamicSyncResult.new(added, updated, removed)
+    end
+
+    private def retire_missing_schemas(incoming_ids : Set(String), removed : Array(String)) : Nil
       @components.keys.each do |id|
         existing = @components[id]
-        next unless existing.dynamic? && !existing.removed?
+        next if !existing.dynamic? || existing.removed?
         next if incoming_ids.includes?(id)
         if @lenient_dynamic
           @components[id] = build_dynamic_registration(existing.schema, existing.type_name, removed: true)
@@ -149,9 +156,6 @@ module Garnet::SceneData
         end
         removed << id
       end
-
-      @dynamic_revision &+= 1_u64 unless added.empty? && updated.empty? && removed.empty?
-      DynamicSyncResult.new(added, updated, removed)
     end
 
     # Reports whether *id* is a dynamically registered component (active or tombstoned).
@@ -188,7 +192,7 @@ module Garnet::SceneData
           raw = document.raw_component_values(node.id, type) || Values.new
           fields = reg.schema.fields
           raw.each do |key, val|
-            field = fields.find { |f| f.key == key }
+            field = fields.find { |field_def| field_def.key == key }
             unless field
               diagnostics << DynamicDiagnostic.new(
                 node.id, type, key, "unknown_property",
@@ -205,17 +209,21 @@ module Garnet::SceneData
               )
             end
           end
-          fields.each do |field|
-            if !raw.has_key?(field.key) && field.default.nil? && field.required?
-              diagnostics << DynamicDiagnostic.new(
-                node.id, type, field.key, "missing_property",
-                "Required field '#{field.key}' has no value or default"
-              )
-            end
-          end
+          diagnose_missing_fields(diagnostics, node, type, fields, raw)
         end
       end
       diagnostics
+    end
+
+    private def diagnose_missing_fields(diagnostics, node, type, fields, raw) : Nil
+      fields.each do |field|
+        if !raw.has_key?(field.key) && field.default.nil? && field.required?
+          diagnostics << DynamicDiagnostic.new(
+            node.id, type, field.key, "missing_property",
+            "Required field '#{field.key}' has no value or default"
+          )
+        end
+      end
     end
 
     private def build_dynamic_registration(schema : Schema, type_name : String, *, removed : Bool) : Registration

@@ -33,7 +33,7 @@ class Garnet::Editor::Workspace
     end
 
     def take? : (Hash(String, String) | Exception)?
-      return nil unless @done.get
+      return unless @done.get
       @lock.synchronize { @result }
     end
   end
@@ -205,7 +205,7 @@ class Garnet::Editor::Workspace
   protected def code_mode_opened : Nil
     configure_code_linter
     if @code_pane.linter.enabled?
-      start_code_env_lookup(launch_lsp: false) unless @code_env_loaded || !@language_env.nil?
+      start_code_env_lookup(launch_lsp: false) if !@code_env_loaded && @language_env.nil?
       @code_pane.run_linter
     end
     return if @language_started || language_server_factory.nil?
@@ -245,6 +245,7 @@ class Garnet::Editor::Workspace
       @code_pane.toggle_side_panel
     end
     c.register("code.run_lint", "Run Code Linter", category: "Code", mode: code) do
+      configure_code_linter
       @code_pane.run_linter
     end
     c.register("code.start_language_server", "Start Language Server", category: "Code") { start_language_server }

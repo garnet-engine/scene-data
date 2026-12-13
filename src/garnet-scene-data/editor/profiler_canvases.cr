@@ -296,14 +296,18 @@ module Garnet::Editor::Profiler
       elsif wheel.delta_y != 0_f32
         factor = wheel.delta_y < 0 ? 1.35 : (1.0 / 1.35)
         set_zoom_at_x(@zoom * factor, local_x)
-        if factor < 1.0 && @zoom <= 1.001 && (@selected_range || @selected_frame)
-          @selected_range = nil
-          @selected_frame = nil
-          @on_clear_selection.try &.call
-        end
+        clear_selection_at_full_range(factor)
         {0_f32, wheel.delta_y}
       else
         {0_f32, 0_f32}
+      end
+    end
+
+    private def clear_selection_at_full_range(factor) : Nil
+      if factor < 1.0 && @zoom <= 1.001 && (@selected_range || @selected_frame)
+        @selected_range = nil
+        @selected_frame = nil
+        @on_clear_selection.try &.call
       end
     end
 
@@ -970,24 +974,7 @@ module Garnet::Editor::Profiler
         draw(canvas, width, height)
       end
       entity << Garnet::UI::WheelHandler.event do |wheel|
-        track_w = @last_width.clamp(40_f32, 10_000_f32)
-        bounds_x = entity[Garnet::UI::Bounds]?.try(&.rect.try(&.x))
-        local_x = bounds_x ? (wheel.x - bounds_x) : (@last_local_x || (@last_width * 0.5_f32))
-        if wheel.delta_x.abs > wheel.delta_y.abs || wheel.modifiers.shift?
-          delta = wheel.delta_x.abs > 0.01_f32 ? wheel.delta_x : wheel.delta_y
-          pan_by((delta / track_w) * visible_duration_ms * 2.0)
-          {wheel.delta_x, wheel.delta_y}
-        elsif wheel.delta_y != 0_f32
-          frac = (local_x / track_w).clamp(0.0, 1.0).to_f64
-          factor = wheel.delta_y < 0 ? 1.35 : (1.0 / 1.35)
-          set_zoom(@zoom * factor, frac)
-          if factor < 1.0 && @zoom <= 1.001
-            @on_zoom_reset.try &.call
-          end
-          {0_f32, wheel.delta_y}
-        else
-          {0_f32, 0_f32}
-        end
+        scroll_timeline(entity, wheel)
       end
       interactive = entity[Garnet::UI::Interactive]? || Garnet::UI::Interactive.new.tap { |comp| entity << comp }
       state = interactive.state
@@ -1001,6 +988,27 @@ module Garnet::Editor::Profiler
         @down_hit = nil
         @down_toggle_lane = nil
         @down_header_lane = nil
+      end
+    end
+
+    private def scroll_timeline(entity, wheel) : Tuple(Float32, Float32)
+      track_w = @last_width.clamp(40_f32, 10_000_f32)
+      bounds_x = entity[Garnet::UI::Bounds]?.try(&.rect.try(&.x))
+      local_x = bounds_x ? (wheel.x - bounds_x) : (@last_local_x || (@last_width * 0.5_f32))
+      if wheel.delta_x.abs > wheel.delta_y.abs || wheel.modifiers.shift?
+        delta = wheel.delta_x.abs > 0.01_f32 ? wheel.delta_x : wheel.delta_y
+        pan_by((delta / track_w) * visible_duration_ms * 2.0)
+        {wheel.delta_x, wheel.delta_y}
+      elsif wheel.delta_y != 0_f32
+        frac = (local_x / track_w).clamp(0.0, 1.0).to_f64
+        factor = wheel.delta_y < 0 ? 1.35 : (1.0 / 1.35)
+        set_zoom(@zoom * factor, frac)
+        if factor < 1.0 && @zoom <= 1.001
+          @on_zoom_reset.try &.call
+        end
+        {0_f32, wheel.delta_y}
+      else
+        {0_f32, 0_f32}
       end
     end
 
@@ -1036,6 +1044,10 @@ module Garnet::Editor::Profiler
         )
       end
 
+      cpu_hover_tip(span)
+    end
+
+    private def cpu_hover_tip(span) : HoverTip
       pct = (@span_ms > 0.0 ? (span.milliseconds / @span_ms * 100.0) : 0.0).clamp(0.0, 100.0).round(1)
       finish_ms = span.start_ms + span.milliseconds
       lines = [
@@ -1216,40 +1228,7 @@ module Garnet::Editor::Profiler
       dur_str = total_ms > 0.001 ? format_span_duration(total_ms) : nil
 
       if collapsed
-        # Chrome DevTools collapsed row: full-width flattened multi-color strip
-        # starts at the left edge, with a translucent floating title pill on top.
-        if note = lane.unavailable_note
-          CanvasDraw.fill_rect(canvas, track_x + 2_f32, y + 4_f32, track_w - 4_f32, lh - 8_f32, CanvasDraw::DIM_NA)
-          CanvasDraw.draw_text(canvas, @font, note, track_x + 196_f32, y + 5_f32, track_w - 204_f32, size: 10_f32, color: CanvasDraw::MUTED)
-        else
-          draw_lane_content(canvas, lane, track_x, y, track_w, lh, collapsed: true)
-        end
-
-        pill_w = {194_f32, track_w * 0.45_f32}.min
-        pill_bg = if selected_track
-                    SELECTED_LANE_BG
-                  elsif hovered_track
-                    HOVER_LANE_BG
-                  else
-                    LABEL_PILL_BG
-                  end
-        CanvasDraw.fill_rect(canvas, track_x, y, pill_w, lh, pill_bg)
-        CanvasDraw.fill_rect(canvas, track_x, y, 3_f32, lh, accent)
-        if selected_track
-          CanvasDraw.fill_rect(canvas, track_x, y, track_w, 1.5_f32, SELECTED_LANE_BORDER)
-          CanvasDraw.fill_rect(canvas, track_x, y + lh - 1.5_f32, track_w, 1.5_f32, SELECTED_LANE_BORDER)
-        end
-
-        draw_disclosure_chevron(canvas, track_x + 11_f32, y + lh * 0.5_f32, true,
-          selected_track ? CanvasDraw::FG : CanvasDraw::MUTED)
-        label_w = dur_str ? pill_w - 82_f32 : pill_w - 28_f32
-        CanvasDraw.draw_text(canvas, @font, lane.label, track_x + 22_f32, y + 5_f32, label_w, size: 10.5_f32, color: CanvasDraw::FG)
-        if d = dur_str
-          CanvasDraw.draw_text(canvas, @font, d, track_x + pill_w - 56_f32, y + 5_f32, 52_f32,
-            size: 9.5_f32, color: selected_track ? CanvasDraw::FG : CanvasDraw::MUTED)
-        end
-        @toggle_hits << LaneToggleHit.new(track_x, y, CHEVRON_WIDTH, lh, lane.id)
-        @header_hits << LaneHeaderHit.new(track_x + CHEVRON_WIDTH, y, pill_w - CHEVRON_WIDTH, lh, lane.id)
+        draw_compact_lane(canvas, lane, track_x, y, track_w, lh, selected_track, hovered_track, accent, dur_str)
       else
         # Chrome DevTools expanded row: full-width header band on top, and
         # full-width stacked flamegraph rows starting at the very left edge below.
@@ -1285,6 +1264,43 @@ module Garnet::Editor::Profiler
           draw_lane_content(canvas, lane, track_x, content_y, track_w, content_h, collapsed: false)
         end
       end
+    end
+
+    private def draw_compact_lane(canvas, lane, track_x, y, track_w, lh, selected_track, hovered_track, accent, dur_str) : Nil
+      # Chrome DevTools collapsed row: full-width flattened multi-color strip
+      # starts at the left edge, with a translucent floating title pill on top.
+      if note = lane.unavailable_note
+        CanvasDraw.fill_rect(canvas, track_x + 2_f32, y + 4_f32, track_w - 4_f32, lh - 8_f32, CanvasDraw::DIM_NA)
+        CanvasDraw.draw_text(canvas, @font, note, track_x + 196_f32, y + 5_f32, track_w - 204_f32, size: 10_f32, color: CanvasDraw::MUTED)
+      else
+        draw_lane_content(canvas, lane, track_x, y, track_w, lh, collapsed: true)
+      end
+
+      pill_w = {194_f32, track_w * 0.45_f32}.min
+      pill_bg = if selected_track
+                  SELECTED_LANE_BG
+                elsif hovered_track
+                  HOVER_LANE_BG
+                else
+                  LABEL_PILL_BG
+                end
+      CanvasDraw.fill_rect(canvas, track_x, y, pill_w, lh, pill_bg)
+      CanvasDraw.fill_rect(canvas, track_x, y, 3_f32, lh, accent)
+      if selected_track
+        CanvasDraw.fill_rect(canvas, track_x, y, track_w, 1.5_f32, SELECTED_LANE_BORDER)
+        CanvasDraw.fill_rect(canvas, track_x, y + lh - 1.5_f32, track_w, 1.5_f32, SELECTED_LANE_BORDER)
+      end
+
+      draw_disclosure_chevron(canvas, track_x + 11_f32, y + lh * 0.5_f32, true,
+        selected_track ? CanvasDraw::FG : CanvasDraw::MUTED)
+      label_w = dur_str ? pill_w - 82_f32 : pill_w - 28_f32
+      CanvasDraw.draw_text(canvas, @font, lane.label, track_x + 22_f32, y + 5_f32, label_w, size: 10.5_f32, color: CanvasDraw::FG)
+      if d = dur_str
+        CanvasDraw.draw_text(canvas, @font, d, track_x + pill_w - 56_f32, y + 5_f32, 52_f32,
+          size: 9.5_f32, color: selected_track ? CanvasDraw::FG : CanvasDraw::MUTED)
+      end
+      @toggle_hits << LaneToggleHit.new(track_x, y, CHEVRON_WIDTH, lh, lane.id)
+      @header_hits << LaneHeaderHit.new(track_x + CHEVRON_WIDTH, y, pill_w - CHEVRON_WIDTH, lh, lane.id)
     end
 
     private def draw_lane_content(
@@ -1367,31 +1383,7 @@ module Garnet::Editor::Profiler
                end
         CanvasDraw.fill_rect(canvas, cursor_x, bar_y, w, bar_h, fill)
 
-        if !collapsed && (tex = item.texture) && bar_h >= 36_f32 && w >= 40_f32
-          aspect = tex.width > 0 && tex.height > 0 ? tex.width.to_f32 / tex.height.to_f32 : (16_f32 / 9_f32)
-          img_h = bar_h - 14_f32
-          img_w = {w - 6_f32, img_h * aspect}.min
-          ix = cursor_x + (w - img_w) * 0.5_f32
-          iy = bar_y + 2_f32
-          canvas.save do
-            canvas.translate(ix, iy)
-            canvas.draw_image(Garnet::Graphics::TextureRegion.new(tex), img_w, img_h)
-          end
-          CanvasDraw.draw_text(canvas, @font, "##{item.frame} · #{item.duration_ms.round(1)}ms",
-            cursor_x + 4_f32, bar_y + bar_h - 12_f32, w - 8_f32, size: 9_f32, color: CanvasDraw::FG)
-        elsif !collapsed && bar_h >= 34_f32 && w >= 44_f32
-          fps = item.duration_ms > 0.01 ? (1000.0 / item.duration_ms).round(0).to_i : 0
-          CanvasDraw.draw_text(canvas, @font, "Frame ##{item.frame}",
-            cursor_x + 5_f32, bar_y + 3_f32, w - 10_f32, size: 9.5_f32, color: CanvasDraw::FG)
-          CanvasDraw.draw_text(canvas, @font, "#{item.duration_ms.round(1)} ms · #{fps} fps",
-            cursor_x + 5_f32, bar_y + 17_f32, w - 10_f32, size: 9_f32, color: CanvasDraw::MUTED)
-          ratio = (item.duration_ms / (@budget_ms * 2.0)).clamp(0.06, 1.0).to_f32
-          bar_col = item.duration_ms > @budget_ms * 1.5 ? CanvasDraw::RED : (item.duration_ms > @budget_ms ? CanvasDraw::AMBER : CanvasDraw::GREEN)
-          CanvasDraw.fill_rect(canvas, cursor_x + 4_f32, bar_y + bar_h - 6_f32, (w - 8_f32) * ratio, 3_f32, bar_col)
-        elsif w >= 48_f32
-          CanvasDraw.draw_text(canvas, @font, "##{item.frame}  #{item.duration_ms.round(1)} ms",
-            cursor_x + 5_f32, bar_y + 3_f32, w - 10_f32, size: 9.5_f32, color: CanvasDraw::FG)
-        end
+        draw_frame_thumbnail(canvas, item, cursor_x, bar_y, w, bar_h, collapsed)
 
         edge = active ? CanvasDraw::GOLD : CanvasDraw::BORDER
         CanvasDraw.stroke_rect(canvas, cursor_x, bar_y, w, bar_h, edge, active ? 1.5_f32 : 1_f32)
@@ -1399,6 +1391,38 @@ module Garnet::Editor::Profiler
           item.start_ms, item.duration_ms, item.frame.to_i32)
         @hits << HitRect.new(cursor_x, bar_y, w, bar_h, sel)
         cursor_x += tile_w
+      end
+    end
+
+    private def frame_aspect(tex) : Float32
+      tex.width > 0 && tex.height > 0 ? tex.width.to_f32 / tex.height.to_f32 : (16_f32 / 9_f32)
+    end
+
+    private def draw_frame_thumbnail(canvas, item, cursor_x, bar_y, w, bar_h, collapsed) : Nil
+      if !collapsed && (tex = item.texture) && bar_h >= 36_f32 && w >= 40_f32
+        aspect = frame_aspect(tex)
+        img_h = bar_h - 14_f32
+        img_w = {w - 6_f32, img_h * aspect}.min
+        ix = cursor_x + (w - img_w) * 0.5_f32
+        iy = bar_y + 2_f32
+        canvas.save do
+          canvas.translate(ix, iy)
+          canvas.draw_image(Garnet::Graphics::TextureRegion.new(tex), img_w, img_h)
+        end
+        CanvasDraw.draw_text(canvas, @font, "##{item.frame} · #{item.duration_ms.round(1)}ms",
+          cursor_x + 4_f32, bar_y + bar_h - 12_f32, w - 8_f32, size: 9_f32, color: CanvasDraw::FG)
+      elsif !collapsed && bar_h >= 34_f32 && w >= 44_f32
+        fps = item.duration_ms > 0.01 ? (1000.0 / item.duration_ms).round(0).to_i : 0
+        CanvasDraw.draw_text(canvas, @font, "Frame ##{item.frame}",
+          cursor_x + 5_f32, bar_y + 3_f32, w - 10_f32, size: 9.5_f32, color: CanvasDraw::FG)
+        CanvasDraw.draw_text(canvas, @font, "#{item.duration_ms.round(1)} ms · #{fps} fps",
+          cursor_x + 5_f32, bar_y + 17_f32, w - 10_f32, size: 9_f32, color: CanvasDraw::MUTED)
+        ratio = (item.duration_ms / (@budget_ms * 2.0)).clamp(0.06, 1.0).to_f32
+        bar_col = item.duration_ms > @budget_ms * 1.5 ? CanvasDraw::RED : (item.duration_ms > @budget_ms ? CanvasDraw::AMBER : CanvasDraw::GREEN)
+        CanvasDraw.fill_rect(canvas, cursor_x + 4_f32, bar_y + bar_h - 6_f32, (w - 8_f32) * ratio, 3_f32, bar_col)
+      elsif w >= 48_f32
+        CanvasDraw.draw_text(canvas, @font, "##{item.frame}  #{item.duration_ms.round(1)} ms",
+          cursor_x + 5_f32, bar_y + 3_f32, w - 10_f32, size: 9.5_f32, color: CanvasDraw::FG)
       end
     end
 
@@ -1425,6 +1449,43 @@ module Garnet::Editor::Profiler
       bar_y = two_row ? (y + 2_f32 + SUB_ROW_HEIGHT + SUB_ROW_GAP) : (y + 3_f32)
       bar_h = two_row ? SUB_ROW_HEIGHT : (lh - 6_f32)
 
+      pass_rects = gpu_pass_rects(track_x, track_w, vis_start, vis_dur)
+
+      if two_row
+        draw_gpu_stage_groups(canvas, lane, pass_rects, group_y, group_h, track_x + track_w)
+      end
+
+      pass_rects.each do |(pass, sx, seg_w, start_ms, dur_ms)|
+        fill = GpuQueueCanvasState.pass_color(pass.name)
+        CanvasDraw.fill_rect(canvas, sx, bar_y, seg_w, bar_h, fill)
+        CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, SPAN_EDGE_DARK, 1_f32) unless collapsed
+
+        draw_gpu_pass_label(canvas, pass, sx, seg_w, bar_y, collapsed)
+
+        sel = TimelineSelection.new(:gpu, lane.id, lane.label, pass.name, "gpu", start_ms, dur_ms, 1, pass.index, two_row ? 1 : 0)
+        if @selected_gpu_pass_index == pass.index
+          CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, CanvasDraw::GOLD, 2_f32)
+        elsif @hovered == sel
+          CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, CanvasDraw::SELECT_EDGE, 1_f32)
+        end
+        @hits << HitRect.new(sx, bar_y, seg_w, bar_h, sel)
+      end
+    end
+
+    private def draw_gpu_pass_label(canvas, pass, sx, seg_w, bar_y, collapsed) : Nil
+      if !collapsed && seg_w >= 44_f32
+        metric = if gpu_ms = pass.gpu_ms
+                   format_span_duration(gpu_ms)
+                 else
+                   "#{pass.draws}d"
+                 end
+        text = seg_w >= 110_f32 ? "#{pass.name}  #{metric}" : pass.name
+        CanvasDraw.draw_text(canvas, @font, text, sx + 5_f32, bar_y + 3_f32, seg_w - 10_f32,
+          size: 10_f32, color: CanvasDraw::SPAN_TEXT)
+      end
+    end
+
+    private def gpu_pass_rects(track_x, track_w, vis_start, vis_dur)
       pass_rects = Array(Tuple(GpuPassItem, Float32, Float32, Float64, Float64)).new(@gpu_passes.size)
       fallback_cursor = @gpu_fallback_start_ms
       @gpu_passes.each do |pass|
@@ -1449,35 +1510,7 @@ module Garnet::Editor::Profiler
         seg_w = (raw_w > 3_f32 ? raw_w - 1_f32 : {raw_w, 2_f32}.max).clamp(0.5_f32, remain)
         pass_rects << {pass, sx, seg_w, start_ms, dur_ms}
       end
-
-      if two_row
-        draw_gpu_stage_groups(canvas, lane, pass_rects, group_y, group_h, track_x + track_w)
-      end
-
-      pass_rects.each do |(pass, sx, seg_w, start_ms, dur_ms)|
-        fill = GpuQueueCanvasState.pass_color(pass.name)
-        CanvasDraw.fill_rect(canvas, sx, bar_y, seg_w, bar_h, fill)
-        CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, SPAN_EDGE_DARK, 1_f32) unless collapsed
-
-        if !collapsed && seg_w >= 44_f32
-          metric = if gpu_ms = pass.gpu_ms
-                     format_span_duration(gpu_ms)
-                   else
-                     "#{pass.draws}d"
-                   end
-          text = seg_w >= 110_f32 ? "#{pass.name}  #{metric}" : pass.name
-          CanvasDraw.draw_text(canvas, @font, text, sx + 5_f32, bar_y + 3_f32, seg_w - 10_f32,
-            size: 10_f32, color: CanvasDraw::SPAN_TEXT)
-        end
-
-        sel = TimelineSelection.new(:gpu, lane.id, lane.label, pass.name, "gpu", start_ms, dur_ms, 1, pass.index, two_row ? 1 : 0)
-        if @selected_gpu_pass_index == pass.index
-          CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, CanvasDraw::GOLD, 2_f32)
-        elsif @hovered == sel
-          CanvasDraw.stroke_rect(canvas, sx, bar_y, seg_w, bar_h, CanvasDraw::SELECT_EDGE, 1_f32)
-        end
-        @hits << HitRect.new(sx, bar_y, seg_w, bar_h, sel)
-      end
+      pass_rects
     end
 
     private def draw_gpu_stage_groups(
@@ -1497,7 +1530,7 @@ module Garnet::Editor::Profiler
         count = 1
         j = idx + 1
         while j < pass_rects.size && gpu_stage_group_name(pass_rects[j][0].name) == stage
-          p_item, px, pw, _pstart, pdur = pass_rects[j]
+          _p_item, px, pw, _pstart, pdur = pass_rects[j]
           end_x = {end_x, px + pw}.max
           total_dur += pdur
           count += 1
@@ -1543,7 +1576,7 @@ module Garnet::Editor::Profiler
                                           vis_start : Float64, vis_dur : Float64) : Nil
       sy = y + 3_f32
       sh = lh - 6_f32
-      ordered = lane.spans.reject(&.group).sort_by { |span| {span.depth, span.start_ms} }
+      ordered = lane.spans.reject(&.group).sort_by! { |span| {span.depth, span.start_ms} }
       ordered.each do |span|
         span_end = span.start_ms + span.milliseconds
         next if span_end < vis_start || span.start_ms > vis_start + vis_dur

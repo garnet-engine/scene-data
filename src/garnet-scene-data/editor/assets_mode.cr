@@ -1110,7 +1110,7 @@ module Garnet::Editor
     private def virtual_thumbnail_texture(index : Int32) : G::Texture?
       entry = @visible_entries[index]?
       database = context.assets
-      return nil unless entry && database
+      return unless entry && database
       context.thumbnails.texture(database, entry.reference)
     end
 
