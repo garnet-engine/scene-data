@@ -528,28 +528,8 @@ module Garnet::Editor
         bin_name = {% if flag?(:win32) %} "garnet-preview-runner.exe" {% else %} "garnet-preview-runner" {% end %}
         target = File.join(checkout, ".garnet", "bin", bin_name)
 
-        if DynamicWorkerBinary.current?(target, source)
-          return target
-        end
-
         if File.file?(source)
-          on_log.call(false, "Building dynamic preview runtime...")
-          Dir.mkdir_p(File.dirname(target))
-          staging = "#{target}.tmp.#{Process.pid}"
-          args = ["build", source, "-o", staging, "--no-debug"]
-          args << "--release" if release
-          err_io = IO::Memory.new
-          status = Process.run("crystal", args, output: Process::Redirect::Close, error: err_io)
-          if status.success? && File.file?(staging)
-            File.rename(staging, target)
-            on_log.call(false, "Dynamic preview runtime built")
-            return target
-          else
-            File.delete?(staging)
-            first_err = err_io.to_s.lines.find(&.includes?("Error:")) || err_io.to_s.strip
-            on_log.call(true, "Failed to build dynamic preview runtime: #{first_err}")
-            return
-          end
+          return DynamicWorkerBinary.build(source, target, "preview runtime", release, &on_log)
         end
       end
 

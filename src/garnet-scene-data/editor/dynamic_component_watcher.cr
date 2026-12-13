@@ -4,17 +4,6 @@ require "./project"
 require "./dynamic_worker"
 
 module Garnet::Editor
-  # Both single-threaded CLI entry points require the same output adapter.
-  module DynamicWorkerBinary
-    def self.current?(target : String, source : String) : Bool
-      return false unless File.file?(target) && File.file?(source)
-      built = File.info(target).modification_time
-      return false if File.info(source).modification_time > built
-      shared = File.join(File.dirname(source), "worker_output.cr")
-      !File.file?(shared) || File.info(shared).modification_time <= built
-    end
-  end
-
   # Manages one active `garnet-component-loader` child process plus a pre-warmed
   # standby process for fast Tier 2 reloads without memory accumulation.
   #
@@ -491,28 +480,8 @@ module Garnet::Editor
         bin_name = {% if flag?(:win32) %} "garnet-component-loader.exe" {% else %} "garnet-component-loader" {% end %}
         target = File.join(checkout, ".garnet", "bin", bin_name)
 
-        if DynamicWorkerBinary.current?(target, source)
-          return target
-        end
-
         if File.file?(source)
-          on_log.call(false, "Building dynamic component loader...")
-          Dir.mkdir_p(File.dirname(target))
-          staging = "#{target}.tmp.#{Process.pid}"
-          args = ["build", source, "-o", staging, "--no-debug"]
-          args << "--release" if release
-          err_io = IO::Memory.new
-          status = Process.run("crystal", args, output: Process::Redirect::Close, error: err_io)
-          if status.success? && File.file?(staging)
-            File.rename(staging, target)
-            on_log.call(false, "Dynamic component loader built")
-            return target
-          else
-            File.delete?(staging)
-            first_err = err_io.to_s.lines.find(&.includes?("Error:")) || err_io.to_s.strip
-            on_log.call(true, "Failed to build dynamic component loader: #{first_err}")
-            return
-          end
+          return DynamicWorkerBinary.build(source, target, "component loader", release, &on_log)
         end
       end
 
