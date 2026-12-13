@@ -94,6 +94,10 @@ class Garnet::Editor::Workspace
   getter plugins : E::PluginSet
   getter code_workspace : Entity
   getter code_body : Entity
+  @mode_content : Entity
+  @workbench_sidebar : Entity
+  @poll_sidebar : Proc(Nil)?
+  @close_sidebar : Proc(Nil)?
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
@@ -357,8 +361,17 @@ class Garnet::Editor::Workspace
     @docks.restore(default_layout)
     stage = U::Widgets.panel(U::Style.new(background: THEME.color(:surface)))
     stage << @toolbar
-    stage << @docks.entity
-    stage << @code_workspace
+    # All modes share the left side. Workspace overlays, toolbar and status
+    # bar stay full width and outlive switches between modes.
+    fill = L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)
+    @mode_content = U::Widgets.panel(U::Style.new(layout: fill))
+    @mode_content << @docks.entity
+    @mode_content << @code_workspace
+    @workbench_sidebar = U::Widgets.panel(U::Style.new(layout: fill, clip: true))
+    @workbench_sidebar << U::Collapsed.new
+    stage << U::Widgets.split_pane(@mode_content, @workbench_sidebar, nil,
+      priority: :first, extent: 384_f32, minimum: 0.42_f32, maximum: 0.86_f32,
+      collapsed_extent: 0_f32, layout: fill)
     stage << @status_bar
     @code_pane.attach_overlay_root(stage)
     @file_navigator.attach_overlay_root(stage)
@@ -471,7 +484,7 @@ class Garnet::Editor::Workspace
         host = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
           basis: L::Length.points(0_f32)), clip: true))
         host << mode_view
-        view.entity << host
+        @mode_content << host
         mode_view = host
       end
       mode_view << mode_view[U::Style].with_display(info.id == @mode_id)
@@ -691,6 +704,25 @@ class Garnet::Editor::Workspace
     maybe_autosave_layout
   end
 
+  # Mount one resizable, initially hidden workbench view alongside every
+  # mode. Polls run on the editor thread, including when hidden or idle.
+  def install_sidebar(panel : Entity, *, poll : Proc(Nil), close : Proc(Nil)) : Nil
+    raise ArgumentError.new("A workbench sidebar is already installed") if @poll_sidebar
+    @workbench_sidebar << panel
+    @poll_sidebar = poll
+    @close_sidebar = close
+  end
+
+  def sidebar_open? : Bool
+    @workbench_sidebar[U::Collapsed]?.nil?
+  end
+
+  def show_sidebar(open : Bool) : Nil
+    return unless @poll_sidebar
+    return if open == sidebar_open?
+    open ? @workbench_sidebar.delete(U::Collapsed) : (@workbench_sidebar << U::Collapsed.new)
+  end
+
   # Fingerprint of workspace state relevant to whether a new UI/scene frame
   # needs to be laid out and presented when no input events arrived.
   def idle_state_key : UInt64
@@ -731,6 +763,7 @@ class Garnet::Editor::Workspace
     sync_animations
     apply_pending_material_slots
     poll_code_tools
+    @poll_sidebar.try &.call
     poll_game_sources
     process_mcp
     sync_gpu_timings
@@ -931,6 +964,8 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    @poll_sidebar = nil
+    @close_sidebar.try { |shutdown| @close_sidebar = nil; command { shutdown.call } }
     @dynamic_components.try &.request_stop
     @dynamic_preview.try &.request_stop
     stop_mcp

@@ -199,3 +199,41 @@ it "shows plugin log entries and structured errors in the console" do
 ensure
   editor.try &.close
 end
+
+it "keeps a workbench sidebar alongside every mode with its own idle and shutdown lifecycle" do
+  polls = 0
+  closes = 0
+  editor = mode_editor
+  begin
+    panel = Garnet::UI::Widgets.panel(Garnet::UI::Style.new(layout: Garnet::Layout::Style.new(grow: 1_f32)))
+    panel << Garnet::Name.new("fixture-sidebar")
+    editor.install_sidebar(panel, poll: -> { polls += 1; nil }, close: -> { closes += 1; nil })
+    editor.sidebar_open?.should be_false
+    frame = editor.frame(1440_f32, 900_f32)
+    full = frame.box(editor.docks.entity).width
+    editor.show_sidebar(true)
+    frame = editor.frame(1440_f32, 900_f32)
+    frame.box(editor.docks.entity).width.should be < full
+    first = frame.elements.find! { |entry| entry[1] == "fixture-sidebar" }.last
+    first.width.should be > 260_f32
+    editor.plugins.modes.each do |info|
+      editor.set_mode(info.id)
+      frame = editor.frame(1440_f32, 900_f32)
+      editor.sidebar_open?.should be_true
+      frame.elements.find! { |entry| entry[1] == "fixture-sidebar" }.last.should eq(first)
+      mode_box = frame.elements.find! { |entry| entry[1] == "mode:#{info.id}" }.last
+      (mode_box.x + mode_box.width).should be <= first.x
+    end
+    editor.set_mode("scenes")
+    editor.show_sidebar(false)
+    frame = editor.frame(1440_f32, 900_f32)
+    frame.box(editor.docks.entity).width.should eq(full)
+    before = polls
+    editor.poll_idle
+    polls.should eq(before + 1)
+    editor.close
+    closes.should eq(1)
+  ensure
+    editor.close if closes == 0
+  end
+end
