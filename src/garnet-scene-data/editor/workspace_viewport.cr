@@ -183,6 +183,13 @@ class Garnet::Editor::WorkshopViewport
   @yaw = 0.48_f32
   @pitch = 0.51_f32
   @distance = 11_f32
+  @highlighted_entity : Garnet::Entity? = nil
+  @highlighted_owned = false
+
+  # Fingerprint of viewport camera/view state for idle skip detection.
+  def camera_state_hash : UInt64
+    {@focus.x, @focus.y, @focus.z, @yaw, @pitch, @distance, @center2d, @zoom2d, @hover_point, !@marquee.nil?, !@drag.nil?}.hash
+  end
 
   # Whether snapping is on (see `#snap_settings`).
   def snap? : Bool
@@ -289,6 +296,7 @@ class Garnet::Editor::WorkshopViewport
       current = @document.rebuild_preview
     end
     return if @mounted.same?(current)
+    sync_highlight(nil)
     cancel
     @view.try &.close
     @mounted.try { |old| old.root.kill! unless old.root.dead? }
@@ -532,9 +540,33 @@ class Garnet::Editor::WorkshopViewport
   end
 
   def close : Nil
+    sync_highlight(nil)
     cancel
     stop
     @view.try &.close
+  end
+
+  # Keeps `Highlight3D` attached persistently to *selected* rather than adding
+  # and removing it every frame (which would bump `World#structure_revision`
+  # twice per frame and invalidate `SceneCacheKey` whenever anything is selected).
+  private def sync_highlight(selected : Garnet::Entity?) : Nil
+    target = selected && !selected.dead? ? selected : nil
+    return if target.same?(@highlighted_entity)
+    if (previous = @highlighted_entity) && @highlighted_owned && !previous.dead?
+      previous.delete(S::Highlight3D)
+    end
+    if target
+      if target[S::Highlight3D]?
+        @highlighted_owned = false
+      else
+        target << S::Highlight3D.new
+        @highlighted_owned = true
+      end
+      @highlighted_entity = target
+    else
+      @highlighted_entity = nil
+      @highlighted_owned = false
+    end
   end
 
   private def panel : Garnet::Entity
@@ -1209,8 +1241,7 @@ class Garnet::Editor::WorkshopViewport
                     else
                       @camera
                     end
-    highlight = selected && !selected[S::Highlight3D]? ? selected : nil
-    highlight.try { |entity| entity << S::Highlight3D.new }
+    sync_highlight(selected)
     saved_cam_xform : S::Transform3D? = nil
     applied_follow_xform = false
     if preview_camera? && !active_camera.same?(@camera)
@@ -1241,7 +1272,6 @@ class Garnet::Editor::WorkshopViewport
           active_camera.delete(S::Transform3D)
         end
       end
-      highlight.try { |entity| entity.delete(S::Highlight3D) }
       hide.try { |hidden| show_nodes(hidden) }
     end
     draw_ground_grid(canvas, projection) if show_grid?

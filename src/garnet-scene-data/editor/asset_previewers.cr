@@ -180,7 +180,7 @@ module Garnet::Editor
     end
 
     private def self.collect_bounds(entity : Garnet::Entity, parent : Garnet::Math::Mat4) : {Garnet::Math::Vec3, Garnet::Math::Vec3}?
-      return nil if entity.dead?
+      return if entity.dead?
       world = if transform = entity[Garnet::Scene::Components::Transform3D]?
                 parent * transform.matrix
               else

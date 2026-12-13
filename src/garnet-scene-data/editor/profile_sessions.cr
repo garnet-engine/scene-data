@@ -263,14 +263,15 @@ class Garnet::Editor::Workspace
     File.join(dir, "frame_%06d%s" % {idx, E::Profiler::RawFrameSnapshot::EXT})
   end
 
-  # Samples live in-editor Preview metrics on each frame ONLY when explicit
-  # Preview recording is armed, keeping `FrameProfiler` and `GPUTimings`
-  # disabled at all other times (including when viewing the Profiler tab on a
-  # static `.gprof` dump or idle editor) so the editor never profiles itself.
+  private def recording_live_profile? : Bool
+    @live_profiler.recording? && @profile_session.nil?
+  end
+
+  # Frame capture only samples an explicit Preview recording. The Diagnostics
+  # dock independently needs pass timestamps, managed by sync_gpu_timings.
   private def sample_live_profiler : Nil
-    recording = @live_profiler.recording? && @profile_session.nil?
+    recording = recording_live_profile?
     @frame_profiler.try(&.enabled = recording)
-    @gpu_timings.try(&.enabled = recording)
     return unless recording
     if idx = @live_profiler.sample_workspace(self)
       @last_live_frame_index = idx

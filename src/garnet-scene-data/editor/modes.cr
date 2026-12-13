@@ -337,6 +337,23 @@ module Garnet::Editor
     def history_document : String?
       nil
     end
+
+    # Persisted panel sizing and collapsed state for this mode, written to
+    # `.garnet/workspace.json` under `"modes_layout"`.
+    def layout_state : JSON::Any?
+      nil
+    end
+
+    # Restores a previously saved `#layout_state` payload. Modes that build
+    # their UI lazily retain the payload until `#build` runs.
+    def restore_layout_state(state : JSON::Any) : Nil
+    end
+
+    # Cheap fingerprint of the mode's live panel sizing/collapsed state for
+    # debounced layout auto-saving.
+    def layout_signature : UInt64
+      0_u64
+    end
   end
 
   # Base class of every plugin kind (see `PluginKind` and `Plugin`). Plugins

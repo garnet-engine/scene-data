@@ -15,16 +15,19 @@ jobs:
     timeout-minutes: 20
     env:
       LIBRARY_PATH: /opt/homebrew/lib
+      LLVM_CONFIG: /opt/homebrew/opt/llvm@20/bin/llvm-config
       PKG_CONFIG_PATH: /opt/homebrew/opt/openssl@3/lib/pkgconfig:/opt/homebrew/lib/pkgconfig
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: scene-data
 
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
         with:
           crystal: 1.19.1
 
       - name: Install system dependencies
-        run: brew install fribidi glfw harfbuzz libunibreak sdl3 tree-sitter
+        run: brew install fribidi glfw harfbuzz libunibreak llvm@20 sdl3 tree-sitter
 
       - name: Configure access to private garnet-engine shards
         env:
@@ -35,14 +38,20 @@ jobs:
           fi
 
       - name: Install shards
+        working-directory: scene-data
         run: shards install
 
+      - name: Build dynamic component loader and preview runtime
+        run: bash scene-data/.github/prepare-dynamic-preview.sh
+
       - name: Run specs
+        working-directory: scene-data
         run: CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context
 
       # The sample editor workspace's specs, as a binary of their own: each
       # registers fixture editor plugins that every editor it makes discovers.
       - name: Run workspace example specs
+        working-directory: scene-data
         run: CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context examples/workspace
 
   windows:
@@ -57,6 +66,8 @@ jobs:
       GLFW_VERSION: "3.4"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: scene-data
 
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
         with:
@@ -102,18 +113,25 @@ jobs:
       - name: Install GLFW
         run: |
           curl -fsSL -o glfw.zip "https://github.com/glfw/glfw/releases/download/${GLFW_VERSION}/glfw-${GLFW_VERSION}.bin.WIN64.zip"
-          unzip -q glfw.zip -d "$RUNNER_TEMP"
+          7z x -y -o"$RUNNER_TEMP" glfw.zip > /dev/null
           glfw_lib="$RUNNER_TEMP/glfw-${GLFW_VERSION}.bin.WIN64/lib-vc2022"
+          test -s "$glfw_lib/glfw3.lib"
           echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$glfw_lib")" >> "$GITHUB_ENV"
           cygpath -w "$glfw_lib" >> "$GITHUB_PATH"
 
       - name: Install shards
+        working-directory: scene-data
         run: shards install
 
+      - name: Build dynamic component loader and preview runtime
+        run: bash scene-data/.github/prepare-dynamic-preview.sh
+
       - name: Run specs
+        working-directory: scene-data
         run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context
 
       - name: Run workspace example specs
+        working-directory: scene-data
         run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context examples/workspace
 
   # End to end on Windows: a project made by `garnet new`, the headless
@@ -187,8 +205,9 @@ jobs:
       - name: Install GLFW
         run: |
           curl -fsSL -o glfw.zip "https://github.com/glfw/glfw/releases/download/${GLFW_VERSION}/glfw-${GLFW_VERSION}.bin.WIN64.zip"
-          unzip -q glfw.zip -d "$RUNNER_TEMP"
+          7z x -y -o"$RUNNER_TEMP" glfw.zip > /dev/null
           glfw_lib="$RUNNER_TEMP/glfw-${GLFW_VERSION}.bin.WIN64/lib-vc2022"
+          test -s "$glfw_lib/glfw3.lib"
           echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$glfw_lib")" >> "$GITHUB_ENV"
           cygpath -w "$glfw_lib" >> "$GITHUB_PATH"
 

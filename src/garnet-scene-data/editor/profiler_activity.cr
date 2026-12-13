@@ -189,6 +189,10 @@ module Garnet::Editor::Profiler
       return "Render" if kind == :render || phase == "render" || name.starts_with?("render.")
       return "Editor" if kind == :editor || phase == "editor"
       return "Jobs" if kind == :worker
+      phase_category(phase)
+    end
+
+    private def self.phase_category(phase : String) : String
       case phase.downcase
       when "fixed_update" then "Physics"
       when "update"       then "Scripting"
@@ -267,8 +271,8 @@ module Garnet::Editor::Profiler
     ) : Array(CategoryBreakdown)
       totals = Hash(String, Float64).new(0.0)
       spans = extract_sample_spans(lanes).reject(&.group)
-      spans.each do |sp|
-        totals[sp.category] += sp.self_ms
+      spans.each do |span|
+        totals[span.category] += span.self_ms
       end
       gpu_total = gpu_passes.compact_map(&.gpu_ms).sum
       totals["GPU"] = gpu_total if gpu_total > 0.001
@@ -278,11 +282,11 @@ module Garnet::Editor::Profiler
       totals["Idle"] = idle_ms if idle_ms > 0.1
 
       denom = {total_frame_ms, cpu_measured, 0.001}.max
-      rows = totals.compact_map do |cat, ms|
-        next if ms <= 0.0005
-        CategoryBreakdown.new(cat, category_color(cat), ms, (ms / denom).clamp(0.0, 1.0))
+      rows = totals.compact_map do |cat, duration_ms|
+        next if duration_ms <= 0.0005
+        CategoryBreakdown.new(cat, category_color(cat), duration_ms, (duration_ms / denom).clamp(0.0, 1.0))
       end
-      rows.sort_by! { |r| {r.category == "Idle" ? 1 : 0, -r.milliseconds} }
+      rows.sort_by! { |activity_row| {activity_row.category == "Idle" ? 1 : 0, -activity_row.milliseconds} }
       rows
     end
 
@@ -302,33 +306,33 @@ module Garnet::Editor::Profiler
       denom = {base_ms, 0.001}.max
       roots = {} of String => AggBucket
 
-      spans.each do |sp|
-        next if sp.group
-        next unless filter_matches_span?(filter, sp)
+      spans.each do |span|
+        next if span.group
+        next unless filter_matches_span?(filter, span)
         if grouping.none?
-          bucket = roots[sp.name] ||= AggBucket.new("bu:#{sp.name}", sp.name, sp.category, sp.thread, sp.color)
-          bucket.self_ms += sp.self_ms
-          bucket.total_ms += sp.total_ms
-          bucket.calls += sp.calls
-          bucket.add_gpu_stats(sp)
-          bucket.detail ||= sp.detail
-          bucket.selection ||= sp.selection
-          append_caller_chain(bucket, sp)
+          bucket = roots[span.name] ||= AggBucket.new("bu:#{span.name}", span.name, span.category, span.thread, span.color)
+          bucket.self_ms += span.self_ms
+          bucket.total_ms += span.total_ms
+          bucket.calls += span.calls
+          bucket.add_gpu_stats(span)
+          bucket.detail ||= span.detail
+          bucket.selection ||= span.selection
+          append_caller_chain(bucket, span)
         else
-          gkey, glabel, gcolor = group_key_for(grouping, sp)
-          group = roots[gkey] ||= AggBucket.new("bu-grp:#{gkey}", glabel, sp.category, sp.thread, gcolor)
-          group.self_ms += sp.self_ms
-          group.total_ms += sp.total_ms
-          group.calls += sp.calls
-          group.add_gpu_stats(sp)
-          leaf = group.children[sp.name] ||= AggBucket.new("bu:#{gkey}/#{sp.name}", sp.name, sp.category, sp.thread, sp.color)
-          leaf.self_ms += sp.self_ms
-          leaf.total_ms += sp.total_ms
-          leaf.calls += sp.calls
-          leaf.add_gpu_stats(sp)
-          leaf.detail ||= sp.detail
-          leaf.selection ||= sp.selection
-          append_caller_chain(leaf, sp)
+          gkey, glabel, gcolor = group_key_for(grouping, span)
+          group = roots[gkey] ||= AggBucket.new("bu-grp:#{gkey}", glabel, span.category, span.thread, gcolor)
+          group.self_ms += span.self_ms
+          group.total_ms += span.total_ms
+          group.calls += span.calls
+          group.add_gpu_stats(span)
+          leaf = group.children[span.name] ||= AggBucket.new("bu:#{gkey}/#{span.name}", span.name, span.category, span.thread, span.color)
+          leaf.self_ms += span.self_ms
+          leaf.total_ms += span.total_ms
+          leaf.calls += span.calls
+          leaf.add_gpu_stats(span)
+          leaf.detail ||= span.detail
+          leaf.selection ||= span.selection
+          append_caller_chain(leaf, span)
         end
       end
 
@@ -352,20 +356,20 @@ module Garnet::Editor::Profiler
       roots = {} of String => AggBucket
 
       # Build top-down hierarchy from outermost enclosing phase/caller down to each span.
-      spans.each do |sp|
-        next if sp.group
-        next unless filter_matches_span?(filter, sp)
+      spans.each do |sample_span|
+        next if sample_span.group
+        next unless filter_matches_span?(filter, sample_span)
         path_nodes = [] of Tuple(String, String, String, String, Garnet::Color)
         unless grouping.none?
-          gkey, glabel, gcolor = group_key_for(grouping, sp)
-          path_nodes << {"grp:#{gkey}", glabel, sp.category, sp.thread, gcolor}
+          gkey, glabel, gcolor = group_key_for(grouping, sample_span)
+          path_nodes << {"grp:#{gkey}", glabel, sample_span.category, sample_span.thread, gcolor}
         end
         # Walk from outermost ancestor/caller down to this span using unified
         # `node:<name>` keys so parent spans and their children merge into one tree.
-        sp.callers.reverse_each do |ancestor|
-          path_nodes << {"node:#{ancestor}", ancestor, sp.category, sp.thread, sp.color}
+        sample_span.callers.reverse_each do |ancestor|
+          path_nodes << {"node:#{ancestor}", ancestor, sample_span.category, sample_span.thread, sample_span.color}
         end
-        path_nodes << {"node:#{sp.name}", sp.name, sp.category, sp.thread, sp.color}
+        path_nodes << {"node:#{sample_span.name}", sample_span.name, sample_span.category, sample_span.thread, sample_span.color}
 
         current_map = roots
         prefix = "ct"
@@ -373,11 +377,11 @@ module Garnet::Editor::Profiler
           full_id = "#{prefix}/#{seg_key}"
           bucket = current_map[seg_key] ||= AggBucket.new(full_id, label, cat, thread, col)
           if idx == path_nodes.size - 1
-            bucket.self_ms += sp.self_ms
-            bucket.calls += sp.calls
-            bucket.add_gpu_stats(sp)
-            bucket.detail ||= sp.detail
-            bucket.selection ||= sp.selection
+            bucket.self_ms += sample_span.self_ms
+            bucket.calls += sample_span.calls
+            bucket.add_gpu_stats(sample_span)
+            bucket.detail ||= sample_span.detail
+            bucket.selection ||= sample_span.selection
           end
           current_map = bucket.children
           prefix = full_id
@@ -386,11 +390,11 @@ module Garnet::Editor::Profiler
 
       # Attach `selection` for enclosing group/phase roots when present so clicking
       # a top-level phase node highlights it on the timeline.
-      spans.each do |sp|
-        next unless sp.group
+      spans.each do |span|
+        next unless span.group
         if grouping.none?
-          if root = roots["node:#{sp.name}"]?
-            root.selection ||= sp.selection
+          if root = roots["node:#{span.name}"]?
+            root.selection ||= span.selection
           end
         end
       end
@@ -426,32 +430,32 @@ module Garnet::Editor::Profiler
     ) : Array(EventLogEntry)
       entries = [] of EventLogEntry
 
-      extract_sample_spans(lanes).each do |sp|
-        next if sp.group
-        next unless filter_matches_span?(filter, sp)
+      extract_sample_spans(lanes).each do |span|
+        next if span.group
+        next unless filter_matches_span?(filter, span)
         entries << EventLogEntry.new(
-          start_ms: sp.start_ms,
-          self_ms: sp.self_ms,
-          total_ms: sp.total_ms,
-          label: sp.name,
-          category: sp.category,
-          thread: sp.thread,
-          detail: sp.detail,
-          color: sp.color,
-          selection: sp.selection,
+          start_ms: span.start_ms,
+          self_ms: span.self_ms,
+          total_ms: span.total_ms,
+          label: span.name,
+          category: span.category,
+          thread: span.thread,
+          detail: span.detail,
+          color: span.color,
+          selection: span.selection,
         )
       end
 
-      markers.each do |m|
-        next unless filter.matches?(m.name) || filter.matches?("Marker")
+      markers.each do |marker|
+        next unless filter.matches?(marker.name) || filter.matches?("Marker")
         entries << EventLogEntry.new(
-          start_ms: m.start_ms,
-          self_ms: m.milliseconds,
-          total_ms: m.milliseconds,
-          label: "Mark: #{m.name}",
+          start_ms: marker.start_ms,
+          self_ms: marker.milliseconds,
+          total_ms: marker.milliseconds,
+          label: "Mark: #{marker.name}",
           category: "Marker",
           thread: "World",
-          detail: m.stack.first?,
+          detail: marker.stack.first?,
           color: CanvasDraw::GOLD,
         )
       end
@@ -490,70 +494,79 @@ module Garnet::Editor::Profiler
     ) : Array(SampleSpan)
       result = [] of SampleSpan
       gpu_by_idx = {} of Int32 => GpuPassItem
-      gpu_passes.each { |p| gpu_by_idx[p.index] = p }
+      gpu_passes.each { |gpu_pass| gpu_by_idx[gpu_pass.index] = gpu_pass }
 
       lanes.each do |lane|
         next if lane.kind == :phase || lane.kind == :frames || lane.spans.empty?
-        ordered = lane.spans.sort_by { |s| {s.start_ms, s.depth, -s.milliseconds} }
+        ordered = lane.spans.sort_by { |sample| {sample.start_ms, sample.depth, -sample.milliseconds} }
 
         # For each span, find direct children (depth == span.depth + 1 contained inside span)
         # and enclosing parent chain (depth < span.depth containing span).
         ordered.each_with_index do |span, span_idx|
-          span_end = span.start_ms + span.milliseconds
-          child_ms = 0.0
-          ancestors = [] of TimelineSelection
-
-          ordered.each_with_index do |other, other_idx|
-            next if other_idx == span_idx
-            other_end = other.start_ms + other.milliseconds
-            if other.depth == span.depth + 1 && other.start_ms >= span.start_ms - 0.001 && other_end <= span_end + 0.001
-              child_ms += other.milliseconds
-            elsif other.depth < span.depth && other.start_ms <= span.start_ms + 0.001 && other_end >= span_end - 0.001
-              ancestors << other
-            end
-          end
-
-          ancestors.sort_by! { |a| -a.depth } # innermost enclosing span first
-          callers = [] of String
-          # For CPU contexts, immediate captured stack frames come first
-          # (innermost caller of this span), followed by enclosing timeline
-          # spans (system -> phase). GPU passes remain flat (their `stack`
-          # holds target/overdraw/stage-split metadata for `detail`).
-          if span.kind != :gpu
-            span.stack.each { |frame| callers << frame }
-            ancestors.each { |anc| callers << anc.name }
-          end
-
-          self_ms = (span.milliseconds - child_ms).clamp(0.0, span.milliseconds)
-          cat = category_for(span.phase, span.kind, span.name)
-          mod = module_for(span.name, span.stack)
-          sys_root = ancestors.reverse.find { |a| !a.group }.try(&.name) || span.name
-          detail = span.stack.first? || (span.runs > 1 ? "#{span.runs}x" : nil)
-          gpu_pass = (span.kind == :gpu && (pi = span.pass_index)) ? gpu_by_idx[pi]? : nil
-
-          result << SampleSpan.new(
-            name: span.name,
-            category: cat,
-            thread: lane.label,
-            module_name: mod,
-            system_root: sys_root,
-            start_ms: span.start_ms,
-            total_ms: span.milliseconds,
-            self_ms: self_ms,
-            calls: span.runs,
-            color: gpu_pass ? GpuQueueCanvasState.pass_color(gpu_pass.name) : category_color(cat),
-            callers: callers,
-            detail: detail,
-            selection: span,
-            draws: gpu_pass.try(&.draws) || 0,
-            instances: gpu_pass.try(&.instances) || 0,
-            triangles: gpu_pass.try(&.triangles) || 0_i64,
-            cpu_submit_ms: gpu_pass.try(&.cpu_ms) || 0.0,
-            group: span.group,
-          )
+          child_ms, ancestors = span_family(ordered, span, span_idx)
+          result << activity_sample(span, lane, child_ms, ancestors, gpu_by_idx)
         end
       end
       result
+    end
+
+    private def self.activity_sample(span, lane, child_ms, ancestors, gpu_by_idx) : SampleSpan
+      callers = [] of String
+      # For CPU contexts, immediate captured stack frames come first
+      # (innermost caller of this span), followed by enclosing timeline
+      # spans (system -> phase). GPU passes remain flat (their `stack`
+      # holds target/overdraw/stage-split metadata for `detail`).
+      if span.kind != :gpu
+        span.stack.each { |frame| callers << frame }
+        ancestors.each { |anc| callers << anc.name }
+      end
+
+      self_ms = (span.milliseconds - child_ms).clamp(0.0, span.milliseconds)
+      cat = category_for(span.phase, span.kind, span.name)
+      mod = module_for(span.name, span.stack)
+      sys_root = ancestors.reverse.find { |a| !a.group }.try(&.name) || span.name
+      detail = span.stack.first? || (span.runs > 1 ? "#{span.runs}x" : nil)
+      gpu_pass = (span.kind == :gpu && (pi = span.pass_index)) ? gpu_by_idx[pi]? : nil
+
+      SampleSpan.new(
+        name: span.name,
+        category: cat,
+        thread: lane.label,
+        module_name: mod,
+        system_root: sys_root,
+        start_ms: span.start_ms,
+        total_ms: span.milliseconds,
+        self_ms: self_ms,
+        calls: span.runs,
+        color: gpu_pass ? GpuQueueCanvasState.pass_color(gpu_pass.name) : category_color(cat),
+        callers: callers,
+        detail: detail,
+        selection: span,
+        draws: gpu_pass.try(&.draws) || 0,
+        instances: gpu_pass.try(&.instances) || 0,
+        triangles: gpu_pass.try(&.triangles) || 0_i64,
+        cpu_submit_ms: gpu_pass.try(&.cpu_ms) || 0.0,
+        group: span.group,
+      )
+    end
+
+    private def self.span_family(ordered, span, span_idx)
+      span_end = span.start_ms + span.milliseconds
+      child_ms = 0.0
+      ancestors = [] of TimelineSelection
+
+      ordered.each_with_index do |other, other_idx|
+        next if other_idx == span_idx
+        other_end = other.start_ms + other.milliseconds
+        if other.depth == span.depth + 1 && other.start_ms >= span.start_ms - 0.001 && other_end <= span_end + 0.001
+          child_ms += other.milliseconds
+        elsif other.depth < span.depth && other.start_ms <= span.start_ms + 0.001 && other_end >= span_end - 0.001
+          ancestors << other
+        end
+      end
+
+      ancestors.sort_by! { |a| -a.depth } # innermost enclosing span first
+      {child_ms, ancestors}
     end
 
     private def self.append_caller_chain(leaf : AggBucket, sp : SampleSpan) : Nil

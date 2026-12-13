@@ -185,20 +185,25 @@ module Garnet::Editor::Profiler
           frames.empty? ? nil : {frames, (item.duration_ns / 1e6) / frame_count, item.runs.to_i32}
         end
         callers = stacks.empty? ? [] of CpuTreeNode : build_caller_nodes(node_id, stacks, avg_ms, wrap_folder: false)
-        detail_parts = ["#{runs}x"]
-        detail_parts << "+#{avg_alloc_kb.round(1)} KB/f" if avg_alloc_kb >= 1.0
-        detail_parts << "#{stacks.size} #{stacks.size == 1 ? "stack" : "stacks"}" unless stacks.empty?
+        detail = range_detail(runs, avg_alloc_kb, stacks)
         color = kind == :render ? CanvasDraw::CYAN : (kind == :editor ? CanvasDraw::AMBER : CanvasDraw.phase_color(phase))
         badge = phase == "user" ? "Profile.measure" : (kind == :render ? "Render CPU" : (kind == :editor ? "Editor Host" : lane_label))
         CpuTreeNode.new(
           id: node_id, label: name, badge: badge, color: color,
           total_ms: avg_ms, self_ms: avg_ms, share: (avg_ms / cpu_base_ms).clamp(0.0, 1.0),
-          calls: runs, detail: detail_parts.join(" · "), children: callers, default_expanded: false,
+          calls: runs, detail: detail, children: callers, default_expanded: false,
         )
       end
       nodes.sort_by! { |node| -node.total_ms }
       significant = nodes.select { |node| node.total_ms >= 0.005 || !node.children.empty? }
       significant.empty? ? nodes : significant
+    end
+
+    private def self.range_detail(runs, avg_alloc_kb, stacks) : String
+      detail_parts = ["#{runs}x"]
+      detail_parts << "+#{avg_alloc_kb.round(1)} KB/f" if avg_alloc_kb >= 1.0
+      detail_parts << "#{stacks.size} #{stacks.size == 1 ? "stack" : "stacks"}" unless stacks.empty?
+      detail_parts.join(" · ")
     end
 
     private def self.build_range_render_context(

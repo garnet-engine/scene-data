@@ -272,6 +272,28 @@ module Garnet::Editor
         if ui_sched = workspace.ui_world.schedule
           collect_editor_schedule_spans(ui_sched, spans)
         end
+        passes = collect_render_passes(spans, dump)
+        pauses = collect_live_gc_pauses
+        jobs_completed, jobs_busy_ms = sample_jobs_delta(preview_world)
+        render_cpu_ms = passes.sum(&.cpu_milliseconds)
+        game_spans_ms = spans.sum { |sample| sample.lane == EDITOR_LANE ? 0.0 : sample.duration_ms }
+        work_ms = game_spans_ms + render_cpu_ms
+        interval_ms = next_interval_ms(render_cpu_ms, work_ms)
+        vram_bytes = dump ? dump.vram_bytes : (workspace.frame_profiler.try(&.vram_bytes) || 0_i64)
+        counters = vram_bytes > 0 ? [{"vram_bytes", vram_bytes.to_f64}] : [] of Tuple(String, Float64)
+        record_frame(
+          interval_ms: interval_ms,
+          work_ms: work_ms,
+          spans: spans,
+          passes: passes,
+          gc_pauses: pauses,
+          jobs_completed: jobs_completed,
+          jobs_busy_ms: jobs_busy_ms,
+          counters: counters,
+        )
+      end
+
+      private def collect_render_passes(spans, dump) : Array(Garnet::Graphics::RenderPassDump)
         passes = [] of Garnet::Graphics::RenderPassDump
         if dump
           editor_cursor_ms = spans.select(&.lane.==(EDITOR_LANE)).sum(&.duration_ms)
@@ -288,24 +310,7 @@ module Garnet::Editor
             end
           end
         end
-        pauses = collect_live_gc_pauses
-        jobs_completed, jobs_busy_ms = sample_jobs_delta(preview_world)
-        render_cpu_ms = passes.sum(&.cpu_milliseconds)
-        game_spans_ms = spans.sum { |s| s.lane == EDITOR_LANE ? 0.0 : s.duration_ms }
-        work_ms = game_spans_ms + render_cpu_ms
-        interval_ms = next_interval_ms(render_cpu_ms, work_ms)
-        vram_bytes = dump ? dump.vram_bytes : (workspace.frame_profiler.try(&.vram_bytes) || 0_i64)
-        counters = vram_bytes > 0 ? [{"vram_bytes", vram_bytes.to_f64}] : [] of Tuple(String, Float64)
-        record_frame(
-          interval_ms: interval_ms,
-          work_ms: work_ms,
-          spans: spans,
-          passes: passes,
-          gc_pauses: pauses,
-          jobs_completed: jobs_completed,
-          jobs_busy_ms: jobs_busy_ms,
-          counters: counters,
-        )
+        passes
       end
 
       private def next_interval_ms(render_cpu_ms : Float64, work_ms : Float64) : Float64

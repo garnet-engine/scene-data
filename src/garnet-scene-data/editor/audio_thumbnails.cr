@@ -112,7 +112,7 @@ module Garnet::Editor
     end
 
     private def self.category_from_settings(settings : JSON::Any?) : Category?
-      map = settings.try(&.as_h?) || return nil
+      map = settings.try(&.as_h?) || return
       {"category", "role", "bus"}.each do |key|
         raw = map[key]?.try(&.as_s?) || next
         if cat = match_token(raw.downcase)
@@ -123,7 +123,7 @@ module Garnet::Editor
     end
 
     private def self.category_from_path(path : String) : Category?
-      return nil if path.empty?
+      return if path.empty?
       tokens = path.downcase.split(/[\/\\._\-\s]+/)
       tokens.each do |token|
         if cat = match_token(token)

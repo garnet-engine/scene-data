@@ -129,7 +129,10 @@ describe Garnet::Editor::SandboxStage do
 
     stage.look_at(EditorSandboxSpec::V.new(0_f32, 0_f32, 0_f32), 10)
     stage.orbit(0, 10) # pitch is clamped short of straight down
-    stage.pitch.should eq(1.45_f32)
+    stage.pitch.should eq(1.55_f32)
+    stage.orbit(0, -10)
+    stage.pitch.should eq(-1.55_f32)
+    stage.orbit(0, 10)
     stage.zoom(0.5)
     stage.distance.should eq(5_f32)
     stage.zoom(0.0001)

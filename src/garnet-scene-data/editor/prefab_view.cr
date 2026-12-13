@@ -182,11 +182,11 @@ class Garnet::Editor::Workspace
     others = session.scenes_placing(asset).reject(&.==(session.active_id))
     return if others.empty?
     @inspector << label("Also placed in", muted: true, size: 12_f32)
-    row = bar
+    holder, row = wrapping_row(padding: 4_f32, gap: 5_f32)
     others.each do |scene|
       row << button(scene, variant: :quiet, test_id: "placed-in:#{scene}") { open_scene(scene) }
     end
-    @inspector << row
+    @inspector << holder
   end
 
   # The scene and placement a source scene is being edited in the

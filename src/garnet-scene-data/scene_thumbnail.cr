@@ -56,11 +56,11 @@ module Garnet::SceneData
       end
 
       private def resolve_material(id : String) : G::Material3D?
-        database = @registry.asset_database || return nil
-        entry = database.entry?(id) || return nil
+        database = @registry.asset_database || return
+        entry = database.entry?(id) || return
         text = File.read(File.join(database.root, entry.path))
         doc = DataDocument.new(@registry, text)
-        return nil unless MaterialAssets.material_schema?(doc.schema.id)
+        return unless MaterialAssets.material_schema?(doc.schema.id)
         MaterialAssets.build(@registry, doc.schema.id, doc.resolved)
       rescue
         nil
@@ -91,7 +91,7 @@ module Garnet::SceneData
 
         sprites = [] of G::Draw3D
         collect_2d(instance.root, M.identity, sprites)
-        return nil if sprites.empty?
+        return if sprites.empty?
         G::Thumbnail.render(sprites, size: size, yaw: 0_f32, pitch: 0_f32)
       ensure
         instance.root.kill! unless instance.root.dead?
@@ -311,7 +311,7 @@ module Garnet::SceneData
     end
 
     private def self.horizontal_span(draws : Array(G::Draw3D)) : Tuple(Float32, Float32)?
-      return nil if draws.empty?
+      return if draws.empty?
       min_x, max_x = Float32::INFINITY, -Float32::INFINITY
       min_z, max_z = Float32::INFINITY, -Float32::INFINITY
       draws.each do |draw|
@@ -326,7 +326,7 @@ module Garnet::SceneData
           end
         end
       end
-      return nil unless min_x.finite? && max_x > min_x && max_z > min_z
+      return unless min_x.finite? && max_x > min_x && max_z > min_z
       {max_x - min_x, max_z - min_z}
     end
 
@@ -415,15 +415,15 @@ module Garnet::SceneData
     end
 
     private def self.resolve_texture(registry : Registry, asset : String?) : G::Texture?
-      return nil if asset.nil? || asset.empty?
+      return if asset.nil? || asset.empty?
       registry.material_textures.try(&.call(asset))
     end
 
     private def self.decode_texture(texture : G::Texture?) : G::Image?
-      resource = texture.try(&.resource) || return nil
+      resource = texture.try(&.resource) || return
       source = resource.source.as?(Content::Source)
       decoder = resource.decoder
-      return nil unless source && decoder
+      return unless source && decoder
       source.open { |io| decoder.decode(io) }
     rescue
       nil

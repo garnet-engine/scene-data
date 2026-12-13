@@ -4,14 +4,21 @@ require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "../src/garnet-scene-data/editor/workspace"
 
+# Exercise the real child termination path on both Windows and POSIX.
+class Garnet::Editor::DynamicComponentClient
+  def crash_loader_for_spec : Nil
+    worker = @active || raise "No active loader to terminate"
+    worker.process.terminate(graceful: false)
+  end
+end
+
 private def stress_checkout_root : String
   File.expand_path("../..", __DIR__)
 end
 
 private def stress_loader_binary : String
   bin = Garnet::Editor::DynamicComponentWatcher.ensure_loader_binary(stress_checkout_root, release: false) { |_, _| }
-  bin.should_not be_nil
-  bin.not_nil!
+  bin || fail "Could not build the dynamic component loader"
 end
 
 private def stress_font : Garnet::Text::FontFamily
@@ -41,7 +48,7 @@ private def make_temp_project(name : String, scene_json : String, *, create_comp
   dir
 end
 
-private def wait_until(timeout : Time::Span = 10.seconds, &block : -> Bool) : Bool
+private def wait_until(timeout : Time::Span = 10.seconds, & : -> Bool) : Bool
   deadline = Time.instant + timeout
   until Time.instant >= deadline
     return true if yield
@@ -66,7 +73,7 @@ describe "Dynamic component synchronization stress & resilience" do
           getter hp : Float32 = 100_f32
           def initialize(@hp = 100_f32); end
         end
-      CR
+        CR
 
       project = Garnet::Editor::Project.open(dir)
       cpath = Garnet::Editor::DynamicComponentWatcher.build_crystal_path(dir, stress_checkout_root)
@@ -81,9 +88,9 @@ describe "Dynamic component synchronization stress & resilience" do
         update_count = 0
 
         drain = -> do
-          watcher.poll do |u|
+          watcher.poll do |update|
             update_count += 1
-            reg.sync_dynamic_schemas(u.types) if u.full_sync
+            reg.sync_dynamic_schemas(update.types) if update.full_sync
           end
         end
 
@@ -99,7 +106,7 @@ describe "Dynamic component synchronization stress & resilience" do
             getter hp : Float32 = 100_f32
             def initialize(@hp = 100_f32); end
           end
-        CR
+          CR
         wait_until { drain.call; reg.schema("game.health").field?("hp").try(&.maximum) == 200.0 }.should be_true
 
         # 2. No-op mtime touch with identical content must NOT trigger a reload
@@ -120,7 +127,7 @@ describe "Dynamic component synchronization stress & resilience" do
             getter hp : Float32 = 100_f32
             def initialize(@hp = 100_f32); end
           end
-        CR
+          CR
         File.rename(tmp_path, health_path)
         wait_until { drain.call; reg.schema("game.health").field?("hp").try(&.maximum) == 350.0 }.should be_true
 
@@ -135,7 +142,7 @@ describe "Dynamic component synchronization stress & resilience" do
             getter hp : Float32 = 100_f32
             def initialize(@hp = 100_f32); end
           end
-        CR
+          CR
         wait_until { drain.call; reg.schema("game.health").field?("hp").try(&.maximum) == 450.0 }.should be_true
         reg.removed_dynamic?("game.health").should be_false
 
@@ -149,7 +156,7 @@ describe "Dynamic component synchronization stress & resilience" do
               getter hp : Float32 = 100_f32
               def initialize(@hp = 100_f32); end
             end
-          CR
+            CR
           sleep 8.milliseconds
         end
         wait_until { drain.call; reg.schema("game.health").field?("hp").try(&.maximum) == 570.0 }.should be_true
@@ -166,7 +173,7 @@ describe "Dynamic component synchronization stress & resilience" do
             getter hp : Float32 = 100_f32
             def initialize(@hp = 100_f32); end
           end
-        CR
+          CR
         File.delete(health_path)
         wait_until { drain.call; reg.dynamic?("game.vitality") && reg.removed_dynamic?("game.health") }.should be_true
       ensure
@@ -201,7 +208,7 @@ describe "Dynamic component synchronization stress & resilience" do
           getter hit_box : HitBox = HitBox.new(2_f32)
           def initialize(@damage_kind = DamageKind::Fire, @hit_box = HitBox.new(2_f32)); end
         end
-      CR
+        CR
       File.write(z_types, <<-CR)
         enum DamageKind
           Fire
@@ -215,13 +222,13 @@ describe "Dynamic component synchronization stress & resilience" do
           getter radius : Float32 = 1_f32
           def initialize(@radius = 1_f32); end
         end
-      CR
+        CR
 
       u1 = client.load_all([a_enemy, z_types])
       u1.errors.should be_empty
       # Only Enemy is a component; HitBox (role: :record) should NOT appear as top-level component
       u1.types.map(&.id).should eq ["game.enemy"]
-      u1.types.first.fields.find(&.key.==("damage_kind")).not_nil!.options.should eq ["fire", "ice"]
+      u1.types.first.fields.find!(&.key.==("damage_kind")).options.should eq ["fire", "ice"]
 
       # 2. Editing z_types.cr (enum + helper struct) triggers Tier 2 so a_enemy sees new enum variant!
       File.write(z_types, <<-CR)
@@ -238,11 +245,11 @@ describe "Dynamic component synchronization stress & resilience" do
           getter radius : Float32 = 1_f32
           def initialize(@radius = 1_f32); end
         end
-      CR
+        CR
       u2 = client.reload(z_types, [a_enemy, z_types])
       u2.tier.should eq 2
       u2.errors.should be_empty
-      u2.types.first.fields.find(&.key.==("damage_kind")).not_nil!.options.should eq ["fire", "ice", "lightning"]
+      u2.types.first.fields.find!(&.key.==("damage_kind")).options.should eq ["fire", "ice", "lightning"]
 
       # 3. Duplicate component IDs across two files produce a clear diagnostic without crashing
       dup_file = File.join(comp_dir, "b_dup.cr")
@@ -254,7 +261,7 @@ describe "Dynamic component synchronization stress & resilience" do
           getter hp : Int32 = 10
           def initialize(@hp = 10); end
         end
-      CR
+        CR
       u3 = client.load_all([a_enemy, dup_file, z_types])
       u3.types.map(&.id).should eq ["game.enemy"]
       u3.errors.any? { |e| e.message.includes?("Duplicate component id 'game.enemy'") }.should be_true
@@ -270,7 +277,7 @@ describe "Dynamic component synchronization stress & resilience" do
           getter x : DefinitelyUndefinedType = 1
           def initialize(@x = 1); end
         end
-      CR
+        CR
       u4 = client.load_all([a_enemy, broken_file, z_types])
       u4.full_sync.should be_true
       u4.types.map(&.id).should eq ["game.enemy"]
@@ -293,12 +300,12 @@ describe "Dynamic component synchronization stress & resilience" do
           getter radius : Float32 = 1_f32
           def initialize(@radius = 1_f32); end
         end
-      CR
+        CR
       u4b = client.reload(z_types, [a_enemy, broken_file, z_types])
       u4b.full_sync.should be_true
       u4b.types.map(&.id).should eq ["game.enemy"]
-      u4b.types.first.fields.find(&.key.==("damage_kind")).not_nil!.options.should eq ["fire", "ice", "lightning", "poison"]
-      u4b.errors.any? { |e| e.path.includes?("b_broken.cr") }.should be_true
+      u4b.types.first.fields.find!(&.key.==("damage_kind")).options.should eq ["fire", "ice", "lightning", "poison"]
+      u4b.errors.any?(&.path.includes?("b_broken.cr")).should be_true
       File.delete(broken_file)
 
       # 5. Runtime exception at top-level of user file is caught cleanly and next valid reload succeeds
@@ -313,12 +320,12 @@ describe "Dynamic component synchronization stress & resilience" do
       u6.errors.should be_empty
       u6.types.map(&.id).should eq ["game.enemy"]
 
-      # 6. Forcibly kill active loader child process (SIGKILL) -> next reload auto-recovers cleanly!
-      if pid = client.active_pid
-        Process.signal(Signal::KILL, pid)
-        sleep 50.milliseconds
-      end
+      # The next reload recovers even if the active loader exits abruptly.
+      client.active_pid.should_not be_nil
+      client.crash_loader_for_spec
+      wait_until { client.active_pid.nil? }.should be_true
       u7 = client.reload(a_enemy, [a_enemy, z_types])
+      client.active_pid.should_not be_nil
       u7.errors.should be_empty
       u7.full_sync.should be_true
       u7.types.map(&.id).should eq ["game.enemy"]
@@ -330,7 +337,7 @@ describe "Dynamic component synchronization stress & resilience" do
   end
 
   it "detects a newly created src/components directory after startup and survives field type mismatches in Workspace UI" do
-    loader = stress_loader_binary
+    stress_loader_binary
     scene = {
       "version" => 1,
       "root"    => {
@@ -375,7 +382,7 @@ describe "Dynamic component synchronization stress & resilience" do
             getter stat : Float32 = 50_f32
             def initialize(@stat = 50_f32); end
           end
-        CR
+          CR
 
         wait_until(12.seconds) do
           ws.frame(1280_f32, 720_f32)
@@ -385,8 +392,8 @@ describe "Dynamic component synchronization stress & resilience" do
         # Render Inspector with mismatched string value on Float32 slider + extra `old_key` -> must NOT crash!
         ws.frame(1280_f32, 720_f32)
         diags = session.registry.dynamic_diagnostics(session.active.document)
-        diags.any? { |d| d.field == "old_key" && d.code == "unknown_property" }.should be_true
-        diags.any? { |d| d.field == "stat" }.should be_true
+        diags.any? { |diagnostic| diagnostic.field == "old_key" && diagnostic.code == "unknown_property" }.should be_true
+        diags.any? { |diagnostic| diagnostic.field == "stat" }.should be_true
 
         # Retype `stat` to Vec3, Bool, Color, and Enum in turn and render Inspector every time!
         [
@@ -401,7 +408,7 @@ describe "Dynamic component synchronization stress & resilience" do
               @[Garnet::Reflect::Field]
               #{body}
             end
-          CR
+            CR
           prev_rev = session.registry.dynamic_revision
           wait_until(10.seconds) do
             ws.frame(1280_f32, 720_f32)

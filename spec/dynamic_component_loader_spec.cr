@@ -8,8 +8,7 @@ end
 
 private def ensure_test_loader_binary : String
   bin = Garnet::Editor::DynamicComponentWatcher.ensure_loader_binary(garnet_checkout_root, release: false) { |_, _| }
-  bin.should_not be_nil
-  bin.not_nil!
+  bin || fail "Could not build the dynamic component loader"
 end
 
 describe Garnet::Editor::DynamicComponentClient do
@@ -43,7 +42,7 @@ describe Garnet::Editor::DynamicComponentClient do
 
           def initialize(@hp = 100_f32, @tint = Garnet::Color::RED, @offset = Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32)); end
         end
-      CR
+        CR
 
       u1 = client.load_all([health_path])
       u1.errors.should be_empty
@@ -76,7 +75,7 @@ describe Garnet::Editor::DynamicComponentClient do
 
           def initialize(@hp = 100_f32, @tint = Garnet::Color::RED, @offset = Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32), @shield = 25_f32); end
         end
-      CR
+        CR
 
       u2 = client.reload(health_path, [health_path])
       u2.tier.should eq 1
@@ -89,10 +88,10 @@ describe Garnet::Editor::DynamicComponentClient do
 
       schema = registry.schema("game.health")
       schema.category.should eq "Gameplay"
-      schema.field?("hp").not_nil!.label.should eq "Hit Points"
-      schema.field?("hp").not_nil!.minimum.should eq 0.0
-      schema.field?("hp").not_nil!.maximum.should eq 250.0
-      schema.field?("shield").not_nil!.default.try(&.as_f).should eq 25.0
+      (schema.field?("hp") || fail "Missing hp field").label.should eq "Hit Points"
+      (schema.field?("hp") || fail "Missing hp field").minimum.should eq 0.0
+      (schema.field?("hp") || fail "Missing hp field").maximum.should eq 250.0
+      (schema.field?("shield") || fail "Missing shield field").default.try(&.as_f).should eq 25.0
       # Existing node keeps authored hp=80 and picks up shield default=25
       doc.property?("hero", "game.health", "hp").try(&.as_f).should eq 80.0
       doc.property?("hero", "game.health", "shield").try(&.as_f).should eq 25.0
@@ -119,7 +118,7 @@ describe Garnet::Editor::DynamicComponentClient do
 
           def initialize(@hp : Int32 = 150); end
         end
-      CR
+        CR
 
       u4 = client.reload(health_path, [health_path])
       u4.tier.should eq 2
@@ -131,13 +130,13 @@ describe Garnet::Editor::DynamicComponentClient do
 
       schema4 = registry.schema("game.health")
       schema4.fields.map(&.key).should eq ["hp"]
-      schema4.field?("hp").not_nil!.kind.should eq Garnet::SceneData::FieldKind::Integer
-      schema4.field?("hp").not_nil!.default.try(&.as_i).should eq 150
+      (schema4.field?("hp") || fail "Missing hp field").kind.should eq Garnet::SceneData::FieldKind::Integer
+      (schema4.field?("hp") || fail "Missing hp field").default.try(&.as_i).should eq 150
 
       # Authored `shield: 40.0` is preserved non-destructively and surfaced as an extra_field diagnostic
       doc.raw_component_values("hero", "game.health").try(&.["shield"]?.try(&.as_f)).should eq 40.0
       diags = registry.dynamic_diagnostics(doc)
-      diags.any? { |d| d.node_id == "hero" && d.component_id == "game.health" && d.field == "shield" && d.code == "unknown_property" }.should be_true
+      diags.any? { |diagnostic| diagnostic.node_id == "hero" && diagnostic.component_id == "game.health" && diagnostic.field == "shield" && diagnostic.code == "unknown_property" }.should be_true
 
       # 5. Delete file: tombstones game.health non-destructively
       File.delete(health_path)
@@ -185,7 +184,7 @@ describe Garnet::Editor::DynamicComponentWatcher do
           getter hp : Float32 = 100_f32
           def initialize(@hp = 100_f32); end
         end
-      CR
+        CR
 
       project = Garnet::Editor::Project.open(dir)
       cpath = Garnet::Editor::DynamicComponentWatcher.build_crystal_path(dir, garnet_checkout_root)
@@ -199,7 +198,7 @@ describe Garnet::Editor::DynamicComponentWatcher do
         # Wait for initial automatic load
         deadline = Time.instant + 15.seconds
         until registry.dynamic?("game.health") || Time.instant >= deadline
-          watcher.poll { |u| registry.sync_dynamic_schemas(u.types) if u.full_sync }
+          watcher.poll { |update| registry.sync_dynamic_schemas(update.types) if update.full_sync }
           sleep 50.milliseconds
         end
         registry.dynamic?("game.health").should be_true
@@ -222,15 +221,15 @@ describe Garnet::Editor::DynamicComponentWatcher do
             getter value : Float32 = 100_f32
             def initialize(@value = 100_f32); end
           end
-        CR
+          CR
 
         deadline = Time.instant + 15.seconds
         until registry.dynamic?("game.stamina") || Time.instant >= deadline
-          watcher.poll { |u| registry.sync_dynamic_schemas(u.types) if u.full_sync }
+          watcher.poll { |update| registry.sync_dynamic_schemas(update.types) if update.full_sync }
           sleep 50.milliseconds
         end
         registry.dynamic?("game.stamina").should be_true
-        registry.schema("game.stamina").field?("value").not_nil!.maximum.should eq 200.0
+        (registry.schema("game.stamina").field?("value") || fail "Missing value field").maximum.should eq 200.0
       ensure
         watcher.close
       end
