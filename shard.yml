@@ -3,6 +3,12 @@ version: 0.1.0
 crystal: ">= 1.19.1"
 license: MIT
 dependencies:
+  garnet-reflect:
+    github: garnet-engine/reflect
+    branch: main
+  garnet-expression:
+    github: garnet-engine/expression
+    branch: main
   garnet-ecs:
     github: garnet-engine/ecs
     branch: main
@@ -16,6 +22,10 @@ dependencies:
   garnet-math:
     github: garnet-engine/math
     branch: main
+  # Clip and graph models of the anim and animgraph document kinds.
+  garnet-animation:
+    github: garnet-engine/animation
+    branch: main
   garnet-color:
     github: garnet-engine/color
     branch: main
@@ -24,6 +34,10 @@ dependencies:
     branch: main
   garnet-input:
     github: garnet-engine/input
+    branch: main
+  # Backend-neutral desktop windowing and UI input contract for the editor host.
+  garnet-platform:
+    github: garnet-engine/platform
     branch: main
   # Required by the optional garnet-scene-data/editor entry points.
   garnet-ui:
@@ -41,10 +55,6 @@ dependencies:
     github: garnet-engine/cli
     branch: main
 development_dependencies:
-  # The Assets mode, for the example workspace's end-to-end specs.
-  garnet-editor-assets:
-    github: garnet-engine/editor-assets
-    branch: main
   garnet-ui-glfw:
     github: garnet-engine/ui-glfw
     branch: main

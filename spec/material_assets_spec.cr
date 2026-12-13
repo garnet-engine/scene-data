@@ -14,6 +14,16 @@ module MaterialAssetsSpec
      "value": {"base": "wood", "tint": [0.2, 0.1, 0.05, 1]}}
     JSON
 
+  LIGHTMAPPED = <<-JSON
+    {"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
+     "value": {"uv_set": 1}}
+    JSON
+
+  LIGHTMAPPED_CHILD = <<-JSON
+    {"version": 1, "schema": "garnet.material_asset", "schema_version": 1,
+     "value": {"base": "lightmapped", "tint": [1, 0, 0, 1]}}
+    JSON
+
   GLOSSY = <<-JSON
     {"version": 1, "schema": "garnet.material_asset.stylized_lit", "schema_version": 1, "value": {}}
     JSON
@@ -47,6 +57,24 @@ describe Garnet::SceneData::MaterialAssets do
     edited = MaterialAssetsSpec::WOOD.sub("\"cutout\"", "\"opaque\"")
     Garnet::SceneData::MaterialAssets.publish(registry, sources.merge({"wood" => edited}), library)
     library["dark_wood"]?.try(&.alpha).should eq(Garnet::Graphics::Alpha3D::Opaque)
+  end
+
+  it "picks the UV set a material's texture samples" do
+    registry = MaterialAssetsSpec.registry
+    library = Garnet::Scene::MaterialLibrary3D.new
+    sources = {"wood" => MaterialAssetsSpec::WOOD, "lightmapped" => MaterialAssetsSpec::LIGHTMAPPED,
+               "child" => MaterialAssetsSpec::LIGHTMAPPED_CHILD,
+               "rounded" => MaterialAssetsSpec::LIGHTMAPPED.sub("1}}", "2.4}}"),
+               "outside" => MaterialAssetsSpec::LIGHTMAPPED.sub("1}}", "7}}")}
+    errors = Garnet::SceneData::MaterialAssets.publish(registry, sources, library)
+    errors.keys.should eq(["outside"]) # beyond the four sets meshes carry
+    library["wood"]?.should_not(be_nil).uv_set.should eq(0)
+    library["lightmapped"]?.should_not(be_nil).uv_set.should eq(1)
+    library["child"]?.should_not(be_nil).uv_set.should eq(1) # inherited
+    library["rounded"]?.should_not(be_nil).uv_set.should eq(2)
+    field = Garnet::SceneData::MaterialAssets.common_fields.find! { |entry| entry.key == "uv_set" }
+    {field.minimum, field.maximum, field.step}.should eq({0.0, 3.0, 1.0})
+    registry.data_schema(Garnet::SceneData::MaterialAssets::PREFIX + "stylized_lit").fields.map(&.key).should contain("uv_set")
   end
 
   it "reports cycles, mixed schemas and unknown bases without publishing them" do

@@ -3,6 +3,7 @@ require "garnet-cli/project"
 require "garnet-content"
 require "../../garnet-scene-data"
 require "../material_assets"
+require "../scene_thumbnail"
 require "./file_commit"
 
 module Garnet::Editor
@@ -210,7 +211,13 @@ module Garnet::Editor
         kind = case ext
                when ".glb", ".gltf"
                  "model"
-               when ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp"
+               when ".tmj", ".tmx"
+                 "tilemap"
+               when ".tsj", ".tsx"
+                 "tileset"
+               when ".ase", ".aseprite"
+                 "spritesheet"
+               when ".png", ".jpg", ".jpeg", ".tga", ".bmp"
                  if rel.starts_with?("luts/") || File.basename(rel).downcase.includes?("lut")
                    "lut"
                  else
@@ -260,17 +267,22 @@ module Garnet::Editor
       AssetFile.new(entry.reference, entry.kind, source, disk_revision, document, patterns)
     end
 
-    # Opens scene *reference* from its prepared artifact.
+    # Opens scene *reference* from its prepared artifact. When the file
+    # changed since, it opens the file itself only if its revision is
+    # *saved_revision*, one the editor wrote (a scene saved and closed
+    # before the reimport); otherwise it raises.
     def open_scene(reference : String, registry : SceneData::Registry, database : Content::AssetDatabase,
-                   artifacts : Hash(String, Artifact)) : SceneFile
+                   artifacts : Hash(String, Artifact), *, saved_revision : String? = nil) : SceneFile
       entry = database.entry(reference)
       raise ArgumentError.new("Asset #{reference} is not a scene") unless entry.kind == "scene"
       artifact = artifacts[entry.reference]? || raise ArgumentError.new("Asset #{reference} has not been imported")
       source = File.join(asset_root, entry.path)
-      if Content::FileSource.new(source).revision != artifact.source_revision
-        raise IO::Error.new("#{entry.path} changed during import")
-      end
       recovery = local_path(".garnet/recovery/#{Content.sha256(entry.guid)}.json")
+      revision = Content::FileSource.new(source).revision
+      if revision != artifact.source_revision
+        raise IO::Error.new("#{entry.path} changed during import") unless revision == saved_revision
+        return SceneFile.new(entry.reference, source, recovery, revision, SceneData::Document.new(registry, File.read(source)))
+      end
       SceneFile.new(entry.reference, source, recovery, artifact.source_revision,
         SceneData::Document.new(registry, File.read(artifact.path)))
     end
@@ -377,6 +389,19 @@ module Garnet::Editor
     # Reports whether a recovery draft exists for this scene.
     def recovery? : Bool
       File.file?(@recovery)
+    end
+
+    # The revision of the file as last saved or opened.
+    getter disk_revision : String
+
+    # The scene as it was last saved or opened, as JSON.
+    def saved_source : String
+      @saved.to_json
+    end
+
+    # Removes the recovery draft, when the unsaved changes are discarded.
+    def discard_recovery : Nil
+      File.delete?(@recovery)
     end
 
     # Writes unsaved content to the recovery draft, or removes a stale draft.

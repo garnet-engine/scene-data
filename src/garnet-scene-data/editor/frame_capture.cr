@@ -39,6 +39,12 @@ module Garnet::Editor
       File.join(dir, "editor-frame-#{frames.to_s.rjust(5, '0')}.png")
     end
 
+    # Even a static editor must render up to the requested frame. Once
+    # queued, the screenshot callback keeps the render loop active.
+    def needs_frame? : Bool
+      !@requested && !done?
+    end
+
     # Counts one drawn frame. Returns true exactly once, on the frame the
     # editor should request a screenshot of.
     def frame_drawn : Bool

@@ -40,19 +40,24 @@ module Garnet::SceneData
 
   # Registry of editable asset document types keyed by asset kind.
   #
-  # `.default` includes the built-in `"data"` and `"material"` kinds; editor
-  # plugin shards register additional kinds through `Editor::DocumentPlugin`.
+  # `.default` includes the built-in `"data"`, `"material"`, `"anim"`
+  # (`.anim.json` clips) and `"animgraph"` (`.animgraph.json` state
+  # machines) kinds; editor plugin shards register additional kinds through
+  # `Editor::DocumentPlugin`.
   class DocumentRegistry
     @types = {} of String => DocumentType
     @side_files = {} of String => Array(SideFile::Pattern)
     # `#side_files` per kind, rebuilt after a registration.
     @patterns = {} of String => Array(SideFile::Pattern)
 
-    # Returns a registry populated with the built-in `"data"` and `"material"` kinds.
+    # Returns a registry populated with the built-in kinds.
     def self.default : self
       new
         .register(DataDocumentType.new("data"))
         .register(DataDocumentType.new("material", default_schema: "garnet.material_asset", default_table: false))
+        .register(AnimClipDocumentType.new)
+        .register(AnimGraphDocumentType.new)
+        .register(BudgetDocumentType.new)
     end
 
     # Registers *type* under its `#kind`, replacing any previous registration

@@ -24,6 +24,10 @@ module Garnet::Editor
       Ready
     end
 
+    # The job category thumbnails are made in. The editor treats these
+    # jobs as routine: they stay out of the status bar and the console.
+    CATEGORY = "thumbnail"
+
     # Advances whenever a thumbnail becomes ready.
     getter revision = 0_u64
     getter capacity : Int32
@@ -52,7 +56,7 @@ module Garnet::Editor
 
     private def request(task : Content::ThumbnailTask) : Nil
       return unless @pending.add?(task.key)
-      job = @jobs.submit("Thumbnail", category: "thumbnail") do |_progress|
+      job = @jobs.submit("Thumbnail", category: CATEGORY) do |_progress|
         task.run.try { |bytes| Graphics::Thumbnail.decode(bytes) }
       end
       job.on_finish do |finished|

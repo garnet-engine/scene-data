@@ -1,6 +1,7 @@
 require "json"
 require "./session"
 require "./jobs"
+require "random/secure"
 
 module Garnet::Editor
   # Operations on a project's asset library, shared by every tool: the
@@ -17,7 +18,15 @@ module Garnet::Editor
   #   {"op": "rename", "asset": "hero", "name": "hero_idle.png"},
   #   {"op": "trash", "asset": "old_crate", "force": false},
   #   {"op": "restore", "guid": "9f1c…"},
-  #   {"op": "reimport", "assets": ["hero"]}
+  #   {"op": "reimport", "assets": ["hero"]},
+  #   {"op": "move_folder", "from": "art/old_props", "to": "art/props/legacy"},
+  #   {"op": "rename_folder", "folder": "art/props/legacy", "name": "old"},
+  #   {"op": "set_labels", "assets": ["meshes/coast/*"], "add": ["biome:coast"], "remove": ["wip"]},
+  #   {"op": "replace_labels", "asset": "hero", "labels": ["keep"]},
+  #   {"op": "apply_preset", "assets": ["textures/ui/*"], "preset": "ui_sprite"},
+  #   {"op": "compact_settings", "assets": ["*"]},
+  #   {"op": "add_files", "files": ["/Users/me/Desktop/crate.png"], "folder": "props"},
+  #   {"op": "remove_files", "paths": ["props/crate.png"]}
   # ]
   # ```
   #
@@ -34,6 +43,18 @@ module Garnet::Editor
   #   (domain code `asset_in_use`) while other assets depend on it unless
   #   `force` is set; `restore` brings it back with its GUID.
   # * Reimport imports again, keeping the last good artifact if that fails.
+  # * Folder moves and renames move every asset in the folder, keeping
+  #   GUIDs and rewriting references by path into, out of and within it
+  #   (`Content::AssetDatabase#plan_move_folder`).
+  # * Labels live in the sidecars; `set_labels` adds and removes some on
+  #   many assets, `replace_labels` sets one asset's list.
+  # * `apply_preset` copies an import preset's settings (see
+  #   `AssetLibraryDocument`) into each asset of the preset's kind;
+  #   `compact_settings` rewrites sidecars without values that only repeat
+  #   importer defaults. Both are settings transactions, like `set_settings`.
+  # * `add_files` copies files from outside the project (dropped from the
+  #   OS) into an asset folder and imports them in the background;
+  #   `remove_files`, its inverse, deletes such copies again.
   #
   # Failures raise `SceneData::Error` with a domain code from
   # `ERROR_CODES` (domain `"assets"`). Moves, trash and restore need every
@@ -44,17 +65,23 @@ module Garnet::Editor
 
     # The domain codes of `SceneData::Error`s these operations raise.
     ERROR_CODES = {
-      "unknown_asset" => "No asset has that logical ID, GUID or path",
-      "path_taken"    => "Another file already has the target path",
-      "invalid_name"  => "The new file name is empty, hidden or has a folder in it",
-      "asset_in_use"  => "Other assets depend on the asset being trashed; pass force to trash it anyway",
-      "not_in_trash"  => "The GUID to restore is not in the project's trash",
-      "busy"          => "Assets are importing, or an open document has unsaved edits",
-      "import_failed" => "The asset's importer rejected it; its last good artifact stays in use",
-      "asset_error"   => "The asset database refused the change",
+      "unknown_asset"  => "No asset has that logical ID, GUID or path",
+      "path_taken"     => "Another file already has the target path",
+      "invalid_name"   => "The new file name is empty, hidden or has a folder in it",
+      "asset_in_use"   => "Other assets depend on the asset being trashed; pass force to trash it anyway",
+      "not_in_trash"   => "The GUID to restore is not in the project's trash",
+      "busy"           => "Assets are importing, or an open document has unsaved edits",
+      "import_failed"  => "The asset's importer rejected it; its last good artifact stays in use",
+      "asset_error"    => "The asset database refused the change",
+      "unknown_folder" => "No folder has that asset path",
+      "unknown_preset" => "No import preset has that name",
+      "preset_kind"    => "The preset is for another kind of asset",
+      "missing_file"   => "A file to add does not exist",
     }
 
-    OPERATIONS = {"set_settings", "set_platform_override", "replace_settings", "move", "rename", "trash", "restore", "reimport"}
+    OPERATIONS = {"set_settings", "set_platform_override", "replace_settings", "move", "rename", "trash", "restore", "reimport",
+                  "move_folder", "rename_folder", "set_labels", "replace_labels", "apply_preset", "compact_settings",
+                  "add_files", "remove_files"}
 
     # One applied batch: its label, and the operations that undo and redo it.
     record Step, label : String, undo : Array(JSON::Any), redo : Array(JSON::Any)
@@ -142,7 +169,21 @@ module Garnet::Editor
         when "trash"
           entry = asset(object, "asset", index)
           JSON::Any.new({"asset" => summary(entry), "dependents" => JSON::Any.new(dependents(entry).map { |item| summary(item) })})
-        when "set_settings", "set_platform_override", "replace_settings"
+        when "move_folder", "rename_folder"
+          from, to = folder_paths(op, object, index)
+          JSON.parse(database.plan_move_folder(from, to).to_json)
+        when "set_labels", "replace_labels"
+          changes = label_changes(op, object, index)
+          JSON::Any.new({"labels" => JSON::Any.new(changes.to_h { |entry, labels| {entry.reference, labels_json(labels)} })})
+        when "add_files"
+          JSON::Any.new({"files"  => JSON::Any.new(source_files(object, index).map { |path| JSON::Any.new(path) }),
+                         "folder" => JSON::Any.new(object["folder"]?.try(&.as_s?) || "")})
+        when "compact_settings"
+          previews = assets_of(object, index).to_h do |entry|
+            {entry.reference, @session.import_settings(entry.guid).document.preview([] of JSON::Any)}
+          end
+          JSON::Any.new({"settings" => JSON::Any.new(previews)})
+        when "set_settings", "set_platform_override", "replace_settings", "apply_preset"
           changes = settings_operations(op, object, index)
           previews = settings_targets(object, index).to_h do |entry|
             {entry.reference, @session.import_settings(entry.guid).document.preview(changes)}
@@ -297,8 +338,143 @@ module Garnet::Editor
         end
         {[] of JSON::Any, JSON::Any.new(results)}
       else
+        run_library(op, object, index)
+      end
+    end
+
+    # Runs a folder, label, file or settings operation.
+    private def run_library(op : String, object : Hash(String, JSON::Any), index : Int32) : {Array(JSON::Any), JSON::Any}
+      case op
+      when "move_folder", "rename_folder"
+        from, to = folder_paths(op, object, index)
+        moved = database.move_folder(from, to)
+        {[operation("move_folder", {"from" => to, "to" => from})],
+         JSON::Any.new({"from" => JSON::Any.new(from), "to" => JSON::Any.new(to),
+                        "assets" => JSON::Any.new(moved.map { |entry| summary(entry) })})}
+      when "set_labels", "replace_labels"
+        changes = label_changes(op, object, index)
+        inverses = changes.map { |entry, _| operation("replace_labels", {"asset" => entry.guid, "labels" => labels_json(entry.labels)}) }
+        changes.each { |entry, labels| database.update(entry.guid, labels: labels) }
+        {inverses, JSON::Any.new(changes.to_h { |entry, labels| {entry.reference, labels_json(labels)} })}
+      when "add_files"
+        folder = object["folder"]?.try(&.as_s?) || ""
+        copied = database.copy_in(source_files(object, index), folder)
+        paths = JSON::Any.new(copied.map { |path| JSON::Any.new(path) })
+        {[operation("remove_files", {"paths" => paths})], JSON::Any.new({"paths" => paths})}
+      when "remove_files"
+        remove_files(object, index)
+      when "compact_settings"
+        compact(object, index)
+      else
         settings(op, object, index)
       end
+    end
+
+    # The folder a folder move takes, and where to.
+    private def folder_paths(op : String, object : Hash(String, JSON::Any), index : Int32) : {String, String}
+      from = text(object, op == "move_folder" ? "from" : "folder", index).strip('/')
+      if from.empty? || !Dir.exists?(File.join(database.root, from))
+        raise error("No folder #{from}", "unknown_folder", "#{index}.from", code: "invalid_value")
+      end
+      to = if op == "move_folder"
+             text(object, "to", index).strip('/')
+           else
+             name = text(object, "name", index)
+             if name.empty? || name.includes?('/') || name.includes?('\\') || name.starts_with?('.')
+               raise error("Invalid folder name #{name.inspect}", "invalid_name", "#{index}.name", code: "invalid_value")
+             end
+             parent = File.dirname(from)
+             parent == "." ? name : "#{parent}/#{name}"
+           end
+      if File.exists?(File.join(database.root, to))
+        raise error("#{to} already exists", "path_taken", "#{index}.to", code: "duplicate")
+      end
+      {from, to}
+    end
+
+    # An asset a label operation changes, with the labels it gets.
+    alias LabelChange = {Content::AssetDatabase::Entry, Array(String)}
+
+    # Each asset a label operation changes, with the labels it gets.
+    private def label_changes(op : String, object : Hash(String, JSON::Any), index : Int32) : Array(LabelChange)
+      changes = [] of LabelChange
+      if op == "replace_labels"
+        changes << {asset(object, "asset", index), clean_labels(strings(object, "labels", index))}
+        return changes
+      end
+      add = object.has_key?("add") ? strings(object, "add", index) : [] of String
+      remove = object.has_key?("remove") ? strings(object, "remove", index) : [] of String
+      assets_of(object, index).each do |entry|
+        changes << {entry, clean_labels(entry.labels.reject { |label| remove.includes?(label) } + add)}
+      end
+      changes
+    end
+
+    private def clean_labels(labels : Array(String)) : Array(String)
+      labels.map(&.strip).reject!(&.empty?).uniq!
+    end
+
+    private def labels_json(labels : Array(String)) : JSON::Any
+      JSON::Any.new(labels.map { |label| JSON::Any.new(label) })
+    end
+
+    private def strings(object : Hash(String, JSON::Any), key : String, index : Int32) : Array(String)
+      list = field(object, key, index).as_a? || raise SceneData::Error.new("#{key} must be an array", code: "invalid_value", path: "#{index}.#{key}")
+      list.map { |item| item.as_s? || raise SceneData::Error.new("#{key} lists text", code: "invalid_value", path: "#{index}.#{key}") }
+    end
+
+    # The files an `add_files` operation copies in; each must exist.
+    private def source_files(object : Hash(String, JSON::Any), index : Int32) : Array(String)
+      files = strings(object, "files", index)
+      raise SceneData::Error.new("files can't be empty", code: "invalid_value", path: "#{index}.files") if files.empty?
+      files.each do |path|
+        raise error("#{path} does not exist", "missing_file", "#{index}.files", code: "invalid_value") unless File.exists?(path)
+      end
+      files
+    end
+
+    # Removes what `add_files` copied in (asset paths of files or folders;
+    # a file's sidecar goes with it), keeping each in the trash folder so
+    # the inverse can add it back, then rescans.
+    private def remove_files(object : Hash(String, JSON::Any), index : Int32) : {Array(JSON::Any), JSON::Any}
+      paths = strings(object, "paths", index)
+      root = Path[database.root]
+      targets = paths.map do |path|
+        target = root.join(path).normalize
+        unless target.parts.size > root.parts.size && target.parts[0, root.parts.size] == root.parts && File.exists?(target)
+          raise SceneData::Error.new("#{path} is not a file or folder under the asset root", code: "invalid_value", path: "#{index}.paths")
+        end
+        target
+      end
+      held = File.join(trash_directory, "removed", Random::Secure.hex(8))
+      Dir.mkdir_p(held)
+      inverses = paths.zip(targets).map do |path, target|
+        kept = File.join(held, target.basename)
+        File.rename(target.to_s, kept)
+        sidecar = target.to_s + Content::AssetDatabase::SIDECAR
+        File.delete(sidecar) if File.exists?(sidecar)
+        folder = File.dirname(path)
+        operation("add_files", {"files" => JSON::Any.new([JSON::Any.new(kept)]), "folder" => JSON::Any.new(folder == "." ? "" : folder)})
+      end
+      database.scan
+      {inverses, JSON::Any.new({"paths" => JSON::Any.new(paths.map { |path| JSON::Any.new(path) })})}
+    end
+
+    # Rewrites each asset's settings without values that repeat its
+    # importer's defaults, as one transaction on their sidecar documents.
+    private def compact(object : Hash(String, JSON::Any), index : Int32) : {Array(JSON::Any), JSON::Any}
+      entries = assets_of(object, index).reject { |entry| database.pinned_defaults(entry.guid).empty? }
+      return {[] of JSON::Any, JSON::Any.new({"settings" => JSON::Any.new({} of String => JSON::Any)})} if entries.empty?
+      inverses = entries.map do |entry|
+        operation("replace_settings", {"asset" => entry.guid, "settings" => @session.import_settings(entry.guid).document.tree})
+      end
+      parts = entries.map do |entry|
+        tree = @session.import_settings(entry.guid).document.tree
+        TransactionPart.new(@session.sidecar_reference(entry.guid), [operation("replace", {"settings" => tree})])
+      end
+      @session.save_transaction(@session.transact(describe([JSON::Any.new(object)]), parts))
+      result = entries.to_h { |entry| {entry.reference, @session.import_settings(entry.guid).document.tree} }
+      {inverses, JSON::Any.new({"settings" => JSON::Any.new(result)})}
     end
 
     # Changes import settings of the operation's assets as one
@@ -318,6 +494,14 @@ module Garnet::Editor
 
     private def settings_operations(op : String, object : Hash(String, JSON::Any), index : Int32) : Array(JSON::Any)
       case op
+      when "apply_preset"
+        preset = preset(object, index)
+        settings_targets(object, index).each do |entry|
+          next if entry.kind == preset.kind
+          raise error("Preset #{preset.name} is for #{preset.kind} assets, not #{entry.kind} (#{entry.reference})", "preset_kind",
+            "#{index}.assets", code: "invalid_value")
+        end
+        [operation("replace", {"settings" => preset.settings})]
       when "replace_settings"
         [operation("replace", {"settings" => field(object, "settings", index)})]
       when "set_platform_override"
@@ -334,6 +518,12 @@ module Garnet::Editor
           value.raw.nil? ? operation("unset", {"key" => key}) : operation("set", {"key" => key, "value" => value})
         end
       end
+    end
+
+    private def preset(object : Hash(String, JSON::Any), index : Int32) : AssetLibraryDocument::Preset
+      name = text(object, "preset", index)
+      @session.asset_library.document.preset?(name) ||
+        raise error("No import preset named #{name}", "unknown_preset", "#{index}.preset", code: "invalid_value")
     end
 
     private def values(object : Hash(String, JSON::Any), index : Int32) : Hash(String, JSON::Any)
@@ -375,7 +565,9 @@ module Garnet::Editor
 
     # Whether *operations* move files (moves, renames, trash, restore).
     private def structural?(operations : Array(JSON::Any)) : Bool
-      operations.any? { |operation| operation["op"]?.try(&.as_s?).in?("move", "rename", "trash", "restore") }
+      operations.any? do |operation|
+        operation["op"]?.try(&.as_s?).in?("move", "rename", "trash", "restore", "move_folder", "rename_folder", "add_files", "remove_files")
+      end
     end
 
     private def parse(operation : JSON::Any, index : Int32) : Hash(String, JSON::Any)

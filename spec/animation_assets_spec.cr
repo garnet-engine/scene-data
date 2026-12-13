@@ -1,0 +1,146 @@
+require "spec"
+require "../src/garnet-scene-data"
+
+private alias SD = Garnet::SceneData
+
+private def ops(json : String) : Array(JSON::Any)
+  JSON.parse(json).as_a
+end
+
+describe SD::AnimClipDocument do
+  it "edits tracks, keyframes, and events atomically with undo/redo and revision guards" do
+    doc = SD::AnimClipDocument.blank("door_open", 2.0, false)
+    doc.kind.should eq("anim")
+    inverse = doc.apply_json(ops(<<-JSON), expected_revision: 0_u64)
+      [{"op":"add_track","path":"door.y","keyframes":[{"time":0.0,"values":[0.0]},{"time":1.0,"values":[2.0],"easing":"ease_out"}]},
+       {"op":"set_keyframe","path":"door.y","time":2.0,"values":[4.0],"easing":"linear"},
+       {"op":"add_event","time":0.5,"name":"creak","payload":"hinge"}]
+      JSON
+    doc.revision.should eq(1_u64)
+    doc.clip.sample(1.5)["door.y"].first.should be_close(3.75, 1e-6)
+    doc.clip.crossed_events(0.0, 1.0).map(&.name).should eq(["creak"])
+    doc.undo.should be_true
+    doc.clip.tracks.should be_empty
+    doc.redo.should be_true
+    doc.apply_json(inverse)
+    doc.clip.tracks.should be_empty
+    conflict = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"set_duration","duration":3.0}])), expected_revision: 0_u64) }
+    conflict.code.should eq("revision_conflict")
+  end
+
+  it "moves, scales, eases, tangents, pastes and pose-keys keyframes and names failures" do
+    doc = SD::AnimClipDocument.blank("bob", 2.0)
+    doc.apply_json(ops(<<-JSON))
+      [{"op":"set_pose_key","time":0.0,"values":{"hero.position":[0,0,0],"hero.alpha":[1]}},
+       {"op":"set_pose_key","time":1.0,"values":{"hero.position":[0,2,0]},"easing":"linear"},
+       {"op":"set_keyframe","path":"hero.alpha","time":1.0,"values":[0]}]
+      JSON
+    doc.clip.track?("hero.position").try(&.keyframes.first.easing).should eq("curve")
+    doc.apply_json(ops(<<-JSON))
+      [{"op":"move_keys","keys":[{"path":"hero.alpha","time":1.0}],"offset":0.5},
+       {"op":"scale_keys","keys":[{"path":"hero.position","time":1.0}],"factor":0.5},
+       {"op":"set_tangents","keys":[{"path":"hero.position","time":0.0}],"mode":"free","component":1,"out_slope":6.0},
+       {"op":"set_easing","keys":[{"path":"hero.alpha","time":0.0}],"easing":"hold"}]
+      JSON
+    alpha = doc.clip.track?("hero.alpha") || fail "no alpha"
+    alpha.keyframes.map(&.time).should eq([0.0, 1.5])
+    alpha.sample(1.0).should eq([1.0])
+    position = doc.clip.track?("hero.position") || fail "no position"
+    position.keyframes.map(&.time).should eq([0.0, 0.5])
+    position.keyframes.first.tangent(1).out_slope.should eq(6.0)
+
+    clipboard = Garnet::Animation::ClipEdits.copy_keys(doc.clip, [Garnet::Animation::KeyRef.new("hero.alpha", 1.5)])
+    doc.apply_json([JSON::Any.new({"op" => JSON::Any.new("paste_keys"), "clipboard" => clipboard, "time" => JSON::Any.new(0.75)})])
+    (doc.clip.track?("hero.alpha") || fail "no alpha").keyframes.map(&.time).should eq([0.0, 0.75, 1.5])
+
+    revision = doc.revision
+    error = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"move_keys","keys":[{"path":"hero.alpha","time":9}],"offset":1}]))) }
+    error.domain_code.should eq("unknown_key")
+    error = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"move_keys","keys":[{"path":"hero.alpha","time":0}],"offset":-1}]))) }
+    error.path.should eq("operations.0")
+    doc.revision.should eq(revision)
+  end
+
+  it "keeps markers and diffs two clips into operations" do
+    doc = SD::AnimClipDocument.blank("bob", 2.0)
+    doc.apply_json(ops(%([{"op":"add_marker","name":"apex","time":1.0},{"op":"set_marker","name":"apex","to":"top","time":0.75}])))
+    doc.clip.marker_time("top").should eq(0.75)
+    expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"add_marker","name":"top","time":0.1}]))) }
+    expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"add_marker","name":"late","time":9}]))) }
+
+    target = doc.clip.with(duration: 3.0, events: [Garnet::Animation::ClipEvent.new(1.0, "step")],
+      tracks: [Garnet::Animation::PropertyTrack.new("x", [Garnet::Animation::PropertyKeyframe.new(0.0, [1.0])])])
+    diff = SD::AnimClipDocument.operations(doc.clip, target)
+    diff.map(&.["op"].as_s).should eq(["set_duration", "set_track", "set_events"])
+    doc.apply_json(diff)
+    doc.clip.to_json.should eq(target.to_json)
+    SD::AnimClipDocument.operations(doc.clip, target).should be_empty
+    doc.apply_json(ops(%([{"op":"rename_track","path":"x","to":"y"},{"op":"remove_marker","name":"top"}])))
+    doc.clip.tracks.map(&.path).should eq(["y"])
+    doc.clip.markers.should be_empty
+  end
+end
+
+describe SD::AnimGraphDocument do
+  it "edits parameters, states, blend spaces, transitions, layers and positions with undo/redo" do
+    doc = SD::AnimGraphDocument.blank("idle")
+    doc.kind.should eq("animgraph")
+    doc.apply_json(ops(<<-JSON), expected_revision: 0_u64)
+      [{"op":"set_parameter","name":"speed","kind":"float","default":0.0},
+       {"op":"set_parameter","name":"jump","kind":"trigger"},
+       {"op":"set_state","layer":"base","name":"locomotion","motion":{"type":"blend1d","parameter":"speed","samples":[{"clip":"idle","threshold":0.0},{"clip":"run","threshold":6.0}]},"position":[200,0]},
+       {"op":"set_state","layer":"base","name":"jump","motion":{"type":"clip","clip":"jump","loop":false}},
+       {"op":"add_transition","layer":"base","from":"idle","to":"locomotion","duration":0.15,"conditions":[{"parameter":"speed","op":"gt","value":0.1}]},
+       {"op":"add_transition","layer":"base","to":"jump","duration":0.1,"conditions":[{"parameter":"jump","op":"trigger"}]},
+       {"op":"set_layer_mask","layer":"base","mask":{"name":"full","weights":{"hips":1.0}}}]
+      JSON
+    layer = doc.graph.layers.first
+    layer.states.map(&.name).should eq(["idle", "locomotion", "jump"])
+    layer.state("locomotion").position.should eq({200.0, 0.0})
+
+    doc.apply_json(ops(<<-JSON))
+      [{"op":"set_state","layer":"base","name":"locomotion","motion":{"type":"clip","clip":"walk"}},
+       {"op":"set_graph_node_position","layer":"base","state":"jump","position":[40,120]},
+       {"op":"rename_parameter","name":"speed","to":"velocity"},
+       {"op":"rename_state","layer":"base","name":"idle","to":"rest"},
+       {"op":"set_transition","layer":"base","index":0,"duration":0.3,"has_exit_time":true},
+       {"op":"set_layer","name":"base","weight":0.5},
+       {"op":"add_layer","name":"upper","initial_state":"wave","states":[{"name":"wave","motion":{"type":"clip","clip":"wave"}}]},
+       {"op":"set_initial_state","layer":"base","state":"jump"}]
+      JSON
+    layer = doc.graph.layers.first
+    layer.state("locomotion").position.should eq({200.0, 0.0})
+    layer.state("jump").position.should eq({40.0, 120.0})
+    layer.initial_state.should eq("jump")
+    layer.transitions.first.from.should eq("rest")
+    layer.transitions.first.duration.should eq(0.3)
+    layer.transitions.first.has_exit_time.should be_true
+    layer.transitions.first.conditions.first.parameter.should eq("velocity")
+    layer.weight.should eq(0.5_f32)
+    doc.graph.layers.map(&.name).should eq(["base", "upper"])
+
+    error = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"remove_state","layer":"base","name":"nope"}]))) }
+    error.domain_code.should eq("unknown_state")
+    error = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"set_transition","layer":"base","index":7,"duration":1}]))) }
+    error.code.should eq("out_of_range")
+    error = expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"set_initial_state","layer":"base","state":"rest"},{"op":"remove_state","layer":"base","name":"rest"}]))) }
+    error.path.should eq("operations.1")
+
+    doc.apply_json(ops(%([{"op":"remove_state","layer":"base","name":"rest"}])))
+    doc.graph.layers.first.transitions.size.should eq(1)
+    doc.undo.should be_true
+    doc.graph.layers.first.transitions.size.should eq(2)
+    doc.undo.should be_true
+    doc.undo.should be_true
+    doc.graph.parameters.should be_empty
+    doc.redo.should be_true
+    doc.graph.parameters.map(&.name).should eq(["speed", "jump"])
+  end
+
+  it "publishes schemas and error codes through the document registry" do
+    registry = SD::DocumentRegistry.default
+    registry["anim"].operations_schema(SD::Registry.new)["items"]["properties"]["op"]["enum"].as_a.should contain("move_keys")
+    registry["animgraph"].error_codes.keys.should contain("unknown_state")
+    registry["animgraph"].create_blank(SD::Registry.new).as(SD::AnimGraphDocument).graph.layers.first.initial_state.should eq("idle")
+  end
+end

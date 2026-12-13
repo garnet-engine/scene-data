@@ -30,6 +30,10 @@ module Garnet::Editor
   # asset validate [ID]      validate one editable asset, or all of them
   # asset schema KIND [--operations] [--schema NAME] JSON Schema of a document kind or its edits
   # asset schema KIND --errors   the error codes documents of that kind report
+  # asset find QUERY         assets matching a search (kind:, in:, label:, is:, ...)
+  # asset operations FILE [--dry-run]   apply asset operations (moves, labels, presets, ...)
+  # asset problems [QUERY]   what the project's validators report, with quick fixes
+  # asset migrate            remove importer defaults repeated in sidecars
   # ```
   #
   # Every command takes `--scene ID` to open a scene other than the startup
@@ -72,7 +76,7 @@ module Garnet::Editor
       1
     end
 
-    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | apply --batch FILE [--dry-run] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME] | find QUERY | operations FILE [--dry-run] [--revision N])"
+    ASSET_USAGE = "usage: asset (list [--kind K] | kinds | import PATH [--kind K] [--id ID] | move ID PATH | reimport ID | settings ID [KEY=VALUE ...] | apply ID FILE [--dry-run] [--revision N] | apply --batch FILE [--dry-run] | validate [ID] | schema KIND [--operations | --errors] [--schema NAME] | find QUERY | operations FILE [--dry-run] [--revision N] | problems [QUERY] | migrate)"
 
     # Runs `asset` subcommand *args* against the project's asset database.
     def self.asset(args : Array(String), project : Project, registry_factory : ProjectSession::RegistryFactory,
@@ -123,6 +127,23 @@ module Garnet::Editor
       when "validate"
         raise ArgumentError.new("asset validate takes at most one ID. #{ASSET_USAGE}") if positional.size > 1
         asset_validate(project, database, registry, documents, positional.first?)
+      else
+        maintenance_command(verb, database, positional)
+      end
+    end
+
+    # `asset problems` (what the validators report) and `asset migrate`
+    # (sidecars without repeated importer defaults). Raises for other verbs.
+    private def self.maintenance_command(verb : String, database : Content::AssetDatabase, positional : Array(String)) : JSON::Any
+      case verb
+      when "problems"
+        problems = AssetValidation.filter(AssetValidation.run(database, PluginSet.discover), positional.join(' '))
+        JSON.parse({total: problems.size, problems: problems}.to_json)
+      when "migrate"
+        raise ArgumentError.new("asset migrate takes no arguments. #{ASSET_USAGE}") unless positional.empty?
+        compacted = database.compact_sidecars
+        database.scan
+        JSON::Any.new({"compacted" => JSON::Any.new(compacted.map { |path| JSON::Any.new(path) })})
       else
         raise ArgumentError.new("Unknown asset command #{verb}. #{ASSET_USAGE}")
       end
@@ -337,7 +358,9 @@ module Garnet::Editor
       positional.first
     end
 
-    # An asset's id, kind, path, settings and the importer's setting fields.
+    # An asset's id, kind, path, labels, settings (only those that differ
+    # from the importer's defaults), effective settings (what it imports
+    # with) and the importer's setting fields.
     def self.asset_json(database : Content::AssetDatabase, entry : Content::AssetDatabase::Entry,
                         artifact : Content::Source? = nil) : JSON::Any
       fields = database.importer?(entry.kind).try(&.settings_fields) || [] of Content::SettingField
@@ -348,7 +371,9 @@ module Garnet::Editor
           json.field "kind", entry.kind
           json.field "path", entry.path
           json.field "revision", entry.revision
+          json.field "labels", entry.labels
           json.field "settings", entry.settings
+          json.field "effective_settings", database.effective_settings(entry.guid)
           json.field "fields" do
             json.array do
               fields.each do |field|
