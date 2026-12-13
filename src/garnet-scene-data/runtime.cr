@@ -318,6 +318,7 @@ module Garnet::SceneData
         @catalog = catalog
         catalog.register(@registry)
         publish_materials
+        publish_animations
         return
       end
       proj = @project || return
@@ -338,20 +339,24 @@ module Garnet::SceneData
     # (`.animgraph.json`) into the world's `AnimationLibrary` so `garnet.animator`
     # components run from the real asset library in built games and Preview.
     def publish_animations : Nil
-      db = @database || return
-      clip_sources = db.entries(AnimClipDocument::KIND).compact_map do |entry|
-        artifact = @artifacts[entry.reference]? || next
-        {entry.reference, {File.read(artifact.path), entry.path.as(String?)}}
-      end.to_h
-      graph_sources = db.entries(AnimGraphDocument::KIND).compact_map do |entry|
-        artifact = @artifacts[entry.reference]? || next
-        {entry.reference, {File.read(artifact.path), entry.path.as(String?)}}
-      end.to_h
+      clip_sources = animation_sources(AnimClipDocument::KIND)
+      graph_sources = animation_sources(AnimGraphDocument::KIND)
       return if clip_sources.empty? && graph_sources.empty?
       library = @world.resource(AnimationLibrary) { AnimationLibrary.new }
       library.publish(clip_sources, graph_sources).each do |id, message|
         Log.error { "Animation #{id} failed to load: #{message}" }
       end
+    end
+
+    private def animation_sources(kind : String) : Hash(String, Tuple(String, String?))
+      if catalog = @catalog
+        return catalog.animation_sources(kind)
+      end
+      db = @database || return {} of String => Tuple(String, String?)
+      db.entries(kind).compact_map do |entry|
+        artifact = @artifacts[entry.reference]? || next
+        {entry.reference, {File.read(artifact.path), entry.path.as(String?)}}
+      end.to_h
     end
 
     # Publishes the project's material assets into the world's

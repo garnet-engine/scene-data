@@ -425,7 +425,9 @@ world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, manifest))
 Use package-relative paths. Give scenes the kind `scene`, a unique ID and
 an optional GUID. The manager accepts any of the three as a scene reference.
 Prefab references use the registered ID. The catalog registers asset kinds
-and reads shared materials at startup. Loading or preloading a scene resolves
+and reads shared materials, animation clips (`anim`) and state machines
+(`animgraph`) at startup. Both asset IDs and package-relative paths work
+as animation references. Loading or preloading a scene resolves
 its manifest dependencies and opens its source on demand. For asynchronous
 loads this work runs in the job. Media loaders still own the actual model,
 texture and audio data, so use the names your loaders expect.
