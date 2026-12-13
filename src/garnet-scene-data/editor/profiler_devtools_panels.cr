@@ -346,8 +346,8 @@ module Garnet::Editor::Profiler
     end
 
     # Builds the Chrome DevTools-style `Bottom-Up` or `Call Tree` table with
-    # sortable `Self Time` | `Total Time` | `Activity` columns, inline
-    # proportion bars, and conditional GPU columns when the GPU track is active.
+    # a pinned non-scrolling header (`Self Time` | `Total Time` | `Activity`),
+    # inline proportion bars, and conditional GPU columns when GPU is active.
     def self.build_activity_table(
       container : Garnet::Entity,
       mode : ProfilerMode,
@@ -356,9 +356,10 @@ module Garnet::Editor::Profiler
       empty_text : String,
       test_prefix : String,
       show_gpu_columns : Bool = false,
+      scroll_position : U::ScrollPosition? = nil,
     ) : Nil
       UI.build(container, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |gui|
-        # Column header row.
+        # Pinned column header row (non-scrolling).
         hdr = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :row, gap: 6_f32, padding: 4_f32, align: :center, shrink: 0_f32),
         ))
@@ -380,16 +381,22 @@ module Garnet::Editor::Profiler
         end
         gui.add(hdr)
 
-        if rows.empty?
-          Panels.label(gui, empty_text, size: 11.5_f32, color: Panels::MUTED, test_id: "#{test_prefix}-empty")
-          next
-        end
+        # Scrollable value rows body (header stays pinned above).
+        rows_scroll = Garnet::UI::Charts::PinnedTable.rows_scroll_view(gap: 2_f32)
+        rows_scroll << U::Scroll.new(scroll_position) if scroll_position
+        UI.build(rows_scroll, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |rows_group|
+          if rows.empty?
+            Panels.label(rows_group, empty_text, size: 11.5_f32, color: Panels::MUTED, test_id: "#{test_prefix}-empty")
+            next
+          end
 
-        rendered = 0
-        rows.each do |row|
-          break if rendered >= MAX_ACTIVITY_ROWS
-          rendered = render_activity_row(gui, mode, row, 0, rendered, test_prefix, show_gpu_columns)
+          rendered = 0
+          rows.each do |row|
+            break if rendered >= MAX_ACTIVITY_ROWS
+            rendered = render_activity_row(rows_group, mode, row, 0, rendered, test_prefix, show_gpu_columns)
+          end
         end
+        gui.add(rows_scroll)
       end
     end
 
@@ -575,75 +582,109 @@ module Garnet::Editor::Profiler
       gui.add(swatch)
     end
 
-    # Builds the chronological `Event Log` tab (`Start` | `Self Time` | `Total Time` | `Activity` | `Track`).
+    EVENT_LOG_COLUMNS = [
+      Garnet::UI::Charts::TableColumn.new("Start", width: 74_f32),
+      Garnet::UI::Charts::TableColumn.new("Self time", width: 84_f32, default_desc: true),
+      Garnet::UI::Charts::TableColumn.new("Total time", width: 84_f32, default_desc: true),
+      Garnet::UI::Charts::TableColumn.new("Activity", grow: true),
+      Garnet::UI::Charts::TableColumn.new("Execution Context", width: 150_f32),
+    ]
+
+    # Builds the sortable, pinned-header `Event Log` tab (`Start` | `Self Time` | `Total Time` | `Activity` | `Execution Context`).
     def self.build_event_log_panel(
       container : Garnet::Entity,
       mode : ProfilerMode,
       entries : Array(EventLogEntry),
+      *,
+      scroll_position : U::ScrollPosition? = nil,
     ) : Nil
+      sorted = sorted_events(entries, mode)
+
       UI.build(container, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |gui|
+        # Pinned sortable column header row (non-scrolling).
         hdr = U::Widgets.panel(U::Style.new(
-          layout: L::Style.new(direction: :row, gap: 6_f32, padding: 4_f32, align: :center, shrink: 0_f32),
+          layout: L::Style.new(direction: :column, shrink: 0_f32),
         ))
         hdr << U::BoxStyle.new(fill: TABLE_HDR_BG, bottom: U::Border.new(1_f32, :border))
-        UI.build(hdr, mode.context.font, text_size: 11_f32, text_color: Panels::MUTED) do |header_group|
-          font = mode.context.font
-          add_fixed_label(header_group, font, "Start", 74_f32, Panels::MUTED)
-          add_fixed_label(header_group, font, "Self time", 84_f32, Panels::MUTED)
-          add_fixed_label(header_group, font, "Total time", 84_f32, Panels::MUTED)
-          Panels.label(header_group, "Activity", size: 11_f32, color: Panels::MUTED)
-          header_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-          add_fixed_label(header_group, font, "Execution Context", 150_f32, Panels::MUTED)
-        end
+        Garnet::UI::Charts::PinnedTable.populate_header(
+          hdr, EVENT_LOG_COLUMNS,
+          sort_col: mode.event_log_sort_col,
+          sort_asc: mode.event_log_sort_asc?,
+          font: mode.context.font,
+          palette: Garnet::UI::Charts::Palette.dark,
+          inset_x: 2_f32,
+          row_padding: 3_f32,
+          gap: 6_f32
+        ) { |col| mode.toggle_event_log_sort(col) }
         gui.add(hdr)
 
-        if entries.empty?
-          Panels.label(gui, "No events match the current filter.", size: 11.5_f32, color: Panels::MUTED, test_id: "profiler-events-empty")
-          next
-        end
-
-        entries.first(MAX_EVENT_ROWS).each_with_index do |entry, idx|
-          selected = (!entry.selection.nil? && entry.selection == mode.selected_timeline_item) ||
-                     (!entry.pass_index.nil? && entry.pass_index == mode.selected_gpu_pass_index)
-          row = U::Widgets.panel(U::Style.new(
-            layout: L::Style.new(direction: :row, gap: 6_f32, padding: 3_f32, align: :center, shrink: 0_f32),
-          ))
-          row_bg = if selected
-                     TABLE_ROW_SEL
-                   elsif idx.odd?
-                     TABLE_ROW_ALT
-                   else
-                     Garnet::Color.srgb(0_f32, 0_f32, 0_f32, 0_f32)
-                   end
-          row << U::BoxStyle.new(fill: row_bg, radius: 2_f32)
-          row << U::Semantics.new(:button, entry.label, test_id: "profiler-event-row:#{idx}")
-          if sel = entry.selection
-            row << U::CursorHint.new(:hand)
-            row << U::Interactive.new.tap do |comp|
-              comp.state.on(:click) { |event| event.defer { mode.select_timeline_item(sel) } }
-            end
-          elsif pass_idx = entry.pass_index
-            row << U::CursorHint.new(:hand)
-            row << U::Interactive.new.tap do |comp|
-              comp.state.on(:click) { |event| event.defer { mode.select_gpu_pass(pass_idx) } }
-            end
+        # Scrollable value rows body (header stays pinned above).
+        rows_scroll = Garnet::UI::Charts::PinnedTable.rows_scroll_view(gap: 2_f32)
+        rows_scroll << U::Scroll.new(scroll_position) if scroll_position
+        UI.build(rows_scroll, mode.context.font, text_size: 11.5_f32, text_color: Panels::FG) do |rows_group|
+          if sorted.empty?
+            Panels.label(rows_group, "No events match the current filter.", size: 11.5_f32, color: Panels::MUTED, test_id: "profiler-events-empty")
+            next
           end
 
-          UI.build(row, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |row_group|
-            font = mode.context.font
-            add_fixed_label(row_group, font, "#{entry.start_ms.round(2)} ms", 74_f32, Panels::MUTED)
-            add_fixed_label(row_group, font, Panels.format_ms(entry.self_ms), 84_f32, Panels::FG)
-            add_fixed_label(row_group, font, Panels.format_ms(entry.total_ms), 84_f32, Panels::MUTED)
-            add_color_swatch(row_group, entry.color)
-            Panels.label(row_group, entry.label, size: 11.5_f32, color: Panels::FG)
-            if detail = entry.detail
-              Panels.label(row_group, detail, size: 10.5_f32, color: Panels::MUTED)
+          sorted.first(MAX_EVENT_ROWS).each_with_index do |entry, idx|
+            selected = (!entry.selection.nil? && entry.selection == mode.selected_timeline_item) ||
+                       (!entry.pass_index.nil? && entry.pass_index == mode.selected_gpu_pass_index)
+            row = U::Widgets.panel(U::Style.new(
+              layout: L::Style.new(direction: :row, gap: 6_f32, padding: 3_f32, align: :center, shrink: 0_f32),
+            ))
+            row_bg = if selected
+                       TABLE_ROW_SEL
+                     elsif idx.odd?
+                       TABLE_ROW_ALT
+                     else
+                       Garnet::Color.srgb(0_f32, 0_f32, 0_f32, 0_f32)
+                     end
+            row << U::BoxStyle.new(fill: row_bg, radius: 2_f32)
+            row << U::Semantics.new(:button, entry.label, test_id: "profiler-event-row:#{idx}")
+            if sel = entry.selection
+              row << U::CursorHint.new(:hand)
+              row << U::Interactive.new.tap do |comp|
+                comp.state.on(:click) { |event| event.defer { mode.select_timeline_item(sel) } }
+              end
+            elsif pass_idx = entry.pass_index
+              row << U::CursorHint.new(:hand)
+              row << U::Interactive.new.tap do |comp|
+                comp.state.on(:click) { |event| event.defer { mode.select_gpu_pass(pass_idx) } }
+              end
             end
-            row_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
-            add_fixed_label(row_group, font, entry.thread, 150_f32, Panels::MUTED)
+
+            UI.build(row, mode.context.font, text_size: 11_f32, text_color: Panels::FG) do |row_group|
+              font = mode.context.font
+              add_fixed_label(row_group, font, "#{entry.start_ms.round(2)} ms", 74_f32, Panels::MUTED)
+              add_fixed_label(row_group, font, Panels.format_ms(entry.self_ms), 84_f32, Panels::FG)
+              add_fixed_label(row_group, font, Panels.format_ms(entry.total_ms), 84_f32, Panels::MUTED)
+              add_color_swatch(row_group, entry.color)
+              Panels.label(row_group, entry.label, size: 11.5_f32, color: Panels::FG)
+              if detail = entry.detail
+                Panels.label(row_group, detail, size: 10.5_f32, color: Panels::MUTED)
+              end
+              row_group.add(U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32))))
+              add_fixed_label(row_group, font, entry.thread, 150_f32, Panels::MUTED)
+            end
+            rows_group.add(row)
           end
-          gui.add(row)
         end
+        gui.add(rows_scroll)
+      end
+    end
+
+    private def self.sorted_events(entries : Array(EventLogEntry), mode : ProfilerMode) : Array(EventLogEntry)
+      entries.sort do |a, b|
+        cmp = (case mode.event_log_sort_col
+        when 1 then a.self_ms <=> b.self_ms
+        when 2 then a.total_ms <=> b.total_ms
+        when 3 then a.label.downcase <=> b.label.downcase
+        when 4 then a.thread.downcase <=> b.thread.downcase
+        else        a.start_ms <=> b.start_ms
+        end) || 0
+        cmp = (a.start_ms <=> b.start_ms) || 0 if cmp == 0
+        mode.event_log_sort_asc? ? cmp : -cmp
       end
     end
 

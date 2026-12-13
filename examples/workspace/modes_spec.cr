@@ -82,7 +82,7 @@ it "lists every mode of the build in the top bar and switches to a plugin mode's
   router = Garnet::UI::Router.new
   frame = editor.frame(1260_f32, 820_f32)
   switcher = frame.accessibility.select { |node| node.test_id.try(&.starts_with?("mode:")) }
-  switcher.map(&.test_id).should eq(["mode:scenes", "mode:assets", "mode:code", "mode:profiler", "mode:sprites"])
+  switcher.map(&.test_id).should eq(["mode:scenes", "mode:assets", "mode:animation", "mode:code", "mode:profiler", "mode:sprites"])
   frame.find(test_id: "sprites-view").should be_empty
   frame.find(role: :tab, label: "Fixture").size.should eq(1)
 
@@ -99,7 +99,7 @@ it "lists every mode of the build in the top bar and switches to a plugin mode's
   frame = editor.frame(1260_f32, 820_f32)
   frame.find(test_id: "sprites-view").should be_empty
   frame.find(role: :tab, label: "Hierarchy").size.should eq(1)
-  expect_raises(ArgumentError, /No editor mode animation/) { editor.set_mode("animation") }
+  expect_raises(ArgumentError, /No editor mode nonexistent/) { editor.set_mode("nonexistent") }
 ensure
   router.try &.close
   editor.try &.close

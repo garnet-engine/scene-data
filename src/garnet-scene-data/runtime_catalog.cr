@@ -2,7 +2,7 @@ module Garnet::SceneData
   # Optional read-only path for players with a packaged asset manifest.
   # Register as a World resource before startup. Model, texture and audio
   # loaders retain ownership of their resources. The catalog supplies
-  # typed references, scene sources and the shared material library.
+  # typed references, scene sources, materials and authored animations.
   class RuntimeCatalog
     @scenes = {} of String => String
     @root : String
@@ -38,6 +38,13 @@ module Garnet::SceneData
 
     def materials : Hash(String, String)
       @manifest.ids(MaterialAssets::KIND).to_h { |id| {id, read(id)} }
+    end
+
+    # Keep the original path as an alias, just as editor imports do.
+    def animation_sources(kind : String) : Hash(String, Tuple(String, String?))
+      @manifest.assets.select(&.kind.==(kind)).to_h do |entry|
+        {entry.id, {read(entry.id), entry.path.as(String?)}}
+      end
     end
 
     private def read(id)

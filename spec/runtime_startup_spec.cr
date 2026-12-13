@@ -40,6 +40,37 @@ describe Garnet::SceneData::LoaderPlugin do
     FileUtils.rm_rf(root) if root
   end
 
+  it "publishes clips and state machines by ID and path when the player uses a manifest" do
+    root = File.join(Dir.tempdir, "garnet-animation-catalog-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(root)
+    clip = Garnet::SceneData::AnimClipDocument.blank("heave", 4.4)
+    graph = Garnet::SceneData::AnimGraphDocument.blank("anim.heave")
+    File.write(File.join(root, "heave.anim.json"), clip.clip.to_json_any.to_json)
+    File.write(File.join(root, "boat.animgraph.json"), graph.graph.to_json_any.to_json)
+    manifest = Garnet::Content::Manifest.new([
+      Garnet::Content::Asset.new("anim.heave", "heave.anim.json", kind: "anim"),
+      Garnet::Content::Asset.new("animgraph.boat", "boat.animgraph.json", kind: "animgraph"),
+      Garnet::Content::Asset.new("far", "unloaded.json", kind: "scene"),
+    ])
+    world = Garnet::World.new
+    world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, manifest))
+    world.add_resource(Garnet::SceneData::AnimationLibrary.new)
+    manager = Garnet::SceneData::SceneManager.new(world, Garnet::SceneData::Registry.new)
+    manager.prepare_project
+    manager.database.should be_nil
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    library.clip?("anim.heave").try(&.duration).should eq(4.4)
+    library.clip?("heave.anim.json").should eq(library.clip?("anim.heave"))
+    library.graph?("animgraph.boat").should_not be_nil
+    library.graph?("boat.animgraph.json").should eq(library.graph?("animgraph.boat"))
+    revision = library.revision
+    manager.prepare_project
+    library.revision.should eq(revision)
+  ensure
+    world.try &.close
+    FileUtils.rm_rf(root) if root
+  end
+
   it "rejects a scene alias that could load two different scenes" do
     assets = Garnet::Content::Manifest.new([
       Garnet::Content::Asset.new("port", "harbor.json", kind: "scene"),

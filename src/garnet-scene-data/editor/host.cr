@@ -1094,6 +1094,8 @@ rescue
           pw.add_plugin(Garnet::Scene::Flipbook3DPlugin.new(texture_resolver: resolved_tex))
           pw.add_plugin(Garnet::Scene::Atmosphere3DPlugin.new(texture_resolver: resolved_tex))
           if simulate
+            pw.resource(Garnet::SceneData::AnimationLibrary) { editor.animation_library }
+            pw.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: editor.registry))
             pw.require_plugin(Garnet::Scene::CharacterController3DPlugin)
             pw.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
             pw.require_plugin(Garnet::Scene::FloatingPopupPlugin)

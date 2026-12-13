@@ -1,4 +1,5 @@
 require "garnet-ui"
+require "garnet-ui-charts"
 require "garnet-graphics"
 require "garnet-vector"
 require "./profiler_model"
@@ -59,32 +60,9 @@ module Garnet::Editor::Profiler
     def self.stroke_polyline(canvas : G::Recorder, points : Array(Tuple(Float32, Float32)),
                              color : Garnet::Color, width : Float32 = 1.5_f32) : Nil
       return if points.size < 2
-      half = width * 0.5_f32
-      positions = Array(Float32).new((points.size - 1) * 8)
-      indices = Array(UInt32).new((points.size - 1) * 6)
-      (points.size - 1).times do |idx|
-        ax, ay = points[idx]
-        bx, by = points[idx + 1]
-        dx = bx - ax
-        dy = by - ay
-        len = ::Math.sqrt(dx * dx + dy * dy).to_f32
-        next if len < 1e-4_f32
-        nx = -dy / len * half
-        ny = dx / len * half
-        base = (positions.size // 2).to_u32
-        positions << (ax + nx) << (ay + ny)
-        positions << (ax - nx) << (ay - ny)
-        positions << (bx - nx) << (by - ny)
-        positions << (bx + nx) << (by + ny)
-        indices << base << (base + 1) << (base + 2) << base << (base + 2) << (base + 3)
-      end
-      return if indices.empty?
-      mesh = G::Mesh.new(
-        G::Stream(Float32).new(positions),
-        G::Stream(Float32).new(Array(Float32).new(positions.size, 0_f32)),
-        G::Stream(UInt32).new(indices),
-      )
-      canvas.draw_mesh(mesh, G::Material.new(G::TextureRegion.new(G::Drawing.white), tint: color))
+      xs = Array(Float32).new(points.size) { |i| points[i][0] }
+      ys = Array(Float32).new(points.size) { |i| points[i][1] }
+      Garnet::UI::Charts::PaintHelpers.stroke_polyline(canvas, xs, ys, width, color)
     end
 
     def self.fill_triangle(canvas : G::Recorder,
@@ -140,14 +118,9 @@ module Garnet::Editor::Profiler
     end
   end
 
-  # Floating tooltip payload emitted by profiler canvases on pointer hover.
-  record HoverTip,
-    key : String,
-    title : String,
-    accent : Garnet::Color,
-    lines : Array(String),
-    x : Float32,
-    y : Float32
+  # Shared floating tooltip payload from `garnet-ui-charts`.
+  alias HoverRow = Garnet::UI::Charts::HoverRow
+  alias HoverTip = Garnet::UI::Charts::HoverTip
 
   # Interactive 600-frame bar strip colored against the active platform budget,
   # with horizontal budget threshold line, GC pause markers, annotation pins,
@@ -319,25 +292,34 @@ module Garnet::Editor::Profiler
       cpu_ms = frame.work_ns / 1e6
       gpu_ms = @gpu_ms_by_frame[frame.index]?
 
-      timing = ["Interval #{CanvasDraw.format_ms(total_ms)}", "CPU #{CanvasDraw.format_ms(cpu_ms)}"]
-      timing << "GPU #{CanvasDraw.format_ms(gpu_ms)}" if gpu_ms
       heap_mb = (frame.heap_bytes / (1024.0 * 1024.0)).round(1)
       alloc_kb = (frame.allocated_bytes / 1024.0).round(0).to_i
-      res = ["Heap #{heap_mb} MB"]
+
+      rows = [
+        HoverRow.new(bar_color(total_ms), "Frame Interval", CanvasDraw.format_ms(total_ms)),
+        HoverRow.new(CanvasDraw::BLUE, "CPU Work", CanvasDraw.format_ms(cpu_ms)),
+      ]
+      if g = gpu_ms
+        rows << HoverRow.new(CanvasDraw::CYAN, "GPU Time", CanvasDraw.format_ms(g), line_swatch: true)
+      end
+      rows << HoverRow.new(CanvasDraw::PURPLE, "Heap", "#{heap_mb} MB (+#{alloc_kb} KB/f)")
       if (vram = @vram_bytes_by_frame[frame.index]?) && vram > 0.0
-        res << "VRAM #{(vram / (1024.0 * 1024.0)).round(1)} MB"
+        rows << HoverRow.new(CanvasDraw::ORANGE, "VRAM", "#{(vram / (1024.0 * 1024.0)).round(1)} MB")
       end
-      res << "+#{alloc_kb} KB/f"
       if frame.gc_collections > 0 || frame.gc_pause_ns > 0
-        res << "GC #{frame.gc_collections} (#{CanvasDraw.format_ms(frame.gc_pause_ns / 1e6)})"
+        rows << HoverRow.new(CanvasDraw::MAGENTA, "GC Pause", "#{frame.gc_collections}× (#{CanvasDraw.format_ms(frame.gc_pause_ns / 1e6)})")
       end
+
+      fps = total_ms > 0.01 ? (1000.0 / total_ms).round(0).to_i : 0
       HoverTip.new(
-        "frame:#{frame.index}",
-        "Frame ##{frame.index}",
-        bar_color(total_ms),
-        [timing.join("  ·  "), res.join("  ·  ")],
-        @hover_x,
-        @hover_y,
+        key: "frame:#{frame.index}",
+        title: "Frame ##{frame.index}",
+        accent: bar_color(total_ms),
+        lines: [] of String,
+        x: @hover_x,
+        y: @hover_y,
+        subtitle: "#{fps} fps",
+        rows: rows,
       )
     end
 
@@ -576,6 +558,7 @@ module Garnet::Editor::Profiler
       start_idx = @pan_frames.floor.to_i.clamp(0, @frames.size - 1)
       end_idx = (@pan_frames + visible_frame_count).ceil.to_i.clamp(start_idx, @frames.size - 1)
       points = [] of Tuple(Float32, Float32)
+      hovered_pt : Tuple(Float32, Float32)? = nil
       (start_idx..end_idx).each do |idx|
         frame = @frames[idx]
         gpu_ms = @gpu_ms_by_frame[frame.index]? || next
@@ -583,12 +566,20 @@ module Garnet::Editor::Profiler
         next if cx < -bar_w || cx > width + bar_w
         cy = (top_pad + usable_h - ((gpu_ms / max_ms) * usable_h).to_f32).clamp(top_pad, top_pad + usable_h)
         points << {cx, cy}
+        hovered_pt = {cx, cy} if @hovered_index == idx
       end
+      halo = Garnet::Color.hex(0x0d1014, 0.80_f32)
       if points.size == 1
         cx, cy = points[0]
-        CanvasDraw.fill_rect(canvas, cx - 2.5_f32, cy - 2.5_f32, 5_f32, 5_f32, CanvasDraw::CYAN)
+        Garnet::UI::Charts::PaintHelpers.fill_circle(canvas, cx.to_f64, cy.to_f64, 4.2, halo)
+        Garnet::UI::Charts::PaintHelpers.fill_circle(canvas, cx.to_f64, cy.to_f64, 2.8, CanvasDraw::CYAN)
       elsif points.size >= 2
+        CanvasDraw.stroke_polyline(canvas, points, halo, 3.6_f32)
         CanvasDraw.stroke_polyline(canvas, points, CanvasDraw::CYAN, 2_f32)
+      end
+      if pt = hovered_pt
+        Garnet::UI::Charts::PaintHelpers.fill_circle(canvas, pt[0].to_f64, pt[1].to_f64, 4.4, halo)
+        Garnet::UI::Charts::PaintHelpers.fill_circle(canvas, pt[0].to_f64, pt[1].to_f64, 2.8, CanvasDraw::CYAN)
       end
     end
 
@@ -1018,29 +1009,33 @@ module Garnet::Editor::Profiler
       if span.kind == :gpu && (pass_idx = span.pass_index)
         if pass = @gpu_passes.find { |item| item.index == pass_idx }
           total_gpu_ms = @gpu_passes.compact_map(&.gpu_ms).sum
-          lines = GpuQueueCanvasState.build_gpu_tip_lines(pass, total_gpu_ms)
+          rows = GpuQueueCanvasState.build_gpu_tip_rows(pass, total_gpu_ms)
+          sub = pass.gpu_ms.try { |duration| CanvasDraw.format_ms(duration) } || "GPU n/a"
           return HoverTip.new(
-            "timeline-gpu:#{pass.index}:#{pass.name}",
-            "GPU ##{pass.index + 1} #{pass.name}",
-            GpuQueueCanvasState.pass_color(pass.name),
-            lines,
-            @hover_x,
-            @hover_y,
+            key: "timeline-gpu:#{pass.index}:#{pass.name}",
+            title: "GPU ##{pass.index + 1} #{pass.name}",
+            accent: GpuQueueCanvasState.pass_color(pass.name),
+            x: @hover_x,
+            y: @hover_y,
+            subtitle: sub,
+            rows: rows,
           )
         end
       elsif span.kind == :frames
         has_img = @frame_thumbs.any? { |item| item.frame == span.runs.to_u32 && !item.texture.nil? }
-        lines = [
-          "Frame ##{span.runs}  ·  #{CanvasDraw.format_ms(span.milliseconds)}",
-          has_img ? "Frame snapshot captured (click to inspect)" : "No frame screenshot captured (enable Frames toggle to capture)",
+        rows = [
+          HoverRow.new(CanvasDraw::GREEN, "Frame", "##{span.runs}"),
+          HoverRow.new(nil, "Duration", CanvasDraw.format_ms(span.milliseconds)),
+          HoverRow.new(nil, "Snapshot", has_img ? "Captured (click)" : "Not captured", muted: !has_img),
         ]
         return HoverTip.new(
-          "timeline-frame:#{span.runs}",
-          span.name,
-          CanvasDraw::GREEN,
-          lines,
-          @hover_x,
-          @hover_y,
+          key: "timeline-frame:#{span.runs}",
+          title: span.name,
+          accent: CanvasDraw::GREEN,
+          x: @hover_x,
+          y: @hover_y,
+          subtitle: CanvasDraw.format_ms(span.milliseconds),
+          rows: rows,
         )
       end
 
@@ -1050,25 +1045,31 @@ module Garnet::Editor::Profiler
     private def cpu_hover_tip(span) : HoverTip
       pct = (@span_ms > 0.0 ? (span.milliseconds / @span_ms * 100.0) : 0.0).clamp(0.0, 100.0).round(1)
       finish_ms = span.start_ms + span.milliseconds
-      lines = [
-        "Context: #{span.lane_name}  ·  Phase: #{span.phase}",
-        "CPU: #{CanvasDraw.format_ms(span.milliseconds)} (#{pct}%)  ·  #{span.start_ms.round(2)} -> #{finish_ms.round(2)} ms",
+      accent = context_accent(span.kind)
+      rows = [
+        HoverRow.new(accent, "Context", span.lane_name),
+        HoverRow.new(CanvasDraw.phase_color(span.phase), "Phase", span.phase),
+        HoverRow.new(nil, "CPU Time", "#{CanvasDraw.format_ms(span.milliseconds)} (#{pct}%)"),
+        HoverRow.new(nil, "Range", "#{span.start_ms.round(2)} → #{finish_ms.round(2)} ms"),
       ]
-      lines << "Runs: #{span.runs}x" if span.runs > 1
+      rows << HoverRow.new(nil, "Runs", "#{span.runs}×") if span.runs > 1
       if res = render_submit_note(span)
-        lines << res
+        rows << HoverRow.new(CanvasDraw::CYAN, "Submitted", res)
       end
       unless span.stack.empty?
-        extra = span.stack.size > 1 ? " (+#{span.stack.size - 1} frames)" : ""
-        lines << "Caller: #{span.stack[0]}#{extra}"
+        extra = span.stack.size > 1 ? " (+#{span.stack.size - 1})" : ""
+        caller_txt = "#{span.stack[0]}#{extra}"
+        caller_txt = "#{caller_txt[0, 35]}…" if caller_txt.size > 36
+        rows << HoverRow.new(nil, "Caller", caller_txt)
       end
       HoverTip.new(
-        "cpu:#{span.lane_id}:#{span.name}:#{span.start_ms.round(3)}",
-        span.name,
-        context_accent(span.kind),
-        lines,
-        @hover_x,
-        @hover_y,
+        key: "cpu:#{span.lane_id}:#{span.name}:#{span.start_ms.round(3)}",
+        title: span.name,
+        accent: accent,
+        x: @hover_x,
+        y: @hover_y,
+        subtitle: CanvasDraw.format_ms(span.milliseconds),
+        rows: rows,
       )
     end
 
@@ -1081,10 +1082,14 @@ module Garnet::Editor::Profiler
       parts << "#{pass.instances} inst" if pass.instances > 0
       parts << "#{CanvasDraw.format_count(pass.triangles)} tris" if pass.triangles > 0
       return if parts.empty?
-      "Submitted: #{parts.join(" · ")}"
+      parts.join(" · ")
     end
 
     def draw(canvas : Garnet::Graphics::Recorder, width : Float32, height : Float32) : Nil
+      unless @interaction.try(&.hovered?)
+        @hovered = nil
+        @hovered_lane_id = nil
+      end
       @hits.clear
       @toggle_hits.clear
       @header_hits.clear
@@ -1345,13 +1350,7 @@ module Garnet::Editor::Profiler
 
     private def draw_disclosure_chevron(canvas : Garnet::Graphics::Recorder, cx : Float32, cy : Float32,
                                         collapsed : Bool, color : Garnet::Color) : Nil
-      if collapsed
-        # Right-pointing triangle (▸)
-        CanvasDraw.fill_triangle(canvas, cx - 2.5_f32, cy - 4_f32, cx + 3.5_f32, cy, cx - 2.5_f32, cy + 4_f32, color)
-      else
-        # Down-pointing triangle (▾)
-        CanvasDraw.fill_triangle(canvas, cx - 4_f32, cy - 2.5_f32, cx + 4_f32, cy - 2.5_f32, cx, cy + 3.5_f32, color)
-      end
+      Garnet::UI::Charts::PaintHelpers.draw_chevron(canvas, cx, cy, collapsed, color)
     end
 
     # Renders the `Frames` track: filmstrip thumbnails when expanded and
@@ -1628,13 +1627,7 @@ module Garnet::Editor::Profiler
       sy = y + 2_f32 + span.depth * (SUB_ROW_HEIGHT + SUB_ROW_GAP)
       sh = lane.max_depth > 1 ? SUB_ROW_HEIGHT : (LANE_HEIGHT - 4_f32)
 
-      hot = lane.kind != :phase && lane.kind != :gc && span.milliseconds >= @budget_ms * 0.25
-      color = span_fill_color(lane, span, hot)
-      CanvasDraw.fill_rect(canvas, sx, sy, sw, sh, color)
-      CanvasDraw.stroke_rect(canvas, sx, sy, sw, sh, SPAN_EDGE_DARK, 1_f32)
-      if hot
-        CanvasDraw.fill_rect(canvas, sx, sy, sw, 2_f32, CanvasDraw::RED)
-      end
+      draw_span_fill(canvas, lane, span, sx, sy, sw, sh)
       draw_span_label(canvas, span, sx, sy, sw)
       if @selected == span
         CanvasDraw.stroke_rect(canvas, sx, sy, sw, sh, CanvasDraw::GOLD, 2_f32)
@@ -1642,6 +1635,18 @@ module Garnet::Editor::Profiler
         CanvasDraw.stroke_rect(canvas, sx, sy, sw, sh, CanvasDraw::SELECT_EDGE, 1_f32)
       end
       @hits << HitRect.new(sx, sy, sw, sh, span)
+    end
+
+    private def draw_span_fill(canvas, lane, span, sx, sy, sw, sh) : Nil
+      hot = lane.kind != :phase && lane.kind != :gc && span.milliseconds >= @budget_ms * 0.25
+      color = span_fill_color(lane, span, hot)
+      faded = !@hovered.nil? && @hovered != span && @selected != span
+      color = color.with_alpha(color.alpha * 0.32_f32) if faded
+      CanvasDraw.fill_rect(canvas, sx, sy, sw, sh, color)
+      CanvasDraw.stroke_rect(canvas, sx, sy, sw, sh, SPAN_EDGE_DARK, 1_f32)
+      if hot
+        CanvasDraw.fill_rect(canvas, sx, sy, sw, 2_f32, CanvasDraw::RED)
+      end
     end
 
     private def span_fill_color(lane : RenderedLane, span : TimelineSelection, hot : Bool) : Garnet::Color
@@ -1723,55 +1728,55 @@ module Garnet::Editor::Profiler
       idx = @hovered_index || return
       pass = @passes.find { |item| item.index == idx } || return
       total_gpu_ms = @passes.compact_map(&.gpu_ms).sum
-      lines = GpuQueueCanvasState.build_gpu_tip_lines(pass, total_gpu_ms)
+      rows = GpuQueueCanvasState.build_gpu_tip_rows(pass, total_gpu_ms)
+      sub = pass.gpu_ms.try { |duration| CanvasDraw.format_ms(duration) } || "GPU n/a"
       HoverTip.new(
-        "gpu:#{pass.index}:#{pass.name}",
-        "##{pass.index + 1} #{pass.name}",
-        GpuQueueCanvasState.pass_color(pass.name),
-        lines,
-        @hover_x,
-        @hover_y,
+        key: "gpu:#{pass.index}:#{pass.name}",
+        title: "##{pass.index + 1} #{pass.name}",
+        accent: GpuQueueCanvasState.pass_color(pass.name),
+        x: @hover_x,
+        y: @hover_y,
+        subtitle: sub,
+        rows: rows,
       )
     end
 
-    def self.build_gpu_tip_lines(pass : GpuPassItem, total_gpu_ms : Float64) : Array(String)
-      lines = [] of String
-      gpu_part = if gpu_ms = pass.gpu_ms
-                   pct = total_gpu_ms > 0.0 ? (gpu_ms / total_gpu_ms * 100.0).clamp(0.0, 100.0).round(1) : 0.0
-                   "GPU #{CanvasDraw.format_ms(gpu_ms)} (#{pct}%)"
-                 else
-                   "GPU n/a"
-                 end
-      cpu_part = pass.cpu_ms > 0.0 ? "CPU submit #{CanvasDraw.format_ms(pass.cpu_ms)}" : "CPU submit —"
-      lines << "#{gpu_part}  ·  #{cpu_part}"
+    def self.build_gpu_tip_rows(pass : GpuPassItem, total_gpu_ms : Float64) : Array(HoverRow)
+      rows = [] of HoverRow
+      pass_col = pass_color(pass.name)
+      if gpu_ms = pass.gpu_ms
+        pct = total_gpu_ms > 0.0 ? (gpu_ms / total_gpu_ms * 100.0).clamp(0.0, 100.0).round(1) : 0.0
+        rows << HoverRow.new(pass_col, "GPU Time", "#{CanvasDraw.format_ms(gpu_ms)} (#{pct}%)")
+      else
+        rows << HoverRow.new(pass_col, "GPU Time", "n/a", muted: true)
+      end
+      rows << HoverRow.new(CanvasDraw::BLUE, "CPU Submit", pass.cpu_ms > 0.0 ? CanvasDraw.format_ms(pass.cpu_ms) : "—", muted: pass.cpu_ms <= 0.0)
 
       geo = [] of String
       geo << "#{pass.draws} draws" if pass.draws > 0
       geo << "#{pass.instances} inst" if pass.instances > 0
       geo << "#{CanvasDraw.format_count(pass.triangles)} tris" if pass.triangles > 0
-      lines << geo.join(" · ") unless geo.empty?
+      rows << HoverRow.new(nil, "Geometry", geo.join(" · ")) unless geo.empty?
 
       if dump = pass.dump
-        append_dump_tip_lines(lines, dump)
+        append_dump_tip_rows(rows, dump)
       end
-      lines
+      rows
     end
 
-    private def self.append_dump_tip_lines(lines : Array(String), dump : Garnet::Graphics::RenderPassDump) : Nil
-      extras = [] of String
+    private def self.append_dump_tip_rows(rows : Array(HoverRow), dump : Garnet::Graphics::RenderPassDump) : Nil
       if dump.width > 0 && dump.height > 0
-        msaa = dump.msaa > 1 ? " #{dump.msaa}x" : ""
-        extras << "#{dump.width}x#{dump.height}#{msaa} #{dump.format}"
+        msaa = dump.msaa > 1 ? " #{dump.msaa}×" : ""
+        rows << HoverRow.new(nil, "Target", "#{dump.width}×#{dump.height}#{msaa} #{dump.format}")
       end
       if (vtx = dump.vertex_gpu_milliseconds) && (frag = dump.fragment_gpu_milliseconds)
-        extras << "vtx #{CanvasDraw.format_ms(vtx)} / frag #{CanvasDraw.format_ms(frag)}"
+        rows << HoverRow.new(nil, "Vtx / Frag", "#{CanvasDraw.format_ms(vtx)} / #{CanvasDraw.format_ms(frag)}")
       end
       if (od = dump.overdraw) && od > 0.05
-        extras << "#{od}x overdraw"
+        rows << HoverRow.new(nil, "Overdraw", "#{od}×")
       end
-      lines << extras.join(" · ") unless extras.empty?
       if top = dump.materials.first?
-        lines << "Top shader: #{top.name} (#{top.draws}d, #{CanvasDraw.format_count(top.triangles)}t)"
+        rows << HoverRow.new(nil, "Top Shader", "#{top.name} (#{top.draws}d, #{CanvasDraw.format_count(top.triangles)}t)")
       end
     end
 
@@ -1784,6 +1789,7 @@ module Garnet::Editor::Profiler
     end
 
     def draw(canvas : Garnet::Graphics::Recorder, width : Float32, height : Float32) : Nil
+      @hovered_index = nil unless @interaction.try(&.hovered?)
       @hits.clear
       CanvasDraw.fill_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BG_DARK)
       CanvasDraw.stroke_rect(canvas, 0_f32, 0_f32, width, height, CanvasDraw::BORDER)
