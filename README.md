@@ -1134,8 +1134,8 @@ commands use the same registry and document transactions as Workshop.
 `GARNET_EDITOR_CAPTURE=DIR` renders the editor in a hidden window and saves
 `DIR/editor.png`. `GARNET_CAPTURE_FRAMES=N` (with `GARNET_CAPTURE_DIR`,
 default `garnet-captures`) instead runs the interactive editor, visible and
-with its render thread, saves frame N as `editor-frame-0000N.png` and quits;
-smoke tests use it to check the real editor renders.
+with its render thread. Even when the scene is idle, the editor keeps
+drawing until it can save frame N as `editor-frame-0000N.png` and quit.
 
 `Garnet::Editor::Host` programs against the backend-neutral `garnet-platform`
 window and UI input contract (`Garnet::Platform::Window` / `UIInput`), so the

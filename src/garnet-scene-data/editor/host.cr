@@ -1474,7 +1474,8 @@ rescue
               end
             end
             frame_capture.try { |capture| screenshots << capture.saver if capture.frame_drawn }
-            active = editor.viewport.running? || editor.jobs_pending? || settling || !screenshots.empty? || editor.view.needs_frame?
+            active = editor.viewport.running? || editor.jobs_pending? || settling ||
+                     !screenshots.empty? || frame_capture.try(&.needs_frame?) || editor.view.needs_frame?
             immediate = !screenshots.empty? || (!sync_renderer.nil? && editor.viewport.running?)
             last_idle_key = if pending_scene_job.nil? && pending_game_job.nil? && !active && !immediate
                               scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
