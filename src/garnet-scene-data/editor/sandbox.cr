@@ -27,7 +27,7 @@ module Garnet::Editor
   # crate = stage.place("props.crate", position: Garnet::Math::Vec3.new(0_f32, 0_f32, -3_f32))
   # stage.frame(crate)
   # stage.start
-  # panel << context.workspace.sandbox_view(stage) # draws it through its camera
+  # panel << context.sandbox_view(stage) # draws it through its camera
   # ```
   #
   # Outside the editor, call `#advance` yourself every frame.
@@ -262,7 +262,7 @@ module Garnet::Editor
     # Turns the camera around `#focus` by *yaw* and *pitch* radians.
     def orbit(yaw : Number, pitch : Number) : Nil
       @yaw += yaw.to_f32
-      @pitch = (@pitch + pitch.to_f32).clamp(-1.45_f32, 1.45_f32)
+      @pitch = (@pitch + pitch.to_f32).clamp(-1.55_f32, 1.55_f32)
       update_camera
     end
 

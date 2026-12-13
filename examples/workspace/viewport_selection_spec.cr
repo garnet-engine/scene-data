@@ -243,6 +243,30 @@ describe "selecting in the Scene view" do
   ensure
     path.try { |file| File.delete?(file) }
   end
+
+  it "shows a mixed scene's 2D and 3D nodes in their own views, following the selection" do
+    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+    font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+    registry = WorkshopProject.registry(font)
+    Garnet::SceneData::Standard2D.register(registry)
+    editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, font, "workshop-unused.json", registry: registry)
+    editor.document.apply([
+      Garnet::SceneData::Operation.add_node(editor.document.nodes.first.id, "sign"),
+      Garnet::SceneData::Operation.add_component("sign", "garnet.transform2d", {"x" => JSON::Any.new(3.0)}),
+    ])
+    editor.viewport.view2d?.should be_false
+    editor.select_node("sign")
+    editor.viewport.view2d?.should be_true
+    editor.frame(1260_f32, 820_f32)
+    editor.select_node("crate")
+    editor.viewport.view2d?.should be_false
+    # A node without a transform leaves the view alone.
+    editor.set_view_2d
+    editor.select_node(editor.document.nodes.first.id)
+    editor.viewport.view2d?.should be_true
+  ensure
+    editor.try &.close
+  end
 end
 
 module Selection2DFixture
@@ -286,6 +310,37 @@ describe "transforming a 2D multi-selection" do
     Selection2DFixture.x(doc, "a").should be_close(1.0, 0.0001)
     Selection2DFixture.x(doc, "b").should be_close(4.0, 0.0001)
   ensure
+    editor.try &.close
+  end
+end
+
+describe "gizmo handles under the pointer" do
+  it "reports the hovered handle to gizmos and forgets it off the handle" do
+    editor = SelectionFixture.editor
+    router = Garnet::UI::Router.new
+    editor.select_node("crate")
+    editor.set_tool(:move)
+    SelectionFixture.scene_point(editor, router, "crate")
+    presented = editor.prepare_frame(1260_f32, 820_f32)
+    editor.viewport.present(presented)
+    router.present(presented.frame)
+    scene = presented.scene || fail "No scene view"
+    handle = scene.handles.find { |item| item.gizmo == "transform" && item.id == "x" } || fail "No x handle"
+    bounds = editor.viewport.scene_bounds || fail "No scene bounds"
+    router.move(bounds.x + handle.point[0], bounds.y + handle.point[1])
+    editor.viewport.hover_handle.should eq({"transform", "x"})
+    router.move(bounds.x + 4_f32, bounds.y + 4_f32)
+    editor.viewport.hover_handle.should be_nil
+
+    context = SelectionFixture::E::GizmoContext.new(editor.document, "crate", editor.document.preview["crate"],
+      editor.viewport.projection || fail("No projection"), hovered: {"transform", "x"})
+    context.gizmo = "transform"
+    context.hovered?("x").should be_true
+    context.hovered?("y").should be_false
+    context.gizmo = "light"
+    context.hovered?("x").should be_false
+  ensure
+    router.try &.close
     editor.try &.close
   end
 end

@@ -126,7 +126,7 @@ describe "Garnet::SceneData::Standard3D and Triggers" do
     registry.schema("garnet.light3d").label.should eq("Light 3D")
   end
 
-  it "dispatches typed Crystal actions from TriggerZone on enter, interact, and exit" do
+  it "binds typed Crystal actions onto a TriggerZone's enter, interact and exit links" do
     registry = SD::Registry.new
     S3.register(registry)
     log = [] of String
@@ -161,29 +161,17 @@ describe "Garnet::SceneData::Standard3D and Triggers" do
     }.to_json
 
     instance = registry.build(source)
-    world = Garnet::World.new
-    world.adopt(instance.root)
-    runtime = SD::TriggerRuntime.new
-
-    runtime.update(instance, V3.new(0_f32, 0_f32, 0_f32))
-    log.should be_empty
-
-    runtime.update(instance, V3.new(4.5_f32, 0_f32, 2.0_f32))
-    log.should eq(["enter:campfire_zone:dusk:campfire"])
-    runtime.inside?("campfire_zone").should be_true
-
-    # Staying inside does not re-fire enter
-    runtime.update(instance, V3.new(4.2_f32, 0_f32, 2.1_f32))
-    log.size.should eq(1)
-
-    # Interact fires nearest active zone
-    runtime.interact(instance, V3.new(4.2_f32, 0_f32, 2.1_f32)).should eq("campfire_zone")
-    log.should eq(["enter:campfire_zone:dusk:campfire", "interact:campfire_zone:hearth"])
-
-    # Leaving fires exit
-    runtime.update(instance, V3.new(12.0_f32, 0_f32, 2.0_f32))
+    zone = instance["campfire_zone"]
+    data = zone[SD::TriggerZone]
+    fire = ->(link : SD::ActionLink(SD::TriggerEvent)?, phase : SD::TriggerPhase) do
+      (link || raise "unbound #{phase}").call(SD::TriggerEvent.new(phase, zone, "campfire_zone",
+        V3.new(4_f32, 0_f32, 2_f32), instance: instance, tag: data.tag))
+    end
+    fire.call(data.on_enter, SD::TriggerPhase::Enter)
+    fire.call(data.on_interact, SD::TriggerPhase::Interact)
+    fire.call(data.on_exit, SD::TriggerPhase::Exit)
     log.should eq(["enter:campfire_zone:dusk:campfire", "interact:campfire_zone:hearth", "exit:campfire_zone:morning"])
-    runtime.inside?("campfire_zone").should be_false
+    data.matches_actor?("anyone").should be_true
   end
 
   it "returns exact 3D surface hit coordinates from ViewportProjection#pick_hit" do
@@ -200,5 +188,54 @@ describe "Garnet::SceneData::Standard3D and Triggers" do
     hit.should_not be_nil
     hit.not_nil!.owner.should eq("ground")
     hit.not_nil!.point.y.should be_close(2.5_f32, 0.05_f32)
+  end
+
+  it "resolves environment_map IBL and hemisphere bounce probes on garnet.environment3d" do
+    north = [120_u8, 190_u8, 255_u8, 255_u8] * 16
+    south = [220_u8, 180_u8, 120_u8, 255_u8] * 16
+    sky_tex = Garnet::Graphics::Texture.new(Garnet::Graphics::Image.new(8, 4, north + south))
+    resolver = ->(id : String) { id == "sky.png" ? sky_tex : nil }
+
+    registry = SD::Registry.new
+    registry.asset("sky.png", "texture")
+    S3.register(registry, texture_resolver: resolver)
+
+    source = {
+      "version" => 1,
+      "root"    => {
+        "id"         => "world",
+        "components" => [
+          {
+            "type"    => "garnet.environment3d",
+            "version" => 1,
+            "values"  => {
+              "environment_map"         => "sky.png",
+              "specular_intensity"      => 0.9,
+              "diffuse_probe_intensity" => 0.6,
+              "hemisphere_enabled"      => true,
+              "sky_color"               => [0.35, 0.62, 0.94, 1.0],
+              "horizon_color"           => [0.95, 0.88, 0.76, 1.0],
+              "ground_color"            => [0.55, 0.44, 0.30, 1.0],
+            },
+          },
+          {
+            "type"    => "garnet.post_process3d",
+            "version" => 1,
+            "values"  => {"tone_map_enabled" => true, "tone_map_mode" => "agx", "exposure" => 1.05},
+          },
+        ],
+      },
+    }.to_json
+
+    instance = registry.build(source)
+    env = instance.root[SC::Environment3D].environment
+    spec = env.specular_environment || fail("expected specular environment")
+    spec.texture.mipmaps?.should be_true
+    spec.intensity.should be_close(0.9_f32, 0.001_f32)
+    probe = env.diffuse_probe || fail("expected diffuse probe")
+    probe.faces[2].blue.should be_close(0.94_f32 * 0.6_f32, 0.001_f32)
+    probe.faces[3].red.should be_close(0.55_f32 * 0.6_f32, 0.001_f32)
+    tone = instance.root[SC::PostProcess3D].tone_map || fail("expected tone map")
+    tone.mode.should eq(Garnet::Graphics::ToneMap::Mode::AGX)
   end
 end

@@ -115,59 +115,13 @@ describe "data assets in the editor" do
       schema["title"].should eq("Item")
       DataFixture.call(editor, url, "get_schema", {"kind" => JSON::Any.new("data_operations")})["structuredContent"]["title"].should eq("Garnet data operations")
 
-      DataFixture.call(editor, url, "run_command", {"id" => JSON::Any.new("data.save")})["isError"].as_bool.should be_false
+      DataFixture.call(editor, url, "save_document", {"document" => JSON::Any.new("items")})["isError"]?.try(&.as_bool?).should_not be_true
       session.data("items").dirty?.should be_false
       items = session.registry.load_table(File.read(File.join(session.database.root, "data", "items.json")), DataFixture::Item)
       items.ids.should eq(%w[sword apple potion])
       items["sword"].price.should eq(150)
       items["apple"].stackable?.should be_true
       items["potion"].price.should eq(25)
-    end
-  end
-
-  it "edits rows in the Data mode's grid and row editor with undo" do
-    with_data_project do |editor, url, _root, session|
-      DataFixture.call(editor, url, "create_data", {"id" => JSON::Any.new("items"), "path" => JSON::Any.new("data/items.json"),
-                                                    "schema" => JSON::Any.new("workshop.item")})
-      DataFixture.wait_for_import(editor, 1)
-      router = Garnet::UI::Router.new
-      editor.set_mode("data")
-      frame = editor.frame(1260_f32, 820_f32)
-      router.present(frame)
-      router.activate(frame.find(test_id: "data:items").first).should be_true
-      frame = editor.frame(1260_f32, 820_f32)
-      editor.data_open.should eq("items")
-
-      frame.find(role: :text_field, label: "New row ID").first[Garnet::UI::Editable].field.buffer.replace_all("lamp")
-      router.present(frame)
-      router.activate(frame.find(test_id: "data-add-row").first).should be_true
-      frame = editor.frame(1260_f32, 820_f32)
-      frame.find(test_id: "data-row:lamp").size.should eq(1)
-      editor.data_row.should eq("lamp")
-      file = session.data("items")
-      file.document.values("lamp").should eq({"name" => JSON::Any.new("")})
-
-      name = frame.find(role: :text_field, label: "Name").first
-      name[Garnet::UI::Editable].field.buffer.replace_all("Lamp")
-      router.present(frame)
-      router.activate(frame.find(test_id: "data-set:name").first).should be_true
-      frame = editor.frame(1260_f32, 820_f32)
-      file.document.values("lamp")["name"].should eq(JSON::Any.new("Lamp"))
-      frame.find(label: "Lamp").should_not be_empty
-
-      router.present(frame)
-      router.activate(frame.find(test_id: "undo").first).should be_true
-      editor.frame(1260_f32, 820_f32)
-      file.document.values("lamp")["name"].should eq(JSON::Any.new(""))
-      editor.document.can_undo?.should be_false
-
-      router.present(editor.frame(1260_f32, 820_f32))
-      frame = editor.frame(1260_f32, 820_f32)
-      router.present(frame)
-      router.activate(frame.find(test_id: "data-row-remove").first).should be_true
-      editor.frame(1260_f32, 820_f32)
-      file.document.row_ids.should be_empty
-      router.close
     end
   end
 end

@@ -158,4 +158,39 @@ describe Garnet::Editor::SandboxInput do
     empty.frame
     empty.focus.should eq(Garnet::Math::Vec3.new(0_f32, 0.8_f32, 0_f32))
   end
+
+  it "drags a sandbox gizmo's handle instead of the camera and commits one undoable move" do
+    stage = EditorSandboxInputSpec.stage
+    crate = stage.place("props.crate", id: "crate")
+    stage.start
+    gizmo = Garnet::Editor::SandboxGizmo.new(crate)
+    input = Garnet::Editor::SandboxInput.new(stage, gizmo)
+    driver = EditorSandboxInputSpec.driver(input)
+    camera = stage.camera || fail "no camera"
+    eye = Garnet::Scene.new.world_position_3d(camera)
+    matrix = Garnet::Math::Mat4.perspective(0.73_f32, 1.5_f32, 0.1_f32, 400_f32) * Garnet::Math::Mat4.look_at(eye, stage.focus)
+    projection = Garnet::Graphics::ViewportProjection.new(Garnet::Math::Rect.new(0_f32, 0_f32, 300_f32, 200_f32),
+      Garnet::Graphics::RenderTarget.new(300, 200), matrix)
+    gizmo.draw(Garnet::Graphics::Recorder.new, stage, projection)
+    gizmo.handles.map(&.id).should contain("x")
+    handle = gizmo.handles.find(&.id.==("x")) || fail "no x handle"
+    yaw = stage.yaw
+    revision = stage.document.revision
+    EditorSandboxInputSpec.drag(driver, handle.point, {handle.point[0] + 40_f32, handle.point[1]})
+    stage.yaw.should eq(yaw)
+    gizmo.dragging?.should be_false
+    stage.document.revision.should be > revision
+    moved = stage.document.configuration(crate, Garnet::SceneData::Transform3D::BINDING).position
+    moved.x.should_not eq(0_f32)
+    moved.z.should eq(0_f32)
+    stage.document.undo.should be_true
+    stage.document.configuration(crate, Garnet::SceneData::Transform3D::BINDING).position.x.should eq(0_f32)
+
+    # A press off the handles still orbits; no target, no gizmo.
+    EditorSandboxInputSpec.drag(driver, {20_f32, 20_f32}, {30_f32, 20_f32})
+    stage.yaw.should_not eq(yaw)
+    gizmo.target = nil
+    gizmo.draw(Garnet::Graphics::Recorder.new, stage, projection)
+    gizmo.handles.should be_empty
+  end
 end

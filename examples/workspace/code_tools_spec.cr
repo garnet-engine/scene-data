@@ -129,12 +129,16 @@ describe "the Code mode's language server and debugger" do
     File.write(source, "def spin\n  oops\nend\n")
     editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, CodeToolsFixture.font, File.join(root, "workshop.json"))
     begin
+      editor.frame(1260_f32, 820_f32)
+      editor.code_pane.linter.workspace_root.should be_nil
+      editor.code_pane.linter.running?.should be_false
       started = [] of String
       editor.language_server_factory = ->(path : String, _env : Hash(String, String)) do
         started << path
         Garnet::CodeEditor::LSP::Client.new(CodeToolsFixture.language_server, root_path: path)
       end
       editor.open_code_file(source).should be_true
+      editor.code_pane.linter.workspace_root.should eq(root)
       CodeToolsFixture.wait(editor) { !editor.code_pane.diagnostics_for(source).empty? }
       started.should eq([root])
       editor.log_buffer.entries.any?(&.message.includes?("shard.yml")).should be_true
