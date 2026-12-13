@@ -1,4 +1,5 @@
 require "spec"
+require "./cli_fixture"
 require "file_utils"
 require "garnet-scene-data/editor/project"
 require "garnet-scene-data/editor/build"
@@ -6,10 +7,6 @@ require "garnet-scene-data/editor/session"
 
 private alias Editor = Garnet::Editor
 private alias SceneData = Garnet::SceneData
-# The workspace's `scripts/garnet`, or the garnet CLI named by `GARNET`.
-# The build spec needs a Garnet workspace checkout, so a standalone
-# scene-data checkout (CI) leaves it pending.
-private GARNET_TOOL = ENV["GARNET"]? || File.expand_path("../../../scripts/garnet", __DIR__)
 
 private def sidecar(root : String, path : String, id : String, kind = "scene") : Nil
   File.write(File.join(root, "assets", path + Garnet::Content::AssetDatabase::SIDECAR),
@@ -119,19 +116,19 @@ end
 
 describe Editor::BuildJob do
   it "publishes a successful player with the garnet CLI and preserves it after compiler errors" do
-    pending!("needs the garnet CLI in a Garnet workspace (set GARNET)") unless File.exists?(GARNET_TOOL)
     with_editor_project do |root, manifest|
+      WorkshopCLI.checkout(root)
       project = Editor::Project.open(manifest)
       project.profiles.map(&.id).should eq(%w(desktop desktop-release desktop-bundle))
-      File.write(File.join(root, "game.cr"), %q(puts "#{ENV["GARNET_SCENE"]? || "built"} #{File.read(ENV["GARNET_SCENE_SOURCE"]? || "/dev/null").size} #{!!ENV["GARNET_INSPECTOR"]?}"))
-      job = Editor::BuildJob.new(project, project.profile("desktop"), tool: GARNET_TOOL)
-      job.wait.should be_true
+      File.write(File.join(root, "game.cr"), %q(puts "#{ENV["GARNET_SCENE"]? || "built"} #{ENV["GARNET_SCENE_SOURCE"]?.try { |source| File.size(source) } || 0} #{!!ENV["GARNET_INSPECTOR"]?}"))
+      job = Editor::BuildJob.new(project, project.profile("desktop"), tool: WorkshopCLI.tool)
+      job.wait.should be_true, job.log
       player = job.output
       timings = JSON.parse(File.read(File.join(root, ".garnet", "build", "desktop-debug", "timings.json")))
       timings["phases"].as_a.should_not be_empty
       output = IO::Memory.new
       Process.run(player, output: output).success?.should be_true
-      output.to_s.should eq("built 0 false\n")
+      output.to_s.gsub("\r\n", "\n").should eq("built 0 false\n")
       job.launch("level", %({"version":1,"root":{"id":"level"}}))
       deadline = Time.instant + 10.seconds
       until status = job.player_status
@@ -143,7 +140,7 @@ describe Editor::BuildJob do
       original = File.read(player)
       job.close
       File.write(File.join(root, "game.cr"), %(invalid! missing_helper))
-      job = Editor::BuildJob.new(project, project.profile("desktop"), tool: GARNET_TOOL)
+      job = Editor::BuildJob.new(project, project.profile("desktop"), tool: WorkshopCLI.tool)
       job.wait.should be_false
       job.log.should contain("Error")
       File.read(player).should eq(original)

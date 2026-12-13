@@ -12,7 +12,8 @@ permissions:
 jobs:
   test:
     runs-on: macos-15
-    timeout-minutes: 20
+    # Compile both preview helpers, the CLI and two separate spec binaries.
+    timeout-minutes: 35
     env:
       LIBRARY_PATH: /opt/homebrew/lib
       LLVM_CONFIG: /opt/homebrew/opt/llvm@20/bin/llvm-config
@@ -128,11 +129,11 @@ jobs:
 
       - name: Run specs
         working-directory: scene-data
-        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context
+        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec --verbose -Dpreview_mt -Dexecution_context
 
       - name: Run workspace example specs
         working-directory: scene-data
-        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context examples/workspace
+        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec --verbose -Dpreview_mt -Dexecution_context examples/workspace
 
   # End to end on Windows: a project made by `garnet new`, the headless
   # editor commands, a Build from the editor, and the editor window itself

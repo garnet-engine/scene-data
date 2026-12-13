@@ -1,38 +1,19 @@
 require "./mcp_fixture"
+require "./cli_fixture"
 
 # Use the Workshop's actual release profile and exercise validation
 # through the editor's built-in release service and the garnet CLI.
 module WorkshopRelease
-  # This shard (garnet-scene-data).
-  SOURCE = File.expand_path("../..", __DIR__)
-
-  # Build the CLI used by the test. Standalone shard CI installs the
-  # dependencies in lib/, while check-composition has a sibling cli/.
-  def self.checkout(root : String) : {String, Hash(String, String)}
-    Dir.mkdir_p(root)
-    workspace = File.dirname(SOURCE)
-    local_shards = File.file?(File.join(workspace, "cli", "shard.yml"))
-    env = {} of String => String
-    if local_shards
-      main = File.join(workspace, "cli", "src", "main.cr")
-    else
-      workspace = File.join(root, "checkout")
-      Dir.mkdir_p(File.join(workspace, "cli"))
-      File.write(File.join(workspace, "cli", "shard.yml"), "name: garnet-cli\nversion: 0.1.0\n")
-      env["GARNET_SHARD_PATH"] = [SOURCE, File.join(SOURCE, "lib")].join(Process::PATH_DELIMITER)
-      main = File.join(SOURCE, "lib", "garnet-cli", "src", "main.cr")
-    end
-    tool = File.join(root, "garnet")
-    status = Process.run("crystal", ["build", main, "-o", tool], output: STDOUT, error: STDERR)
-    raise "Could not build the garnet CLI" unless status.success?
-    env["GARNET_CLI"] = {{ flag?(:win32) }} ? "#{tool}.exe" : tool
-    {workspace, env}
-  end
-
   def self.with_project(&)
     base = File.join(Dir.tempdir, "garnet-release-#{Random::Secure.hex(6)}")
     root = File.join(base, "workshop")
-    checkout, environment = self.checkout(base)
+    environment = {"GARNET_CLI" => WorkshopCLI.tool}
+    checkout = WorkshopCLI::ROOT
+    unless WorkshopCLI::LOCAL
+      checkout = WorkshopCLI.checkout(File.join(base, "checkout"))
+      source = WorkshopCLI::SOURCE
+      environment["GARNET_SHARD_PATH"] = [source, File.join(source, "lib")].join(Process::PATH_DELIMITER)
+    end
     saved = environment.keys.to_h { |name| {name, ENV[name]?} }
     environment.each { |name, value| ENV[name] = value }
     source = File.expand_path(".", __DIR__)
