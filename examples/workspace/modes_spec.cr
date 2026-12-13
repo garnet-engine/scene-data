@@ -200,6 +200,36 @@ ensure
   editor.try &.close
 end
 
+it "idles with the sidebar composer focused and wakes for typing or a draft change" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  field = Garnet::UI::TextField.new("", ModesFixture.font, multiline: true)
+  node = Garnet::UI::Widgets.text_field(field)
+  node << Garnet::UI::RequestFocus.new
+  editor.install_sidebar(node, poll: -> { nil }, close: -> { nil })
+  editor.show_sidebar(true)
+  frame = editor.frame(1440_f32, 900_f32)
+  initial = editor.idle_state_key(router)
+  router.present(frame)
+  router.editing_text?.should be_true
+  editor.idle_state_key(router).should_not eq(initial)
+  3.times { router.present(editor.frame(1440_f32, 900_f32)) }
+  idle = editor.idle_state_key(router)
+  idle.should_not be_nil
+  3.times do
+    editor.poll_idle
+    editor.idle_state_key(router).should eq(idle)
+  end
+  router.text_input("Find the boat").should be_true
+  typed = editor.idle_state_key(router)
+  typed.should_not eq(idle)
+  field.buffer.replace_all("Review the boat")
+  editor.idle_state_key(router).should_not eq(typed)
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
 it "keeps a workbench sidebar alongside every mode with its own idle and shutdown lifecycle" do
   polls = 0
   closes = 0

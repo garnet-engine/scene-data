@@ -843,6 +843,9 @@ from a global toolbar command and `show_sidebar(false)` to return the space.
 Every mode, including plugin modes, occupies the remaining width. The sidebar
 stays mounted across mode switches. Keep `poll` cheap as it also runs when the
 editor is idle or the sidebar is collapsed. Release background work in `close`.
+Built-in text fields can keep focus while Workshop idles. The host redraws
+on input, selection, composition or draft changes. A custom text input host
+continues to receive frames while it accepts text.
 
 ### Context and contributions
 

@@ -723,6 +723,12 @@ class Garnet::Editor::Workspace
     open ? @workbench_sidebar.delete(U::Collapsed) : (@workbench_sidebar << U::Collapsed.new)
   end
 
+  # A regular text field can idle between keystrokes. Opaque text editors
+  # keep their normal frame loop until they stop accepting input.
+  def idle_state_key(router : U::Router) : UInt64?
+    router.idle_input_key.try { |input| {input, idle_state_key}.hash }
+  end
+
   # Fingerprint of workspace state relevant to whether a new UI/scene frame
   # needs to be laid out and presented when no input events arrived.
   def idle_state_key : UInt64
