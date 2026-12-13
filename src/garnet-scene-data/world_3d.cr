@@ -1,4 +1,5 @@
 require "./standard_3d"
+require "./animator"
 
 module Garnet::SceneData
   # Built-in trigger action that blends the scene's `AtmospherePresets3D` to a
@@ -711,6 +712,7 @@ module Garnet::SceneData
       registry.register(Model3D, S::Model3D, live: true) { |m| m.component }
       registry.register(LODSettings3D, S::LODSettings3D, live: true) { |l| l.component }
       registry.register(FloatingPopup, S::FloatingPopup, live: true) { |p| p.component }
+      AnimatorData.register(registry)
       registry.register_action(SetMoodTriggerAction) unless registry.action_schema?("garnet.set_mood")
       registry.register_action(CycleMoodTriggerAction) unless registry.action_schema?("garnet.cycle_mood")
     end

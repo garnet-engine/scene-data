@@ -1,47 +1,4 @@
-require "spec"
-require "http/client"
-require "garnet-text-harfbuzz"
-require "harfbuzz/testing"
-require "file_utils"
-require "./workspace"
-
-module MCPFixture
-  def self.font : Garnet::Text::FontFamily
-    face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
-    Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
-  end
-
-  # Sends *body* from another fiber and pumps editor frames until it answers,
-  # as the editor's own loop does.
-  def self.post(editor : Garnet::Editor::Workspace, url : String, body : String, *,
-                token : String? = editor.mcp.try(&.token), headers = HTTP::Headers.new) : HTTP::Client::Response
-    headers["Content-Type"] = "application/json"
-    headers["Authorization"] = "Bearer #{token}" if token
-    done = Channel(HTTP::Client::Response).new(1)
-    spawn { done.send(HTTP::Client.post(url, headers: headers, body: body)) }
-    deadline = Time.instant + 5.seconds
-    loop do
-      select
-      when response = done.receive
-        return response
-      else
-        raise "The MCP server did not answer" if Time.instant > deadline
-        editor.frame(1260_f32, 820_f32)
-        Fiber.yield
-      end
-    end
-  end
-
-  def self.rpc(editor, url, method : String, params = {} of String => JSON::Any, id = 1) : JSON::Any
-    response = post(editor, url, {"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}.to_json)
-    response.status_code.should eq(200)
-    JSON.parse(response.body)
-  end
-
-  def self.call(editor, url, tool : String, arguments = {} of String => JSON::Any) : JSON::Any
-    rpc(editor, url, "tools/call", {"name" => JSON::Any.new(tool), "arguments" => JSON::Any.new(arguments)})["result"]
-  end
-end
+require "./mcp_fixture"
 
 # A linked `.memo` format with one import setting.
 Garnet::Content::Importer.register(Garnet::Content::LoaderImporter(String).new("memo", [".memo"],
@@ -102,7 +59,7 @@ describe "the editor's MCP server" do
       MCPFixture.rpc(editor, url, "frobnicate")["error"]["code"].should eq(-32601)
 
       names = MCPFixture.rpc(editor, url, "tools/list")["result"]["tools"].as_a.map(&.["name"].as_s)
-      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select find_nodes get_schema get_overrides apply_to_source extract_materials create_variant create_prefab start_preview stop_preview get_preview set_system keep_runtime_values list_assets set_import_settings reimport_asset find_assets get_asset plan_asset_operations apply_asset_operations undo_asset_operations redo_asset_operations list_trashed_assets validate_assets get_asset_library data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions list_jobs get_job cancel_job get_logs get_ui get_frame_dump screenshot list_profile_sessions open_profile_session get_profile_summary get_profile_frames get_profile_call_tree get_profile_gpu get_profile_timeline find_hitches get_frame_capture compare_profile_sessions export_profile_trace record_player_profile pull_profile_sessions list_build_profiles create_build_profile check_build_profile build_profile run_build run_build_with_profiling cancel_build list_builds get_build])
+      names.should eq(%w[list_commands run_command get_state get_scene apply_operations select find_nodes get_schema get_overrides apply_to_source extract_materials create_variant create_prefab start_preview stop_preview get_preview set_system keep_runtime_values control_animation list_assets set_import_settings reimport_asset find_assets get_asset plan_asset_operations apply_asset_operations undo_asset_operations redo_asset_operations list_trashed_assets validate_assets get_asset_library data_schemas get_data create_data import_csv export_csv list_documents get_document apply_document_operations undo_document redo_document save_document create_document get_document_schema apply_transaction undo_transaction redo_transaction list_transactions list_jobs get_job cancel_job get_logs get_ui get_frame_dump screenshot list_profile_sessions open_profile_session get_profile_summary get_profile_frames get_profile_call_tree get_profile_gpu get_profile_timeline find_hitches get_frame_capture compare_profile_sessions export_profile_trace record_player_profile pull_profile_sessions list_build_profiles create_build_profile check_build_profile build_profile run_build run_build_with_profiling cancel_build list_builds get_build])
     end
   end
 

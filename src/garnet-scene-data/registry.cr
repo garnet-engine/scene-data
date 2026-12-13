@@ -493,6 +493,24 @@ module Garnet::SceneData
       prepare.call(entity, Properties.new(values, instance.entities, self, location)).call
     end
 
+    # Applies validated *values* for component *id* directly onto a live *entity*
+    # (used by runtime systems like `Animator` to drive arbitrary built-in and
+    # custom registered components generically). Returns `false` if *id* is
+    # unknown or cannot be updated live.
+    def apply_live_entity(
+      entity : Garnet::Entity,
+      id : String,
+      values : Values,
+      entities : Hash(String, Garnet::Entity) = {} of String => Garnet::Entity,
+    ) : Bool
+      registration = @components[id]? || return false
+      prepare = registration.prepare || return false
+      copy = values.dup
+      validate_fields(registration.schema.fields, copy, id, Hash(String, Set(String)).new, nil, nil)
+      prepare.call(entity, Properties.new(copy, entities, self, id)).call
+      true
+    end
+
     # Validates *values* for component *id* and constructs the component outside any scene.
     #
     # Used for runtime edits of live entities. Entity reference fields are rejected.

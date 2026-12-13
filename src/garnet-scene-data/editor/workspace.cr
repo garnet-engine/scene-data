@@ -728,6 +728,7 @@ class Garnet::Editor::Workspace
     command { poll_background_jobs }
     poll_player_profile_run
     sync_materials
+    sync_animations
     apply_pending_material_slots
     poll_code_tools
     poll_game_sources
@@ -2044,6 +2045,13 @@ class Garnet::Editor::Workspace
           inspect_transform(section, id, inherited)
         else
           inspect_fields(section, id, schema, inherited)
+        end
+        if type == D::AnimatorData::TYPE
+          edit_anim_btn = button("Open in Animation", variant: :primary, test_id: "edit-animator:#{id}") do
+            open_node_in_animation(id)
+          end
+          edit_anim_btn << E::FieldDoc.new("Open this node's animation and components in Animation mode")
+          section << edit_anim_btn
         end
       end
       @inspector << section
@@ -3774,6 +3782,7 @@ require "./material_view"
 require "./profile_sessions"
 require "./document_target"
 require "./assets_mode"
+require "./animation_mode"
 require "./profiler_mode"
 require "./transaction_view"
 require "./jobs_view"

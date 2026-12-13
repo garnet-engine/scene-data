@@ -8,6 +8,8 @@ require "./workspace"
 class Garnet::Editor::Workspace
   @material_library = Garnet::Scene::MaterialLibrary3D.new
   @materials_seen : UInt64?
+  @animation_library = D::AnimationLibrary.new
+  @animations_seen : UInt64?
   # The registry the library was last published from. Compared by
   # identity: an `object_id` in the key could match a new registry that
   # reuses a collected one's address.
@@ -17,6 +19,83 @@ class Garnet::Editor::Workspace
   # The library the scene view and Preview draw `garnet.material3d` with.
   def material_library : Garnet::Scene::MaterialLibrary3D
     @material_library
+  end
+
+  # The library Preview worlds evaluate `garnet.animator` components against.
+  def animation_library : D::AnimationLibrary
+    @animation_library
+  end
+
+  # Publishes the project's animation clips and state machines (including
+  # unsaved edits in open documents) into `#animation_library` whenever one
+  # changes, and ensures the running Preview world uses it.
+  protected def sync_animations : Nil
+    @world.resource(D::AnimationLibrary) { @animation_library }
+    viewport.game.try(&.root.world).try &.resource(D::AnimationLibrary) { @animation_library }
+    session = @project_session || return
+    clips = session.database.entries(D::AnimClipDocument::KIND)
+    graphs = session.database.entries(D::AnimGraphDocument::KIND)
+    key = {
+      clips.map { |entry| {entry.reference, session.open_document?(entry.reference).try(&.document.revision) || 0_u64, entry.revision} },
+      graphs.map { |entry| {entry.reference, session.open_document?(entry.reference).try(&.document.revision) || 0_u64, entry.revision} },
+    }.hash
+    return if key == @animations_seen
+    @animations_seen = key
+
+    clip_sources = {} of String => Tuple(String, String?)
+    clips.each do |entry|
+      source = read_animation_source(session, entry) || next
+      clip_sources[entry.reference] = {source, entry.path.as(String?)}
+    end
+    graph_sources = {} of String => Tuple(String, String?)
+    graphs.each do |entry|
+      source = read_animation_source(session, entry) || next
+      graph_sources[entry.reference] = {source, entry.path.as(String?)}
+    end
+    @animation_library.publish(clip_sources, graph_sources).each do |id, message|
+      log("Animation #{id} isn't loaded: #{message}")
+    end
+  rescue error : IO::Error | KeyError | ArgumentError
+    report(error)
+  end
+
+  private def read_animation_source(session : E::ProjectSession, entry : Content::AssetDatabase::Entry) : String?
+    if open_file = session.open_document?(entry.reference)
+      return open_file.document.to_json
+    end
+    full = File.join(session.database.root, entry.path)
+    File.file?(full) ? File.read(full) : nil
+  end
+
+  # Opens *node_id*'s `garnet.animator` asset (graph or clip) in Animation mode,
+  # carrying over the node's model and component schemas/values so any of its
+  # properties can be animated directly.
+  def open_node_in_animation(node_id : String) : Nil
+    return unless @plugins.mode?("animation")
+    anim = @plugins.mode("animation").mode.as?(E::AnimationMode) || return
+    graph_ref = document.property?(node_id, D::AnimatorData::TYPE, "graph").try(&.as_s?).try(&.presence)
+    clip_ref = document.property?(node_id, D::AnimatorData::TYPE, "clip").try(&.as_s?).try(&.presence)
+    components = {} of String => D::Registry::Values
+    document.component_types(node_id).each do |comp_id|
+      next if comp_id == D::AnimatorData::TYPE
+      schema = @registry.schema?(comp_id) || next
+      vals = D::Registry::Values.new
+      schema.fields.each do |field|
+        if v = document.property?(node_id, comp_id, field.key)
+          vals[field.key] = v
+        elsif d = field.default
+          vals[field.key] = d
+        end
+      end
+      components[comp_id] = vals
+    end
+    model_ref = components["garnet.model3d"]?.try(&.["asset"]?.try(&.as_s?)).try(&.presence)
+    node_label = document.nodes.find(&.id.==(node_id)).try { |node| node.name || node.id } || node_id
+    anim.load_target_node(node_label, model_ref, components)
+    if target_ref = graph_ref || clip_ref
+      anim.open_asset(target_ref)
+    end
+    set_mode("animation", switch: true)
   end
 
   # Publishes the project's material assets (unsaved edits included) into

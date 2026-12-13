@@ -1,0 +1,147 @@
+require "spec"
+require "../src/garnet-scene-data"
+require "../src/garnet-scene-data/standard_3d"
+require "../src/garnet-scene-data/world_3d"
+require "../src/garnet-scene-data/animator"
+
+private struct DemoLanternComponent < Garnet::Component
+  getter glow : Float32
+  getter? lit : Bool
+
+  def initialize(@glow : Float32 = 1.0_f32, @lit : Bool = true)
+  end
+end
+
+@[Garnet::SceneData::Component(id: "demo.lantern", version: 1, label: "Lantern", category: "Demo")]
+private struct DemoLanternData
+  include Garnet::SceneData::Authored
+
+  @[Garnet::SceneData::Property(min: 0.0, max: 10.0, label: "Glow")]
+  getter glow : Float32 = 1.0_f32
+
+  @[Garnet::SceneData::Property(label: "Lit")]
+  getter? lit : Bool = true
+
+  def initialize(@glow = 1.0_f32, @lit = true)
+  end
+
+  def component : DemoLanternComponent
+    DemoLanternComponent.new(glow, lit?)
+  end
+end
+
+describe Garnet::SceneData::AnimationBinding do
+  it "discovers animatable properties from built-in and custom components" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+    registry.register(DemoLanternData, DemoLanternComponent, live: true) { |data| data.component }
+
+    props = Garnet::SceneData::AnimationBinding.all_animatable_properties(registry)
+    paths = props.map(&.path)
+    paths.should contain("garnet.transform3d.position")
+    paths.should contain("garnet.light3d.intensity")
+    paths.should contain("demo.lantern.glow")
+    paths.should contain("demo.lantern.lit")
+    paths.should_not contain("garnet.animator.speed")
+  end
+
+  it "drives Transform3D and arbitrary custom component properties via AnimatorPlugin" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+    registry.register(DemoLanternData, DemoLanternComponent, live: true) { |data| data.component }
+
+    clip = Garnet::Animation::PropertyClip.new(
+      "lantern_pulse",
+      1.0,
+      tracks: [
+        Garnet::Animation::PropertyTrack.new("garnet.transform3d.position", [
+          Garnet::Animation::PropertyKeyframe.new(0.0, [0.0, 1.0, 0.0]),
+          Garnet::Animation::PropertyKeyframe.new(1.0, [0.0, 3.0, 0.0]),
+        ]),
+        Garnet::Animation::PropertyTrack.new("demo.lantern.glow", [
+          Garnet::Animation::PropertyKeyframe.new(0.0, [2.0]),
+          Garnet::Animation::PropertyKeyframe.new(1.0, [8.0]),
+        ]),
+        Garnet::Animation::PropertyTrack.new("demo.lantern.lit", [
+          Garnet::Animation::PropertyKeyframe.new(0.0, [0.0], "hold"),
+          Garnet::Animation::PropertyKeyframe.new(0.4, [1.0], "hold"),
+        ]),
+      ],
+      looping: true,
+    )
+
+    world = Garnet::World.new
+    world.add_resource(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    library.register_clip("anim.lantern_pulse", clip)
+
+    entity = world.spawn(
+      Garnet::Scene::Components::Transform3D.new(position: Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32)),
+      DemoLanternComponent.new(2.0_f32, false),
+      Garnet::SceneData::Animator.new(clip: "anim.lantern_pulse", autoplay: true, speed: 1.0_f32, loop: true),
+    )
+
+    world.frame(0.5_f32)
+
+    entity[Garnet::Scene::Components::Transform3D].position.y.should be_close(2.0_f32, 0.05_f32)
+    entity[DemoLanternComponent].glow.should be_close(5.0_f32, 0.05_f32)
+    entity[DemoLanternComponent].lit?.should be_true
+  end
+
+  it "drives AnimationGraph state transitions at runtime via Animator parameters" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    Garnet::SceneData::World3D.register(registry)
+
+    idle = Garnet::Animation::PropertyClip.new("idle", 1.0, tracks: [
+      Garnet::Animation::PropertyTrack.new("garnet.transform3d.position", [
+        Garnet::Animation::PropertyKeyframe.new(0.0, [0.0, 1.0, 0.0]),
+        Garnet::Animation::PropertyKeyframe.new(1.0, [0.0, 1.0, 0.0]),
+      ]),
+    ])
+    surge = Garnet::Animation::PropertyClip.new("surge", 1.0, tracks: [
+      Garnet::Animation::PropertyTrack.new("garnet.transform3d.position", [
+        Garnet::Animation::PropertyKeyframe.new(0.0, [0.0, 5.0, 0.0]),
+        Garnet::Animation::PropertyKeyframe.new(1.0, [0.0, 5.0, 0.0]),
+      ]),
+    ])
+    graph = Garnet::Animation::AnimationGraph.new(
+      [Garnet::Animation::ParameterDef.new("boost", Garnet::Animation::ParameterKind::Bool, default_bool: false)],
+      [Garnet::Animation::GraphLayer.new("base", "idle", [
+        Garnet::Animation::StateNode.new("idle", Garnet::Animation::StateMotion.clip("anim.idle")),
+        Garnet::Animation::StateNode.new("surge", Garnet::Animation::StateMotion.clip("anim.surge")),
+      ], [
+        Garnet::Animation::Transition.new("idle", "surge", duration: 0.1, conditions: [
+          Garnet::Animation::Condition.new("boost", Garnet::Animation::ConditionOp::Eq, bool_value: true),
+        ]),
+      ])],
+    )
+
+    world = Garnet::World.new
+    world.add_resource(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    library.register_clip("anim.idle", idle)
+    library.register_clip("anim.surge", surge)
+    library.register_graph("animgraph.boat", graph)
+
+    entity = world.spawn(
+      Garnet::Scene::Components::Transform3D.new,
+      Garnet::SceneData::Animator.new(graph: "animgraph.boat", autoplay: true),
+    )
+
+    world.frame(0.1_f32)
+    entity[Garnet::SceneData::Animator].active_state.should eq("idle")
+    entity[Garnet::Scene::Components::Transform3D].position.y.should be_close(1.0_f32, 0.05_f32)
+
+    entity[Garnet::SceneData::Animator].set_bool("boost", true)
+    world.frame(0.15_f32)
+    world.frame(0.15_f32)
+    entity[Garnet::SceneData::Animator].active_state.should eq("surge")
+    entity[Garnet::Scene::Components::Transform3D].position.y.should be_close(5.0_f32, 0.1_f32)
+  end
+end

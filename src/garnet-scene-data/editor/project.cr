@@ -118,6 +118,16 @@ module Garnet::Editor
       # Data imports check typed asset fields against this database.
       registry.asset_database = database
       importers.each { |importer| database.register(importer) }
+      unless importers.any? { |importer| importer.kind == SceneData::AnimClipDocument::KIND }
+        if clip_imp = SceneData::AnimClipDocumentType.new.importer(registry)
+          database.register(clip_imp)
+        end
+      end
+      unless importers.any? { |importer| importer.kind == SceneData::AnimGraphDocument::KIND }
+        if graph_imp = SceneData::AnimGraphDocumentType.new.importer(registry)
+          database.register(graph_imp)
+        end
+      end
       # The format shards this build links (textures, models, fonts, ...).
       database.register_defaults
       database

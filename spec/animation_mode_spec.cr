@@ -1,0 +1,221 @@
+require "spec"
+require "file_utils"
+require "garnet-text-harfbuzz"
+require "harfbuzz/testing"
+require "../src/garnet-scene-data/standard_3d"
+require "../src/garnet-scene-data/editor/workspace"
+
+private def anim_spec_font : Garnet::Text::FontFamily
+  face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+  Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+end
+
+private def make_anim_project(name : String) : String
+  dir = File.join(Dir.tempdir, "garnet_anim_mode_#{name}_#{Process.pid}_#{Random.rand(100_000)}")
+  Dir.mkdir_p(File.join(dir, "assets", "scenes"))
+  Dir.mkdir_p(File.join(dir, "assets", "animations"))
+  File.write(File.join(dir, "garnet.project.json"), {
+    "schema"  => 1,
+    "name"    => "Anim#{name}",
+    "app_id"  => "org.example.anim#{name.downcase}",
+    "assets"  => {"roots" => ["assets"]},
+    "scenes"  => {"start" => "main"},
+    "targets" => {"desktop" => {"backend" => "gl"}},
+  }.to_json)
+  File.write(File.join(dir, "assets", "scenes", "main.scene.json"), %({"version":1,"root":{"id":"world"}}))
+  File.write(File.join(dir, "assets", "scenes", "main.scene.json.garnet.json"), {
+    "version" => 1,
+    "guid"    => "00000000-0000-4000-8000-000000000001",
+    "kind"    => "scene",
+    "id"      => "main",
+  }.to_json)
+  dir
+end
+
+private def wait_anim(timeout : Time::Span = 8.seconds, & : -> Bool) : Bool
+  deadline = Time.instant + timeout
+  until Time.instant >= deadline
+    return true if yield
+    sleep 15.milliseconds
+  end
+  false
+end
+
+describe "Animation mode" do
+  it "projects AnimationGraph layers to UIGraph and translates canvas edits into AnimGraphDocument operations" do
+    doc = Garnet::SceneData::AnimGraphDocument.blank("idle")
+    reg = Garnet::Editor::AnimationGraphProjection.registry
+    canvas = Garnet::Editor::AnimationGraphProjection.build(doc.graph, "base", reg)
+
+    canvas.node?("entry").should_not be_nil
+    canvas.node?("any").should_not be_nil
+    idle_id = Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas, "idle") || fail("Missing idle node")
+    canvas.edges.any? { |edge| edge.from.node == "entry" && edge.to.node == idle_id }.should be_true
+
+    # Add a Blend1D state on the canvas -> auto-creates float param `blend` + state node
+    add_op = Garnet::UIGraph::AddNode.new("n_run", Garnet::Editor::AnimationGraphProjection::NODE_BLEND1D, 260.0, 80.0, title: "run")
+    ops = Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [add_op.as(Garnet::UIGraph::Operation)], default_clip: "walk")
+    doc.apply_json(ops)
+    doc.graph.parameters.find(&.name.==("blend")).should_not be_nil
+    doc.graph.layers.first.states.find(&.name.==("run")).should_not be_nil
+
+    # Connect idle -> run and move run
+    canvas = Garnet::Editor::AnimationGraphProjection.build(doc.graph, "base", reg)
+    run_id = Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas, "run") || fail("Missing run node")
+    connect_op = Garnet::UIGraph::Connect.new(
+      Garnet::UIGraph::PortRef.new(idle_id, "out"),
+      Garnet::UIGraph::PortRef.new(run_id, "in"),
+    )
+    move_op = Garnet::UIGraph::MoveNodes.new([run_id], 40.0, -20.0)
+    ops = Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas,
+      [connect_op.as(Garnet::UIGraph::Operation), move_op.as(Garnet::UIGraph::Operation)])
+    doc.apply_json(ops)
+
+    layer = doc.graph.layers.first
+    layer.transitions.size.should eq 1
+    layer.transitions.first.from.should eq "idle"
+    layer.transitions.first.to.should eq "run"
+    layer.state("run").position.should eq({300.0, 60.0})
+
+    # Rename state and disconnect transition
+    canvas = Garnet::Editor::AnimationGraphProjection.build(doc.graph, "base", reg)
+    rename_op = Garnet::UIGraph::SetTitle.new(run_id, "sprint")
+    doc.apply_json(Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [rename_op.as(Garnet::UIGraph::Operation)]))
+    doc.graph.layers.first.states.find(&.name.==("sprint")).should_not be_nil
+    doc.graph.layers.first.transitions.first.to.should eq "sprint"
+
+    canvas = Garnet::Editor::AnimationGraphProjection.build(doc.graph, "base", reg)
+    sprint_id = Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas, "sprint") || fail("Missing sprint node")
+    disc_op = Garnet::UIGraph::Disconnect.new(
+      to: Garnet::UIGraph::PortRef.new(sprint_id, "in"),
+      from: Garnet::UIGraph::PortRef.new(idle_id, "out"),
+    )
+    doc.apply_json(Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [disc_op.as(Garnet::UIGraph::Operation)]))
+    doc.graph.layers.first.transitions.should be_empty
+  end
+
+  it "creates, edits, records, plays back, and saves clips and state machines inside Workspace" do
+    dir = make_anim_project("Workbench")
+    project = Garnet::Editor::Project.open(dir)
+    session = Garnet::Editor::ProjectSession.new(project, ->(_proj : Garnet::Editor::Project) do
+      reg = Garnet::SceneData::Registry.new
+      Garnet::SceneData::Standard3D.register(reg)
+      Garnet::SceneData::Standard2D.register(reg)
+      reg
+    end)
+    ws = Garnet::Editor::Workspace.new(
+      session.active.document.to_json,
+      anim_spec_font,
+      File.join(dir, "out.scene.json"),
+      project_session: session,
+    )
+
+    begin
+      ws.frame(1280_f32, 820_f32)
+      ws.set_mode("animation", switch: true)
+      ws.frame(1280_f32, 820_f32)
+
+      mode = ws.plugins.mode("animation").mode.as(Garnet::Editor::AnimationMode)
+      mode.preview.stage.should_not be_nil
+
+      # 1. Create a new clip and wait for background import to auto-open it
+      clip_rel = mode.create_new_clip("bounce") || fail("Expected clip path")
+      wait_anim do
+        ws.frame(1280_f32, 820_f32)
+        mode.active_reference == clip_rel
+      end.should be_true
+
+      mode.timeline_view.should_not be_nil
+      mode.curve_editor.should_not be_nil
+
+      # Switch between Dopesheet and Curves
+      ws.run_command("animation.view_curves").should be_true
+      ws.frame(1280_f32, 820_f32)
+      mode.clip_sub_view.should eq Garnet::Editor::AnimationMode::ClipSubView::Curves
+      ws.run_command("animation.view_dopesheet").should be_true
+      ws.frame(1280_f32, 820_f32)
+
+      # Author a position track + event on the open clip document
+      clip_file = session.document(clip_rel)
+      clip_doc = clip_file.document.as(Garnet::SceneData::AnimClipDocument)
+      clip_doc.apply_json([
+        JSON::Any.new({
+          "op"        => JSON::Any.new("add_track"),
+          "path"      => JSON::Any.new("subject.position"),
+          "keyframes" => JSON::Any.new([
+            JSON::Any.new({"time" => JSON::Any.new(0.0), "values" => JSON::Any.new([JSON::Any.new(0.0), JSON::Any.new(0.0), JSON::Any.new(0.0)])}),
+            JSON::Any.new({"time" => JSON::Any.new(1.0), "values" => JSON::Any.new([JSON::Any.new(4.0), JSON::Any.new(2.0), JSON::Any.new(0.0)])}),
+          ]),
+        }),
+        JSON::Any.new({
+          "op"   => JSON::Any.new("add_event"),
+          "time" => JSON::Any.new(0.25),
+          "name" => JSON::Any.new("apex"),
+        }),
+      ])
+      ws.frame(1280_f32, 820_f32)
+
+      # Scrub to 0.5s -> subject moves halfway to (2.0, 1.0, 0.0) and logs `apex` event!
+      mode.playhead.time = 0.5
+      ws.frame(1280_f32, 820_f32)
+      stage = mode.preview.stage || fail("Expected sandbox stage")
+      subj = stage.instance.try(&.[Garnet::Editor::AnimationPreview::SUBJECT_ID]?) || fail("Expected subject entity")
+      pos = subj[Garnet::Scene::Components::Transform3D].position
+      pos.x.should be_close(2.0_f32, 0.05_f32)
+      pos.y.should be_close(1.0_f32, 0.05_f32)
+      mode.preview.event_log.map(&.name).should contain("apex")
+
+      # Recording mode: moving the subject on stage.document records a pose key at playhead!
+      mode.preview.recording = true
+      stage.move(Garnet::Editor::AnimationPreview::SUBJECT_ID, Garnet::Math::Vec3.new(9.0_f32, 3.0_f32, 0.0_f32))
+      stage.advance(0.016)
+      ws.frame(1280_f32, 820_f32)
+      track = clip_doc.clip.track?("subject.position") || fail("Expected position track")
+      track.sample(0.5)[0].should be_close(9.0, 0.05)
+
+      # Undo routes cleanly to the active clip document, then Save persists to disk!
+      mode.history(true).should be_true
+      clip_doc.clip.track?("subject.position").try(&.sample(0.5)[0]).should eq 2.0
+      mode.save.should be_true
+      clip_file.dirty?.should be_false
+
+      # 2. Create a state machine graph, wire a transition on `speed`, and drive it live!
+      graph_rel = mode.create_new_graph("hero_sm") || fail("Expected graph path")
+      wait_anim do
+        ws.frame(1280_f32, 820_f32)
+        mode.active_reference == graph_rel
+      end.should be_true
+
+      graph_doc = session.document(graph_rel).document.as(Garnet::SceneData::AnimGraphDocument)
+      graph_doc.apply_json([
+        JSON::Any.new({"op" => JSON::Any.new("set_parameter"), "name" => JSON::Any.new("speed"), "kind" => JSON::Any.new("float"), "default" => JSON::Any.new(0.0)}),
+        JSON::Any.new({"op" => JSON::Any.new("set_state"), "layer" => JSON::Any.new("base"), "name" => JSON::Any.new("run"), "motion" => Garnet::Animation::StateMotion.clip(clip_rel).to_json_any, "position" => JSON::Any.new([JSON::Any.new(260.0), JSON::Any.new(40.0)])}),
+        JSON::Any.new({
+          "op"            => JSON::Any.new("add_transition"),
+          "layer"         => JSON::Any.new("base"),
+          "from"          => JSON::Any.new("idle"),
+          "to"            => JSON::Any.new("run"),
+          "duration"      => JSON::Any.new(0.1),
+          "has_exit_time" => JSON::Any.new(false),
+          "exit_time"     => JSON::Any.new(0.0),
+          "conditions"    => JSON::Any.new([Garnet::Animation::Condition.new("speed", Garnet::Animation::ConditionOp::Gt, float_value: 0.5).to_json_any]),
+        }),
+      ])
+      ws.frame(1280_f32, 820_f32)
+
+      mode.graph_editor.should_not be_nil
+      mode.preview.active_state("base").should eq "idle"
+
+      # Drive live float parameter `speed = 1.0` and play -> state transitions to `run`!
+      eval = mode.preview.evaluator || fail("Expected graph evaluator")
+      eval.set_float("speed", 1.0)
+      mode.preview.play
+      sleep 30.milliseconds
+      ws.frame(1280_f32, 820_f32)
+      mode.preview.active_state("base").should eq "run"
+    ensure
+      ws.close
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

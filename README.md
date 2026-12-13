@@ -1179,7 +1179,7 @@ Projects use every importer their editor build links
 
 ### Asset library services
 
-Library modes (such as `garnet-editor-assets`), the Project dock, the MCP
+The built-in Assets mode, the Project dock, the MCP
 server and the CLI share these host services. The search, reference
 graph, moves and import log come from `Content::AssetDatabase` (see the
 content README):
@@ -1345,6 +1345,18 @@ garnet asset schema spritesheet --errors
 ```
 
 #### Animation clips and graphs
+
+Use **Animation** in the editor to author clips on the dopesheet or in
+the curve editor, record a pose, and preview state transitions. The
+stage previews a model independently of Play. Saving, undoing and
+redoing operate on the active clip or graph.
+
+Attach `garnet.animator` to a scene node to use the result. Set `clip`
+to a clip asset reference or `graph` to a state machine. When both are
+present, the graph takes precedence. `autoplay`, `speed` and `loop` control
+playback. For a custom plugin list, install `SceneData::AnimatorPlugin`
+after schema registration. It can drive transforms and properties
+exposed by registered components.
 
 `"anim"` (`.anim.json`, `AnimClipDocument` over `Animation::PropertyClip`)
 and `"animgraph"` (`.animgraph.json`, `AnimGraphDocument` over
@@ -1580,6 +1592,8 @@ transaction file and saves the documents together (see
 ### Profiling sessions
 
 The Profiler mode shows the Preview's frame dump and ECS system timings.
+Its charts use `garnet-ui-charts`. Hover a frame to inspect a sample, or
+sort the event table by a column to find expensive spans.
 For representative numbers, profile a player build instead: `garnet run
 --profiling` records a `.gprof` session (see the garnet-runtime README) to
 `.garnet/profiles/`. **Open Profile Session…** (`profiler.open_session`,
@@ -1615,8 +1629,8 @@ and `#pull_profile_sessions` are the same features as API.
 `Editor::Releases` (`Context#releases`, one per project session) is the
 editor side of the CLI's saved build profiles
 (`release/profiles/<id>.profile.json`, see the garnet-cli README). The
-Release mode (garnet-editor-release), its palette commands and the MCP tools
-all go through it:
+editor and MCP tools use this service. The Workshop example includes a
+desktop profile at `examples/workspace/release/profiles/desktop.profile.json`.
 
 - **Documents.** `ProjectSession#build_profile(reference)` opens a profile
   as a `BuildProfileDocument` (kind `build_profile`) with `set {path,
@@ -1662,6 +1676,7 @@ tools:
 | `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
+| `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns the active state, playback time, and event count. |
 | `get_schema` | JSON Schema of the project's scenes, of operations, of one data schema's assets or of data operations |
 | `get_overrides`, `apply_to_source` | A placed instance's overrides and the operations applying them would make; apply them to the source scene and inherit them back |
 | `create_variant` | Create a variant scene asset of a base scene, optionally starting from a placement's overrides |

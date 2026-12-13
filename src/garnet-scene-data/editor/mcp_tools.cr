@@ -86,8 +86,79 @@ class Garnet::Editor::Workspace
 
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
-    command_tools + scene_tools + instance_tools + preview_tools + asset_tools + library_tools + data_tools + document_tools +
+    command_tools + scene_tools + instance_tools + preview_tools + animation_tools + asset_tools + library_tools + data_tools + document_tools +
       transaction_tools + job_tools + inspection_tools + profile_tools + profile_capture_tools + release_tools
+  end
+
+  private ANIMATION_PANELS = {
+    "animations" => :animations,
+    "parameters" => :parameters,
+    "stage"      => :stage,
+    "timeline"   => :timeline,
+    "inspector"  => :inspector,
+    "events"     => :events,
+  }
+
+  private def animation_tools : Array(MCP::Tool)
+    [
+      tool("control_animation", "Controls the Animation mode: opens a clip or state machine, sets the preview 3D model, " \
+                                "switches Dopesheet/Curves or dock panels, scrubs/plays/pauses, selects a keyframe, or drives live graph parameters.",
+        {"reference"  => {"type" => "string", "description" => "Animation clip or graph asset id/path to open"},
+         "model"      => {"type" => "string", "description" => "3D model asset path for the sandbox preview (empty string resets to default box)"},
+         "sub_view"   => {"enum" => ["dopesheet", "curves"], "description" => "Clip editor sub-view"},
+         "panel"      => {"enum" => ["animations", "parameters", "stage", "timeline", "inspector", "events"], "description" => "Dock panel tab to select"},
+         "playing"    => {"type" => "boolean", "description" => "Play or pause preview playback"},
+         "time"       => {"type" => "number", "description" => "Scrub clip playhead to this time in seconds"},
+         "select_key" => {"type" => "object", "properties" => {"path" => {"type" => "string"}, "time" => {"type" => "number"}},
+                          "description" => "Select a keyframe in the active clip"},
+         "parameters" => {"type" => "object", "description" => "Map of state-machine parameter name => value to drive live"}}) do |args, reply|
+        anim = animation_mode?
+        next reply.call(MCP::Reply.failure("Animation mode is not registered")) unless anim
+        apply_animation_control(anim, args)
+        reply.call(MCP::Reply.json(anim.preview_state_json))
+      end,
+    ]
+  end
+
+  private def animation_mode? : E::AnimationMode?
+    return unless @plugins.mode?("animation")
+    @plugins.mode("animation").mode.as?(E::AnimationMode)
+  end
+
+  private def apply_animation_control(anim : E::AnimationMode, args : Hash(String, JSON::Any)) : Nil
+    set_mode("animation", switch: true) if @mode_id != "animation"
+    if ref = args["reference"]?.try(&.as_s?)
+      raise ArgumentError.new("Could not open animation asset #{ref}") unless anim.open_asset(ref)
+    end
+    if model_val = args["model"]?.try(&.as_s?)
+      anim.preview_model = model_val.empty? ? nil : model_val
+    end
+    if sub_view = args["sub_view"]?.try(&.as_s?)
+      anim.clip_sub_view = sub_view == "curves" ? E::AnimationMode::ClipSubView::Curves : E::AnimationMode::ClipSubView::Dopesheet
+    end
+    if panel_sym = args["panel"]?.try(&.as_s?).try { |name| ANIMATION_PANELS[name]? }
+      anim.select_panel(panel_sym)
+    end
+    apply_animation_playback(anim, args)
+    anim.refresh
+  end
+
+  private def apply_animation_playback(anim : E::AnimationMode, args : Hash(String, JSON::Any)) : Nil
+    if time_val = args["time"]?.try { |val| val.as_f? || val.as_i64?.try(&.to_f64) }
+      anim.playhead.time = time_val
+    end
+    if !(playing = args["playing"]?.try(&.as_bool?)).nil?
+      playing ? anim.preview.play : anim.preview.pause
+    end
+    if sel = args["select_key"]?.try(&.as_h?)
+      if (path = sel["path"]?.try(&.as_s?)) && (time = sel["time"]?.try { |val| val.as_f? || val.as_i64?.try(&.to_f64) })
+        anim.refresh
+        anim.select_key(path, time)
+      end
+    end
+    if params = args["parameters"]?.try(&.as_h?)
+      params.each { |pname, pval| anim.set_parameter(pname, pval) }
+    end
   end
 
   private def profile_tools : Array(MCP::Tool)

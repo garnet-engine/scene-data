@@ -53,7 +53,7 @@ module PluginFixture
   end
 
   # A plugin for a mode this editor build doesn't include.
-  @[E::PluginKind(mode: "animation")]
+  @[E::PluginKind(mode: "fixture.missing")]
   abstract class TrackEditor < E::EditorPlugin
   end
 
@@ -83,13 +83,13 @@ end
 describe Garnet::Editor::PluginSet do
   it "discovers annotated modes and plugins at compile time" do
     set = Garnet::Editor::PluginSet.discover
-    # A program that also links the workspace discovers its built-in Scenes, Data and Code modes too.
-    fixture_modes = set.modes.reject(&.id.in?("scenes", "assets", "data", "materials", "code", "profiler"))
+    # A program that also links the workspace discovers its built-in modes too.
+    fixture_modes = set.modes.reject(&.id.in?("scenes", "assets", "animation", "data", "materials", "code", "profiler"))
     fixture_modes.map { |info| {info.id, info.title, info.order} }.should eq([{"sprites", "Sprites", 30}, {"audio", "Audio", 100}])
     set.plugins(PluginFixture::SpriteImporter).map(&.extensions).should eq([["aseprite", "ase"], ["ase1"]])
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"aseprite", "PluginFixture::SpriteImporter", "sprites"})
     set.plugin_infos.map { |info| {info.id, info.kind, info.mode} }.should contain({"fixture.commands", "Garnet::Editor::CommandPlugin", nil})
-    # Without the Scenes mode its plugins are skipped like the animation plugin.
+    # Without the Scenes mode its plugins are skipped like the plugin for fixture.missing.
     expected_skipped = set.modes.any?(&.id.==("scenes")) ? ["curves"] : ["curves", "fixture.waypoints"]
     # The built-in asset previewers belong to the Assets mode, which this program lacks.
     expected_skipped.concat(["assets.preview.image", "assets.preview.stage"]) unless set.mode?("assets")

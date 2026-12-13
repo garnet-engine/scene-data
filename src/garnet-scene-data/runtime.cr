@@ -3,6 +3,7 @@ require "../garnet-scene-data"
 require "./standard_3d"
 require "./standard_2d"
 require "./world_3d"
+require "./animator"
 require "./ui_actions"
 require "./editor/project"
 require "./runtime_catalog"
@@ -330,6 +331,27 @@ module Garnet::SceneData
       @registry.asset_database = db
       @artifacts = arts
       publish_materials
+      publish_animations
+    end
+
+    # Publishes the project's animation clips (`.anim.json`) and state machines
+    # (`.animgraph.json`) into the world's `AnimationLibrary` so `garnet.animator`
+    # components run from the real asset library in built games and Preview.
+    def publish_animations : Nil
+      db = @database || return
+      clip_sources = db.entries(AnimClipDocument::KIND).compact_map do |entry|
+        artifact = @artifacts[entry.reference]? || next
+        {entry.reference, {File.read(artifact.path), entry.path.as(String?)}}
+      end.to_h
+      graph_sources = db.entries(AnimGraphDocument::KIND).compact_map do |entry|
+        artifact = @artifacts[entry.reference]? || next
+        {entry.reference, {File.read(artifact.path), entry.path.as(String?)}}
+      end.to_h
+      return if clip_sources.empty? && graph_sources.empty?
+      library = @world.resource(AnimationLibrary) { AnimationLibrary.new }
+      library.publish(clip_sources, graph_sources).each do |id, message|
+        Log.error { "Animation #{id} failed to load: #{message}" }
+      end
     end
 
     # Publishes the project's material assets into the world's

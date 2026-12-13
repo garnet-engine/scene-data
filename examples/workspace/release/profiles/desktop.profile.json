@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "label": "Signal Workshop (desktop)",
+  "target": "desktop-gl",
+  "scene": "workshop.main",
+  "content": {"exclude": ["**/*.psd"]}
+}
