@@ -1266,7 +1266,6 @@ rescue
         end
 
         input = Garnet::Platform::UIInput.new(window, router, escape_closes: false,
-          on_blur: -> { editor.viewport.blur_game_input },
           on_unhandled_key: ->(key : Garnet::Input::Key, transition : Garnet::Input::Transition, mods : Garnet::Input::Modifiers) {
             if transition.press? && !editor.preview_keyboard?(router)
               handle_shortcut(editor, key, mods)
@@ -1290,7 +1289,7 @@ rescue
           active = false
           allow_quit = false
           capture_frames = 0
-          was_preview_active = false
+          window_focused = window.focused?
           cached_scaled_src : G::Drawing? = nil
           cached_scaled_factor = {0_f32, 0_f32}
           cached_scaled_drawing : G::Drawing? = nil
@@ -1321,10 +1320,11 @@ rescue
             had_events = false
             window.poll_events do |event|
               had_events = true
-              if event.kind.key? && !event.transition.release? && (event.modifiers.super? || event.modifiers.control?)
+              window_focused = event.focused if event.kind.focus?
+              if window_focused && event.kind.key? && !event.transition.release? && (event.modifiers.super? || event.modifiers.control?)
                 next if editor.dispatch_toolbar_shortcut(chord(event.key, event.modifiers), router, repeat: event.transition.repeat?)
               end
-              if editor.preview_keyboard?(router)
+              if editor.sync_preview_input(router, focused: window_focused)
                 case event.kind
                 when .key?
                   router.blur if router.focused?
@@ -1381,11 +1381,7 @@ rescue
               next if last_idle_key && idle_key.call(fb_w, fb_h, lw, lh) == last_idle_key
             end
 
-            now_preview = editor.preview_keyboard?(router)
-            if was_preview_active && !now_preview
-              editor.viewport.blur_game_input
-            end
-            was_preview_active = now_preview
+            editor.sync_preview_input(router, focused: window_focused)
 
             now = Time.instant
             scale = {fb_w.to_f32 / lw, fb_h.to_f32 / lh}

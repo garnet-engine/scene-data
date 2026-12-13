@@ -573,6 +573,12 @@ class Garnet::Editor::Workspace
     mode == "scenes" && docks.active?(:game) && !viewport.game.nil? && !viewport.paused? && !router.captures_keyboard?
   end
 
+  def sync_preview_input(router : U::Router, *, focused : Bool) : Bool
+    active = focused && preview_keyboard?(router)
+    viewport.sync_game_input(active)
+    active
+  end
+
   # Opens the command palette with the commands available now.
   def open_command_palette : Nil
     if previous = @command_palette

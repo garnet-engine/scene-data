@@ -123,15 +123,14 @@ class Garnet::Editor::WorkshopViewport
   # The nodes the scene view doesn't pick or drag (editor-only locking).
   property locked : Proc(Set(String))?
   getter? paused = false
+  # Devices apply focus events on their next tick. Track the queued state so
+  # focus can leave and return even between two ticks of the Preview world.
+  @game_input_focused = false
 
   def paused=(value : Bool) : Bool
     return @paused if @paused == value
     @paused = value
-    if value
-      blur_game_input
-    else
-      game_input_devices.try &.focus(true)
-    end
+    sync_game_input(!value)
     @paused
   end
 
@@ -344,6 +343,7 @@ class Garnet::Editor::WorkshopViewport
     world.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
     @on_play_world.try &.call(world, instance)
     @game = instance
+    @game_input_focused = true
     @play_view = hud(instance).try { |node| U::Root.new(node) }
     @play_input = U::Router.new(on_error: @on_error)
     @game_pointer_inside = false
@@ -397,9 +397,24 @@ class Garnet::Editor::WorkshopViewport
     game_input_devices.try &.text(character)
   end
 
+  # Sync before dispatching input, including the first key after a text
+  # field or dialog gives focus back to Preview.
+  def sync_game_input(active : Bool) : Nil
+    return unless @game
+    active = false if paused?
+    return if active == @game_input_focused
+    if active
+      game_input_devices.try &.focus(true)
+      @game_input_focused = true
+    else
+      blur_game_input
+    end
+  end
+
   # Releases any held keys or mouse buttons in the Preview world (called when
   # pausing, stopping, leaving the Game dock, or losing window focus).
   def blur_game_input : Nil
+    @game_input_focused = false
     @play_input.try &.blur
     if devices = game_input_devices
       @pressed_game_buttons.each do |btn|

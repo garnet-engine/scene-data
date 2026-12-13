@@ -851,7 +851,8 @@ Built-in text fields can keep focus while Workshop idles. The host redraws
 on input, selection, composition or draft changes. A custom text input host
 continues to receive frames while it accepts text.
 While a field or dialog has focus, Preview releases held controls and leaves
-keyboard input to Workshop. Command-modified shortcuts for global toolbar
+keyboard input to Workshop. Controls resume with the first key after focus
+returns to the Game dock. Command-modified shortcuts for global toolbar
 contributions work in text fields and Preview, except during modal dialogs.
 
 ### Context and contributions

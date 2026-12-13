@@ -213,21 +213,38 @@ it "keeps toolbar shortcuts and focused composer input out of running Preview" d
   editor.mode_context.contributions.toolbar_item("fixture.toggle_agent", "Agent")
   editor.play
   router.present(editor.frame(1440_f32, 900_f32))
-  editor.preview_keyboard?(router).should be_true
+  editor.sync_preview_input(router, focused: true).should be_true
+  devices = editor.viewport.game_input_devices.should_not be_nil
+  editor.viewport.forward_key(:w, :press)
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_true
   editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
   editor.dispatch_toolbar_shortcut("mod+shift+a", router, repeat: true).should be_true
   editor.sidebar_open?.should be_true
   router.present(editor.frame(1440_f32, 900_f32))
-  editor.preview_keyboard?(router).should be_false
+  editor.sync_preview_input(router, focused: true).should be_false
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_false
   router.text_input("Where is Koa?").should be_true
   field.buffer.text.should eq("Where is Koa?")
   editor.dispatch_toolbar_shortcut("mod+a", router).should be_false
   editor.dispatch_toolbar_shortcut("mod+shift+g", router).should be_false
   editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
   router.present(editor.frame(1440_f32, 900_f32))
-  editor.preview_keyboard?(router).should be_true
+  editor.sync_preview_input(router, focused: true).should be_true
+  editor.viewport.forward_key(:w, :press)
+  editor.viewport.forward_text('b')
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_true
+  devices.text.should eq("b")
+  editor.sync_preview_input(router, focused: false).should be_false
+  editor.sync_preview_input(router, focused: true).should be_true
+  editor.viewport.forward_key(:s, :press)
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_false
+  devices.keyboard.held?(:s).should be_true
   editor.set_mode("code")
-  editor.preview_keyboard?(router).should be_false
+  editor.sync_preview_input(router, focused: true).should be_false
   editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
   editor.sidebar_open?.should be_true
   editor.open_command_palette
