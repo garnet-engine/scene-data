@@ -1,6 +1,8 @@
 require "./workspace_viewport"
 require "./session"
 require "./build"
+require "./dynamic_component_watcher"
+require "./dynamic_preview_bridge"
 require "garnet-runtime/diagnostics"
 require "garnet-code-editor"
 require "./builtin_modes"
@@ -64,7 +66,9 @@ class Garnet::Editor::Workspace
   alias Entity = Garnet::Entity
 
   private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :runtime, :diagnostics]
-  private THEME            = U::Theme.palette(0x262a30, 0x3e444e, 0xfbf8f2, 0xd8d0c3, 0xf6b47c, 0x795c4d, 0x646b76, 0xf5a18e)
+  private THEME            = U::Theme.palette(0x1e2228, 0x262a30, 0xfbf8f2, 0xb8c0ce, 0xf6b47c, 0x795c4d, 0x3b424d, 0xf5a18e)
+  private TOP_BAR_FILL     = Garnet::Color.hex(0x3e444e)
+  private TOP_BAR_BORDER   = Garnet::Color.hex(0x646b76)
   private DISCLOSURE_WIDTH = L::Length.points(19_f32)
   private DISCLOSURE_RIGHT = Garnet::Vector::Path.build do |path|
     path.move_to(0, 0)
@@ -82,14 +86,20 @@ class Garnet::Editor::Workspace
   getter document : D::Document, viewport : WorkshopViewport, view : U::Root, docks : U::DockLayout
   getter code_pane : Garnet::CodeEditor::CodePane
   getter file_navigator : Garnet::CodeEditor::FileNavigator
+  getter code_side_panel : Garnet::CodeEditor::CodeSidePanel
+  getter code_diagnostics_panel : Garnet::CodeEditor::DiagnosticsPanel
   # The editor command bus, keymap and the modes and plugins of this build.
   getter commands = E::Commands.new
   getter keymap : E::Keymap
   getter plugins : E::PluginSet
   getter code_workspace : Entity
+  getter code_body : Entity
   @mode_id = "scenes"
   @mode_context : E::ModeContext?
   @mode_views = {} of String => Entity
+  @pending_modes_layout = {} of String => JSON::Any
+  @last_layout_signature : UInt64? = nil
+  @layout_dirty_at : Time::Instant? = nil
   # The mode a remote command acts in (see `#run_remote_command`).
   @acting_mode : String?
   @command_palette : Entity?
@@ -116,6 +126,7 @@ class Garnet::Editor::Workspace
   @extensions : E::Extensions
   @plugin_views = {} of Symbol => Entity
   @code_workspace : Entity
+  @code_body : Entity
   @hierarchy : Entity
   # Holds the scene tab strip over the Scene view (see `#scene_tab_strip`).
   @scene_tab_holder : Entity
@@ -136,6 +147,14 @@ class Garnet::Editor::Workspace
   @game_start : Entity
   @toolbar_menus = [] of Entity
   @inspector_menus = [] of Entity
+  # The inspector's entity reference fields a hierarchy row can be
+  # dropped on, with what a drop sets; rebuilt with the inspector.
+  @reference_drops = [] of Tuple(Entity, Proc(String, Nil))
+  # The inspector's asset fields a Project dock asset can be dropped on:
+  # the field, its asset kind and what a drop sets.
+  @asset_drops = [] of Tuple(Entity, String, Proc(String, Nil))
+  # The asset `#reveal_asset` last showed in the Project dock.
+  getter revealed_asset : String?
   @hierarchy_menus = [] of Entity
   @filter : U::TextField
   @filtered = ""
@@ -150,6 +169,8 @@ class Garnet::Editor::Workspace
   @console_sequence = 0_u64
   @console_dirty = true
   @errors_only = false
+  getter? preview_with_profile = false
+  @profiling_preview_active = false
   @seen_revision : UInt64?
   @seen_selection : String?
   @asset_selected : String?
@@ -181,9 +202,21 @@ class Garnet::Editor::Workspace
   @recent_component : Tuple(String, String)?
   @sequence = 0
   @build : E::BuildJob?
+  @dynamic_components : E::DynamicComponentWatcher?
+  @dynamic_preview : E::DynamicPreviewBridge?
+  property preview_world_setup : Proc(Garnet::World, D::Instance, Nil)?
+  @dynamic_component_errors = [] of E::DynamicComponentClient::ErrorDiagnostic
+  @seen_dynamic_revision : UInt64 = 0_u64
   @play_request : Tuple(String, String)?
   @player_started = false
   @profile : String?
+  # Host-supplied revision covering external UI inputs (pointer/keyboard router,
+  # active text editing, offscreen viewport texture reallocation). When set,
+  # steady-state Preview frames whose UI state is unchanged skip full UI layout
+  # and only extract the next 3D game frame.
+  property ui_external_revision : Proc(UInt64)?
+  @last_ui_layout_key : UInt64? = nil
+  @last_presentation : WorkshopViewport::Presentation? = nil
 
   def initialize(source : String, @font : Garnet::Text::FontFamily, @output : String, @layout_path : String? = nil,
                  *, @extensions = E::Extensions.new, registry : D::Registry? = nil, @project_session : E::ProjectSession? = nil,
@@ -194,7 +227,8 @@ class Garnet::Editor::Workspace
                  workspace_root : String? = nil,
                  camera_id = "camera", hud_id = "hud",
                  plugins : E::PluginSet = E::PluginSet.discover, keymap_path : String? = nil,
-                 log_buffer : E::LogBuffer = E::LogBuffer.new)
+                 log_buffer : E::LogBuffer = E::LogBuffer.new,
+                 watch_dynamic_components : Bool = true)
     @log_buffer = log_buffer
     @log = ::Log.new("garnet.editor", @log_buffer, :info)
     @plugins = plugins
@@ -203,6 +237,8 @@ class Garnet::Editor::Workspace
     # before the docks are built.
     @plugins.plugins(E::ScenesPlugin).each(&.configure(@extensions))
     @registry = @project_session.try(&.registry) || registry || D::Registry.new.tap { |value| E::Transform.register(value) }
+    @registry.lenient_dynamic = true
+    @seen_dynamic_revision = @registry.dynamic_revision
     @document = @project_session.try(&.active.document) || D::Document.new(@registry, source)
     @placeables = Array(E::Placeable).new
     placeables.each { |item| @placeables << item }
@@ -218,6 +254,19 @@ class Garnet::Editor::Workspace
       camera_id: camera_id, hud_id: hud_id)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
     @viewport.on_select_many = ->(ids : Array(String)) { select_nodes(ids); nil }
+    @viewport.on_play_world = ->(world : Garnet::World, instance : D::Instance) do
+      @preview_world_setup.try &.call(world, instance)
+      @dynamic_preview.try &.attach_preview(world, instance)
+      nil
+    end
+    @viewport.on_stop_world = -> do
+      @dynamic_preview.try &.detach_preview
+      nil
+    end
+    @viewport.on_world_exit = -> do
+      stop
+      nil
+    end
     @viewport.hidden = -> { visibility.hidden_in(document) }
     @viewport.locked = -> { visibility.locked_in(document) }
     @viewport.view2d = Workspace.two_d_scene?(@document)
@@ -230,16 +279,35 @@ class Garnet::Editor::Workspace
     @file_navigator = Garnet::CodeEditor::FileNavigator.new(code_root, @font, collapsible: true)
     @code_pane = Garnet::CodeEditor::CodePane.new(code_font || @font, @font,
       workspace_root: code_root, sidebar: @file_navigator.entity)
-    # The code pane, with the debug panel under it while a debugger is attached.
+    @code_pane.on_shard_added = ->(shard_name : String) { log("Added #{shard_name} to shard.yml") }
+    # The code pane, with the debug panel under it while a debugger is attached,
+    # and a collapsible tabbed right sidebar (Diagnostics tab for now).
     code_column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, gap: 4_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32)))
     code_column << @code_pane.entity
     debug_view = debug_panel.entity
     debug_view << debug_view[U::Style].with_display(false)
     code_column << debug_view
+    @code_side_panel = Garnet::CodeEditor::CodeSidePanel.new(@font)
+    @code_diagnostics_panel = Garnet::CodeEditor::DiagnosticsPanel.new(@code_pane, @font,
+      workspace_root: code_root,
+      on_badge_change: ->(badge : String?) { @code_side_panel.set_tab_badge("diagnostics", badge) })
+    @code_side_panel.add_tab("diagnostics", "Diagnostics", @code_diagnostics_panel.entity)
+    @code_side_panel.on_close = -> { @code_pane.set_side_panel_open(false); nil }
+    @code_side_panel.entity << U::Collapsed.new
+    @code_pane.right_sidebar = @code_side_panel.entity
+    @code_pane.sync_status_controls
+    # CodePane polls even while hidden. Keep autocomplete rooted, but defer
+    # the first project-wide Ameba pass until someone requests code tools.
+    @code_pane.linter.workspace_root = nil
+    @code_body = U::Widgets.split_pane(
+      code_column, @code_side_panel.entity, nil,
+      divider: 6_f32, minimum: 0.45_f32, maximum: 0.88_f32,
+      collapsed_extent: 0_f32, priority: :first, extent: 320_f32,
+      layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace = U::Widgets.split_pane(
-      @file_navigator.entity, code_column, 0.19_f32,
+      @file_navigator.entity, @code_body, nil,
       divider: 6_f32, minimum: 0.12_f32, maximum: 0.45_f32,
-      collapsed_extent: 0_f32,
+      collapsed_extent: 0_f32, priority: :second, extent: 220_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
     @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
@@ -250,10 +318,11 @@ class Garnet::Editor::Workspace
     @project = list
     @project_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 5_f32, shrink: 0_f32)))
     @console = list
-    @runtime = list
+    @runtime = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
+      basis: 0_f32, padding: 8_f32, gap: 6_f32)))
     @diagnostics_panel = list
     @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
-    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: THEME.color(:background)))
+    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: TOP_BAR_FILL))
     @scene_tools = toolbar("Scene tools")
     @game_tools = toolbar("Preview controls")
     scene_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
@@ -286,18 +355,43 @@ class Garnet::Editor::Workspace
       collapsible_panels: [:hierarchy, :inspector, :palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys,
       hide_collapsed_sidebars: true)
     @docks.restore(default_layout)
-    stage = U::Widgets.panel(U::Style.new(background: THEME.color(:background)))
+    stage = U::Widgets.panel(U::Style.new(background: THEME.color(:surface)))
     stage << @toolbar
     stage << @docks.entity
     stage << @code_workspace
     stage << @status_bar
     @code_pane.attach_overlay_root(stage)
+    @file_navigator.attach_overlay_root(stage)
+    @file_navigator.on_rename_path = ->(old_path : String, new_path : String) do
+      @code_pane.update_renamed_path(old_path, new_path)
+      log("Renamed #{File.basename(old_path)} to #{File.basename(new_path)}")
+      nil
+    end
+    @file_navigator.on_delete_path = ->(deleted_path : String) do
+      @code_pane.close_paths_under(deleted_path)
+      log("Deleted #{File.basename(deleted_path)}")
+      nil
+    end
+    @file_navigator.on_copy_path = ->(rel : String) do
+      {% if flag?(:darwin) %}
+        Process.run("pbcopy", input: IO::Memory.new(rel)) rescue nil
+      {% end %}
+      log("Copied path: #{rel}")
+      nil
+    end
+    @file_navigator.on_error = ->(message : String) do
+      log(message)
+      nil
+    end
     stage << U::Styles.new(U::StyleSheet.standard(THEME) + Workspace.stylesheet)
     @ui_world.adopt(stage)
     @view = U::Root.new(stage, THEME)
     @ui_world.add_plugin(U::Systems.new(@view))
     @game_start << label("Preview the open scene", size: 16_f32)
-    @game_start << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
+    start_row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, gap: 8_f32, align: :center, shrink: 0_f32)))
+    start_row << button("Start Preview", variant: :primary, test_id: "game-preview-start") { play }
+    start_row << button("Preview with Profile", variant: :command, test_id: "game-preview-profile-start") { play_with_profile }
+    @game_start << start_row
     @file_navigator.on_open_file = ->(path : String) do
       open_code_file(path)
       nil
@@ -312,6 +406,7 @@ class Garnet::Editor::Workspace
       nil
     end
     restore_layout
+    wire_viewport_drops
     build_hierarchy_panel
     scene_tab_strip.try { |strip| @scene_tab_holder << strip.entity }
     build_toolbar
@@ -335,7 +430,16 @@ class Garnet::Editor::Workspace
     rebuild_plugin_docks
     build_diagnostics
     log(@project_session.try { |session| "Opened #{session.project.name}" } || "Opened workshop scene")
+    if watch_dynamic_components && (proj_session = @project_session)
+      watcher = E::DynamicComponentWatcher.new(proj_session.project)
+      watcher.start
+      @dynamic_components = watcher
+      preview_bridge = E::DynamicPreviewBridge.new(proj_session.project)
+      preview_bridge.start
+      @dynamic_preview = preview_bridge
+    end
     start_modes(code_root, keymap_path)
+    code_mode_opened if @mode_id == "code"
   end
 
   # The editor context modes and plugins receive.
@@ -358,6 +462,9 @@ class Garnet::Editor::Workspace
     @mode_id = @plugins.modes.first?.try(&.id) || raise "This editor build has no modes" unless @plugins.mode?(@mode_id)
     @plugins.modes.each do |info|
       info.mode.attach(context)
+      if saved = @pending_modes_layout.delete(info.id)
+        info.mode.restore_layout_state(saved)
+      end
       mode_view = info.mode.view
       unless mode_view.parent
         # A plugin mode's view fills the area below the top bar.
@@ -371,6 +478,7 @@ class Garnet::Editor::Workspace
       mode_view << Garnet::Name.new(Workspace.mode_element(info.id))
       @mode_views[info.id] = mode_view
     end
+    @last_layout_signature = current_layout_signature
     @plugins.plugins(E::CommandPlugin).each(&.register(@commands, context))
     @plugins.plugins(E::WorkbenchPlugin).each(&.contribute(context))
     viewport.overlay = ->(overlay : E::OverlayContext) { draw_overlays(overlay); nil }
@@ -445,9 +553,9 @@ class Garnet::Editor::Workspace
     end
     actions = @commands.available(@mode_id).map do |entry|
       shortcut = @keymap.keys(entry.id).first?.try { |chord| "   #{E::Chord.display(chord)}" } || ""
-      U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil })
+      U::MenuAction.new(U::Label.new("#{entry.label}#{shortcut}", @font, 13_f32), -> { run_command(entry.id); nil }, enabled: entry.enabled?)
     end
-    palette = U::Widgets.command_palette(view.entity, actions, @font)
+    palette = U::Widgets.command_palette(view.entity, actions, @font, width: 480_f32, height: 360_f32)
     palette << U::Shown.new(true)
     @command_palette = palette
   end
@@ -469,6 +577,7 @@ class Garnet::Editor::Workspace
     c.register("workspace.undo", "Undo", category: "Edit", keys: ["mod+z"]) { history(true) }
     c.register("workspace.redo", "Redo", category: "Edit", keys: ["mod+shift+z"]) { history(false) }
     c.register("preview.keep_runtime_values", "Keep Runtime Values of the Selection", category: "Preview") { keep_runtime_values }
+    c.register("preview.with_profile", "Preview with Profile", category: "Preview") { play_with_profile }
     c.register("workspace.command_palette", "Show Command Palette", category: "View", keys: ["mod+shift+p", "mod+k"]) { open_command_palette }
     @plugins.modes.each do |info|
       c.register("workspace.mode.#{info.id}", "Switch to #{info.title}", category: "View") { set_mode(info.id, switch: true) }
@@ -495,6 +604,11 @@ class Garnet::Editor::Workspace
     c.register("scene.toggle_active", "Toggle Active", category: "Scene", keys: ["shift+a"], mode: scenes) { toggle_active }
     c.register("scene.apply_to_source", "Apply Overrides to Source Scene", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && (selection.try { |id| !document.override_origin(id).nil? || document.added?(id) } || false) }) { apply_to_source }
+    c.register("scene.edit_in_context", "Edit Source Scene in Context", category: "Scene", mode: scenes,
+      enabled: -> { !@project_session.nil? && !selection.try { |id| document.override_origin(id) }.nil? }) do
+      selection.try { |id| document.override_origin(id).try { |origin| edit_in_context(origin[0]) } }
+    end
+    c.register("scene.exit_context", "Exit Context", category: "Scene", mode: scenes, enabled: -> { !@editing_context.nil? }) { exit_context }
     c.register("scene.create_prefab", "Make Reusable Scene from Selection", category: "Scene", mode: scenes,
       enabled: -> { !@project_session.nil? && !selected_ids.empty? }) do
       create_prefab(unused_asset_id((selection || "prefab").split('/').last))
@@ -544,15 +658,75 @@ class Garnet::Editor::Workspace
     end
   end
 
+  def ui_world : Garnet::World
+    @ui_world
+  end
+
   def frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : U::Frame
     view = prepare_frame(width, height, pixel_scale, delta)
     viewport.present(view)
     view.frame
   end
 
-  def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
+  private def measure_host_span(name : String, active : Bool, frame_origin : Time::Instant, &)
+    return yield unless active
+    started = Time.instant
+    alloc_before = GC.stats.total_bytes.to_i64
+    result = yield
+    elapsed_ms = (Time.instant - started).total_milliseconds
+    alloc_delta = (GC.stats.total_bytes.to_i64 - alloc_before).clamp(0_i64, Int64::MAX)
+    if elapsed_ms > 0.0 || alloc_delta > 0
+      @live_profiler.add_span(Profiler::SpanInput.new(
+        name, "editor", (started - frame_origin).total_milliseconds, elapsed_ms, 1,
+        Profiler::EDITOR_LANE, allocated_bytes: alloc_delta
+      ))
+    end
+    result
+  end
+
+  # Runs lightweight background polls (jobs, MCP, file watchers, debounced
+  # layout autosave, and scene sync) without triggering UI layout or rendering.
+  def poll_idle : Nil
+    poll_and_sync
+    maybe_autosave_layout
+  end
+
+  # Fingerprint of workspace state relevant to whether a new UI/scene frame
+  # needs to be laid out and presented when no input events arrived.
+  def idle_state_key : UInt64
+    {
+      @ui_world.revision,
+      document.revision,
+      selection_revision,
+      @mode_id,
+      viewport.running?,
+      viewport.scene_time,
+      viewport.tool,
+      viewport.show_grid?,
+      viewport.show_guides?,
+      viewport.show_ui_bounds?,
+      viewport.view2d?,
+      viewport.planar?,
+      viewport.preview_camera?,
+      viewport.debug_view,
+      viewport.camera_state_hash,
+      docks.layout_signature,
+      @hierarchy_dirty,
+      @inspector_dirty,
+      @palette_dirty,
+      @console_dirty,
+      @log_buffer.sequence,
+      view.needs_frame?,
+      jobs_pending?,
+      @sandboxes.any?(&.running?),
+      document.preview.root.world.try(&.structure_revision) || 0_u64,
+    }.hash
+  end
+
+  private def poll_and_sync : Nil
     command { poll_jobs }
     command { poll_background_jobs }
+    poll_player_profile_run
     sync_materials
     apply_pending_material_slots
     poll_code_tools
@@ -563,25 +737,72 @@ class Garnet::Editor::Workspace
       viewport.sync
       sync_preview
     end
+  end
+
+  def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
+    frame_origin = Time.instant
+    profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
+    @ui_world.schedule.profiling = profiling_preview
+    measure_host_span("host.poll_and_sync", profiling_preview, frame_origin) do
+      poll_and_sync
+    end
     viewport.pixel_scale = pixel_scale
     viewport.advance(delta)
     advance_sandboxes(delta.total_seconds)
-    view.advance(delta)
+    measure_host_span("host.view.advance", profiling_preview, frame_origin) do
+      view.advance(delta)
+    end
     diagnostics.measure(:panel_update) do
-      refresh
-      refresh_status_bar
-      refresh_field_tooltip
+      measure_host_span("host.refresh", profiling_preview, frame_origin) do
+        refresh
+        refresh_status_bar
+        refresh_field_tooltip
+        refresh_drag_label
+      end
     end
     # States, bindings, attention and styles, once the panels are current.
     @ui_world.frame(delta.total_seconds.to_f32)
     horizontal, vertical = pixel_scale
-    diagnostics.measure(:layout_and_extract) do
-      viewport.prepare do
-        laid_out = view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32)
-        remember_frame(laid_out)
-        laid_out
+    ext_rev = @ui_external_revision
+    ui_key = ext_rev ? {
+      @ui_world.revision, width, height, horizontal, vertical, mode,
+      docks.active?(:game), docks.active?(:scene),
+      viewport.game.try(&.object_id) || 0_u64, viewport.paused?,
+      viewport.game_resolution, viewport.show_ui_bounds?, ext_rev.call,
+    }.hash : nil
+    presentation = diagnostics.measure(:layout_and_extract) do
+      if ui_key && ui_key == @last_ui_layout_key && !view.needs_frame? &&
+         (prev = @last_presentation) && mode == "scenes" &&
+         docks.active?(:game) && !docks.active?(:scene) &&
+         viewport.running? && !viewport.paused? &&
+         measure_host_span("host.scene.extract_3d", profiling_preview, frame_origin) { viewport.extract_game_only }
+        prev
+      else
+        built = measure_host_span("host.layout", profiling_preview, frame_origin) do
+          viewport.prepare do
+            laid_out = view.layout(width, height, pixel_scale: horizontal == vertical ? horizontal : 0_f32)
+            remember_frame(laid_out)
+            laid_out
+          end
+        end
+        if ext_rev
+          @last_ui_layout_key = {
+            @ui_world.revision, width, height, horizontal, vertical, mode,
+            docks.active?(:game), docks.active?(:scene),
+            viewport.game.try(&.object_id) || 0_u64, viewport.paused?,
+            viewport.game_resolution, viewport.show_ui_bounds?, ext_rev.call,
+          }.hash
+          @last_presentation = built
+        else
+          @last_ui_layout_key = nil
+          @last_presentation = nil
+        end
+        built
       end
     end
+    sample_live_profiler
+    maybe_autosave_layout
+    presentation
   end
 
   def select_node(id : String?) : Nil
@@ -609,6 +830,22 @@ class Garnet::Editor::Workspace
     @nodes.ids = selected
     @nodes.current = selected.last?
     @inspector_dirty = true
+    selected.last?.try { |id| follow_view(id) }
+  end
+
+  # Shows the view that draws node *id*: the 2D view for a node with only a
+  # 2D transform, the 3D view for one with only a 3D transform. A scene
+  # mixing both keeps them in separate views, as Godot does, and selecting
+  # a node (in the Hierarchy, say) switches to its view.
+  private def follow_view(id : String) : Nil
+    types = document.component_types(id)
+    two_d = types.includes?(D::Standard2D::Transform2D.scene_binding.schema.id)
+    three_d = types.includes?(E::Transform::TYPE)
+    if two_d && !three_d && !viewport.view2d?
+      set_view_2d
+    elsif three_d && !two_d && viewport.view2d?
+      set_projection(viewport.planar?)
+    end
   end
 
   private def reveal(id : String?) : Nil
@@ -631,6 +868,7 @@ class Garnet::Editor::Workspace
     # What the command changed there shows as a dot on the mode's tab.
     return if @acting_mode && !switch
     viewport.cancel
+    @file_navigator.close_context_menu
     visible_mode.deactivated
     @mode_views[@mode_id]?.try { |previous| previous << previous[U::Style].with_display(false) }
     @mode_id = id
@@ -692,19 +930,23 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    @dynamic_components.try &.request_stop
+    @dynamic_preview.try &.request_stop
     stop_mcp
+    cancel_player_profile
     @mode_context.try(&.releases?).try(&.close)
     @job_runner.try &.close
     close_sandboxes
     detach_debugger
     stop_language_server
+    @dynamic_components.try &.close
+    @dynamic_components = nil
+    @dynamic_preview.try &.close
+    @dynamic_preview = nil
+    clear_live_frame_snapshots
     @build.try &.close
     @project_session.try &.close
-    if path = @layout_path
-      path = File.expand_path(path)
-      Dir.mkdir_p(File.dirname(path))
-      E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
-    end
+    save_layout
   ensure
     viewport.close
     view.close
@@ -727,6 +969,24 @@ class Garnet::Editor::Workspace
     log(undo ? "Undid scene edit" : "Redid scene edit") if changed
   end
 
+  def select_preview_action(with_profile : Bool) : Nil
+    return if @preview_with_profile == with_profile
+    @preview_with_profile = with_profile
+    build_toolbar
+  end
+
+  def play_with_profile : Nil
+    @preview_with_profile = true
+    @profiling_preview_active = true
+    close_profile_session
+    @last_saved_preview_profile_path = nil
+    @live_profiler.clear
+    begin_live_frame_snapshots
+    @live_profiler.record
+    play
+    log("Started profiled play session")
+  end
+
   def play : Nil
     set_mode("scenes")
     viewport.cancel
@@ -738,11 +998,40 @@ class Garnet::Editor::Workspace
   end
 
   def stop : Nil
+    profiled = @profiling_preview_active
+    @profiling_preview_active = false
     viewport.stop
     reset_preview_sync
-    docks.select(:scene)
-    log("Stopped play session")
+    if profiled
+      @live_profiler.pause
+      @frame_profiler.try(&.enabled = false)
+      @gpu_timings.try(&.enabled = false)
+      if !@live_profiler.empty?
+        save_live_profile_session rescue nil
+      else
+        clear_live_frame_snapshots
+      end
+      log("Stopped profiled play session (#{@live_profiler.size} frames)")
+      set_mode("profiler", switch: true)
+    else
+      docks.select(:scene)
+      log("Stopped play session")
+    end
     build_toolbar
+  end
+
+  # Pixel-space bounds `{x, y, width, height}` of the Game Preview panel for
+  # 2D preview thumbnail capture fallback (when no offscreen 3D game texture exists).
+  def game_panel_pixel_rect(pixel_scale : Tuple(Float32, Float32)) : Tuple(Int32, Int32, Int32, Int32)?
+    bounds = viewport.game_panel[U::Bounds]?.try(&.rect) || return
+    return if bounds.width <= 1_f32 || bounds.height <= 1_f32
+    sx, sy = pixel_scale
+    {
+      (bounds.x * sx).round.to_i32,
+      (bounds.y * sy).round.to_i32,
+      (bounds.width * sx).round.to_i32,
+      (bounds.height * sy).round.to_i32,
+    }
   end
 
   # Returns the running build or player job, if any.
@@ -878,8 +1167,8 @@ class Garnet::Editor::Workspace
     views = U::DockStackState.new([:scene, :game], :scene)
     default_bottom = @placeables.empty? ? :project : :palette
     bottom = U::DockStackState.new([:palette, :project, :console, :runtime, :diagnostics] + @plugin_views.keys, default_bottom)
-    middle = U::DockSplitState.new(views, bottom, 0.70_f32, vertical: true)
-    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, 0.70_f32), 0.19_f32)
+    middle = U::DockSplitState.new(views, bottom, vertical: true, priority: :first, extent: 220_f32)
+    U::DockSplitState.new(tree, U::DockSplitState.new(middle, inspector, priority: :first), priority: :second)
   end
 
   # Reads the compile timings the last build of *profile* wrote (`garnet build --timings`).
@@ -925,7 +1214,7 @@ class Garnet::Editor::Workspace
 
   # The renderer's per-pass GPU timings, or `nil` when its backend cannot
   # measure them. The host sets it from the renderer it creates; the
-  # workspace measures only while the Diagnostics dock is showing.
+  # workspace measures for the Diagnostics dock or an active capture.
   getter gpu_timings : G::GPUTimings?
 
   # Sets `#gpu_timings` and shows them in Diagnostics.
@@ -943,7 +1232,7 @@ class Garnet::Editor::Workspace
   private def sync_gpu_timings : Nil
     timings = @gpu_timings || return
     showing = docks.active?(:diagnostics)
-    timings.enabled = showing
+    timings.enabled = showing || recording_live_profile?
     return unless showing && timings.frames != @gpu_frames_shown
     now = Time.instant
     return if (shown = @gpu_shown_at) && now - shown < GPU_REFRESH
@@ -996,6 +1285,28 @@ class Garnet::Editor::Workspace
       U::Style.new(layout: L::Style.new(padding: 3_f32, shrink: 0_f32), clip: true))
   end
 
+  # A wrapping paragraph label that fills the available width without inflating
+  # an auto-sized sidebar's Yoga minimum content width.
+  private def wrapping_label(text : String, *, muted = false, size = 13_f32) : Entity
+    row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    node = label(text, muted: muted, size: size)
+    node << node[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, padding: 3_f32))
+    row << node
+    row
+  end
+
+  # A flex-wrap row nested inside a shrink-0 container with `basis: 0` so Yoga
+  # wraps items across multiple lines instead of inflating an auto-sized
+  # sidebar's minimum width to the single-line sum of all items.
+  private def wrapping_row(*, padding : Float32 = 2_f32, gap : Float32 = 4_f32) : Tuple(Entity, Entity)
+    holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    inner = U::Widgets.panel(U::Style.new(layout: L::Style.new(
+      direction: :row, wrap: true, padding: padding, gap: gap,
+      grow: 1_f32, basis: L::Length.points(0_f32), min_width: 0_f32, shrink: 0_f32)))
+    holder << inner
+    {holder, inner}
+  end
+
   private def button(text : String, *, marked = false, variant = :command, enabled = true, test_id : String? = nil,
                      element : String? = nil, &block : ->) : Entity
     entity = U::Widgets.button(U::Label.new(text, @font, 13_f32, THEME.color(:foreground)),
@@ -1016,13 +1327,19 @@ class Garnet::Editor::Workspace
     end
     entity << U::Current.new if marked
     state = entity[U::Interactive].state
-    state.on(:click) { |event| event.defer { command { block.call } } }
+    state.on(:click) do |event|
+      event.defer do
+        view.attention.acknowledge(element) if element
+        command { block.call }
+      end
+    end
     entity
   end
 
   private def field(input : U::TextField, name : String, *, grow = 1_f32, test_id : String? = nil) : Entity
     entity = U::Widgets.text_field(input, U::Style.new(
       layout: L::Style.new(height: L::Length.points(27_f32), min_height: L::Length.points(27_f32),
+        min_width: grow > 0_f32 ? L::Length.points(44_f32) : nil,
         padding: 4_f32, grow: grow, shrink: grow == 0_f32 ? 0_f32 : 1_f32),
       background: THEME.color(:background), rounded_clip: false))
     entity << U::Semantics.new(:text_field, name, test_id: test_id)
@@ -1069,6 +1386,15 @@ class Garnet::Editor::Workspace
   end
 
   private def refresh : Nil
+    poll_dynamic_components
+    if @seen_dynamic_revision != @registry.dynamic_revision
+      @seen_dynamic_revision = @registry.dynamic_revision
+      document.refresh_dynamic_schemas if document.dynamic_schemas_stale?
+      if (ns = @new_schema) && (!@registry.schemas.any?(&.id.==(ns.id)) || @registry.removed_dynamic?(ns.id))
+        @new_schema = nil
+      end
+      @inspector_dirty = true
+    end
     if @seen_revision != document.revision
       @seen_revision = document.revision
       @hierarchy_dirty = @inspector_dirty = true
@@ -1090,9 +1416,12 @@ class Garnet::Editor::Workspace
       @filtered = @filter.buffer.text
       @hierarchy_dirty = true
     end
+    sync_context
     if @filtered_assets != @asset_filter.buffer.text
       @filtered_assets = @asset_filter.buffer.text
       build_project
+    else
+      sync_thumbnails
     end
     if @filtered_palette != @palette_filter.buffer.text
       @filtered_palette = @palette_filter.buffer.text
@@ -1122,6 +1451,7 @@ class Garnet::Editor::Workspace
     @toolbar_menus.each &.kill!
     @toolbar_menus.clear
     top = toolbar("Project commands")
+    top << U::BoxStyle.new(fill: TOP_BAR_FILL, bottom: U::Border.new(1_f32, TOP_BAR_BORDER))
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
     top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
     can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
@@ -1138,6 +1468,7 @@ class Garnet::Editor::Workspace
         element: Workspace.mode_tab_element(info.id)) { set_mode(info.id) }
       mode_id = info.id
       tab << U::Badge.new(Workspace.mode_element(mode_id)) { mode_fingerprint(mode_id) }
+      wire_mode_tab_drop(tab, mode_id)
       mode_switch << tab
     end
     top << mode_switch
@@ -1207,6 +1538,10 @@ class Garnet::Editor::Workspace
 
   private def build_scene_tools : Nil
     @scene_tools.children.to_a.each &.kill!
+    if context = @editing_context
+      @scene_tools << label("In #{context[0]}", muted: true, size: 12_f32)
+      @scene_tools << button("Exit Context", variant: :quiet, test_id: "exit-context") { exit_context }
+    end
     if session = @project_session
       scene_name = document.nodes.first.name || session.active_id
       if session.scene_ids.size == 1
@@ -1296,10 +1631,45 @@ class Garnet::Editor::Workspace
     view_options.concat(view_mode_actions)
     view_label += " · #{Workspace.view_mode_title(viewport.debug_view)}" unless viewport.debug_view.lit?
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
-    @scene_tools << button("Preview", variant: @project_session ? :command : :primary, test_id: "play",
+    @scene_tools << build_preview_split_button
+  end
+
+  private def build_preview_split_button : Entity
+    group = tool_group
+    caption = @preview_with_profile ? "Preview + Profile" : "Preview"
+    primary = button(caption, variant: @project_session ? :command : :primary, test_id: "play",
       element: Workspace.command_element("scene.preview")) do
-      viewport.game ? docks.select(:game) : play
+      if viewport.game
+        docks.select(:game)
+      elsif @preview_with_profile
+        play_with_profile
+      else
+        play
+      end
     end
+    group << primary
+
+    divider = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(1_f32),
+      height: L::Length.points(16_f32), shrink: 0_f32), background: THEME.color(:border)))
+    group << divider
+
+    chevron = button("", variant: :quiet, test_id: "preview-mode-menu") { }
+    chevron.delete(U::Caption)
+    chevron << chevron[U::Style].with_layout(L::Style.new(direction: :row, align: :center, justify: :center,
+      width: L::Length.points(22_f32), height: L::Length.points(26_f32), shrink: 0_f32))
+    symbol = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32),
+      height: L::Length.points(5_f32), shrink: 0_f32)))
+    symbol << U::Icon.new(DISCLOSURE_DOWN, :muted)
+    chevron << symbol
+    chevron << U::Semantics.new(:combo_box, "Preview action", test_id: "preview-mode-menu")
+
+    actions = [
+      menu_action(@preview_with_profile ? "Preview" : "✓ Preview") { select_preview_action(false) },
+      menu_action(@preview_with_profile ? "✓ Preview with Profile" : "Preview with Profile") { select_preview_action(true) },
+    ]
+    @toolbar_menus << U::Widgets.dropdown_menu(view.entity, chevron, actions, width: 196_f32)
+    group << chevron
+    group
   end
 
   # The menu and command title of a 3D scene view mode.
@@ -1427,7 +1797,8 @@ class Garnet::Editor::Workspace
       build_toolbar
     end
     @game_tools << button("Step", enabled: viewport.paused?) { viewport.step }
-    @game_tools << button("Stop") { stop }
+    stop_caption = @profiling_preview_active ? "Stop & View Profile" : "Stop"
+    @game_tools << button(stop_caption, marked: @profiling_preview_active, test_id: "stop-preview") { stop }
     @game_tools << spacer
     sizes = {"Fit" => nil, "16:9" => {960, 540}, "4:3" => {640, 480}, "Portrait" => {360, 640}}
     active = sizes.key_for?(viewport.game_resolution) || "Fit"
@@ -1500,6 +1871,8 @@ class Garnet::Editor::Workspace
     @inspector.children.to_a.each &.kill!
     @inspector_menus.each &.kill!
     @inspector_menus.clear
+    @reference_drops.clear
+    @asset_drops.clear
     if @show_import && (session = @project_session)
       show_import_form(session)
       return
@@ -1532,6 +1905,11 @@ class Garnet::Editor::Workspace
           users.each { |reference| @inspector << button(reference) { inspect_asset(reference) } }
         end
         if asset.kind == "scene"
+          placing = session.scenes_placing(asset.reference)
+          unless placing.empty?
+            @inspector << label("Placed in", muted: true)
+            placing.each { |scene| @inspector << button(scene, test_id: "placed-in:#{scene}") { open_scene(scene) } }
+          end
           @inspector << button("Open Scene", test_id: "asset-open") { open_scene(asset.reference) }
           @inspector << button("Place Instance", test_id: "asset-place") { place_asset(asset.reference, V.new) }
         end
@@ -1556,7 +1934,7 @@ class Garnet::Editor::Workspace
     end
     unless id = selection
       @inspector << label("No selection", size: 16_f32)
-      @inspector << label("Select an entity in the scene or hierarchy to edit it.", muted: true)
+      @inspector << wrapping_label("Select an entity in the scene or hierarchy to edit it.", muted: true)
       return
     end
     if @nodes.ids.size > 1
@@ -1608,11 +1986,16 @@ class Garnet::Editor::Workspace
       types.unshift(recent[1])
     end
     revision = document.revision
+    all_dynamic_diags = @registry.dynamic_diagnostics(document)
     types.each do |type|
+      if @registry.removed_dynamic?(type)
+        render_removed_component_card(id, type, revision)
+        next
+      end
       schema = @registry.schema(type)
       section = component_section
       section << Garnet::Name.new(Workspace.component_element(id, type))
-      section << U::Fingerprint.of(authored_values(id, type))
+      section << U::Fingerprint.of({authored_values(id, type), @registry.dynamic_revision})
       heading = inline
       key = {id, type}
       collapsed = @collapsed_components.includes?(key)
@@ -1651,7 +2034,11 @@ class Garnet::Editor::Workspace
       section << heading
       unless collapsed
         if desc = schema.description
-          section << label(desc, muted: true, size: 11_f32)
+          section << wrapping_label(desc, muted: true, size: 11_f32)
+        end
+        node_diags = all_dynamic_diags.select { |d| d.node_id == id && d.component_id == type }
+        unless node_diags.empty?
+          render_dynamic_diagnostics(section, id, type, node_diags, revision)
         end
         if type == E::Transform::TYPE
           inspect_transform(section, id, inherited)
@@ -1663,6 +2050,124 @@ class Garnet::Editor::Workspace
     end
     @extensions.panels(document).each { |panel| @inspector << panel }
     @extensions.commands.each { |id| @inspector << button(id) { @extensions.run(id, document) } }
+  end
+
+  # Applies dynamically loaded project component schemas to the workspace
+  # registry and refreshes open documents + inspector immediately.
+  def sync_dynamic_components(infos : Enumerable(Garnet::Reflect::TypeInfo)) : D::DynamicSyncResult
+    result = if session = @project_session
+               session.sync_dynamic_schemas(infos)
+             else
+               res = @registry.sync_dynamic_schemas(infos)
+               document.refresh_dynamic_schemas if res.changed?
+               res
+             end
+    if result.changed?
+      @seen_dynamic_revision = @registry.dynamic_revision
+      @inspector_dirty = true
+    end
+    result
+  end
+
+  # Latest compile errors reported by the dynamic component loader, if any.
+  def dynamic_component_errors : Array(E::DynamicComponentClient::ErrorDiagnostic)
+    @dynamic_component_errors
+  end
+
+  # Sets a wake callback invoked from the background dynamic-component watcher
+  # whenever schemas or diagnostics arrive (e.g. `-> { window.wake_events }`).
+  def dynamic_components_wake=(callback : Proc(Nil)?) : Proc(Nil)?
+    @dynamic_components.try &.on_wake = callback
+    @dynamic_preview.try &.on_wake = callback
+    callback
+  end
+
+  private def poll_dynamic_components : Nil
+    if bridge = @dynamic_preview
+      bridge.poll_logs do |is_err, msg|
+        if is_err
+          @log.error { msg }
+          @console_dirty = true
+        else
+          log(msg)
+        end
+      end
+    end
+
+    watcher = @dynamic_components
+    return unless watcher
+
+    watcher.poll_logs do |is_err, msg|
+      if is_err
+        @log.error { msg }
+        @console_dirty = true
+      else
+        log(msg)
+      end
+    end
+
+    watcher.poll do |update|
+      @dynamic_component_errors = update.errors
+      update.errors.each do |err|
+        @log.error { "Component error: #{err.formatted}" }
+        @console_dirty = true
+      end
+
+      if update.full_sync
+        result = sync_dynamic_components(update.types)
+        if result.changed?
+          summary = [] of String
+          result.added.each { |cid| summary << "+#{cid}" }
+          result.updated.each { |cid| summary << "~#{cid}" }
+          result.removed.each { |cid| summary << "-#{cid}" }
+          ms = update.elapsed_ms.round(1)
+          log("Components reloaded (tier #{update.tier}, #{ms} ms): #{summary.join(", ")}")
+        elsif update.errors.empty? && !update.types.empty?
+          ms = update.elapsed_ms.round(1)
+          log("Components synced (tier #{update.tier}, #{ms} ms)")
+        end
+      end
+    end
+  end
+
+  private def render_removed_component_card(id : String, type : String, revision : UInt64) : Nil
+    section = component_section
+    section << Garnet::Name.new(Workspace.component_element(id, type))
+    section << U::Fingerprint.of({authored_values(id, type), @registry.dynamic_revision, "removed"})
+    heading = inline
+    heading << label("#{component_name(type)} (Removed in code)", size: 13_f32)
+    heading << spacer
+    heading << button("Remove", variant: :danger, test_id: "remove:#{type}") do
+      structure(expected_revision: revision) { |draft| draft.remove_component(id, type) }
+    end
+    section << heading
+    section << wrapping_label("Component definition was removed from project code. Authored data is preserved until removed.", muted: true, size: 11_f32)
+    raw = document.raw_component_values(id, type)
+    if raw && !raw.empty?
+      raw.each do |k, v|
+        section << wrapping_label("#{k}: #{v.to_json}", muted: true, size: 11_f32)
+      end
+    end
+    @inspector << section
+  end
+
+  private def render_dynamic_diagnostics(section : Entity, id : String, type : String,
+                                         diags : Array(D::DynamicDiagnostic), revision : UInt64) : Nil
+    extra_keys = [] of String
+    diags.each do |diag|
+      section << wrapping_label("Warning: #{diag.message}", muted: true, size: 11_f32)
+      if diag.code == "unknown_property" && (field_key = diag.field)
+        extra_keys << field_key
+      end
+    end
+    unless extra_keys.empty?
+      section << button("Prune removed fields (#{extra_keys.size})", variant: :quiet, test_id: "prune:#{type}") do
+        document.edit_component(type, expected_revision: revision) do |draft|
+          extra_keys.each { |k| draft.unset(id, type, k) }
+        end
+        @inspector_dirty = true
+      end
+    end
   end
 
   private def on_return(control : Entity, &commit : ->) : Nil
@@ -1693,7 +2198,7 @@ class Garnet::Editor::Workspace
           viewport.cancel
           binding.write(JSON::Any.new(number))
         end
-        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(0_f32), gap: 2_f32)))
+        column = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32), min_width: L::Length.points(44_f32), gap: 2_f32)))
         axis_label = %w(X Y Z)[axis]
         if inherited && document.overridden?(id, E::Transform::TYPE, key)
           column << button("#{axis_label} · Reset", variant: :quiet) { viewport.cancel; property.reset }
@@ -1741,6 +2246,23 @@ class Garnet::Editor::Workspace
     end
   end
 
+  # A searchable picker of the nodes entity field *info* may point at:
+  # those with a component of its reference type, or any node.
+  private def entity_picker(info : D::Field, test_id : String, current : Proc(String?), &choose : String? ->) : Entity
+    expected = info.reference_type
+    choices = document.nodes.compact_map do |node|
+      next if expected && document.component_types(node.id).none? { |type| @registry.component_type(type) == expected }
+      E::ReferenceChoice.new(node.id, node.name || node.id, node.name ? node.id : nil)
+    end
+    E::ReferencePicker.new(-> { choices }, current, @font, test_id: test_id, none: !info.required?) do |chosen|
+      command do
+        viewport.cancel
+        @inspector_dirty = true
+        choose.call(chosen)
+      end
+    end.entity
+  end
+
   private def build_batch_inspector(ids : Array(String)) : Nil
     @inspector << label("#{ids.size} entities selected", size: 16_f32)
     revision = document.revision
@@ -1753,23 +2275,55 @@ class Garnet::Editor::Workspace
       section = component_section
       section << label(component_name(type))
       @registry.schema(type).fields.each do |info|
-        next if info.kind.action? || info.kind.entity?
-        properties = ids.map { |id| E::Property.new(document, id, type, info.key) }
-        current = properties.map(&.value).uniq
-        row = inline
-        row << label("Mixed", muted: true, size: 11_f32) if current.size > 1
-        read = value_control(row, info, current.size == 1 ? current.first : nil, "batch:#{type}", info.key)
-        row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
-          value = read.call || raise D::Error.new("Enter a value for #{info.key}")
-          viewport.cancel
-          document.edit_component(type, expected_revision: revision) do |draft|
-            properties.each { |property| property.assign(draft, value) }
-          end
-        end
-        section << row
+        next if info.kind.action? || info.read_only?
+        batch_field(section, ids, type, info)
       end
       @inspector << section
     end
+  end
+
+  # One field of the batch inspector: its value or "Mixed", a control that
+  # sets it on every selected node, and Reset All; each is one undo.
+  private def batch_field(section : Entity, ids : Array(String), type : String, info : D::Field) : Nil
+    set = E::PropertySet.new(document, ids, type, info.key)
+    mixed = set.mixed?
+    row = inline
+    row << field_name(info) if info.kind.entity?
+    row << label("Mixed", muted: true, size: 11_f32).tap { |text| text << U::Semantics.new(:text, "Mixed", test_id: "mixed:#{type}:#{info.key}") } if mixed
+    if info.kind.entity?
+      row << spacer
+      row << label(set.common.try(&.as_s?) || (mixed ? "—" : "None"), size: 12_f32)
+      row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+      section << row
+      reference_drop_zone(row) { |target| set.submit(JSON::Any.new(target)) }
+      section << entity_picker(info, "batch-pick:#{type}:#{info.key}", -> { set.common.try(&.as_s?) }) do |chosen|
+        chosen ? set.submit(JSON::Any.new(chosen)) : set.reset
+      end
+      return
+    end
+    if (count = info.kind.components) && mixed
+      # Axes the nodes share show their value; the others are blank and
+      # keep each node's own value unless one is typed.
+      merged = JSON::Any.new(set.common_components(count).map { |item| item || JSON::Any.new(nil) })
+      read = vector_control(row, info, merged, "batch:#{type}", info.key, "field:batch:#{type}:#{info.key}", count, partial: true)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        typed = read.call.try(&.as_a) || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.update do |old|
+          before = old.try(&.as_a?) || [] of JSON::Any
+          JSON::Any.new(typed.map_with_index { |item, index| item.raw.nil? ? (before[index]? || JSON::Any.new(0.0)) : item })
+        end
+      end
+    else
+      read = value_control(row, info, set.common, "batch:#{type}", info.key)
+      row << button("Set All", test_id: "batch:#{type}:#{info.key}") do
+        value = read.call || raise D::Error.new("Enter a value for #{info.key}")
+        viewport.cancel
+        set.submit(value)
+      end
+    end
+    row << button("Reset All", variant: :quiet, test_id: "batch-reset:#{type}:#{info.key}") { viewport.cancel; set.reset }
+    section << row
   end
 
   private def batch_component_picker(ids : Array(String), revision : UInt64) : Nil
@@ -1962,8 +2516,10 @@ class Garnet::Editor::Workspace
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
     elsif asset_type
       row << field_name(info)
-      row << spacer
-      row << label(current.try(&.as_s?) || "None", size: 12_f32)
+      asset_lbl = label(asset_title(current.try(&.as_s?)), size: 12_f32)
+      asset_lbl << asset_lbl[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: L::Length.points(0_f32),
+        min_width: L::Length.points(48_f32), padding: 3_f32))
+      row << asset_lbl
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
@@ -1974,6 +2530,9 @@ class Garnet::Editor::Workspace
         end
       end
       browse_asset(row, id, type, info, asset_type)
+      show_in_project(row, current.try(&.as_s?), "show-asset:#{type}:#{info.key}")
+      asset_drop_zone(row, asset_type) { |asset| submit_property(property, JSON::Any.new(asset)) }
+      wire_reference_drop(row, property, asset_type)
     else
       commit = ->(val : JSON::Any) do
         if bound = binding
@@ -2032,14 +2591,14 @@ class Garnet::Editor::Workspace
         {"Shadow", [0.24, 0.30, 0.42, 1.0]},
         {"White", [1.0, 1.0, 1.0, 1.0]},
       ]
-      swatch_row = bar
+      holder, swatch_row = wrapping_row(padding: 4_f32, gap: 5_f32)
       presets.each do |(pname, rgba)|
         btn = button(pname, variant: :quiet) do
           submit_property(property, JSON::Any.new(rgba.map { |c| JSON::Any.new(c) }))
         end
         swatch_row << btn
       end
-      section << swatch_row
+      section << holder
     end
     # Scene entity picker for Entity references
     if info.kind.entity?
@@ -2053,31 +2612,36 @@ class Garnet::Editor::Workspace
         @inspector_dirty = true
       end
       section << ent_bar
+      reference_drop_zone(section) { |target| submit_property(property, JSON::Any.new(target)) }
       if @open_entity_picker == picker_key
-        candidates = bar
-        expected = info.reference_type
-        document.nodes.each do |node|
-          next if expected && !document.component_types(node.id).any? { |t| @registry.component_type(t) == expected }
-          candidates << button(node.name || node.id, marked: current.try(&.as_s?) == node.id, variant: :quiet) do
-            @open_entity_picker = nil
-            submit_property(property, JSON::Any.new(node.id))
-          end
+        section << entity_picker(info, "pick:#{type}:#{info.key}", -> { current.try(&.as_s?) }) do |chosen|
+          @open_entity_picker = nil
+          chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
         end
-        section << candidates
       end
     end
     if asset_type
       assets = @registry.asset_ids(asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
-      if assets.size <= 6 || @open_asset_picker == picker_key
-        options = bar
+      if assets.size <= 6
+        holder, options = wrapping_row(padding: 4_f32, gap: 5_f32)
         assets.each do |asset|
           options << button(asset, marked: current.try(&.as_s?) == asset) do
-            @open_asset_picker = nil
             submit_property(property, JSON::Any.new(asset))
           end
         end
-        section << options unless options.children.empty?
+        section << holder unless options.children.empty?
+      elsif @open_asset_picker == picker_key
+        choices = assets.map { |asset| E::ReferenceChoice.new(asset, asset) }
+        picker = E::ReferencePicker.new(-> { choices }, -> { current.try(&.as_s?) }, @font,
+          test_id: "pick:#{type}:#{info.key}", none: !info.required?) do |chosen|
+          command do
+            @open_asset_picker = nil
+            @inspector_dirty = true
+            chosen ? submit_property(property, JSON::Any.new(chosen)) : property.reset
+          end
+        end
+        section << picker.entity
       end
     end
     action_choices(section, id, info, property) if info.kind.action?
@@ -2103,21 +2667,24 @@ class Garnet::Editor::Workspace
                             *, creating = false, on_commit : Proc(JSON::Any, Nil)? = nil,
                             extra_rows : Array(Entity)? = nil, hooks : FieldHooks? = nil) : Proc(JSON::Any?)
     row << field_name(info)
-    # Arrays and records edit structurally where a change can commit;
-    # forms that collect values on submit edit them as JSON.
-    if (info.kind.array? || info.kind.record?) && (commit = on_commit)
+    # Arrays, sets, maps, bitflags, records, and tagged unions edit structurally
+    # where a change can commit; forms that collect values on submit edit as JSON.
+    if (info.kind.array? || info.kind.set? || info.kind.map? || info.kind.bit_flags? || info.kind.record? || info.kind.tagged_union?) && (commit = on_commit)
       return structured_control(row, info, current, "#{namespace}.#{info.key}", commit, extra_rows, hooks)
     end
     test_id = "field:#{namespace}:#{info.key}"
-    if info.kind.boolean? && (info.required? || !current.nil?)
+    if info.kind.boolean?
       initial = current.try(&.as_bool?) || false
+      unset = !info.required? && current.nil?
       control = U::Widgets.checkbox(nil, U::Style.new(layout: L::Style.new(
         width: L::Length.points(24_f32), height: L::Length.points(24_f32), padding: 3_f32, shrink: 0_f32)), checked: initial)
       control << U::Semantics.new(:checkbox, name, test_id: test_id)
-      status = label(initial ? "On" : "Off", muted: !initial, size: 12_f32)
+      status_text = unset ? "Unset" : (initial ? "On" : "Off")
+      status = label(status_text, muted: !initial, size: 12_f32)
       control[U::Interactive].state.on(:click) do |event|
         event.defer do
           val = control[U::Checked].checked?
+          unset = false
           status << U::Caption.new(U::Label.new(val ? "On" : "Off", @font, 12_f32, THEME.color(val ? :foreground : :muted)))
           command { on_commit.call(JSON::Any.new(val)) } if on_commit
         end
@@ -2126,12 +2693,14 @@ class Garnet::Editor::Workspace
       row << control
       row << status
       hooks.try &.show = ->(value : JSON::Any?) do
+        unset = !info.required? && value.nil?
         flag = value.try(&.as_bool?) || false
         control << U::Checked.new(flag)
-        status << U::Caption.new(U::Label.new(flag ? "On" : "Off", @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
+        text_now = unset ? "Unset" : (flag ? "On" : "Off")
+        status << U::Caption.new(U::Label.new(text_now, @font, 12_f32, THEME.color(flag ? :foreground : :muted)))
         nil
       end
-      return -> { JSON::Any.new(control[U::Checked].checked?).as(JSON::Any?) }
+      return -> { unset ? nil.as(JSON::Any?) : JSON::Any.new(control[U::Checked].checked?).as(JSON::Any?) }
     end
 
     if count = info.kind.components
@@ -2145,7 +2714,7 @@ class Garnet::Editor::Workspace
 
     text = field_text(current)
     input = U::TextField.new(text, @font, 12_f32)
-    bounded_slider = !creating && info.kind.number? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
+    bounded_slider = !creating && info.kind.numeric? && (lo = info.minimum) && (hi = info.maximum) && hi > lo
     if bounded_slider && (lo = info.minimum) && (hi = info.maximum)
       cur_f = (current.try { |v| D::Properties.number(v) } || info.default.try { |v| D::Properties.number(v) } || lo).clamp(lo, hi).to_f32
       slider = U::Widgets.slider(cur_f, minimum: lo.to_f32, maximum: hi.to_f32,
@@ -2154,14 +2723,24 @@ class Garnet::Editor::Workspace
       slider << U::Semantics.new(:slider, name, test_id: "slider:#{namespace}:#{info.key}")
       slider[U::Interactive].state.on(:pointer_move) do |event|
         if slider[U::Interactive].state.pressed?
-          event.defer { input.buffer.replace_all(stepped(slider[U::Amount].value.to_f64, info.step).round(3).to_s) }
+          event.defer do
+            val = stepped(slider[U::Amount].value.to_f64, info.step)
+            input.buffer.replace_all(info.kind.integer? ? val.round.to_i64.to_s : val.round(3).to_s)
+          end
         end
       end
       slider[U::Interactive].state.on(:pointer_up) do |event|
         event.defer do
-          v = stepped(slider[U::Amount].value.to_f64, info.step).round(4)
-          input.buffer.replace_all(v.round(3).to_s)
-          command { on_commit.call(JSON::Any.new(v)) } if on_commit
+          v = stepped(slider[U::Amount].value.to_f64, info.step)
+          if info.kind.integer?
+            iv = v.round.to_i64
+            input.buffer.replace_all(iv.to_s)
+            command { on_commit.call(JSON::Any.new(iv)) } if on_commit
+          else
+            fv = v.round(4)
+            input.buffer.replace_all(fv.round(3).to_s)
+            command { on_commit.call(JSON::Any.new(fv)) } if on_commit
+          end
         end
       end
       row << slider
@@ -2191,7 +2770,7 @@ class Garnet::Editor::Workspace
       value = input.buffer.text
       if value.empty? && (!info.kind.text? || (creating && !info.required? && !current))
         nil
-      elsif info.kind.text? || info.kind.asset? || info.kind.entity?
+      elsif info.kind.text? || info.kind.asset? || info.kind.entity? || info.kind.persistent_ref? || info.kind.gameplay_tag? || info.kind.expression?
         JSON::Any.new(value)
       else
         # Numbers, booleans, actions, arrays and records are edited as JSON.
@@ -2210,9 +2789,12 @@ class Garnet::Editor::Workspace
   end
 
   # Edits a vector, color or quaternion as one number field per component.
+  # A field per component of a vector or color. With *partial*, a blank
+  # component reads as null (a multi-object edit keeps each node's value
+  # there) instead of being an error.
   private def vector_control(row : Entity, info : D::Field, current : JSON::Any?, namespace : String, name : String,
                              test_id : String, count : Int32, *, on_commit : Proc(JSON::Any, Nil)? = nil,
-                             hooks : FieldHooks? = nil) : Proc(JSON::Any?)
+                             hooks : FieldHooks? = nil, partial : Bool = false) : Proc(JSON::Any?)
     values = current.try(&.as_a?) || [] of JSON::Any
     if info.kind.color?
       swatch = values.map { |item| item.as_f? || item.as_i64?.try(&.to_f64) || 0.0 }
@@ -2233,7 +2815,7 @@ class Garnet::Editor::Workspace
     inputs = Array(U::TextField).new
     controls = Array(Entity).new
     count.times do |index|
-      raw_v = values[index]?.try { |v| D::Properties.number(v).try(&.round(3).to_s) || v.to_json } || ""
+      raw_v = values[index]?.try { |v| v.raw.nil? ? "" : (D::Properties.number(v).try(&.round(3).to_s) || v.to_json) } || ""
       input = U::TextField.new(raw_v, @font, 12_f32)
       control = field(input, "#{name}[#{index}]", test_id: "#{test_id}:#{index}")
       row << control
@@ -2260,6 +2842,7 @@ class Garnet::Editor::Workspace
         nil
       else
         JSON::Any.new(texts.map_with_index do |text, index|
+          next JSON::Any.new(nil) if partial && text.empty?
           number = text.to_f64? || raise D::Error.new("Enter a number for #{info.key}[#{index}]")
           JSON::Any.new(number)
         end)
@@ -2282,21 +2865,22 @@ class Garnet::Editor::Workspace
                              *, on_commit : Proc(JSON::Any, Nil)? = nil,
                              extra_rows : Array(Entity)? = nil) : Proc(JSON::Any?)
     choice = current.try(&.as_s?)
+    options = info.options || [] of String
     if extra_rows
       row << spacer
-      pills = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, padding: 2_f32, gap: 4_f32, shrink: 0_f32, wrap: true)))
-      info.options.not_nil!.each do |option|
+      holder, pills = wrapping_row(padding: 2_f32, gap: 4_f32)
+      options.each do |option|
         pretty = option.gsub('_', ' ').split.map(&.capitalize).join(' ')
         pills << button(pretty, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
           choice = option
           on_commit.try &.call(JSON::Any.new(option))
         end
       end
-      extra_rows << pills
+      extra_rows << holder
     else
       shown = label(current.try(&.as_s?) || "Unset", size: 12_f32)
       row << shown
-      info.options.not_nil!.each do |option|
+      options.each do |option|
         row << button(option, marked: option == choice, variant: :quiet, test_id: "#{test_id}:#{option}") do
           choice = option
           shown << U::Caption.new(U::Label.new(option, @font, 12_f32, THEME.color(:foreground)))
@@ -2320,6 +2904,45 @@ class Garnet::Editor::Workspace
   # How a field shows *value* in a text box.
   private def field_text(value : JSON::Any?) : String
     value.try { |given| given.raw.nil? ? "" : (given.as_s? || given.to_json) } || ""
+  end
+
+  # Lets a hierarchy row dropped on *zone* set an entity reference: the
+  # block gets the dropped node's ID.
+  private def reference_drop_zone(zone : Entity, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @reference_drops << {zone, assign}
+  end
+
+  # Lets a Project dock asset of *kind* dropped on *zone* set an asset
+  # field: the block gets the asset's reference.
+  private def asset_drop_zone(zone : Entity, kind : String, &assign : String ->) : Nil
+    zone << U::Bounds.new
+    @asset_drops << {zone, kind, assign}
+  end
+
+  # What dropping an asset of *kind* at window point *x*, *y* sets, if it
+  # is over an asset field of that kind.
+  private def asset_drop_at(x : Float32, y : Float32, kind : String) : Proc(String, Nil)?
+    @asset_drops.each do |(zone, wanted, assign)|
+      next unless wanted == kind
+      rect = zone[U::Bounds]?.try(&.rect) || next
+      return assign if rect.x <= x < rect.x + rect.width && rect.y <= y < rect.y + rect.height
+    end
+  end
+
+  # How an asset field shows asset *reference*: its file name when the
+  # project has it (an unnamed asset's reference is its GUID), else the
+  # reference itself.
+  private def asset_title(reference : String?) : String
+    return "None" unless reference
+    @project_session.try(&.database.entry?(reference)).try { |entry| File.basename(entry.path) } || reference
+  end
+
+  # A button that shows asset *reference* in the Project dock, when the
+  # project has it.
+  private def show_in_project(row : Entity, reference : String?, test_id : String) : Nil
+    return unless reference && @project_session.try(&.database.entry?(reference))
+    row << button("Show", variant: :quiet, test_id: test_id) { reveal_asset(reference) }
   end
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
@@ -2615,35 +3238,36 @@ class Garnet::Editor::Workspace
   @asset_kind : String?
   @asset_grid = true
   @project_menus = [] of Entity
-  @thumbnails = {} of String => G::Texture?
+  @project_thumbnails = 0_u64
+  @own_thumbnails : E::ThumbnailCache?
 
   # The asset browser: folders, a kind filter, and the assets of the open
   # folder (or every match while searching) as a thumbnail grid or a list.
+  # The search box takes the library's query language
+  # (`Content::AssetQuery`: words, `kind:`, `ext:`, `in:`, `uses:`,
+  # `usedby:`, `is:`, `-` to negate), as the Assets mode does.
   private def build_project : Nil
     @project_entries.children.to_a.each &.kill!
     @project_menus.each &.kill!
     @project_menus.clear
+    @project_thumbnails = project_thumbnails.revision
     if session = @project_session
       database = session.database
-      query = @filtered_assets.downcase
+      query = @filtered_assets.strip
       entries = database.entries.sort_by(&.path)
       @project_entries << asset_toolbar(entries.map(&.kind).uniq.sort!)
-      if query.empty?
-        asset_folders(entries).each do |folder|
-          @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
-            @asset_folder = folder
-            build_project
-          end
-        end
-      end
-      visible = entries.select do |asset|
-        next false if (kind = @asset_kind) && asset.kind != kind
-        if query.empty?
-          asset_dir(asset.path) == @asset_folder
-        else
-          asset.reference.downcase.includes?(query) || asset.path.downcase.includes?(query) || asset.kind.includes?(query)
-        end
-      end
+      visible = if query.empty?
+                  asset_folders(database).each do |folder|
+                    @project_entries << button("▸ #{File.basename(folder)}", variant: :quiet, test_id: "asset-folder:#{folder}") do
+                      @asset_folder = folder
+                      build_project
+                    end
+                  end
+                  entries.select { |asset| asset_dir(asset.path) == @asset_folder }
+                else
+                  asset_matches(database, query)
+                end
+      visible.select! { |asset| asset.kind == @asset_kind } if @asset_kind
       if @asset_grid
         grid = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
         visible.each { |asset| grid << asset_tile(database, asset) }
@@ -2656,6 +3280,38 @@ class Garnet::Editor::Workspace
     elsif sample = @sample_asset
       @project_entries << asset_row(sample[0], sample[1], true, test_id: "asset:#{sample[0].split('.').last}")
     end
+  end
+
+  # The assets matching search *query*, or none (and why) when the query
+  # is not valid.
+  private def asset_matches(database : Content::AssetDatabase, query : String) : Array(Content::AssetDatabase::Entry)
+    database.find(query)
+  rescue error : ArgumentError
+    message = error.message || "Invalid search"
+    @project_entries << label(message, muted: true, size: 12_f32).tap do |text|
+      text << U::Semantics.new(:text, message, test_id: "asset-search-error")
+    end
+    [] of Content::AssetDatabase::Entry
+  end
+
+  # Searches the Project dock's assets for *query* (see `#build_project`),
+  # as typing in its search box does.
+  def asset_search(query : String) : Nil
+    @asset_filter.buffer.replace_all(query)
+  end
+
+  # Asset thumbnails, made in the background and shared with the other
+  # modes (`Context#thumbnails`).
+  private def project_thumbnails : E::ThumbnailCache
+    @mode_context.try(&.thumbnails) || (@own_thumbnails ||= E::ThumbnailCache.new(job_runner))
+  end
+
+  # Rebuilds the asset browser (and an inspected asset) when thumbnails
+  # it waits for are ready.
+  private def sync_thumbnails : Nil
+    return if project_thumbnails.revision == @project_thumbnails
+    build_project
+    @inspector_dirty = true if @asset_selected
   end
 
   # The open folder's path, the kind filter and the grid/list switch.
@@ -2687,14 +3343,9 @@ class Garnet::Editor::Workspace
   end
 
   # The folders directly inside the open folder.
-  private def asset_folders(entries : Array(Content::AssetDatabase::Entry)) : Array(String)
+  private def asset_folders(database : Content::AssetDatabase) : Array(String)
     prefix = @asset_folder.empty? ? "" : "#{@asset_folder}/"
-    entries.compact_map do |asset|
-      next unless asset.path.starts_with?(prefix)
-      rest = asset.path[prefix.size..]
-      slash = rest.index('/') || next
-      "#{prefix}#{rest[0, slash]}"
-    end.uniq.sort!
+    database.folders.select { |folder| folder.starts_with?(prefix) && !folder.lchop(prefix).includes?('/') }
   end
 
   private def asset_dir(path : String) : String
@@ -2714,14 +3365,8 @@ class Garnet::Editor::Workspace
     caption = label(File.basename(asset.path), size: 11_f32)
     caption << caption[U::Style].with_layout(L::Style.new(width: L::Length.points(THUMBNAIL_SIZE + 14)))
     tile << caption
-    if asset.kind == "scene"
-      tile[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(reference, point) } }
-        end
-      end
-    end
+    tile << U::BoxStyle.new(fill: :accent, radius: 4_f32) if reference == @revealed_asset
+    wire_asset_drag(tile, reference, asset.kind)
     tile
   end
 
@@ -2733,8 +3378,11 @@ class Garnet::Editor::Workspace
       scale = size / {texture.width, texture.height}.max
       w, h = texture.width * scale, texture.height * scale
       drawing = G::Drawing.record do |canvas|
-        canvas.translate((size - w) / 2, (size - h) / 2)
-        canvas.draw_image(G::TextureRegion.new(texture), w, h)
+        canvas.save do
+          canvas.translate((size - w) / 2, (size - h) / 2)
+          canvas.draw_image(G::TextureRegion.new(texture), w, h)
+        end
+        E::AudioThumbnail.paint_badge(canvas, size, size, asset.kind, asset.path)
       end
       picture = U::Widgets.picture(drawing, style)
       picture << U::Semantics.new(:image, "#{asset.reference} thumbnail", test_id: "thumbnail:#{asset.reference}")
@@ -2748,17 +3396,10 @@ class Garnet::Editor::Workspace
     end
   end
 
-  # The decoded thumbnail of *asset*, cached by its revision and settings;
-  # nil when its importer makes none or it fails to import.
+  # The thumbnail of *asset*, or nil while it is being made or when its
+  # importer makes none (see `ThumbnailCache`).
   private def thumbnail(database : Content::AssetDatabase, asset : Content::AssetDatabase::Entry) : G::Texture?
-    key = "#{asset.guid}:#{asset.revision}:#{asset.settings.to_json}"
-    return @thumbnails[key] if @thumbnails.has_key?(key)
-    @thumbnails[key] = begin
-      database.thumbnail(asset.reference).try { |bytes| G::Thumbnail.decode(bytes) }.try { |image| G::Texture.new(image) }
-    rescue error
-      log("No thumbnail for #{asset.reference}: #{error.message}")
-      nil
-    end
+    project_thumbnails.texture(database, asset.reference)
   end
 
   # The asset's import settings, from its importer's fields; a change
@@ -2804,6 +3445,21 @@ class Garnet::Editor::Workspace
     report(error)
   end
 
+  # Shows asset *reference* in the Project dock without changing the
+  # selection: opens its folder, clears the search and kind filter, and
+  # marks its tile.
+  def reveal_asset(reference : String) : Nil
+    session = @project_session || return
+    entry = session.database.entry?(reference) || return
+    @asset_folder = asset_dir(entry.path)
+    @asset_kind = nil
+    @revealed_asset = entry.reference
+    @asset_filter.buffer.replace_all("")
+    @filtered_assets = ""
+    docks.select(:project)
+    build_project
+  end
+
   # Shows asset *id* in the inspector.
   def inspect_asset(id : String) : Nil
     select_node(nil)
@@ -2822,15 +3478,23 @@ class Garnet::Editor::Workspace
       entry << spacer
       entry << label(kind.capitalize, muted: true, size: 12_f32)
     end
-    if scene
-      entry[U::Interactive].state.on(:pointer_up) do |event|
-        if point = viewport.drop_point(event.x, event.y)
-          event.prevent_default
-          event.defer { command { place_asset(id, point) } }
-        end
+    wire_asset_drag(entry, id, kind || (scene ? "scene" : ""))
+    entry
+  end
+
+  # Dragging asset *reference* (of *kind*) out of the Project dock: onto
+  # an inspector asset field of its kind sets the field; a scene dropped on
+  # the Scene view is placed there.
+  private def wire_asset_drag(entity : Entity, reference : String, kind : String) : Nil
+    entity[U::Interactive].state.on(:pointer_up) do |event|
+      if assign = asset_drop_at(event.x, event.y, kind)
+        event.prevent_default
+        event.defer { command { assign.call(reference) } }
+      elsif kind == "scene" && (point = viewport.drop_point(event.x, event.y))
+        event.prevent_default
+        event.defer { command { place_asset(reference, point) } }
       end
     end
-    entry
   end
 
   private def place_asset(asset : String, point : V) : Nil
@@ -2873,17 +3537,121 @@ class Garnet::Editor::Workspace
     @console_dirty = true
   end
 
-  # The saved layout: the docks and the viewport's snap, space and pivot
-  # settings.
+  # Writes the persisted workspace layout file immediately when `@layout_path` is set.
+  def save_layout : Nil
+    @layout_dirty_at = nil
+    @last_layout_signature = current_layout_signature
+    return unless path = @layout_path
+    path = File.expand_path(path)
+    Dir.mkdir_p(File.dirname(path))
+    E.write_atomic(path) { |file| file.puts(layout_json.to_pretty_json) }
+  rescue IO::Error
+  end
+
+  private def maybe_autosave_layout : Nil
+    return unless @layout_path
+    sig = current_layout_signature
+    if @last_layout_signature.nil?
+      @last_layout_signature = sig
+      return
+    end
+    if sig != @last_layout_signature
+      @last_layout_signature = sig
+      @layout_dirty_at = Time.instant
+    elsif (dirty_at = @layout_dirty_at) && (Time.instant - dirty_at) >= 400.milliseconds
+      save_layout
+    end
+  end
+
+  private def current_layout_signature : UInt64
+    hasher = Crystal::Hasher.new
+    hasher = docks.layout_signature.hash(hasher)
+    hasher = code_layout_signature.hash(hasher)
+    @plugins.modes.each do |info|
+      hasher = info.id.hash(hasher)
+      hasher = info.mode.layout_signature.hash(hasher)
+    end
+    hasher.result
+  end
+
+  private def code_layout_signature : UInt64
+    left_ext = @code_workspace[U::SplitExtent]?.try(&.value)
+    right_ext = @code_body[U::SplitExtent]?.try(&.value)
+    left_collapsed = !@file_navigator.entity[U::Collapsed]?.nil?
+    right_collapsed = !@code_side_panel.entity[U::Collapsed]?.nil?
+    {left_ext, right_ext, left_collapsed, right_collapsed}.hash
+  end
+
+  # The saved layout: the docks, code and mode panel layouts, and the
+  # viewport's snap, space and pivot settings.
   private def layout_json : JSON::Any
-    JSON::Any.new({
-      "docks"      => dock_json(docks.snapshot),
-      "snap"       => JSON.parse(viewport.snap_settings.to_json),
-      "space"      => JSON::Any.new(viewport.space.to_s.downcase),
-      "pivot"      => JSON::Any.new(viewport.pivot.to_s.downcase),
-      "session"    => session_json,
-      "visibility" => visibility_json,
-    })
+    fields = {
+      "docks"       => dock_json(docks.snapshot),
+      "code_layout" => code_layout_json,
+      "snap"        => JSON.parse(viewport.snap_settings.to_json),
+      "space"       => JSON::Any.new(viewport.space.to_s.downcase),
+      "pivot"       => JSON::Any.new(viewport.pivot.to_s.downcase),
+      "session"     => session_json,
+      "visibility"  => visibility_json,
+    }
+    modes = modes_layout_json
+    fields["modes_layout"] = modes unless modes.as_h.empty?
+    JSON::Any.new(fields)
+  end
+
+  private def code_layout_json : JSON::Any
+    fields = {
+      "left_collapsed"  => JSON::Any.new(!@file_navigator.entity[U::Collapsed]?.nil?),
+      "right_collapsed" => JSON::Any.new(!@code_side_panel.entity[U::Collapsed]?.nil?),
+    }
+    if ext = @code_workspace[U::SplitExtent]?.try(&.value)
+      fields["left_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    if ext = @code_body[U::SplitExtent]?.try(&.value)
+      fields["right_extent"] = JSON::Any.new(ext.to_f64)
+    end
+    JSON::Any.new(fields)
+  end
+
+  private def modes_layout_json : JSON::Any
+    saved = {} of String => JSON::Any
+    @pending_modes_layout.each { |id, value| saved[id] = value }
+    @plugins.modes.each do |info|
+      if state = info.mode.layout_state
+        saved[info.id] = state
+      end
+    end
+    JSON::Any.new(saved)
+  end
+
+  private def restore_code_layout(layout : JSON::Any) : Nil
+    return unless code = layout["code_layout"]?.try(&.as_h?)
+    if ext = code["left_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_workspace.delete(U::Amount) if @code_workspace[U::Amount]?
+      @code_workspace << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    if ext = code["right_extent"]?.try(&.as_f?).try(&.to_f32)
+      @code_body.delete(U::Amount) if @code_body[U::Amount]?
+      @code_body << U::SplitExtent.new(ext) if ext.finite? && ext >= 0_f32
+    end
+    unless (collapsed = code["left_collapsed"]?.try(&.as_bool?)).nil?
+      files = @file_navigator.entity
+      collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
+    end
+    unless (collapsed = code["right_collapsed"]?.try(&.as_bool?)).nil?
+      @code_pane.set_side_panel_open(!collapsed)
+    end
+  end
+
+  private def restore_modes_layout(layout : JSON::Any) : Nil
+    return unless modes = layout["modes_layout"]?.try(&.as_h?)
+    modes.each do |id, state|
+      if @mode_context && (info = @plugins.mode?(id))
+        info.mode.restore_layout_state(state)
+      else
+        @pending_modes_layout[id] = state
+      end
+    end
   end
 
   private def dock_json(state : U::DockState) : JSON::Any
@@ -2892,8 +3660,21 @@ class Garnet::Editor::Workspace
       JSON::Any.new({"panels" => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
                      "active" => JSON::Any.new(state.active.to_s), "collapsed" => JSON::Any.new(state.collapsed?)})
     when U::DockSplitState
-      JSON::Any.new({"first" => dock_json(state.first), "second" => dock_json(state.second),
-                     "ratio" => JSON::Any.new(state.ratio.to_f64), "vertical" => JSON::Any.new(state.vertical?)})
+      fields = {
+        "first"    => dock_json(state.first),
+        "second"   => dock_json(state.second),
+        "vertical" => JSON::Any.new(state.vertical?),
+      }
+      if ratio = state.ratio
+        fields["ratio"] = JSON::Any.new(ratio.to_f64)
+      end
+      if extent = state.extent
+        fields["extent"] = JSON::Any.new(extent.to_f64)
+      end
+      unless state.priority.none?
+        fields["priority"] = JSON::Any.new(state.priority.to_s.downcase)
+      end
+      JSON::Any.new(fields)
     else
       raise ArgumentError.new("Unknown dock layout")
     end
@@ -2904,11 +3685,18 @@ class Garnet::Editor::Workspace
       layout = JSON.parse(File.read(path))
       # Layouts written before the snap settings hold just the docks.
       docks_json = layout["docks"]? || layout
-      restore_tool_settings(layout) if layout["docks"]?
-      restore_visibility(layout) if layout["docks"]?
+      if layout["docks"]?
+        restore_tool_settings(layout)
+        restore_visibility(layout)
+        restore_code_layout(layout)
+        restore_modes_layout(layout)
+      end
       state = read_dock(docks_json)
       added = (PANELS + @plugin_views.keys) - layout_panels(state)
       docks.restore(add_docks(state, added))
+      # Always open Scenes on the Scene viewport rather than a stale Game tab
+      # saved from an earlier preview session.
+      docks.select(:scene) if viewport.game.nil?
     end
   rescue error : ArgumentError | JSON::ParseException | KeyError | TypeCastError | IO::Error
     docks.restore(default_layout)
@@ -2938,7 +3726,8 @@ class Garnet::Editor::Workspace
       return state unless state.panels.includes?(:project)
       U::DockStackState.new(state.panels.to_a + added, state.active, collapsed: state.collapsed?)
     when U::DockSplitState
-      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio, vertical: state.vertical?)
+      U::DockSplitState.new(add_docks(state.first, added), add_docks(state.second, added), state.ratio,
+        vertical: state.vertical?, priority: state.priority, extent: state.extent)
     else
       state
     end
@@ -2950,8 +3739,15 @@ class Garnet::Editor::Workspace
       U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s) }, panel_id(state["active"].as_s),
         collapsed: state["collapsed"]?.try(&.as_bool) || false)
     else
+      ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
+      extent = state["extent"]?.try(&.as_f?).try(&.to_f32)
+      priority = case state["priority"]?.try(&.as_s?)
+                 when "first"  then U::SplitPriority::First
+                 when "second" then U::SplitPriority::Second
+                 else               U::SplitPriority::None
+                 end
       U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
-        state["ratio"].as_f.to_f32, vertical: state["vertical"].as_bool)
+        ratio, vertical: state["vertical"].as_bool, priority: priority, extent: extent)
     end
   end
 
@@ -2965,7 +3761,6 @@ require "./attention"
 require "./style"
 require "./workbench"
 require "./inspector_fields"
-require "./data_view"
 require "./preview_runtime"
 require "./prefab_view"
 require "./editor_session"
@@ -2973,8 +3768,12 @@ require "./code_tools"
 require "./multi_scene"
 require "./workspace_hierarchy"
 require "./workspace_tabs"
+require "./reference_picker"
+require "./workspace_asset_drag"
 require "./material_view"
-require "./materials_mode"
+require "./profile_sessions"
+require "./document_target"
+require "./assets_mode"
 require "./profiler_mode"
 require "./transaction_view"
 require "./jobs_view"

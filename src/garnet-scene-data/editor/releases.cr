@@ -69,11 +69,13 @@ module Garnet::Editor
         true
       end
 
-      # Stops the process (the build, or the player it runs).
+      # Stops the process (the build, or the player it runs). Profiling runs
+      # get a graceful termination signal so the player can flush its `.gprof`
+      # session on exit.
       protected def stop : Nil
         @lock.synchronize do
           process = @process || return
-          process.terminate(graceful: false) unless process.terminated?
+          process.terminate(graceful: @kind == "profile") unless process.terminated?
         rescue RuntimeError
         end
       end
@@ -370,11 +372,18 @@ module Garnet::Editor
         if log && File.file?(log)
           progress.message = File.read(log).scrub.lines.reverse!.find(&.presence).try(&.strip)
         end
-        sleep 100.milliseconds
+        watch_pause
       end
       return unless stopped || progress.cancelled?
       cancelled.call
       progress.check!
+    end
+
+    # Pauses the watch loop for 100 ms. `JobRunner` runs jobs inside Crystal
+    # execution contexts (`Garnet::Jobs` or `Garnet::OwnerThread`), so fiber
+    # `sleep` works safely across all native platforms.
+    private def watch_pause : Nil
+      sleep 100.milliseconds
     end
 
     private def watch(run : Run, progress : JobProgress) : Nil

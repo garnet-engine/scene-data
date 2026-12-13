@@ -146,6 +146,35 @@ module Garnet::Editor
       editor.close_sandbox(stage)
     end
 
+    # A panel showing *stage* through its camera, for a mode's own layout
+    # (see `Workspace#sandbox_view`).
+    def sandbox_view(stage : SandboxStage, gizmo : SandboxGizmo? = nil) : Garnet::Entity
+      editor.sandbox_view(stage, gizmo)
+    end
+
+    # The image file at *path* as a texture, if this editor can decode it.
+    def load_image(path : String) : Graphics::Texture?
+      editor.load_image(path)
+    end
+
+    # The problems the discovered `Validator`s find in the open project's
+    # assets (see `AssetValidation`), after the session's own: while the
+    # latest refresh of the project failed (an asset names one that doesn't
+    # exist, a scene no longer builds), the session keeps the last good
+    # library, and that failure leads the list (domain `"assets"`, code
+    # `import_blocked`). Raises `ArgumentError` without a project.
+    def asset_problems : Array(AssetProblem)
+      database = assets || raise ArgumentError.new("Validating assets needs an open project")
+      problems = AssetValidation.run(database, @plugins)
+      session.try(&.import_error).try do |error|
+        failure = error.as?(ImportFailure)
+        message = "The project's assets didn't refresh: #{error.message}"
+        problems.unshift(AssetProblem.new("editor.session", "assets", "import_blocked", :error, message,
+          failure.try(&.path) || "", asset: failure.try(&.reference)))
+      end
+      problems
+    end
+
     # The value of *key* on settings page *page*, or the field's default.
     def setting(page : String, key : String) : JSON::Any?
       @settings[page, key] || @contributions.settings_pages.find(&.id.==(page)).try do |found|
@@ -308,6 +337,23 @@ module Garnet::Editor
     def history_document : String?
       nil
     end
+
+    # Persisted panel sizing and collapsed state for this mode, written to
+    # `.garnet/workspace.json` under `"modes_layout"`.
+    def layout_state : JSON::Any?
+      nil
+    end
+
+    # Restores a previously saved `#layout_state` payload. Modes that build
+    # their UI lazily retain the payload until `#build` runs.
+    def restore_layout_state(state : JSON::Any) : Nil
+    end
+
+    # Cheap fingerprint of the mode's live panel sizing/collapsed state for
+    # debounced layout auto-saving.
+    def layout_signature : UInt64
+      0_u64
+    end
   end
 
   # Base class of every plugin kind (see `PluginKind` and `Plugin`). Plugins
@@ -469,7 +515,8 @@ module Garnet::Editor
     end
 
     # Builds a `SceneData::DocumentRegistry` with the built-in kinds (`"data"`,
-    # `"material"`) plus every kind registered by discovered `DocumentPlugin`s.
+    # `"material"`, `"anim"`, `"animgraph"`) plus every kind registered by
+    # discovered `DocumentPlugin`s.
     def document_registry : SceneData::DocumentRegistry
       registry = SceneData::DocumentRegistry.default
       plugins(DocumentPlugin).each(&.register(registry))
@@ -501,3 +548,7 @@ module Garnet::Editor
     end
   end
 end
+
+require "./asset_validation"
+require "./asset_previewers"
+require "./asset_drag"

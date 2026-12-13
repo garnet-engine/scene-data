@@ -2,6 +2,7 @@ require "./project"
 require "./transactions"
 require "./import_settings"
 require "./jobs"
+require "./asset_library"
 require "./build_profile_document"
 
 module Garnet::Editor
@@ -31,12 +32,15 @@ module Garnet::Editor
     @data_files = {} of String => DataFile
     @asset_files = {} of String => AssetFile
     @sidecar_files = {} of String => SidecarFile
+    @library_file : AssetLibraryFile?
+    # The file revisions of scenes closed since the last import.
+    @closed_revisions = {} of String => String
     @profile_files = {} of String => BuildProfileFile
     @reimport_requested = false
     # Why the last background import failed outright, until one publishes.
     getter import_error : Exception?
     @artifacts : Artifacts
-    @worker : Thread?
+    @worker : Garnet::OwnerThread?
     record Candidate, project : Project, registry : SceneData::Registry, database : Content::AssetDatabase
     private record ImportResult, candidate : Candidate, artifacts : Artifacts
     @result : ImportResult | Exception | Nil
@@ -130,15 +134,31 @@ module Garnet::Editor
       end
     end
 
+    # The scenes that place scene asset *asset* directly, as of the last
+    # import (`Content::AssetDatabase#used_by`), sorted.
+    def scenes_placing(asset : String) : Array(String)
+      return [] of String unless @database.entry?(asset)
+      @database.used_by(asset).select(&.kind.==("scene")).map(&.reference).sort!
+    end
+
     # The asset path of asset *id* in the asset database.
     def asset_path(id : String) : String
       @database.entry(id).path
     end
 
-    # Closes a saved scene. The last open scene stays open.
-    def close_scene(id : String) : Nil
+    # Closes scene *id*. One with unsaved changes stays open (and this
+    # raises) unless *discard* is set, which drops them and their recovery
+    # draft. The last open scene stays open.
+    def close_scene(id : String, *, discard : Bool = false) : Nil
       return if @scenes.size == 1
-      raise IO::Error.new("Save #{id} before closing it") if @scenes[id].dirty?
+      scene = @scenes[id]
+      if scene.dirty?
+        raise IO::Error.new("Save #{id} before closing it") unless discard
+        scene.discard_recovery
+      end
+      # Its file may be newer than the last import if it was saved; it can
+      # reopen from the file until the next import.
+      @closed_revisions[id] = scene.disk_revision
       @scenes.delete(id)
       @active_id = @scenes.first_key if @active_id == id
     end
@@ -152,6 +172,7 @@ module Garnet::Editor
       @data_files.each_value { |file| files << file }
       @asset_files.each_value { |file| files << file }
       @sidecar_files.each_value { |file| files << file }
+      @library_file.try { |file| files << file }
       Editor.save_files(files)
     end
 
@@ -181,6 +202,7 @@ module Garnet::Editor
     def document(id : String) : EditableFile
       return build_profile(id) if CLI::BuildProfile.id_of(id)
       return import_settings(id) if sidecar_entry?(id)
+      return asset_library if id == AssetLibraryDocument::FILE
       entry = @database.entry(id)
       if DATA_KINDS.includes?(entry.kind)
         data(entry.reference)
@@ -195,13 +217,36 @@ module Garnet::Editor
       if entry = sidecar_entry?(id)
         return @sidecar_files[entry.path + Content::AssetDatabase::SIDECAR]?
       end
+      return @library_file if id == AssetLibraryDocument::FILE
       reference = @database.entry?(id).try(&.reference) || id
       @data_files[reference]? || @asset_files[reference]?
     end
 
     # Lists the references of open non-scene editable asset documents.
     def document_ids : Array(String)
-      (@data_files.keys + @asset_files.keys + @sidecar_files.keys + @profile_files.keys).uniq
+      ids = @data_files.keys + @asset_files.keys + @sidecar_files.keys + @profile_files.keys
+      ids << AssetLibraryDocument::FILE if @library_file
+      ids.uniq
+    end
+
+    # The project's import presets and collections (`garnet.assets.json`,
+    # see `AssetLibraryDocument`), opened on first use; its reference
+    # `AssetLibraryDocument::FILE` works wherever a document reference
+    # does. Preset settings are checked by the current asset database's
+    # importers.
+    def asset_library : AssetLibraryFile
+      @library_file ||= begin
+        path = @project.local_path(AssetLibraryDocument::FILE)
+        text = File.file?(path) ? File.read(path) : "{}"
+        AssetLibraryFile.new(path, library_type.open(@registry, text).as(AssetLibraryDocument))
+      end
+    end
+
+    private def library_type : AssetLibraryType
+      AssetLibraryType.new(->(kind : String, settings : JSON::Any) do
+        importer = @database.importer?(kind) || raise ArgumentError.new("No importer for kind #{kind}")
+        importer.validate_settings(settings)
+      end)
     end
 
     # Opens saved build profile *reference* (`release/profiles/<id>.profile.json`,
@@ -290,6 +335,11 @@ module Garnet::Editor
 
     # Closes a saved editable asset document.
     def close_document(id : String) : Nil
+      if id == AssetLibraryDocument::FILE
+        raise IO::Error.new("Save #{id} before closing it") if @library_file.try(&.dirty?)
+        @library_file = nil
+        return
+      end
       if CLI::BuildProfile.id_of(id)
         raise IO::Error.new("Save #{id} before closing it") if @profile_files[id]?.try(&.dirty?)
         @profile_files.delete(id)
@@ -471,6 +521,7 @@ module Garnet::Editor
         @added = nil
       end
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
+      @closed_revisions.clear
       @data_files = data_files
       @asset_files = asset_files
       # Import settings reopen from the new sidecars when next asked for.
@@ -500,6 +551,7 @@ module Garnet::Editor
 
     # The transaction target for document *id*, opening it if needed.
     def target(id : String) : TransactionTarget
+      return AssetTarget.new(asset_library, library_type, @registry) if id == AssetLibraryDocument::FILE
       if CLI::BuildProfile.id_of(id)
         return AssetTarget.new(build_profile(id), BuildProfileType.new(@project.definition), @registry)
       end
@@ -517,6 +569,9 @@ module Garnet::Editor
 
     # The transaction target for document *id* if it is open, else nil.
     def open_target?(id : String) : TransactionTarget?
+      if id == AssetLibraryDocument::FILE
+        return @library_file.try { |file| AssetTarget.new(file, library_type, @registry) }
+      end
       if CLI::BuildProfile.id_of(id)
         return @profile_files[id]?.try { |file| AssetTarget.new(file, BuildProfileType.new(@project.definition), @registry) }
       end
@@ -530,6 +585,16 @@ module Garnet::Editor
       elsif file = open_document?(reference)
         @documents[file.kind]?.try { |type| AssetTarget.new(file, type, @registry) }
       end
+    end
+
+    # Applies a new set of dynamically loaded project component schemas to the
+    # session registry and refreshes all open scene documents non-destructively.
+    def sync_dynamic_schemas(infos : Enumerable(Garnet::Reflect::TypeInfo)) : SceneData::DynamicSyncResult
+      result = @registry.sync_dynamic_schemas(infos)
+      if result.changed?
+        @scenes.each_value(&.document.refresh_dynamic_schemas)
+      end
+      result
     end
 
     # Writes recovery drafts for unsaved scenes.
@@ -567,13 +632,14 @@ module Garnet::Editor
     end
 
     private def open(reference : String) : SceneFile
-      @project.open_scene(reference, @registry, @database, @artifacts)
+      @project.open_scene(reference, @registry, @database, @artifacts, saved_revision: @closed_revisions[reference]?)
     end
 
     # Whether every open scene and document is saved.
     def saved? : Bool
       @scenes.each_value.none?(&.dirty?) && @data_files.each_value.none?(&.dirty?) &&
-        @asset_files.each_value.none?(&.dirty?) && @sidecar_files.each_value.none?(&.dirty?)
+        @asset_files.each_value.none?(&.dirty?) && @sidecar_files.each_value.none?(&.dirty?) &&
+        !@library_file.try(&.dirty?)
     end
 
     private def require_saved : Nil
@@ -592,14 +658,17 @@ module Garnet::Editor
     end
 
     private def candidate(project : Project) : Candidate
-      ProjectSession.candidate(project, @registry_factory, @importers, @documents)
+      cand = ProjectSession.candidate(project, @registry_factory, @importers, @documents)
+      @registry.dynamic_schemas.each { |schema| cand.registry.register_dynamic(schema) }
+      cand
     end
 
     protected def self.candidate(project : Project, factory : RegistryFactory, importers : Array(Content::Importer),
                                  documents : SceneData::DocumentRegistry = SceneData::DocumentRegistry.default) : Candidate
       registry = factory.call(project)
+      registry.lenient_dynamic = true
       all_importers = importers + documents.importers(registry)
-      Candidate.new(project, registry, project.database(registry, all_importers))
+      Candidate.new(project, registry, project.database(registry, all_importers, documents))
     end
   end
 end

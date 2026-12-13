@@ -74,12 +74,24 @@ module Garnet::SceneData
     # Maps serialized component property names to JSON values.
     alias Values = Hash(String, JSON::Any)
 
-    private record Registration, schema : Schema, type_name : String, make : Proc(Properties, Garnet::Component),
-      prepare : Proc(Garnet::Entity, Properties, Proc(Nil))?, remove : Proc(Garnet::Entity, Nil),
-      encode : Proc(Garnet::Component, Values)?,
-      live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?)) do
+    private class Registration
+      getter schema : Schema
+      getter type_name : String
+      getter make : Proc(Properties, Garnet::Component)
+      getter prepare : Proc(Garnet::Entity, Properties, Proc(Nil))?
+      getter remove : Proc(Garnet::Entity, Nil)
+      getter encode : Proc(Garnet::Component, Values)?
+      getter live : Proc(Garnet::Entity, Tuple(UInt64?, Garnet::Component?))
       getter migrations = {} of Int32 => Proc(Values, Values)
       getter override_migrations = {} of Int32 => Proc(Values, Values)
+      getter? dynamic : Bool
+      getter? removed : Bool
+      property write_binary : Proc(Properties, Garnet::Reflect::BinaryWriter, Nil)?
+      property make_binary : Proc(Garnet::Reflect::BinaryReader, Garnet::Component)?
+
+      def initialize(@schema, @type_name, @make, @prepare, @remove, @encode, @live, *,
+                     @dynamic : Bool = false, @removed : Bool = false)
+      end
     end
 
     private record Initialization, registration : Registration, values : Values, location : String do
@@ -382,7 +394,7 @@ module Garnet::SceneData
 
     # Lists the registered component schemas for discovery by tools.
     def schemas : Array(Schema)
-      @components.values.map(&.schema)
+      @components.values.compact_map { |reg| reg.schema unless reg.removed? }
     end
 
     # Reports whether a change to component *id* updates the existing entity.
@@ -458,6 +470,9 @@ module Garnet::SceneData
     # component when its registration can encode it (see `#encode?`).
     def live_values(entity : Garnet::Entity, id : String) : Values?
       registration = @components[id]? || return
+      if registration.dynamic?
+        return entity[DynamicComponents]?.try(&.get?(id))
+      end
       component = registration.live.call(entity)[1] || return
       found = encode?(component) || return
       found[1] if found[0] == id
@@ -566,9 +581,19 @@ module Garnet::SceneData
       drafts.each { |draft| draft.factory.try(&.call(draft.entity)) }
       drafts.each do |draft|
         draft.initializers.each do |entry|
-          draft.entity << entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))
+          attach_built_component(draft.entity, entry, entities)
         end
         draft.entity << Garnet::Disabled.new unless draft.active
+      end
+    end
+
+    private def attach_built_component(entity : Garnet::Entity, entry : Initialization,
+                                       entities : Hash(String, Garnet::Entity)) : Nil
+      if entry.registration.dynamic?
+        current = entity[DynamicComponents]? || DynamicComponents.new
+        entity << current.with_entry(entry.registration.schema.id, entry.values)
+      else
+        entity << entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))
       end
     end
 
@@ -652,13 +677,19 @@ module Garnet::SceneData
         writes << entry.registration.prepare.not_nil!.call(entities[id], Properties.new(entry.values, entities, self, entry.location))
       end
       inserted = additions.map do |(id, entry)|
-        {entities[id], entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location))}
+        if entry.registration.dynamic?
+          {entities[id], entry.registration.schema.id, entry.values.dup, nil.as(Garnet::Component?)}
+        else
+          {entities[id], nil.as(String?), nil.as(Values?), entry.registration.make.call(Properties.new(entry.values, entities, self, entry.location)).as(Garnet::Component?)}
+        end
       end
       removals = [] of Tuple(Garnet::Entity, Registration)
       instance.values.each_key do |(id, type)|
         next unless new_drafts.has_key?(id) && !fresh.includes?(id)
         unless candidate.values.has_key?({id, type})
-          removals << {instance[id], @components[type]}
+          if reg = @components[type]?
+            removals << {instance[id], reg}
+          end
         end
       end
       created = candidate.drafts.select { |draft| fresh.includes?(draft.shape[0]) }
@@ -672,7 +703,19 @@ module Garnet::SceneData
       check_boundary(world)
       check_live_entity(instance.root, world, "Scene root")
       writes.each &.call
-      inserted.each { |(entity, component)| entity << component }
+      inserted.each do |(entity, dyn_id, dyn_vals, component)|
+        if dyn_id && dyn_vals
+          current = entity[DynamicComponents]? || DynamicComponents.new
+          updated = current.with_entry(dyn_id, dyn_vals)
+          if w = entity.world
+            w.set(entity, updated)
+          else
+            entity << updated
+          end
+        elsif comp = component
+          entity << comp
+        end
+      end
       removals.each { |(entity, registration)| registration.remove.call(entity) }
       candidate.drafts.each do |draft|
         id, parent, _ = draft.shape
@@ -781,7 +824,11 @@ module Garnet::SceneData
       end
       drafts.each do |draft|
         draft.initializers.each do |entry|
-          validate_fields(entry.registration.schema.fields, entry.values, entry.location, component_types, collect, entry.references)
+          if entry.registration.dynamic? && @lenient_dynamic
+            validate_dynamic_fields(entry.registration, entry.values, entry.location, component_types, collect, entry.references)
+          else
+            validate_fields(entry.registration.schema.fields, entry.values, entry.location, component_types, collect, entry.references)
+          end
         end
       end
       Plan.new(root, entities, drafts)
@@ -817,7 +864,15 @@ module Garnet::SceneData
         component = object(entry, "Component on #{id}")
         type = string(component, "type", id)
         raise Error.new("Duplicate component #{type} at #{id}", code: "duplicate", path: "#{id}.#{type}") unless types.add?(type)
-        registration = @components[type]? || raise Error.new("Unknown component #{type} at #{id}", code: "unknown_component", path: "#{id}.#{type}", actual: type)
+        registration = @components[type]? || begin
+          if @lenient_dynamic
+            placeholder = build_dynamic_registration(Schema.new(type, 1, [] of Field), type, removed: true)
+            @components[type] = placeholder
+            placeholder
+          else
+            raise Error.new("Unknown component #{type} at #{id}", code: "unknown_component", path: "#{id}.#{type}", actual: type)
+          end
+        end
         location = "#{id}.#{type}"
         version = component["version"]?.try(&.as_i?) || raise Error.new("Expected component version at #{location}")
         input = component["values"]? || raise Error.new("Missing values at #{location}")
@@ -828,6 +883,26 @@ module Garnet::SceneData
         node(child, entities, drafts, depth + 1, id)
       end
       entity
+    end
+
+    private def validate_dynamic_fields(registration : Registration, values : Values, location : String,
+                                        component_types : Hash(String, Set(String)), collect : Proc(String, String, Nil)?,
+                                        references : Set(String)?) : Nil
+      return if registration.removed?
+      registration.schema.fields.each do |field|
+        path = "#{location}.#{field.key}"
+        if value = values[field.key]? || field.default
+          unless !field.required? && value.raw.nil?
+            begin
+              value = resolve_value(field, value, path, component_types, collect, references)
+            rescue Error
+              # Preserve existing authored value non-destructively; surfaced via
+              # `Registry#dynamic_diagnostics` in the inspector.
+            end
+          end
+          values[field.key] = value
+        end
+      end
     end
 
     private def validate_fields(fields : Array(Field), values : Values, location : String,
@@ -852,39 +927,101 @@ module Garnet::SceneData
 
     private def resolve_value(field : Field, value : JSON::Any, path : String, component_types : Hash(String, Set(String)),
                               collect : Proc(String, String, Nil)?, references : Set(String)?) : JSON::Any
+      return value if value.raw.nil? && !field.required?
       field.validate(value, path)
       case field.kind
       when .entity?
-        target = component_types[value.as_s]? || raise Error.new("Unknown entity ID #{value.as_s} at #{path}", code: "unknown_entity", path: path, actual: value.as_s)
-        if (type = field.reference_type) && !target.includes?(type)
-          raise Error.new("#{path} requires component #{type} on #{value.as_s}")
-        end
-        references.try &.<<(value.as_s)
-        value
+        resolve_entity_value(field, value, path, component_types, references)
       when .asset?
-        if type = field.reference_type
-          unless asset_kind?(value.as_s) == type
-            raise Error.new("#{path} requires an asset of type #{type}: #{value.as_s}")
-          end
-          collect.try &.call(type, value.as_s)
-        end
-        value
+        resolve_asset_value(field, value, path, collect)
       when .action?
         action, args = read_action(value, field.event_slot, field.reference_type, path)
         validate_fields(action.schema.fields, args, path, component_types, collect, references)
         action_value(action.schema.id, action.schema.version, args)
-      when .array?
-        element = field.element.not_nil!
-        JSON::Any.new(value.as_a.map_with_index do |item, index|
-          resolve_value(element, item, "#{path}[#{index}]", component_types, collect, references)
-        end)
+      when .array?, .set?
+        resolve_sequence_value(field, value, path, component_types, collect, references)
+      when .map?
+        resolve_map_value(field, value, path, component_types, collect, references)
       when .record?
         nested = value.as_h.dup
         validate_fields(field.fields, nested, path, component_types, collect, references)
         JSON::Any.new(nested)
+      when .tagged_union?
+        resolve_tagged_union_value(field, value, path, component_types, collect, references)
       else
         value
       end
+    end
+
+    private def resolve_entity_value(field : Field, value : JSON::Any, path : String,
+                                     component_types : Hash(String, Set(String)),
+                                     references : Set(String)?) : JSON::Any
+      target = component_types[value.as_s]? ||
+               raise Error.new("Unknown entity ID #{value.as_s} at #{path}", code: "unknown_entity", path: path, actual: value.as_s)
+      if (type = field.reference_type) && !target.includes?(type)
+        raise Error.new("#{path} requires component #{type} on #{value.as_s}")
+      end
+      field.required_components.try do |comps|
+        comps.each do |comp|
+          unless target.includes?(comp)
+            raise Error.new("#{path} requires component #{comp} on #{value.as_s}")
+          end
+        end
+      end
+      references.try &.<<(value.as_s)
+      value
+    end
+
+    private def resolve_asset_value(field : Field, value : JSON::Any, path : String,
+                                    collect : Proc(String, String, Nil)?) : JSON::Any
+      if type = field.reference_type
+        unless asset_kind?(value.as_s) == type
+          raise Error.new("#{path} requires an asset of type #{type}: #{value.as_s}")
+        end
+        collect.try &.call(type, value.as_s)
+      end
+      value
+    end
+
+    private def resolve_sequence_value(field : Field, value : JSON::Any, path : String,
+                                       component_types : Hash(String, Set(String)),
+                                       collect : Proc(String, String, Nil)?,
+                                       references : Set(String)?) : JSON::Any
+      element = field.element.not_nil!
+      items = value.as_a.map_with_index do |item, index|
+        resolve_value(element, item, "#{path}[#{index}]", component_types, collect, references)
+      end
+      if field.kind.set? && items.uniq.size != items.size
+        raise Error.new("#{path} set elements must be unique", code: "duplicate", path: path)
+      end
+      JSON::Any.new(items)
+    end
+
+    private def resolve_map_value(field : Field, value : JSON::Any, path : String,
+                                  component_types : Hash(String, Set(String)),
+                                  collect : Proc(String, String, Nil)?,
+                                  references : Set(String)?) : JSON::Any
+      element = field.element.not_nil!
+      resolved = {} of String => JSON::Any
+      value.as_h.each do |k, v|
+        resolved[k] = resolve_value(element, v, "#{path}.#{k}", component_types, collect, references)
+      end
+      JSON::Any.new(resolved)
+    end
+
+    private def resolve_tagged_union_value(field : Field, value : JSON::Any, path : String,
+                                           component_types : Hash(String, Set(String)),
+                                           collect : Proc(String, String, Nil)?,
+                                           references : Set(String)?) : JSON::Any
+      disc = field.tag_field || "type"
+      nested = value.as_h.dup
+      tag = nested[disc].as_s
+      variant = field.variants.not_nil!.find { |item| item.tag == tag } ||
+                raise Error.new("Unknown variant #{tag.inspect} at #{path}", code: "invalid_value", path: path)
+      body = nested.reject(disc)
+      validate_fields(variant.fields, body, path, component_types, collect, references)
+      body[disc] = JSON::Any.new(tag)
+      JSON::Any.new(body)
     end
 
     private def object(value : JSON::Any, location : String) : Values

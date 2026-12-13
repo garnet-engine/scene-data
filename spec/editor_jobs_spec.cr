@@ -16,18 +16,24 @@ end
 describe "Garnet::Editor.owner_thread" do
   it "runs the block and retires the thread's release queue as it exits" do
     released = Atomic(Int32).new(0)
+    worker = nil.as(Thread?)
     thread = Garnet::Editor.owner_thread("spec-owner") do
+      worker = Thread.current
       Garnet::ReleaseQueue.current.enqueue { released.add(1); nil }
     end
     thread.join
     released.get.should eq(1)
-    Garnet::ReleaseQueue.for(thread).retired?.should be_true
+    Garnet::ReleaseQueue.for(worker.should_not be_nil).retired?.should be_true
   end
 
   it "retires the thread when the block raises" do
-    thread = Garnet::Editor.owner_thread("spec-owner-raises") { raise "boom" }
+    worker = nil.as(Thread?)
+    thread = Garnet::Editor.owner_thread("spec-owner-raises") do
+      worker = Thread.current
+      raise "boom"
+    end
     expect_raises(Exception, "boom") { thread.join }
-    Garnet::ReleaseQueue.for(thread).retired?.should be_true
+    Garnet::ReleaseQueue.for(worker.should_not be_nil).retired?.should be_true
   end
 end
 

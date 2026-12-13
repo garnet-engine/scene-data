@@ -3,16 +3,13 @@ require "garnet-jobs"
 require "../../garnet-scene-data"
 
 module Garnet::Editor
-  # Starts a thread named *name* that runs the block and then retires its
-  # `Garnet::ReleaseQueue`, so native resources created on it (and released
-  # by GC finalizers later) don't leave a registry entry behind once it
-  # exits. The editor's own threads (render, import, jobs) start this way.
-  def self.owner_thread(name : String, &block : ->) : Thread
-    Thread.new(name) do
-      block.call
-    ensure
-      Garnet::ReleaseQueue.retire
-    end
+  # Starts an isolated execution context thread named *name* (`Garnet::OwnerThread`)
+  # that runs the block on a dedicated OS thread and retires its
+  # `Garnet::ReleaseQueue` on exit, so native resources created on it (and
+  # released by GC finalizers later) don't leave a registry entry behind once
+  # it exits. The editor's own threads (render, import, jobs) start this way.
+  def self.owner_thread(name : String, &block : ->) : Garnet::OwnerThread
+    Garnet::OwnerThread.new(name, &block)
   end
 
   # Raised inside a job's work by `JobProgress#check!` once the job is cancelled.
@@ -299,7 +296,7 @@ module Garnet::Editor
 
     getter max_running : Int32
     @jobs = [] of Job
-    @threads = {} of UInt64 => Thread
+    @threads = {} of UInt64 => Garnet::OwnerThread
     @futures = {} of UInt64 => Garnet::Jobs::Future(Nil)
     @pool : Garnet::Jobs?
     @owns_pool = false

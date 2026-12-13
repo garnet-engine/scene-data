@@ -57,6 +57,71 @@ module Garnet::Editor
     end
   end
 
+  # One field of one component across several nodes, as a multi-object
+  # inspector edits it: the values (`#mixed?` when they differ) and edits
+  # that change every node as one undoable edit.
+  class PropertySet
+    getter component : String, key : String
+    getter properties : Array(Property)
+
+    def initialize(@document : SceneData::Document, ids : Enumerable(String), @component, @key)
+      @properties = ids.map { |id| Property.new(@document, id, component, key) }
+      raise ArgumentError.new("A property set needs at least one node") if @properties.empty?
+    end
+
+    # Each node's value, in order.
+    def values : Array(JSON::Any?)
+      @properties.map(&.value)
+    end
+
+    # Whether the nodes' values differ.
+    def mixed? : Bool
+      values.uniq!.size > 1
+    end
+
+    # The value every node has, or nil when they differ.
+    def common : JSON::Any?
+      list = values.uniq!
+      list.size == 1 ? list.first : nil
+    end
+
+    # Sets *value* on every node as one undoable edit.
+    def submit(value : JSON::Any) : Nil
+      edit { |draft| @properties.each(&.assign(draft, value)) }
+    end
+
+    # Sets each node's value to what the block returns for its current one,
+    # as one undoable edit; nil leaves that node as it is.
+    def update(& : JSON::Any? -> JSON::Any?) : Nil
+      edit do |draft|
+        @properties.each do |property|
+          (yield property.value).try { |value| property.assign(draft, value) }
+        end
+      end
+    end
+
+    # The value every node has on each of a vector's *count* components
+    # (nil where they differ), as a multi-object inspector shows a vector
+    # whose nodes differ on some axes only.
+    def common_components(count : Int32) : Array(JSON::Any?)
+      list = values
+      Array.new(count) do |index|
+        items = list.map(&.try(&.as_a?).try(&.[index]?)).uniq!
+        items.size == 1 ? items.first : nil
+      end
+    end
+
+    # Resets every node's value to the field's default (an inherited value
+    # on a node of a placed scene), as one undoable edit.
+    def reset : Nil
+      edit { |draft| @properties.each { |property| draft.apply(property.reset_operation) } }
+    end
+
+    private def edit(& : SceneData::Draft ->) : Nil
+      @document.edit_component(component, expected_revision: @properties.first.revision) { |draft| yield draft }
+    end
+  end
+
   # Describes a prop, building, foliage piece, actor, light, trigger, or scene
   # prefab that can be dragged or brush-stamped onto 3D surfaces from the Palette.
   record Placeable,

@@ -36,7 +36,6 @@ class Garnet::Editor::Workspace
   end
 
   private def transaction_applied(transaction : E::Transaction, verb : String) : Nil
-    @data_seen = nil
     @inspector_dirty = true
     @hierarchy_dirty = true
     log("#{verb} \"#{transaction.label}\" in #{transaction.steps.size} document#{transaction.steps.size == 1 ? "" : "s"}")

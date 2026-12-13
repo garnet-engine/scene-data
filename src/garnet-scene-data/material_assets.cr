@@ -7,8 +7,9 @@ module Garnet::SceneData
   # `garnet.material3d` component (`Scene::Components::MaterialRef3D`).
   #
   # A material is one record of a material schema:
-  # - `garnet.material_asset` is the standard material (tint, texture,
-  #   alpha, cutoff, unlit, double sided, casts shadows);
+  # - `garnet.material_asset` is the standard material (tint, texture and
+  #   the UV set it samples, alpha, cutoff, unlit, double sided, casts
+  #   shadows);
   # - `garnet.material_asset.<program>` adds the parameters a fragment
   #   program reflects from Slang (see `ShaderMaterials`), registered with
   #   `MaterialAssets.register_program`.
@@ -40,6 +41,9 @@ module Garnet::SceneData
         Field.asset("base", KIND, required: false, label: "Base material"),
         Field.color("tint", required: false, default: JSON.parse("[1, 1, 1, 1]"), label: "Tint"),
         Field.asset("texture", "texture", required: false, label: "Texture"),
+        Field.new("uv_set", :number, false, 0.0, (G::Mesh3D::MAX_UV_SETS - 1).to_f64, default: JSON::Any.new(0_i64),
+          label: "Texture UV set").describe(step: 1,
+          doc: "The mesh UV set the texture samples: 0 for the primary UVs, 1-3 for TEXCOORD_1-3. Meshes without it use set 0."),
         Field.choice("alpha", ALPHA.keys, required: false, default: JSON::Any.new("opaque"), label: "Alpha"),
         Field.new("cutoff", :number, false, 0.0, 1.0, default: JSON::Any.new(0.5), label: "Alpha cutoff"),
         Field.new("unlit", :boolean, false, default: JSON::Any.new(false), label: "Unlit"),
@@ -208,7 +212,15 @@ module Garnet::SceneData
       program, parameters = program_parameters(registry, schema, values)
       G::Material3D.new(tint, texture, alpha: alpha, cutoff: values["cutoff"]?.try(&.as_f?) || 0.5,
         unlit: values["unlit"]?.try(&.as_bool?) || false, double_sided: values["double_sided"]?.try(&.as_bool?) != false,
-        casts_shadow: values["casts_shadow"]?.try(&.as_bool?) != false, program: program, parameters: parameters)
+        casts_shadow: values["casts_shadow"]?.try(&.as_bool?) != false, program: program, parameters: parameters,
+        uv_set: uv_set(values["uv_set"]?))
+    end
+
+    # The stored UV set, rounded and clamped to the sets meshes can carry.
+    private def self.uv_set(value : JSON::Any?) : Int32
+      number = value.try { |stored| stored.as_f? || stored.as_i64?.try(&.to_f64) } || 0.0
+      return 0 unless number.finite?
+      number.round.to_i.clamp(0, G::Mesh3D::MAX_UV_SETS - 1)
     end
 
     private def self.tint(value : JSON::Any?) : Garnet::Color

@@ -5,6 +5,7 @@ require "./standard_2d"
 require "./world_3d"
 require "./ui_actions"
 require "./editor/project"
+require "./runtime_catalog"
 
 module Garnet::SceneData
   # Built-in trigger action that transitions the active scene via `SceneManager`.
@@ -248,6 +249,7 @@ module Garnet::SceneData
     property? auto_scene3d_root : Bool
     property? auto_screen_camera : Bool
     @prepared = false
+    @catalog : RuntimeCatalog?
     @on_load = [] of LoadCallback
     @scenes = [] of LoadedScene
     @active : LoadedScene?
@@ -311,6 +313,12 @@ module Garnet::SceneData
     def prepare_project : Nil
       return if @prepared
       @prepared = true
+      if catalog = @world.resource?(RuntimeCatalog)
+        @catalog = catalog
+        catalog.register(@registry)
+        publish_materials
+        return
+      end
       proj = @project || return
       db = @database ||= proj.database(@registry)
       arts = proj.prepare(db, @registry)
@@ -328,11 +336,19 @@ module Garnet::SceneData
     # `Scene::MaterialLibrary3D`, which `garnet.material3d` components draw
     # with. Materials that don't resolve are logged and left out.
     def publish_materials : Nil
+      if catalog = @catalog
+        publish_materials(catalog.materials)
+        return
+      end
       db = @database || return
       sources = db.entries(MaterialAssets::KIND).compact_map do |entry|
         artifact = @artifacts[entry.reference]? || next
         {entry.reference, File.read(artifact.path)}
       end.to_h
+      publish_materials(sources)
+    end
+
+    private def publish_materials(sources : Hash(String, String)) : Nil
       return if sources.empty?
       library = @world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
       MaterialAssets.publish(@registry, sources, library).each do |id, error|
@@ -477,8 +493,14 @@ module Garnet::SceneData
 
     private def submit(scene_id : String) : Jobs::Future(Document)
       prepare_project
-      source = resolve_source(scene_id)
       registry = @registry
+      if id = @catalog.try(&.scene_id?(scene_id))
+        return @world.jobs.submit do
+          source = registry.scene_asset_source?(id) || raise Error.new("Unknown scene #{id}")
+          Document.new(registry, source)
+        end
+      end
+      source = resolve_source(scene_id)
       @world.jobs.submit { Document.new(registry, source) }
     end
 
@@ -520,7 +542,6 @@ module Garnet::SceneData
       @scenes.each { |scene| destroy(scene) }
       had_scenes = !@scenes.empty?
       @scenes.clear
-      @world.resource?(TriggerRuntime).try &.reset
       scene = mount(document, id, spawn, snapshot, true)
       @world.request_collect if had_scenes
       scene
@@ -554,6 +575,9 @@ module Garnet::SceneData
     end
 
     private def resolve_source(scene_id : String) : String
+      if id = @catalog.try(&.scene_id?(scene_id))
+        return @registry.scene_asset_source?(id) || raise Error.new("Unknown scene #{id}")
+      end
       if artifact = @artifacts[scene_id]?
         return File.read(artifact.path)
       end

@@ -8,13 +8,15 @@ module Garnet::SceneData
   end
 
   class Registry
-    @scene_assets = {} of String => String
+    @scene_assets = {} of String => String | Proc(String)
     @asset_roots = {} of String => String?
     # Advances each time `#replace_scene_asset` changes a scene asset.
     getter scene_assets_revision = 0_u64
 
     # Register the source of a reusable scene under its logical asset ID.
-    def scene_asset(id : String, source : String) : Nil
+    # A callable source is resolved on use. It can be invoked from a scene
+    # worker and must return a fresh, complete document each time.
+    def scene_asset(id : String, source : String | Proc(String)) : Nil
       if id.empty? || @scene_assets.has_key?(id)
         raise ArgumentError.new("Invalid or duplicate scene asset #{id}")
       end
@@ -48,14 +50,19 @@ module Garnet::SceneData
 
     # Returns the source of registered scene asset *id*, or `nil`.
     def scene_asset_source?(id : String) : String?
-      @scene_assets[id]?
+      source = @scene_assets[id]?
+      source.is_a?(Proc(String)) ? source.call : source
+    end
+
+    def scene_asset?(id : String) : Bool
+      @scene_assets.has_key?(id)
     end
 
     # The ID that source-local node *local* of scene asset *asset* has in that
     # asset's own document. They differ only for a variant, whose document
     # qualifies its base's nodes by the variant root's ID.
     def source_node_id(asset : String, local : String) : String
-      root = JSON.parse(@scene_assets[asset]? || raise Error.new("Unknown scene asset #{asset}"))["root"]
+      root = JSON.parse(scene_asset_source?(asset) || raise Error.new("Unknown scene asset #{asset}"))["root"]
       return local unless root["instance"]?
       id = root["id"].as_s
       local == id ? id : "#{id}/#{local}"
@@ -167,7 +174,7 @@ module Garnet::SceneData
     # The root node ID of scene asset *id*, or `nil` when it isn't registered or has none.
     def asset_root_id?(id : String) : String?
       return @asset_roots[id] if @asset_roots.has_key?(id)
-      source = @scene_assets[id]? || return
+      source = scene_asset_source?(id) || return
       @asset_roots[id] = begin
         JSON.parse(source)["root"]?.try(&.["id"]?).try(&.as_s?)
       rescue JSON::ParseException
@@ -242,7 +249,7 @@ module Garnet::SceneData
       if data.has_key?("factory") || data.has_key?("components") || data.has_key?("children")
         raise Error.new("Scene instance #{id} uses its source hierarchy; configure it with overrides")
       end
-      source = @scene_assets[asset]? || raise Error.new("Unknown scene asset #{asset} at #{id}")
+      source = scene_asset_source?(asset) || raise Error.new("Unknown scene asset #{asset} at #{id}")
       raise Error.new("Scene asset cycle at #{id}: #{asset}") unless expansion.active.add?(asset)
       begin
         document = object(JSON.parse(source), asset)

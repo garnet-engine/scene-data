@@ -130,4 +130,48 @@ describe "the editor across restarts" do
       FileUtils.rm_rf(root)
     end
   end
+
+  it "sizes sidebars to Yoga minimum required width, prioritizes the viewport, and round trips workspace.json" do
+    root = SessionFixture.project
+    font = SessionFixture.font
+    editor = SessionFixture.editor(root, font)
+    begin
+      editor.select_node("crate")
+      narrow = editor.frame(1260_f32, 820_f32)
+      hierarchy_narrow = narrow.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:hierarchy) }[3].width
+      inspector_narrow = narrow.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:inspector) }[3].width
+      scene_narrow = narrow.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:scene) }[3].width
+
+      # Both sidebars take only what Yoga computes they need (non-zero, well below half width).
+      hierarchy_narrow.should be > 100_f32
+      inspector_narrow.should be > 150_f32
+      scene_narrow.should be > hierarchy_narrow + inspector_narrow
+
+      # Widening the window by 600px gives all 600px to the priority viewport; sidebars stay fixed at their Yoga width.
+      wide = editor.frame(1860_f32, 820_f32)
+      hierarchy_wide = wide.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:hierarchy) }[3].width
+      inspector_wide = wide.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:inspector) }[3].width
+      scene_wide = wide.elements.find! { |e| e[1] == Garnet::UI::DockLayout.panel_anchor(:scene) }[3].width
+
+      hierarchy_wide.should be_close(hierarchy_narrow, 1_f32)
+      inspector_wide.should be_close(inspector_narrow, 1_f32)
+      scene_wide.should be_close(scene_narrow + 600_f32, 1_f32)
+    ensure
+      editor.close
+    end
+
+    # Restarting restores priority auto-sizing from workspace.json without locking to fixed ratios.
+    restarted = SessionFixture.editor(root, font)
+    begin
+      snap = restarted.docks.snapshot.as(Garnet::UI::DockSplitState)
+      snap.priority.should eq(Garnet::UI::SplitPriority::Second)
+      snap.ratio.should be_nil
+      inner = snap.second.as(Garnet::UI::DockSplitState)
+      inner.priority.should eq(Garnet::UI::SplitPriority::First)
+      inner.ratio.should be_nil
+    ensure
+      restarted.close
+      FileUtils.rm_rf(root)
+    end
+  end
 end
