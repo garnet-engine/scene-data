@@ -805,6 +805,10 @@ never ticks.
 
 ### Live values in Preview
 
+Preview and sandbox worlds receive the same `SceneData::Registry` used to
+build their scene before any setup callbacks run. Plugins can resolve
+streamed scenes and prefabs through `world.resource(Garnet::SceneData::Registry)`.
+
 Inspector fields are bound to their values (`UI::ValueBinding`) and kept in
 step by looking rather than being told. While Preview runs, a field shows
 the running scene's value. The registry reads it back from the live
@@ -843,6 +847,13 @@ from a global toolbar command and `show_sidebar(false)` to return the space.
 Every mode, including plugin modes, occupies the remaining width. The sidebar
 stays mounted across mode switches. Keep `poll` cheap as it also runs when the
 editor is idle or the sidebar is collapsed. Release background work in `close`.
+Built-in text fields can keep focus while Workshop idles. The host redraws
+on input, selection, composition or draft changes. A custom text input host
+continues to receive frames while it accepts text.
+While a field or dialog has focus, Preview releases held controls and leaves
+keyboard input to Workshop. Controls resume with the first key after focus
+returns to the Game dock. Command-modified shortcuts for global toolbar
+contributions work in text fields and Preview, except during modal dialogs.
 
 ### Context and contributions
 

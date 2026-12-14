@@ -1055,8 +1055,9 @@ rescue
         if ui_rthread = render_thread
           editing_tick = 0_u64
           editor.ui_external_revision = -> do
-            editing_tick &+= 1 if router.editing_text?
-            {router.input_revision, editing_tick, ui_rthread.game_tex_alloc_version}.hash
+            input_key = router.idle_input_key
+            editing_tick &+= 1 unless input_key
+            {input_key, editing_tick, ui_rthread.game_tex_alloc_version}.hash
           end
         end
 
@@ -1264,14 +1265,9 @@ rescue
           end
         end
 
-        preview_active = -> do
-          editor.mode == "scenes" && editor.docks.active?(:game) && !editor.viewport.game.nil? && !editor.viewport.paused?
-        end
-
         input = Garnet::Platform::UIInput.new(window, router, escape_closes: false,
-          on_blur: -> { editor.viewport.blur_game_input },
           on_unhandled_key: ->(key : Garnet::Input::Key, transition : Garnet::Input::Transition, mods : Garnet::Input::Modifiers) {
-            if transition.press? && !preview_active.call
+            if transition.press? && !editor.preview_keyboard?(router)
               handle_shortcut(editor, key, mods)
             end
           },
@@ -1293,11 +1289,19 @@ rescue
           active = false
           allow_quit = false
           capture_frames = 0
-          was_preview_active = false
+          window_focused = window.focused?
           cached_scaled_src : G::Drawing? = nil
           cached_scaled_factor = {0_f32, 0_f32}
           cached_scaled_drawing : G::Drawing? = nil
           last_idle_key : UInt64? = nil
+          idle_key = ->(fb_w : Int32, fb_h : Int32, lw : Int32, lh : Int32) do
+            if state = editor.idle_state_key(router)
+              scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
+              game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
+              scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
+              {fb_w, fb_h, lw, lh, scene_tex_ver, game_tex_ver, scene_jobs_done, state}.hash
+            end
+          end
 
           until window.closed?
             # A camera drag (right or middle button, routed as UI events) keeps frames coming.
@@ -1316,7 +1320,11 @@ rescue
             had_events = false
             window.poll_events do |event|
               had_events = true
-              if preview_active.call
+              window_focused = event.focused if event.kind.focus?
+              if window_focused && event.kind.key? && !event.transition.release? && (event.modifiers.super? || event.modifiers.control?)
+                next if editor.dispatch_toolbar_shortcut(chord(event.key, event.modifiers), router, repeat: event.transition.repeat?)
+              end
+              if editor.sync_preview_input(router, focused: window_focused)
                 case event.kind
                 when .key?
                   router.blur if router.focused?
@@ -1367,21 +1375,13 @@ rescue
             # animating, and background polls didn't change any state, skip full
             # UI layout, 3D scene extraction, and GPU presentation completely.
             if capture_dir.nil? && !immediate && !had_events && !active && !settling &&
-               !editor.viewport.running? && screenshots.empty? && !router.editing_text? &&
+               !editor.viewport.running? && screenshots.empty? && router.idle_input_key &&
                Time.instant >= scene_settle_until
               editor.poll_idle
-              scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
-              game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
-              scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
-              idle_key = {fb_w, fb_h, lw, lh, router.input_revision, scene_tex_ver, game_tex_ver, scene_jobs_done, editor.idle_state_key}.hash
-              next if idle_key == last_idle_key
+              next if last_idle_key && idle_key.call(fb_w, fb_h, lw, lh) == last_idle_key
             end
 
-            now_preview = preview_active.call
-            if was_preview_active && !now_preview
-              editor.viewport.blur_game_input
-            end
-            was_preview_active = now_preview
+            editor.sync_preview_input(router, focused: window_focused)
 
             now = Time.instant
             scale = {fb_w.to_f32 / lw, fb_h.to_f32 / lh}
@@ -1458,6 +1458,8 @@ rescue
 
             p_val = pres.not_nil!
             editor.viewport.present(p_val)
+            # Present can consume a focus request. Draw the new caret before idling.
+            drawn_input = router.idle_input_key
             input.present(p_val.frame)
             if sync_renderer
               {% unless flag?(:darwin) && (flag?(:garnet_backend_metal) || flag?(:garnet_metal)) %}
@@ -1479,11 +1481,9 @@ rescue
             active = editor.viewport.running? || editor.jobs_pending? || settling ||
                      !screenshots.empty? || frame_capture.try(&.needs_frame?) || editor.view.needs_frame?
             immediate = !screenshots.empty? || (!sync_renderer.nil? && editor.viewport.running?)
-            last_idle_key = if pending_scene_job.nil? && pending_game_job.nil? && !active && !immediate
-                              scene_tex_ver = render_thread.try(&.latest_scene_tex(true).[1]) || 0_u64
-                              game_tex_ver = render_thread.try(&.latest_scene_tex(false).[1]) || 0_u64
-                              scene_jobs_done = render_thread.try(&.scene_jobs_rendered) || 0_u64
-                              {fb_w, fb_h, lw, lh, router.input_revision, scene_tex_ver, game_tex_ver, scene_jobs_done, editor.idle_state_key}.hash
+            last_idle_key = if pending_scene_job.nil? && pending_game_job.nil? && !active && !immediate &&
+                               drawn_input == router.idle_input_key
+                              idle_key.call(fb_w, fb_h, lw, lh)
                             end
           end
         ensure

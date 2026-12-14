@@ -80,8 +80,13 @@ describe Garnet::Editor::SandboxStage do
 
   it "runs the stage in its own World and keeps it in step with edits" do
     installed = [] of Garnet::World
-    setup = ->(world : Garnet::World) { installed << world; nil }
-    stage = Garnet::Editor::SandboxStage.new(EditorSandboxSpec.registry, pawn: true, world_setup: setup)
+    registry = EditorSandboxSpec.registry
+    setup = ->(world : Garnet::World) do
+      world.resource?(Garnet::SceneData::Registry).try(&.same?(registry)).should be_true
+      installed << world
+      nil
+    end
+    stage = Garnet::Editor::SandboxStage.new(registry, pawn: true, world_setup: setup)
     stage.running?.should be_false
     stage.advance(0.016) # nothing to advance yet
 

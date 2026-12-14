@@ -200,6 +200,92 @@ ensure
   editor.try &.close
 end
 
+it "keeps toolbar shortcuts and focused composer input out of running Preview" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  field = Garnet::UI::TextField.new("", ModesFixture.font, multiline: true)
+  node = Garnet::UI::Widgets.text_field(field)
+  editor.install_sidebar(node, poll: -> { nil }, close: -> { nil })
+  editor.mode_context.commands.register("fixture.toggle_agent", "Agent", keys: ["mod+shift+a"]) do
+    editor.show_sidebar(!editor.sidebar_open?)
+    node << Garnet::UI::RequestFocus.new if editor.sidebar_open?
+  end
+  editor.mode_context.contributions.toolbar_item("fixture.toggle_agent", "Agent")
+  editor.play
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.sync_preview_input(router, focused: true).should be_true
+  devices = editor.viewport.game_input_devices.should_not be_nil
+  editor.viewport.forward_key(:w, :press)
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router, repeat: true).should be_true
+  editor.sidebar_open?.should be_true
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.sync_preview_input(router, focused: true).should be_false
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_false
+  router.text_input("Where is Koa?").should be_true
+  field.buffer.text.should eq("Where is Koa?")
+  editor.dispatch_toolbar_shortcut("mod+a", router).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+g", router).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  router.present(editor.frame(1440_f32, 900_f32))
+  editor.sync_preview_input(router, focused: true).should be_true
+  editor.viewport.forward_key(:w, :press)
+  editor.viewport.forward_text('b')
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_true
+  devices.text.should eq("b")
+  editor.sync_preview_input(router, focused: false).should be_false
+  editor.sync_preview_input(router, focused: true).should be_true
+  editor.viewport.forward_key(:s, :press)
+  editor.viewport.advance(16.milliseconds)
+  devices.keyboard.held?(:w).should be_false
+  devices.keyboard.held?(:s).should be_true
+  editor.set_mode("code")
+  editor.sync_preview_input(router, focused: true).should be_false
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_true
+  editor.sidebar_open?.should be_true
+  editor.open_command_palette
+  router.present(editor.frame(1440_f32, 900_f32))
+  router.modal?.should be_true
+  editor.dispatch_toolbar_shortcut("mod+shift+a", router).should be_false
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
+it "idles with the sidebar composer focused and wakes for typing or a draft change" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  field = Garnet::UI::TextField.new("", ModesFixture.font, multiline: true)
+  node = Garnet::UI::Widgets.text_field(field)
+  node << Garnet::UI::RequestFocus.new
+  editor.install_sidebar(node, poll: -> { nil }, close: -> { nil })
+  editor.show_sidebar(true)
+  frame = editor.frame(1440_f32, 900_f32)
+  initial = editor.idle_state_key(router)
+  router.present(frame)
+  router.editing_text?.should be_true
+  editor.idle_state_key(router).should_not eq(initial)
+  3.times { router.present(editor.frame(1440_f32, 900_f32)) }
+  idle = editor.idle_state_key(router)
+  idle.should_not be_nil
+  3.times do
+    editor.poll_idle
+    editor.idle_state_key(router).should eq(idle)
+  end
+  router.text_input("Find the boat").should be_true
+  typed = editor.idle_state_key(router)
+  typed.should_not eq(idle)
+  field.buffer.replace_all("Review the boat")
+  editor.idle_state_key(router).should_not eq(typed)
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
 it "keeps a workbench sidebar alongside every mode with its own idle and shutdown lifecycle" do
   polls = 0
   closes = 0
