@@ -203,7 +203,11 @@ module Garnet::Editor
         raise ArgumentError.new("Select a timeline span first.")
       end
       frame = representative_frame_index(session, scope_frames(session))
-      profile = Path[path].relative_to?(workspace.profile_root).try(&.to_posix.to_s) || File.basename(path)
+      # Projects resolve symlinks when opened, but the recording can be
+      # selected through an alias of the project directory (e.g. /var).
+      full = File.realpath(path) rescue path
+      relative = Path[full].relative_to?(workspace.profile_root)
+      profile = relative && relative.each_part.next != ".." ? relative.to_posix.to_s : File.basename(path)
       ModeAttachment.new("Span · #{name}", {profile: profile, frame: frame, range: @selected_range, span: span}.to_json)
     end
 

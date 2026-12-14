@@ -80,7 +80,7 @@ describe Garnet::Editor::AssetsMode do
       expect_raises(ArgumentError, /Select/) { source.capture }
       mode.select_asset(session.database.entry("tex.crate").guid)
       asset = source.capture
-      asset.files.should eq([File.join(root, "assets", "textures", "crate.png")])
+      asset.files.should eq([File.join(File.realpath(root), "assets", "textures", "crate.png")])
       JSON.parse(asset.text)["assets"][0]["id"].should eq("tex.crate")
       mode.select_asset(session.database.entry("door").guid)
       source.capture.files.first.should end_with("door.json")

@@ -272,7 +272,9 @@ describe Garnet::Editor::Releases do
         report = JSON::Any.new(nil)
         loop do
           report = call.call("get_build", {"build" => JSON::Any.new(build)})["structuredContent"]["report"]? || JSON::Any.new(nil)
-          break if report["status"]?.try(&.as_s?).in?("succeeded", "failed", "blocked", "cancelled")
+          # The job can be queued before the first report is published.
+          status = report.as_h?.try(&.["status"]?)
+          break if status.try(&.as_s?).in?("succeeded", "failed", "blocked", "cancelled")
           raise "The build did not finish" if Time.instant > deadline
           sleep 100.milliseconds
         end
