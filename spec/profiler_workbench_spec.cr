@@ -396,6 +396,19 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         editor.set_mode("profiler")
         mode = editor.plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
         path = File.join(root, ".garnet", "profiles", "boat.gprof")
+        File.write(File.join(root, "enemies.cr"), <<-CRYSTAL)
+          # schedule.add(:update, name: "game.ai") { decoy }
+          class Enemies
+            def install(world)
+              world.schedule.add(:update,
+                name: "game.ai") { |w, _| steer(w) }
+            end
+
+            private def steer(world)
+              avoid_reefs(world)
+            end
+          end
+          CRYSTAL
         ProfilerWorkbenchFixture.sample_session.write(path)
         mode.open_session(path).should be_true
         sources = mode.attachment_sources
@@ -416,8 +429,31 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         span["span"]["start_ms"].should eq(0.2)
         span["span"]["milliseconds"].should eq(18.0)
         span["span"]["stack"][0].should eq("tick")
+        span["recording_ms"]["p50"].should eq(1.5)
+        span["recording_ms"]["max"].should eq(18.0)
+        source = span["source"]
+        source["status"].should eq("matched")
+        site = source["matches"][0]
+        site["origin"].should eq("project")
+        site["path"].should eq("enemies.cr")
+        site["line"].should eq(4)
+        site["symbol"].should eq("Enemies#install")
+        site["code"].as_s.should contain("steer(w)")
+        implementation = source["implementations"][0]
+        implementation["symbol"].should eq("Enemies#steer")
+        implementation["line"].should eq(8)
+        implementation["code"].as_s.should contain("avoid_reefs(world)")
+        player = editor.profile_span_source_json("render.shadow", lane_id: "128")
+        player["frame"].should eq(6)
+        player["span"]["milliseconds"].should eq(0.6)
+        player["timing"]["pass"]["index"].should eq(0)
+        player["timing"]["pass"]["gpu_ms"].should eq(1.2)
+        player["source"]["backend"].should eq("metal")
+        player["recording_ms"]["count"].should eq(12)
         mode.select_gpu_pass(0)
-        gpu = JSON.parse(selection.capture.text)["span"]
+        gpu_payload = JSON.parse(selection.capture.text)
+        gpu_payload["recording_ms"]["p50"].should eq(1.2)
+        gpu = gpu_payload["span"]
         gpu["name"].should eq("shadow")
         gpu["lane_id"].should eq("gpu")
         mode.select_timeline_item(item)
@@ -429,6 +465,79 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         expect_raises(ArgumentError, /Select/) { selection.capture }
         mode.close_session
         expect_raises(ArgumentError, /profile/) { sources.find!(&.kind.file?).capture }
+      ensure
+        editor.close
+      end
+    end
+  end
+
+  it "pairs a CPU render bar with the same pass occurrence and marks its position as synthesized" do
+    ProfilerWorkbenchFixture.with_project do |root, factory|
+      session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(root), factory)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, ProfilerWorkbenchFixture.font,
+        session.active.path, project_session: session)
+      begin
+        editor.live_profiler.record
+        editor.live_profiler.record_frame(interval_ms: 16.0, passes: [
+          Garnet::Graphics::RenderPassDump.new("depth", 128, 128, 1, "rgba8", 20, 32, 700_i64, 0.0, 0.6),
+          Garnet::Graphics::RenderPassDump.new("shadow", 128, 128, 1, "rgba8", 10, 14, 800_i64, 1.0, 0.3),
+          Garnet::Graphics::RenderPassDump.new("shadow", 128, 128, 1, "rgba8", 13, 19, 900_i64, 1.0, 0.4),
+        ])
+        payload = editor.profile_span_source_json("render.shadow", 0, "128", 1.0)
+        payload["timing"]["estimated"].as_bool.should be_true
+        pass = payload["timing"]["pass"]
+        pass["index"].should eq(2)
+        pass["cpu_ms"].should eq(1.0)
+        pass["gpu_ms"].should eq(0.4)
+        pass["draws"].should eq(13)
+        pass["triangles"].should eq(900)
+        payload["recording_ms"]["count"].should eq(2)
+        payload["recording_ms"]["p50"].should eq(1.0)
+        editor.profile_span_source_json("shadow", 0, "gpu", pass_index: 1)["span"]["milliseconds"].should eq(0.3)
+      ensure
+        editor.close
+      end
+    end
+  end
+
+  it "keeps the exact occurrence, its lane, allocation and enclosing timings when names repeat" do
+    ProfilerWorkbenchFixture.with_project do |root, factory|
+      session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(root), factory)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, ProfilerWorkbenchFixture.font,
+        session.active.path, project_session: session)
+      begin
+        recorder = Garnet::Editor::Profiler::LiveProfileRecorder.new
+        recorder.record_frame(interval_ms: 16.0, spans: [
+          Garnet::Editor::Profiler::SpanInput.new("ocean", "update", 0.0, 6.0),
+          Garnet::Editor::Profiler::SpanInput.new("foam", "user", 1.0, 1.0),
+          Garnet::Editor::Profiler::SpanInput.new("foam", "user", 3.0, 2.0, allocated_bytes: 2048_i64),
+          Garnet::Editor::Profiler::SpanInput.new("nearby", "user", 3.2, 0.7),
+          Garnet::Editor::Profiler::SpanInput.new("other worker", "user", 3.4, 0.1, lane: 1_u8),
+        ])
+        path = File.join(root, "ocean.gprof")
+        recorder.to_session.write(path)
+        editor.set_mode("profiler")
+        mode = editor.plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+        mode.open_session(path).should be_true
+        mode.select_frame(0)
+        mode.refresh
+        mode.select_timeline_item(Garnet::Editor::Profiler::TimelineSelection.new(:cpu, "0", "World", "foam", "user", 3.0, 2.0))
+        selection = mode.attachment_sources.find!(&.kind.selection?).capture
+        data = JSON.parse(selection.text)
+        data["timing"]["allocated_kb"].should eq(2.0)
+        data["timing"]["enclosing"][0]["name"].should eq("ocean")
+        data["timing"]["contained"].as_a.map(&.["name"].as_s).should eq(["nearby"])
+        data["source"]["status"].should eq("unresolved")
+        expect_raises(ArgumentError, /Multiple/) { editor.profile_span_source_json("foam") }
+        item = editor.profile_span_source_json("foam", 0, "0", 3.0)
+        item["span"]["milliseconds"].should eq(2.0)
+        item["timing"].should eq(data["timing"])
+        url = editor.start_mcp
+        current = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {} of String => JSON::Any)
+        current["structuredContent"].should eq(data)
+        editor.open_profile_session(path)
+        stale = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {} of String => JSON::Any)
+        stale["isError"].as_bool.should be_true
       ensure
         editor.close
       end
@@ -449,6 +558,27 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         editor.open_profile_session(gprof_path)
         editor.frame(1280_f32, 860_f32)
         url = editor.start_mcp
+
+        File.write(File.join(root, "captain.cr"), %(world.schedule.add(:update, name: "game.ai") { |w, _| steer(w) }))
+        mapped = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {
+          "name" => JSON::Any.new("game.ai"), "frame" => JSON::Any.new(6_i64),
+        })["structuredContent"]
+        mapped["frame"].should eq(6)
+        mapped["span"]["milliseconds"].should eq(18.0)
+        mapped["span"]["lane_id"].should eq("0")
+        mapped["source"]["matches"][0]["path"].should eq("captain.cr")
+        mapped["source"]["matches"][0]["code"].as_s.should contain("steer(w)")
+        # Paths and labels absent from the session are not source lookup capabilities.
+        missing = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {
+          "name" => JSON::Any.new("not.a.real.span"), "frame" => JSON::Any.new(6_i64),
+        })
+        missing["isError"].as_bool.should be_true
+        pass = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {
+          "name" => JSON::Any.new("scene"), "lane_id" => JSON::Any.new("gpu"),
+        })["structuredContent"]
+        pass["span"]["pass_index"].should eq(1)
+        pass["span"]["triangles"].should eq(92000)
+        pass["source"]["note"].as_s.should contain("GPU")
 
         # get_profile_summary with range {start_frame, end_frame} and budget violations.
         summary = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_summary", {

@@ -184,31 +184,48 @@ module Garnet::Editor
     end
 
     private def span_attachment : ModeAttachment
+      payload = selected_span_context
+      ModeAttachment.new("Span · #{payload[:span][:name]}", payload.to_json)
+    end
+
+    # Both the explicit attachment and an agent asking about the visible
+    # selection must see the same occurrence in the same recording.
+    def selected_span_context
       workspace = context.workspace
       session = workspace.profile_session
       path = workspace.profile_session_path
       unless session && path && @span_session_id == session.object_id
         raise ArgumentError.new("Select a span in the current profile first.")
       end
+      scope = scope_frames(session)
+      frame = representative_frame_index(session, scope)
       if (index = @selected_gpu_pass_index) && (pass = @timeline_canvas.gpu_passes.find(&.index.==(index)))
         name = pass.name
+        source = workspace.profile_span_source(session, name, "gpu", :gpu)
+        recording_ms = P::SpanQuery.recording_ms(session, name, "gpu", :gpu)
         span = {kind: "gpu", lane_id: "gpu", name: name, pass_index: pass.index, start_ms: pass.gpu_start_ms,
-                milliseconds: pass.gpu_ms, cpu_ms: pass.cpu_ms, draws: pass.draws, triangles: pass.triangles}
+                milliseconds: pass.gpu_ms, cpu_ms: pass.cpu_ms, draws: pass.draws, triangles: pass.triangles,
+                instances: pass.instances, averaged_over_frames: scope.size}
       elsif item = @selected_timeline_item
         name = item.name
+        source = workspace.profile_span_source(session, name, item.phase, item.kind, item.stack, group: item.group)
+        recording_ms = P::SpanQuery.recording_ms(session, name, item.phase, item.kind, group: item.group)
+        if frame && (timeline = session.timeline(frame))
+          timing = P::SpanQuery.timing(timeline, item.lane_id, name, item.phase, item.start_ms,
+            item.milliseconds, group: item.group, render: item.kind == :render, pass_index: item.pass_index)
+        end
         span = {kind: item.kind, lane_id: item.lane_id, lane_name: item.lane_name, name: name,
                 phase: item.phase, start_ms: item.start_ms, milliseconds: item.milliseconds, runs: item.runs,
                 depth: item.depth, stack: item.stack, pass_index: item.pass_index, group: item.group}
       else
         raise ArgumentError.new("Select a timeline span first.")
       end
-      frame = representative_frame_index(session, scope_frames(session))
       # Projects resolve symlinks when opened, but the recording can be
       # selected through an alias of the project directory (e.g. /var).
       full = File.realpath(path) rescue path
       relative = Path[full].relative_to?(workspace.profile_root)
       profile = relative && relative.each_part.next != ".." ? relative.to_posix.to_s : File.basename(path)
-      ModeAttachment.new("Span · #{name}", {profile: profile, frame: frame, range: @selected_range, span: span}.to_json)
+      {profile: profile, frame: frame, range: @selected_range, span: span, source: source, timing: timing, recording_ms: recording_ms}
     end
 
     def select_tab(tab : ViewTab) : Nil
@@ -626,6 +643,7 @@ module Garnet::Editor
       end
       clear_gpu_selection
       @span_session_id = context.workspace.profile_session.try(&.object_id)
+      context.workspace.prepare_profile_sources
       @selected_timeline_item = selection
       @timeline_canvas.selected = selection
       P::CpuTree.ancestor_ids_for(@cpu_tree_roots, selection).each do |ancestor_id|
@@ -665,6 +683,7 @@ module Garnet::Editor
     private def focus_gpu_pass(index : Int32) : Nil
       clear_timeline_selection
       @span_session_id = context.workspace.profile_session.try(&.object_id)
+      context.workspace.prepare_profile_sources
       @selected_gpu_pass_index = index
       @gpu_queue_canvas.selected_index = index
       @timeline_canvas.selected_gpu_pass_index = index
@@ -2103,7 +2122,7 @@ module Garnet::Editor
       has_render_lane = false
       timeline.lanes.each do |lane|
         next if lane.spans.empty?
-        kind = cpu_lane_kind(lane.lane)
+        kind = P.cpu_lane_kind(lane.lane)
         has_render_lane = true if kind == :render
         label = cpu_lane_label(lane)
         raw_spans = lane.spans.map do |span|
@@ -2115,7 +2134,7 @@ module Garnet::Editor
       end
 
       unless has_render_lane
-        if render_lane = synthesize_render_cpu_lane(timeline)
+        if render_lane = P.synthesize_render_cpu_lane(timeline)
           lanes << render_lane
         end
       end
@@ -2251,14 +2270,6 @@ module Garnet::Editor
       end
     end
 
-    private def cpu_lane_kind(lane_id : Int32) : Symbol
-      return :gc if lane_id == -1
-      return :render if lane_id == P::RENDER_LANE
-      return :editor if lane_id == P::EDITOR_LANE
-      return :worker if lane_id > 0
-      :cpu
-    end
-
     private def cpu_lane_label(lane : Garnet::Profile::TimelineLane) : String
       return "GC Pause" if lane.lane == -1
       return "World" if lane.lane == 0
@@ -2266,24 +2277,6 @@ module Garnet::Editor
       return "Editor (Host/UI)" if lane.lane == P::EDITOR_LANE
       return "Job Worker #{lane.lane - 1}" if lane.name.starts_with?("Worker")
       lane.name
-    end
-
-    # Standalone `.gprof` recordings store render pass CPU submission times in
-    # `session.passes` rather than `session.systems`. Synthesize a dedicated
-    # `Render (CPU)` execution context lane so command-encoding cost is visible.
-    private def synthesize_render_cpu_lane(timeline : Garnet::Profile::Timeline) : P::RenderedLane?
-      cpu_passes = timeline.passes.select { |pass| pass.cpu_ms > 0.0 }
-      return if cpu_passes.empty?
-
-      total_render_cpu = cpu_passes.sum(&.cpu_ms)
-      cursor = (timeline.work_ms - total_render_cpu).clamp(0.0, timeline.work_ms)
-      spans = cpu_passes.map_with_index do |pass, idx|
-        sel = P::TimelineSelection.new(:render, P::RENDER_LANE.to_s, "Render (CPU)",
-          "render.#{pass.name}", "render", cursor, pass.cpu_ms, 1, idx)
-        cursor += pass.cpu_ms
-        sel
-      end
-      P::RenderedLane.new(P::RENDER_LANE.to_s, "Render (CPU)", :render, spans)
     end
 
     private def append_plugin_lanes(lanes : Array(P::RenderedLane), session : Garnet::Profile::Session?,

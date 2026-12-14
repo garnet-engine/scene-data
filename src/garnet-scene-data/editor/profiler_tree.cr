@@ -134,7 +134,7 @@ module Garnet::Editor::Profiler
       frame_count : Float64,
       cpu_base_ms : Float64,
     ) : CpuTreeNode
-      kind = range_lane_kind(lane_id)
+      kind = Profiler.cpu_lane_kind(lane_id)
       label = range_lane_label(lane_id)
       avg_ms = (samples.sum(&.duration_ns) / 1e6) / frame_count
       by_phase = samples.group_by { |sample| Garnet::Profile.phase_name(sample.phase) }
@@ -263,14 +263,6 @@ module Garnet::Editor::Profiler
         Garnet::Profile::TimelineSpan.new(session.name(marker.name), "marker", 0.0, 0.0, 1, session.stack_frames(marker.stack_id))
       end
       build_markers_node(marker_spans)
-    end
-
-    private def self.range_lane_kind(lane_id : Int32) : Symbol
-      return :gc if lane_id == -1
-      return :render if lane_id == RENDER_LANE
-      return :editor if lane_id == EDITOR_LANE
-      return :worker if lane_id > 0
-      :cpu
     end
 
     private def self.range_lane_label(lane_id : Int32) : String
