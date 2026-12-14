@@ -869,8 +869,11 @@ A `WorkbenchPlugin` can install a resizable right sidebar with
 The one workbench sidebar starts collapsed. Call `context.workspace.show_sidebar(true)`
 from a global command and `show_sidebar(false)` to return the space.
 Register its button with `context.contributions.toolbar_item(command, title,
-sidebar: true)` to put the same open and closed icons as the Inspector on
-the far right of the top bar. The hover label includes the mapped shortcut.
+sidebar: true)` to put it at the far right of the top bar. The button uses
+the Inspector's open and closed icons by default. Pass
+`toggle_icons: {open: active_icon, closed: inactive_icon}` to `install_sidebar`
+with two `Garnet::UI::Icon` values to give a plugin a distinct symbol.
+The hover label includes the mapped shortcut.
 Every mode, including plugin modes, occupies the remaining width. The sidebar
 stays mounted across mode switches. Keep `poll` cheap as it also runs when the
 editor is idle or the sidebar is collapsed. Release background work in `close`.

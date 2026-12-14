@@ -64,6 +64,7 @@ class Garnet::Editor::Workspace
   alias S = Garnet::Scene::Components
   alias G = Garnet::Graphics
   alias Entity = Garnet::Entity
+  alias SidebarIcons = NamedTuple(open: U::Icon, closed: U::Icon)
 
   private PANELS           = [:hierarchy, :scene, :game, :inspector, :palette, :project, :console, :runtime, :diagnostics]
   private THEME            = U::Theme.palette(0x1e2228, 0x262a30, 0xfbf8f2, 0xb8c0ce, 0xf6b47c, 0x795c4d, 0x3b424d, 0xf5a18e)
@@ -96,6 +97,7 @@ class Garnet::Editor::Workspace
   getter code_body : Entity
   @mode_content : Entity
   @workbench_sidebar : Entity
+  @sidebar_icons : SidebarIcons?
   @poll_sidebar : Proc(Nil)?
   @close_sidebar : Proc(Nil)?
   @mode_id = "scenes"
@@ -729,9 +731,11 @@ class Garnet::Editor::Workspace
 
   # Mount one resizable, initially hidden workbench view alongside every
   # mode. Polls run on the editor thread, including when hidden or idle.
-  def install_sidebar(panel : Entity, *, poll : Proc(Nil), close : Proc(Nil)) : Nil
+  # Optional toggle icons replace the standard dock glyphs in the top bar.
+  def install_sidebar(panel : Entity, *, poll : Proc(Nil), close : Proc(Nil), toggle_icons : SidebarIcons? = nil) : Nil
     raise ArgumentError.new("A workbench sidebar is already installed") if @poll_sidebar
     @workbench_sidebar << panel
+    @sidebar_icons = toggle_icons
     @poll_sidebar = poll
     @close_sidebar = close
   end
@@ -1602,6 +1606,9 @@ class Garnet::Editor::Workspace
     control << Garnet::Name.new(element)
     control << U::Bind.apply(-> { sidebar_open? }) do |node, open|
       U::Widgets.update_sidebar_toggle(node, :right, item.label, collapsed: !open, test_id: id)
+      if icons = @sidebar_icons
+        node << (open ? icons[:open] : icons[:closed])
+      end
     end
     control[U::Interactive].state.on(:click) do |event|
       event.defer do
