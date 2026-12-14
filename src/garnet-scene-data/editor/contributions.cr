@@ -70,7 +70,7 @@ module Garnet::Editor
 
   # A command button in the top bar, shown while *mode* is active (always,
   # when nil).
-  record ToolbarItem, command : String, label : String, mode : String? = nil
+  record ToolbarItem, command : String, label : String, mode : String? = nil, sidebar : Bool = false
 
   # Text in the editor's status bar, read every frame; nil hides it.
   record StatusItem, id : String, text : Proc(String?)
@@ -114,8 +114,13 @@ module Garnet::Editor
     end
 
     # Adds a top-bar button running *command* (see `ToolbarItem`).
-    def toolbar_item(command : String, label : String, mode : String? = nil) : Nil
-      @toolbar_items << ToolbarItem.new(command, label, mode)
+    # The workbench sidebar uses a single global toggle on the right edge.
+    def toolbar_item(command : String, label : String, mode : String? = nil, *, sidebar : Bool = false) : Nil
+      if sidebar
+        raise ArgumentError.new("A workbench sidebar toggle must be global") if mode
+        raise ArgumentError.new("A workbench sidebar toggle is already installed") if @toolbar_items.any?(&.sidebar)
+      end
+      @toolbar_items << ToolbarItem.new(command, label, mode, sidebar)
     end
 
     # Adds status-bar text (see `StatusItem`).

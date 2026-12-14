@@ -21,9 +21,11 @@ describe Garnet::Editor::Chord do
   it "displays chords for the platform" do
     {% if flag?(:darwin) %}
       E::Chord.display("mod+shift+p").should eq("⌘⇧P")
+      E::Chord.display("mod+shift+a", symbols: false).should eq("Cmd+Shift+A")
       E::Chord.display("f2").should eq("F2")
     {% else %}
       E::Chord.display("mod+shift+p").should eq("Ctrl+Shift+P")
+      E::Chord.display("mod+shift+a", symbols: false).should eq("Ctrl+Shift+A")
     {% end %}
   end
 end
