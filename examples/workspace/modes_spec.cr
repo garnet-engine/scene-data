@@ -200,6 +200,48 @@ ensure
   editor.try &.close
 end
 
+it "pins the workbench sidebar toggle after More even when other toolbar actions wrap" do
+  editor = mode_editor
+  router = Garnet::UI::Router.new
+  editor.install_sidebar(Garnet::UI::Widgets.panel, poll: -> { nil }, close: -> { nil })
+  contributions = editor.mode_context.contributions
+  editor.mode_context.commands.register("fixture.toggle_sidebar", "Toggle sidebar", keys: ["mod+shift+a"]) { editor.show_sidebar(!editor.sidebar_open?) }
+  expect_raises(ArgumentError, /must be global/) { contributions.toolbar_item("fixture.toggle_sidebar", "Activity", mode: "code", sidebar: true) }
+  contributions.toolbar_item("fixture.toggle_sidebar", "Activity", sidebar: true)
+  expect_raises(ArgumentError, /already installed/) { contributions.toolbar_item("fixture.greet", "Another", sidebar: true) }
+  contributions.menu_item(:workspace, "fixture.toggle_sidebar")
+  contributions.toolbar_item("fixture.greet", "Greet")
+  editor.refresh_toolbar
+  [1440_f32, 780_f32].each do |width|
+    frame = editor.frame(width, 820_f32)
+    toggle = frame.find(test_id: "toolbar:fixture.toggle_sidebar").first
+    toggle[Garnet::UI::Semantics].label.should eq("Expand Activity")
+    box = frame.accessibility.find! { |item| item.entity == toggle }.bounds
+    (box.x + box.width).should be_close(width - 6_f32, 1_f32)
+    box.y.should be_close(frame.accessibility.find!(&.test_id.==("save")).bounds.y, 2_f32)
+    more = frame.accessibility.find!(&.test_id.==("workspace-actions")).bounds
+    (more.x + more.width).should be <= box.x
+    router.present(frame)
+    router.move(box.x + box.width / 2, box.y + box.height / 2)
+    hint = editor.frame(width, 820_f32, delta: 400.milliseconds)
+    tooltip = hint.accessibility.find!(&.role.tooltip?)
+    tooltip.label.should eq("Activity   #{Garnet::Editor::Chord.display("mod+shift+a", symbols: false)}")
+    (tooltip.bounds.x + tooltip.bounds.width).should be <= width + 1_f32
+    router.present(hint)
+    router.down
+    router.up
+    editor.sidebar_open?.should be_true
+    frame = editor.frame(width, 820_f32)
+    toggle = frame.find(test_id: "toolbar:fixture.toggle_sidebar").first
+    toggle[Garnet::UI::Semantics].label.should eq("Collapse Activity")
+    router.move(1_f32, 1_f32)
+    editor.show_sidebar(false)
+  end
+ensure
+  router.try &.close
+  editor.try &.close
+end
+
 it "keeps toolbar shortcuts and focused composer input out of running Preview" do
   editor = mode_editor
   router = Garnet::UI::Router.new
@@ -210,7 +252,7 @@ it "keeps toolbar shortcuts and focused composer input out of running Preview" d
     editor.show_sidebar(!editor.sidebar_open?)
     node << Garnet::UI::RequestFocus.new if editor.sidebar_open?
   end
-  editor.mode_context.contributions.toolbar_item("fixture.toggle_agent", "Agent")
+  editor.mode_context.contributions.toolbar_item("fixture.toggle_agent", "Agent", sidebar: true)
   editor.play
   router.present(editor.frame(1440_f32, 900_f32))
   editor.sync_preview_input(router, focused: true).should be_true

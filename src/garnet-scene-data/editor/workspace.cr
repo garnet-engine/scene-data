@@ -326,7 +326,9 @@ class Garnet::Editor::Workspace
       basis: 0_f32, padding: 8_f32, gap: 6_f32)))
     @diagnostics_panel = list
     @gpu_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 2_f32, shrink: 0_f32)))
-    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32), background: TOP_BAR_FILL))
+    @toolbar = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, shrink: 0_f32)))
+    @toolbar << U::BoxStyle.new(fill: TOP_BAR_FILL, bottom: U::Border.new(1_f32, TOP_BAR_BORDER))
+    @toolbar << U::Semantics.new(:toolbar, "Project commands")
     @scene_tools = toolbar("Scene tools")
     @game_tools = toolbar("Preview controls")
     scene_dock = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32), clip: true))
@@ -1513,8 +1515,10 @@ class Garnet::Editor::Workspace
     @toolbar.children.to_a.each &.kill!
     @toolbar_menus.each &.kill!
     @toolbar_menus.clear
-    top = toolbar("Project commands")
-    top << U::BoxStyle.new(fill: TOP_BAR_FILL, bottom: U::Border.new(1_f32, TOP_BAR_BORDER))
+    # Actions may wrap on a narrow window. Keep the panel toggle in its
+    # own column so it stays on the first row against the window edge.
+    top = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+      padding: 6_f32, gap: 8_f32, grow: 1_f32, basis: 0_f32, min_width: 0_f32, wrap: true)))
     top << label(@project_session.try(&.project.name) || "Garnet Workshop", size: 16_f32)
     top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
     can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
@@ -1538,6 +1542,7 @@ class Garnet::Editor::Workspace
 
     top << spacer
     contributions.try &.toolbar_items.each do |item|
+      next if item.sidebar
       next unless item.mode.nil? || item.mode == @mode_id
       top << button(item.label, test_id: "toolbar:#{item.command}", element: Workspace.command_element(item.command)) { run_command(item.command) }
     end
@@ -1583,8 +1588,38 @@ class Garnet::Editor::Workspace
     end
     top << toolbar_menu("More", "Workspace actions", "workspace-actions", actions) unless actions.empty?
     @toolbar << top
+    if toggle = contributions.try(&.toolbar_items.find(&.sidebar))
+      @toolbar << sidebar_toolbar_toggle(toggle)
+    end
     build_scene_tools
     build_game_tools
+  end
+
+  private def sidebar_toolbar_toggle(item : E::ToolbarItem) : Entity
+    id = "toolbar:#{item.command}"
+    control = U::Widgets.sidebar_toggle(:right, item.label, collapsed: !sidebar_open?, test_id: id)
+    element = Workspace.command_element(item.command)
+    control << Garnet::Name.new(element)
+    control << U::Bind.apply(-> { sidebar_open? }) do |node, open|
+      U::Widgets.update_sidebar_toggle(node, :right, item.label, collapsed: !open, test_id: id)
+    end
+    control[U::Interactive].state.on(:click) do |event|
+      event.defer do
+        view.attention.acknowledge(element)
+        run_command(item.command)
+        nil
+      end
+    end
+    shortcut = @keymap.keys(item.command).first?.try { |chord| "   #{E::Chord.display(chord, symbols: false)}" } || ""
+    hint = U::Label.new("#{item.label}#{shortcut}", @font, 13_f32)
+    size = hint.measure(L::Constraints.new(nil, nil, false, false))
+    tooltip = U::Widgets.tooltip(view.entity, control, hint, width: size.width.ceil + 18_f32, height: size.height.ceil + 10_f32)
+    style = tooltip[U::Style]
+    tooltip << style.with_layout(style.layout.with_spacing(padding_left: 9_f32, padding_top: 5_f32))
+    @toolbar_menus << tooltip
+    edge = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding_top: 8_f32, padding_right: 6_f32, shrink: 0_f32)))
+    edge << control
+    edge
   end
 
   private def menu_action(title : String, &action : ->) : U::MenuAction

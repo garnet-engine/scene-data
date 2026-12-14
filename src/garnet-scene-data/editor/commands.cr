@@ -62,6 +62,12 @@ module Garnet::Editor
   # `cmd`, `command`, `super`, `ctrl` and `control` are accepted as `mod`, and
   # `option` as `alt`.
   module Chord
+    {% if flag?(:darwin) %}
+      private MODIFIER_NAMES = {"mod" => "Cmd", "alt" => "Option", "shift" => "Shift"}
+    {% else %}
+      private MODIFIER_NAMES = {"mod" => "Ctrl", "alt" => "Alt", "shift" => "Shift"}
+    {% end %}
+
     MODIFIERS = {"mod", "alt", "shift"}
     ALIASES   = {"cmd" => "mod", "command" => "mod", "super" => "mod", "ctrl" => "mod", "control" => "mod", "option" => "alt"}
 
@@ -89,18 +95,19 @@ module Garnet::Editor
     end
 
     # How *chord* reads in menus and the palette: `⌘⇧P` style on macOS,
-    # `Ctrl+Shift+P` elsewhere.
-    def self.display(chord : String) : String
+    # `Ctrl+Shift+P` elsewhere. Use `symbols: false` for fonts without
+    # the macOS modifier glyphs.
+    def self.display(chord : String, *, symbols = true) : String
       parts = chord.split('+')
       key = parts.pop
       key = key.size == 1 ? key.upcase : key.capitalize
       {% if flag?(:darwin) %}
-        symbols = {"mod" => "⌘", "alt" => "⌥", "shift" => "⇧"}
-        parts.join { |part| symbols[part] } + key
-      {% else %}
-        names = {"mod" => "Ctrl", "alt" => "Alt", "shift" => "Shift"}
-        (parts.map { |part| names[part] } + [key]).join('+')
+        if symbols
+          glyphs = {"mod" => "⌘", "alt" => "⌥", "shift" => "⇧"}
+          return parts.join { |part| glyphs[part] } + key
+        end
       {% end %}
+      (parts.map { |part| MODIFIER_NAMES[part] } + [key]).join('+')
     end
   end
 
