@@ -316,9 +316,11 @@ class Garnet::Editor::Workspace
       collapsed_extent: 0_f32, priority: :second, extent: 220_f32,
       layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
     @code_workspace << @code_workspace[U::Style].with_display(false)
-    @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32,
+    # Saved proportional docks still need room for the Hierarchy actions
+    # and a Transform label with three numeric inputs in the Inspector.
+    @hierarchy = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 172_f32, min_height: 0_f32,
       basis: 0_f32, padding: 8_f32, gap: 4_f32)))
-    @inspector = list
+    @inspector = list(min_width: 280_f32)
     @palette = list
     @palette_entries = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32, shrink: 0_f32)))
     @project = list
@@ -1336,8 +1338,8 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def list : Entity
-    U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 4_f32))
+  private def list(*, min_width = 0_f32) : Entity
+    U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: min_width, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 4_f32))
   end
 
   private def bar : Entity
@@ -2618,8 +2620,15 @@ class Garnet::Editor::Workspace
     type = schema.id
     property = E::Property.new(document, id, type, info.key)
     current = property.value
-    row = inline
     asset_type = info.reference_type if info.kind.asset?
+    # Asset actions depend on the selected file and installed providers.
+    # Let the controls flow onto another line in a narrow Inspector.
+    holder, row = if asset_type
+                    wrapping_row
+                  else
+                    line = inline
+                    {line, line}
+                  end
     extra_rows = [] of Entity
     hooks = FieldHooks.new
     binding = nil.as(U::ValueBinding(JSON::Any?)?)
@@ -2689,7 +2698,7 @@ class Garnet::Editor::Workspace
       end
     end
     row << Garnet::Name.new(Workspace.field_element(id, type, info.key))
-    section << row
+    section << holder
     extra_rows.each { |extra| section << extra }
     # Expandable color palette & quick-tint picker
     if info.kind.color? && @open_color_picker == "#{type}:#{info.key}"
