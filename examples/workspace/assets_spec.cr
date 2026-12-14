@@ -121,6 +121,31 @@ module AssetsFixture
 end
 
 describe "the Assets mode in the Workshop editor" do
+  it "keeps asset actions clickable in a narrow scene Inspector beside the workbench sidebar" do
+    AssetsFixture.with_project do |driver, _url, _session, _root|
+      editor = driver.editor
+      7.times { |index| editor.registry.asset("extra.#{index}", "material") }
+      editor.document.apply([Garnet::SceneData::Operation.add_component("crate", "garnet.material3d",
+        {"material" => JSON::Any.new("workshop.paint")})])
+      editor.select_node("crate")
+      layout = editor.docks.snapshot.as(Garnet::UI::DockSplitState)
+      main = layout.second.as(Garnet::UI::DockSplitState)
+      editor.docks.restore(Garnet::UI::DockSplitState.new(layout.first,
+        Garnet::UI::DockSplitState.new(main.first, main.second, 0.78_f32), 0.12_f32))
+      editor.install_sidebar(Garnet::UI::Widgets.panel, poll: -> { nil }, close: -> { nil })
+      editor.show_sidebar(true)
+      frame = editor.frame(1260_f32, 1800_f32)
+      browse = frame.find(test_id: "browse:garnet.material3d:material").first
+      controls = browse.parent || fail("Missing asset field")
+      actions = controls.children.select { |item| item[Garnet::UI::Semantics]?.try(&.role.button?) }.to_a
+      actions.size.should be >= 3
+      actions.each do |button|
+        node = frame.accessibility.find { |item| item.entity == button } || fail("Missing asset action")
+        node.bounds.width.should be_close(frame.box(button).width, 0.1)
+      end
+    end
+  end
+
   it "follows scene references and filters the browser to the relevant materials" do
     AssetsFixture.with_project do |driver, _url, session, _root|
       driver.editor.run_command("workspace.mode.assets").should be_true

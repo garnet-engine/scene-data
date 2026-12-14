@@ -701,6 +701,12 @@ scene in an independent World inside Workshop, with pause and step, aspect
 presets and the authored Game camera; without one it draws the scene in 2D.
 The overlay button turns the rotor during preview.
 
+The workbench sidebar and current mode occupy separate columns. Opening or
+resizing the sidebar reflows the mode's nested docks. Saved proportional
+layouts reserve room for the Hierarchy actions and all three axes of the
+Inspector's Transform fields. Asset actions wrap inside the Inspector when
+there isn't space for a single row.
+
 Drag a panel's tab onto another tab label to stack them. During the drag,
 an outlined tab shows a stack destination and a shaded pane shows an edge
 split. Edge targets include the dividers between panes and the outer

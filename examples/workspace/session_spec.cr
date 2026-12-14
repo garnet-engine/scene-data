@@ -131,6 +131,32 @@ describe "the editor across restarts" do
     end
   end
 
+  it "keeps every Transform input visible in a proportional Inspector next to the workbench sidebar" do
+    root = SessionFixture.project
+    editor = SessionFixture.editor(root, SessionFixture.font)
+    editor.select_node("crate")
+    # Keep plugin panels registered by the full Workshop composition.
+    layout = editor.docks.snapshot.as(Garnet::UI::DockSplitState)
+    main = layout.second.as(Garnet::UI::DockSplitState)
+    editor.docks.restore(Garnet::UI::DockSplitState.new(layout.first,
+      Garnet::UI::DockSplitState.new(main.first, main.second, 0.775_f32), 0.114_f32))
+    editor.install_sidebar(Garnet::UI::Widgets.panel, poll: -> { nil }, close: -> { nil })
+    editor.frame(1800_f32, 880_f32)
+    editor.show_sidebar(true)
+    [1400_f32, 1200_f32, 1080_f32, 1800_f32].each do |width|
+      frame = editor.frame(width, 880_f32)
+      %w[x y z].each do |axis|
+        id = "field:#{Garnet::Editor::Transform::TYPE}:#{axis}"
+        node = frame.accessibility.find { |item| item.test_id == id } || fail("Missing #{axis} input at #{width}")
+        node.bounds.width.should be_close(frame.box(node.entity).width, 0.1)
+        node.bounds.width.should be >= 44_f32
+      end
+    end
+  ensure
+    editor.try &.close
+    FileUtils.rm_rf(root) if root
+  end
+
   it "sizes sidebars to Yoga minimum required width, prioritizes the viewport, and round trips workspace.json" do
     root = SessionFixture.project
     font = SessionFixture.font
