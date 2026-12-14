@@ -31,7 +31,7 @@ class Garnet::Editor::Workspace
     keep_runtime_values run, inspect and steer the scene in Preview (pass
     profile: true to start_preview to record a live profile);
     list_profile_sessions, open_profile_session, get_profile_summary,
-    get_profile_frames, find_hitches, get_profile_call_tree, get_profile_gpu
+    get_profile_frames, find_hitches, get_profile_call_tree, get_profile_gpu, get_profile_span_source
     and get_profile_timeline explore recorded player .gprof sessions and live
     Preview profiles (CPU call trees, caller stacks, GPU passes, VRAM, GC and
     timing breakdowns), and pull_profile_sessions copies them off an Android
@@ -250,6 +250,23 @@ class Garnet::Editor::Workspace
          "path"  => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"}}) do |args, reply|
         timeline = profile_errors { profile_timeline_json(args["frame"]?.try(&.as_i?), args["path"]?.try(&.as_s?)) }
         reply.call(MCP::Reply.json(timeline))
+      end,
+      tool("get_profile_span_source", "With no arguments, inspect the visible Profiler selection in the open recording. " \
+                                      "Or supply a name from get_profile_timeline for the open recording or live Preview. " \
+                                      "Returns timing, percentiles, current project and Garnet source locations and possible implementations.",
+        {"name"       => {"type" => "string", "description" => "Exact recorded span, marker or pass name"},
+         "frame"      => {"type" => "integer", "minimum" => 0, "description" => "Frame index. Defaults to the slowest frame containing this name"},
+         "lane_id"    => {"type" => "string", "description" => "CPU lane number as a string, gpu, or markers"},
+         "start_ms"   => {"type" => "number", "description" => "Start time to distinguish repeated CPU spans within a frame"},
+         "pass_index" => {"type" => "integer", "minimum" => 0, "description" => "Zero-based GPU pass index within this frame"}}) do |args, reply|
+        if args.empty?
+          profiler = visible_mode.as?(E::ProfilerMode) || raise ArgumentError.new("Select a span in the Profiler or specify a recorded name")
+          next reply.call(MCP::Reply.json(JSON.parse(profiler.selected_span_context.to_json)))
+        end
+        name = args["name"]?.try(&.as_s?) || raise ArgumentError.new("Specify a name when filtering the recording")
+        result = profile_span_source_json(name, args["frame"]?.try(&.as_i?), args["lane_id"]?.try(&.as_s?),
+          optional_float_arg(args, "start_ms"), args["pass_index"]?.try(&.as_i?))
+        reply.call(MCP::Reply.json(result))
       end,
       tool("find_hitches", "Ranked frame hitches exceeding threshold_ms with interval/CPU/GPU/GC/unaccounted breakdown, heap/alloc/VRAM, " \
                            "top contributing CPU spans (with lane & caller stack), top GPU passes, markers, and root cause.",

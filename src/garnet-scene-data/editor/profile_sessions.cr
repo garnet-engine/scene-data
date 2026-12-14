@@ -4,6 +4,7 @@ require "./workspace"
 require "./profiler_model"
 require "./profiler_snapshots"
 require "./profile_mcp_queries"
+require "./profiler_sources"
 
 class Garnet::Editor::Workspace
   # Internal handle for a direct `garnet run --profiling` player capture when
@@ -370,6 +371,7 @@ class Garnet::Editor::Workspace
     full = File.expand_path(path, profile_root)
     session = Garnet::Profile::Session.read(full)
     @profile_session = session
+    @profile_sources = nil
     @profile_session_path = full
     @profile_session_revision += 1
     log("Opened profile session #{full} (#{session.frames.size} frames)")
@@ -435,6 +437,7 @@ class Garnet::Editor::Workspace
     @profile_snapshot_library.remove(profile_root, full)
     if @profile_session_path == full
       @profile_session = nil
+      @profile_sources = nil
       @profile_session_path = nil
     end
     if @baseline_profile_path == full
@@ -457,6 +460,7 @@ class Garnet::Editor::Workspace
     curr_path = @profile_session_path || @last_saved_preview_profile_path
     return false unless base_sess && curr_sess
     @profile_session = base_sess
+    @profile_sources = nil
     @profile_session_path = base_path
     @baseline_profile_session = curr_sess
     @baseline_profile_path = curr_path
@@ -560,6 +564,7 @@ class Garnet::Editor::Workspace
   def close_profile_session : Nil
     return unless @profile_session
     @profile_session = nil
+    @profile_sources = nil
     @profile_session_path = nil
     @profile_session_revision += 1
   end
@@ -795,5 +800,51 @@ class Garnet::Editor::Workspace
 
   def profile_root : String
     @project_session.try(&.project.root) || Dir.current
+  end
+
+  @profile_sources : E::Profiler::SpanSources?
+  @profile_source_loader : Garnet::OwnerThread?
+
+  # Only prefetch for a recorded selection with the sidebar open. The
+  # loader owns its snapshot until joined and never touches editor state.
+  def prepare_profile_sources : Nil
+    return unless @profile_session && sidebar_open?
+    return if @profile_sources || @profile_source_loader.try(&.running?)
+    sources = E::Profiler::SpanSources.new(code_root)
+    @profile_sources = sources
+    @profile_source_loader = Garnet::OwnerThread.new("garnet-profile-sources") { sources.prepare }
+  end
+
+  # Resolve a span recorded by this session. Never use an MCP argument as
+  # a file path or accept a caller-supplied stack.
+  def profile_span_source_json(name : String, frame : Int? = nil, lane_id : String? = nil,
+                               start_ms : Float64? = nil, pass_index : Int? = nil) : JSON::Any
+    session = active_profile_session || raise ArgumentError.new("Open a profile or record Preview frames first")
+    raise ArgumentError.new("Invalid frame index") if frame && !frame.in?(0..UInt32::MAX)
+    lane_id ||= "gpu" if pass_index
+    index = frame || E::Profiler::SpanQuery.slowest_frame(session, name, lane_id)
+    timeline = index && session.timeline(index)
+    raise ArgumentError.new("No matching recorded frame") unless timeline
+    sample = E::Profiler::SpanQuery.find(timeline, name, lane_id, start_ms, pass_index)
+    source = profile_span_source(session, name, sample.phase, sample.kind, sample.stack)
+    recording_ms = E::Profiler::SpanQuery.recording_ms(session, name, sample.phase, sample.kind)
+    JSON.parse({frame: timeline.frame, span: sample.details, source: source, timing: sample.timing(timeline), recording_ms: recording_ms}.to_json)
+  end
+
+  def profile_span_source(session : Garnet::Profile::Session, name : String, phase : String, kind : Symbol,
+                          stack = [] of String, *, group = false) : JSON::Any
+    drafts = {} of String => String
+    @code_pane.buffers.each do |buffer|
+      if buffer.dirty? && (path = buffer.path)
+        drafts[path] = buffer.text
+      end
+    end
+    backend = session.meta["backend"]?.try(&.as_s?)
+    @profile_source_loader.try &.join
+    @profile_source_loader = nil
+    sources = @profile_sources ||= E::Profiler::SpanSources.new(code_root)
+    source = sources.resolve(name, phase, kind, stack, group: group, backend: backend, drafts: drafts)
+    source.as_h["backend"] = JSON::Any.new(backend) if backend
+    source
   end
 end

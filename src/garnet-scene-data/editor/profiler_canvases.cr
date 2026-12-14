@@ -683,6 +683,21 @@ module Garnet::Editor::Profiler
     unavailable_note : String? = nil,
     max_depth : Int32 = 1
 
+  # Player recordings keep CPU submission times in passes alone. Rebuild
+  # the same bars for the timeline, call tree and span lookup.
+  def self.synthesize_render_cpu_lane(timeline : Garnet::Profile::Timeline) : RenderedLane?
+    cpu_passes = timeline.passes.select { |pass| pass.cpu_ms > 0.0 }
+    return if cpu_passes.empty?
+    cursor = (timeline.work_ms - cpu_passes.sum(&.cpu_ms)).clamp(0.0, timeline.work_ms)
+    spans = cpu_passes.map_with_index do |pass, index|
+      selection = TimelineSelection.new(:render, RENDER_LANE.to_s, "Render (CPU)",
+        "render.#{pass.name}", "render", cursor.round(4), pass.cpu_ms, 1, index)
+      cursor += pass.cpu_ms
+      selection
+    end
+    RenderedLane.new(RENDER_LANE.to_s, "Render (CPU)", :render, spans)
+  end
+
   # Hitbox cache entry computed during `TimelineCanvasState#draw`.
   record HitRect, x : Float32, y : Float32, width : Float32, height : Float32, selection : TimelineSelection
 

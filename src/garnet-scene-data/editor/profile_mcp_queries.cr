@@ -3,6 +3,173 @@ require "./profiler_model"
 require "./profiler_tree"
 
 module Garnet::Editor::Profiler
+  # Reuse the timeline's start times (including estimates for v1 recordings)
+  # and pass indices, so an agent can query exactly what the user selected.
+  record SpanQuery, kind : Symbol, lane_id : String, sample : Garnet::Profile::TimelineSpan | Garnet::Profile::TimelinePass,
+    pass_index : Int32? = nil do
+    def phase : String
+      @sample.as?(Garnet::Profile::TimelineSpan).try(&.phase) || "gpu"
+    end
+
+    def stack : Array(String)
+      @sample.as?(Garnet::Profile::TimelineSpan).try(&.stack) || [] of String
+    end
+
+    def start_ms : Float64?
+      span = @sample
+      span.is_a?(Garnet::Profile::TimelineSpan) ? span.start_ms : span.gpu_start_ms
+    end
+
+    def details
+      span = @sample
+      if span.is_a?(Garnet::Profile::TimelineSpan)
+        {kind: kind, lane_id: lane_id, name: span.name, phase: span.phase, start_ms: span.start_ms,
+         milliseconds: span.milliseconds, runs: span.runs, stack: span.stack, allocated_kb: span.allocated_kb}
+      else
+        {kind: kind, lane_id: lane_id, name: span.name, pass_index: pass_index, start_ms: span.gpu_start_ms,
+         milliseconds: span.gpu_ms, cpu_ms: span.cpu_ms, draws: span.draws, instances: span.instances,
+         triangles: span.triangles, allocated_kb: span.allocated_kb}
+      end
+    end
+
+    def timing(timeline : Garnet::Profile::Timeline) : JSON::Any?
+      return if kind.in?(:gpu, :marker)
+      span = @sample.as(Garnet::Profile::TimelineSpan)
+      SpanQuery.timing(timeline, lane_id, span.name, span.phase, span.start_ms, span.milliseconds, render: kind == :render, pass_index: pass_index)
+    end
+
+    # Compare with other observations of the same timer. A pass can occur
+    # several times per frame, and untimed GPU passes are not zero samples.
+    def self.recording_ms(session : Garnet::Profile::Session, name : String, phase : String, kind : Symbol, *, group = false) : Garnet::Profile::Stats?
+      return if group
+      case kind
+      when :marker, :frames, :custom
+        return
+      when :gc
+        values = session.gc_pauses.map(&.duration_ns./(1e6))
+      when :render, :gpu
+        label = kind == :render ? name.lchop("render.") : name
+        values = session.passes.compact_map do |pass|
+          next unless session.name(pass.name) == label
+          duration = kind == :gpu ? pass.gpu_ns : pass.cpu_ns
+          duration / 1e6 if duration >= 0
+        end
+      else
+        values = session.systems.compact_map do |sample|
+          next unless session.name(sample.name) == name && Garnet::Profile.phase_name(sample.phase) == phase
+          sample.duration_ns / 1e6
+        end
+      end
+      Garnet::Profile::Stats.of(values) unless values.empty?
+    end
+
+    # LiveProfileRecorder lays out render submissions back to back. Match
+    # by ordinal as the same pass may recur with identical name and cost.
+    # Standalone synthesized bars instead index the nonzero CPU passes.
+    private def self.render_timing(timeline, spans, selected, name, pass_index)
+      ordinal = pass_index || spans.index(selected)
+      if ordinal
+        indices = timeline.passes.each_index.select do |index|
+          pass = timeline.passes[index]
+          pass.cpu_ms > 0 || (!pass_index && pass.allocated_kb > 0)
+        end.to_a
+        if index = indices[ordinal]?
+          pass = timeline.passes[index]
+          if name == "render.#{pass.name}" && (pass_index || pass.cpu_ms == selected.try(&.milliseconds))
+            details = JSON.parse(pass.to_json)
+            details.as_h["index"] = JSON::Any.new(index.to_i64)
+          end
+        end
+      end
+      JSON.parse({work_ms: timeline.work_ms, interval_ms: timeline.interval_ms, estimated: true, pass: details,
+                  allocated_kb: selected.try(&.allocated_kb), basis: "The CPU lane packs submissions in order. Its offsets are synthetic. CPU times may include nested passes. Only gpu_ms measures device time."}.to_json)
+    end
+
+    # Containment in one lane is temporal evidence only. Catch-up systems
+    # sum their runs, and old captures can have estimated positions.
+    def self.timing(timeline : Garnet::Profile::Timeline, lane_id : String, name : String, phase : String,
+                    start : Float64, duration : Float64, *, group = false, render = false, pass_index : Int32? = nil) : JSON::Any
+      spans = timeline.lanes.find { |lane| lane.lane.to_s == lane_id }.try(&.spans) || [] of Garnet::Profile::TimelineSpan
+      selected = spans.find do |span|
+        span.name == name && span.phase == phase && span.start_ms == start && span.milliseconds == duration
+      end
+      return render_timing(timeline, spans, selected, name, pass_index) if render && !group
+      related = [] of Garnet::Profile::TimelineSpan
+      if !timeline.estimated? && (group || selected.try(&.runs) == 1)
+        related = spans.select { |span| single_interval?(span, start, duration, group) }
+      end
+      finish = start + duration
+      enclosing = related.select { |span| span.start_ms <= start && span.end_ms >= finish }
+      contained = related.select { |span| span.start_ms >= start && span.end_ms <= finish }
+      brief = ->(span : Garnet::Profile::TimelineSpan) { {name: span.name, phase: span.phase, start_ms: span.start_ms, milliseconds: span.milliseconds} }
+      JSON.parse({work_ms: timeline.work_ms, interval_ms: timeline.interval_ms, estimated: timeline.estimated?,
+                  allocated_kb: selected.try(&.allocated_kb), basis: "Same-lane time intervals only. Use recorded stacks to verify callers.",
+                  enclosing: enclosing.sort_by!(&.milliseconds).first(4).map(&brief),
+                  contained: contained.sort_by!(&.milliseconds).reverse!.first(8).map(&brief)}.to_json)
+    end
+
+    private def self.single_interval?(span, start, duration, group)
+      span.runs == 1 && (group || span.start_ms != start || span.milliseconds != duration)
+    end
+
+    def self.slowest_frame(session : Garnet::Profile::Session, name : String, lane : String?) : UInt32?
+      candidates = Set(UInt32).new
+      session.systems.each do |span|
+        next if lane && lane != span.lane.to_s
+        candidates << span.frame if session.name(span.name) == name
+      end
+      named_frames(candidates, session, session.passes, name) if lane.in?(nil, "gpu")
+      submission_frames(candidates, session, name) if lane.in?(nil, RENDER_LANE.to_s) && candidates.empty?
+      named_frames(candidates, session, session.markers, name) if lane.in?(nil, "markers")
+      if name == "gc" && lane.in?(nil, "-1")
+        session.gc_pauses.each { |pause| candidates << pause.frame }
+      end
+      session.frames.select { |frame| candidates.includes?(frame.index) }.max_by?(&.interval_ns).try(&.index)
+    end
+
+    private def self.named_frames(candidates, session, samples, name)
+      samples.each { |sample| candidates << sample.frame if session.name(sample.name) == name }
+    end
+
+    private def self.submission_frames(candidates, session, name)
+      return unless name.starts_with?("render.")
+      label = name.lchop("render.")
+      session.passes.each { |pass| candidates << pass.frame if pass.cpu_ns > 0 && session.name(pass.name) == label }
+    end
+
+    def self.find(timeline : Garnet::Profile::Timeline, name : String, lane_id : String?,
+                  start_ms : Float64?, pass_index : Int?) : self
+      found = nil
+      each_sample(timeline) do |item|
+        next if item.sample.name != name || (lane_id && lane_id != item.lane_id)
+        next if (start_ms && start_ms != item.start_ms) || (pass_index && pass_index != item.pass_index)
+        if found
+          raise ArgumentError.new("Multiple occurrences in frame #{timeline.frame}. Use get_profile_timeline and specify lane_id and start_ms or pass_index.")
+        end
+        found = item
+      end
+      found || raise ArgumentError.new("No such span in frame #{timeline.frame}")
+    end
+
+    private def self.each_sample(timeline, &)
+      timeline.lanes.each do |lane|
+        kind = Profiler.cpu_lane_kind(lane.lane)
+        id = lane.lane.to_s
+        lane.spans.each { |span| yield new(kind, id, span) }
+      end
+      unless timeline.lanes.any?(&.lane.==(RENDER_LANE))
+        if lane = Profiler.synthesize_render_cpu_lane(timeline)
+          lane.spans.each do |bar|
+            span = Garnet::Profile::TimelineSpan.new(bar.name, bar.phase, bar.start_ms, bar.milliseconds)
+            yield new(:render, lane.id, span, bar.pass_index)
+          end
+        end
+      end
+      timeline.markers.each { |marker| yield new(:marker, "markers", marker) }
+      timeline.passes.each_with_index { |pass, index| yield new(:gpu, "gpu", pass, index) }
+    end
+  end
+
   # Structured JSON query builders backing the Profiler MCP tools so AI agents
   # can explore frames, CPU call/caller trees, GPU passes/targets/shaders,
   # VRAM/heap usage, and timing bottlenecks identically to the Profiler UI.
@@ -414,17 +581,7 @@ module Garnet::Editor::Profiler
       has_render = false
       timeline.lanes.each do |lane|
         next if lane.spans.empty?
-        kind = if lane.lane == -1
-                 :gc
-               elsif lane.lane == RENDER_LANE
-                 :render
-               elsif lane.lane == EDITOR_LANE
-                 :editor
-               elsif lane.lane > 0
-                 :worker
-               else
-                 :cpu
-               end
+        kind = Profiler.cpu_lane_kind(lane.lane)
         has_render = true if kind == :render
         label = context_name(lane.lane)
         spans = lane.spans.map do |span|
@@ -435,16 +592,8 @@ module Garnet::Editor::Profiler
         lanes << RenderedLane.new(lane.lane.to_s, label, kind, laid_out, nil, max_depth)
       end
       unless has_render
-        cpu_passes = timeline.passes.select { |pass| pass.cpu_ms > 0.0 }
-        unless cpu_passes.empty?
-          cursor = (timeline.work_ms - cpu_passes.sum(&.cpu_ms)).clamp(0.0, timeline.work_ms)
-          spans = cpu_passes.map_with_index do |pass, idx|
-            sel = TimelineSelection.new(:render, RENDER_LANE.to_s, "Render (CPU)",
-              "render.#{pass.name}", "render", cursor, pass.cpu_ms, 1, idx)
-            cursor += pass.cpu_ms
-            sel
-          end
-          lanes << RenderedLane.new(RENDER_LANE.to_s, "Render (CPU)", :render, spans)
+        if render_lane = Profiler.synthesize_render_cpu_lane(timeline)
+          lanes << render_lane
         end
       end
       lanes

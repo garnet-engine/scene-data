@@ -59,6 +59,14 @@ module Garnet::Editor
     # Editor host/UI overhead lane index during live in-editor Preview captures.
     EDITOR_LANE = Garnet::Profile::EDITOR_LANE
 
+    def self.cpu_lane_kind(lane_id : Int) : Symbol
+      return :gc if lane_id == Garnet::Profile::Timeline::GC_LANE
+      return :render if lane_id == RENDER_LANE
+      return :editor if lane_id == EDITOR_LANE
+      return :worker if lane_id > 0
+      :cpu
+    end
+
     # Input span passed into `LiveProfileRecorder#record_frame`.
     record SpanInput,
       name : String,

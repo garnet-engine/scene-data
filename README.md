@@ -1674,8 +1674,42 @@ booted simulator; see the garnet-cli README), then opens the newest.
 
 **Close Profile Session** returns to the Preview. The editor only reads the
 file: games never talk to the editor. `Workspace#open_profile_session`,
-`#profile_session_files`, `#profile_summary_json`, `#profile_timeline_json`
-and `#pull_profile_sessions` are the same features as API.
+`#profile_session_files`, `#profile_summary_json`, `#profile_timeline_json`,
+`#profile_span_source_json` and `#pull_profile_sessions` expose these features to plugins.
+
+#### From a profiler span to source
+
+Select a timeline span or GPU pass in an open recording and attach
+**Selection** in the Agent sidebar. The snapshot includes the measured
+sample, recording percentiles, available stacks and allocations, and
+current source excerpts. The read-only MCP tool `get_profile_span_source`
+with no arguments reads that selection while the Profiler is visible.
+To look up another sample in the open recording or live Preview, use its
+exact name from `get_profile_timeline`, for example
+`{"name":"render.2d","frame":2,"lane_id":"128"}`. Without a frame the
+tool picks the slowest frame containing the name. For repeated names give
+the CPU lane and `start_ms`, or `lane_id: "gpu"` and the zero-based
+`pass_index`. The query never opens a path supplied by the caller.
+
+Workshop parses Crystal syntax on demand. It matches scheduled systems,
+`Profile.measure`, `Profile.mark`, editor host timers and renderer scopes,
+including dynamically prefixed labels. It checks recorded stack lines
+against current instrumentation. File and line numbers refer to project
+sources (including open drafts) or the local Garnet checkout. With the
+sidebar open, selecting a span starts a background scan of engine sources.
+Workshop refreshes the engine index when the recording changes and reads
+project files at lookup time. No project code or macros run during lookup
+and older recordings need no conversion.
+
+`source.matches` identifies timing sites. `implementations` and `related`
+show possible paths through the code. Look at `status` and `match_count`
+before inferring which path ran. A missing checkout, generated code or an
+unfinished edit can leave a label unresolved. The source may have changed
+since recording. `recording_ms` summarizes individual samples of that
+timer. `timing` describes enclosing and contained intervals on the same
+lane where available. These intervals alone cannot prove a call graph.
+For CPU render bars, offsets are synthetic and `timing.pass` reports the
+paired submission and GPU work. CPU scopes can include nested submissions.
 
 ### Build profiles and releases
 
@@ -1750,6 +1784,7 @@ tools:
 | `find_hitches`, `get_frame_capture`, `compare_profile_sessions` | Investigate long frames and compare recorded workloads |
 | `export_profile_trace`, `record_player_profile` | Export traces and start player captures |
 | `get_profile_timeline` | One frame of a session (default: the slowest) laid out in time: lanes per thread with each span's start and duration, GC, markers and passes |
+| `get_profile_span_source` | [Trace a selection or recorded name to source](#from-a-profiler-span-to-source) with measured timing, possible implementations and source locations |
 | `pull_profile_sessions` | Copy sessions off an Android device, iPhone/iPad or booted simulator into `.garnet/profiles/` and open the newest (answers when the job finishes) |
 | `list_build_profiles`, `create_build_profile`, `check_build_profile`, `build_profile`, `run_build`, `run_build_with_profiling`, `cancel_build`, `list_builds`, `get_build` | [Build profiles and releases](#build-profiles-and-releases): saved profiles (edit them with `get_document` / `apply_document_operations`, kind `build_profile`), prerequisite checks with fix-it hints, builds as jobs, the build history and reports |
 | `get_logs` | Console entries after a sequence number |
