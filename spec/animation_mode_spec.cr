@@ -203,7 +203,23 @@ describe "Animation mode" do
       ])
       ws.frame(1280_f32, 820_f32)
 
-      mode.graph_editor.should_not be_nil
+      graph_editor = mode.graph_editor || fail("Expected an active state machine")
+      sources = mode.attachment_sources
+      controller = sources.find!(&.kind.file?).capture
+      controller.files.should eq([session.document(graph_rel).path])
+      JSON.parse(controller.text)["layers"][0]["states"][1]["name"].should eq("run")
+      node = sources.find!(&.kind.selection?)
+      expect_raises(ArgumentError, /Select/) { node.capture }
+      run_id = Garnet::Editor::AnimationGraphProjection.node_id_for_state(graph_editor.graph, "run") || fail("Missing run state")
+      graph_editor.selection.replace(nodes: [run_id])
+      snapshot = node.capture
+      snapshot.name.should contain("run")
+      selected = JSON.parse(snapshot.text)
+      selected["controller"].should eq(graph_rel)
+      selected["layer"].should eq("base")
+      selected["nodes"][0]["state"]["name"].should eq("run")
+      selected["nodes"][0]["state"]["motion"]["clip"].should eq(clip_rel)
+      selected["nodes"][0]["transitions"][0]["from"].should eq("idle")
       mode.preview.active_state("base").should eq "idle"
 
       # Drive live float parameter `speed = 1.0` and play -> state transitions to `run`!
@@ -213,6 +229,17 @@ describe "Animation mode" do
       sleep 30.milliseconds
       ws.frame(1280_f32, 820_f32)
       mode.preview.active_state("base").should eq "run"
+      graph_doc.apply_json([JSON.parse({op: "add_layer", name: "upper", initial_state: "run",
+                                        states: [{name: "run", motion: {type: "clip", clip: clip_rel}}]}.to_json)])
+      mode.select_layer("upper")
+      ws.frame(1280_f32, 820_f32)
+      expect_raises(ArgumentError, /Select/) { node.capture }
+      upper_run = Garnet::Editor::AnimationGraphProjection.node_id_for_state(graph_editor.graph, "run") || fail("Missing upper run state")
+      graph_editor.selection.replace(nodes: [upper_run])
+      JSON.parse(node.capture.text)["layer"].should eq("upper")
+      mode.open_asset(clip_rel).should be_true
+      expect_raises(ArgumentError, /controller/) { node.capture }
+      expect_raises(ArgumentError, /controller/) { sources.find!(&.kind.file?).capture }
     ensure
       ws.close
       FileUtils.rm_rf(dir)

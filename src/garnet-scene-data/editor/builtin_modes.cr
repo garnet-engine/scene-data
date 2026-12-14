@@ -14,6 +14,28 @@ module Garnet::Editor
       context.workspace.docks.entity
     end
 
+    def attachment_sources : Array(AttachmentSource)
+      [AttachmentSource.new(:selection) { scene_selection }]
+    end
+
+    private def scene_selection : ModeAttachment
+      ids = context.selection
+      raise ArgumentError.new("Select a scene entity first.") if ids.empty?
+      document = context.document
+      nodes = document.nodes.to_h { |node| {node.id, node} }
+      entities = ids.map do |id|
+        node = nodes[id]? || raise ArgumentError.new("The selected entity no longer exists.")
+        components = document.component_types(id).to_h do |type|
+          {type, document.raw_component_values(id, type)}
+        end
+        {id: id, name: node.name, parent: node.parent, active: node.active, components: components,
+         instance: document.instance_asset(id), origin: document.override_origin(id)}
+      end
+      title = ids.size == 1 ? "Entity · #{nodes[ids.first].name || ids.first}" : "#{ids.size} scene entities"
+      ModeAttachment.new(title, {scene: context.session.try(&.active_id), revision: document.revision,
+                                 selection: ids, entities: entities}.to_json)
+    end
+
     def deactivated : Nil
       context.workspace.viewport.cancel
     end
@@ -26,6 +48,38 @@ module Garnet::Editor
 
     def view : Garnet::Entity
       context.workspace.code_workspace
+    end
+
+    def attachment_sources : Array(AttachmentSource)
+      [
+        AttachmentSource.new(:file) { code_attachment(:file) },
+        AttachmentSource.new(:selection) { code_attachment(:selection) },
+        AttachmentSource.new(:diagnostics) { code_attachment(:diagnostics) },
+      ]
+    end
+
+    private def code_attachment(kind : AttachmentKind) : ModeAttachment
+      pane = context.workspace.code_pane
+      buffer = pane.active_buffer || raise ArgumentError.new("Open a text file in Code first.")
+      path = pane.active_path
+      name = if path && (root = context.project_root)
+               Path[path].relative_to?(root).try(&.to_posix.to_s) || File.basename(path)
+             else
+               path ? File.basename(path) : "Untitled"
+             end
+      case kind
+      in .file?
+        raise ArgumentError.new("Open a text file in Code first.") unless path
+        ModeAttachment.new(name, buffer.text, source_path: path)
+      in .selection?
+        text = buffer.selected_text.presence || raise ArgumentError.new("Select some code first.")
+        ModeAttachment.new("Selection · #{name}", text, source_path: path)
+      in .diagnostics?
+        items = pane.editor.diagnostics
+        raise ArgumentError.new("No diagnostics in the active code file.") if items.empty?
+        text = items.map { |diag| "#{diag.line + 1} · #{diag.severity} · #{diag.message}" }.join('\n')
+        ModeAttachment.new("Diagnostics · #{name}", text, source_path: path)
+      end
     end
 
     # Saves the open file; with none open, the editor saves the scene.
