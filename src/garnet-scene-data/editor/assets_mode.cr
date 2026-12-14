@@ -328,6 +328,20 @@ module Garnet::Editor
       invalidate_browser
     end
 
+    def attachment_sources : Array(AttachmentSource)
+      [AttachmentSource.new(:selection) { asset_selection }]
+    end
+
+    private def asset_selection : ModeAttachment
+      database = context.assets
+      raise ArgumentError.new("Select an asset file first.") if !database || @trash_view || @selected.empty?
+      entries = @selected.map { |guid| database.entry?(guid) || raise ArgumentError.new("The selected asset no longer exists.") }
+      paths = entries.map { |entry| database.source(entry.guid).path }
+      assets = entries.map { |entry| Headless.asset_json(database, entry) }
+      title = paths.size == 1 ? File.basename(paths.first) : "#{paths.size} asset files"
+      ModeAttachment.new(title, {assets: assets}.to_json, paths)
+    end
+
     def select_asset(guid : String, *, range : Bool = false, toggle : Bool = false) : Nil
       if range && (anchor = @anchor_guid) && (a = @visible_guids.index(anchor)) && (b = @visible_guids.index(guid))
         lo, hi = {a, b}.minmax

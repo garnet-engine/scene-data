@@ -61,6 +61,33 @@ private module AssetsModeFixture
 end
 
 describe Garnet::Editor::AssetsMode do
+  it "captures only the selected scene entities or asset sources when requested" do
+    AssetsModeFixture.with_project do |root, editor, session, plugins|
+      scene = plugins.mode("scenes").mode.attachment_sources
+      scene.map(&.kind).should eq([Garnet::Editor::AttachmentKind::Selection])
+      editor.select_node("door")
+      selection = scene.first.capture
+      selection.files.should be_empty
+      node = JSON.parse(selection.text)["entities"].as_a.first
+      node["id"].should eq("door")
+      node["parent"].should eq("main")
+      node["name"].should eq("Door")
+
+      editor.set_mode("assets")
+      mode = plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode)
+      mode.attachment_sources.map(&.kind).should eq([Garnet::Editor::AttachmentKind::Selection])
+      source = mode.attachment_sources.first
+      expect_raises(ArgumentError, /Select/) { source.capture }
+      mode.select_asset(session.database.entry("tex.crate").guid)
+      asset = source.capture
+      asset.files.should eq([File.join(File.realpath(root), "assets", "textures", "crate.png")])
+      JSON.parse(asset.text)["assets"][0]["id"].should eq("tex.crate")
+      mode.select_asset(session.database.entry("door").guid)
+      source.capture.files.first.should end_with("door.json")
+      asset.files.first.should end_with("crate.png")
+    end
+  end
+
   it "browses folders, filters by search and kind, switches Grid/List, and selects assets" do
     AssetsModeFixture.with_project do |_root, editor, session, plugins|
       editor.set_mode("assets")

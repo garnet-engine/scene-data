@@ -216,6 +216,8 @@ it "pins the workbench sidebar toggle after More even when other toolbar actions
     frame = editor.frame(width, 820_f32)
     toggle = frame.find(test_id: "toolbar:fixture.toggle_sidebar").first
     toggle[Garnet::UI::Semantics].label.should eq("Expand Activity")
+    standard = Garnet::UI::Widgets.sidebar_toggle(:right, "Inspector", collapsed: true)
+    toggle[Garnet::UI::Icon].should eq(standard[Garnet::UI::Icon])
     box = frame.accessibility.find! { |item| item.entity == toggle }.bounds
     (box.x + box.width).should be_close(width - 6_f32, 1_f32)
     box.y.should be_close(frame.accessibility.find!(&.test_id.==("save")).bounds.y, 2_f32)
@@ -234,11 +236,34 @@ it "pins the workbench sidebar toggle after More even when other toolbar actions
     frame = editor.frame(width, 820_f32)
     toggle = frame.find(test_id: "toolbar:fixture.toggle_sidebar").first
     toggle[Garnet::UI::Semantics].label.should eq("Collapse Activity")
+    Garnet::UI::Widgets.update_sidebar_toggle(standard, :right, "Inspector", collapsed: false)
+    toggle[Garnet::UI::Icon].should eq(standard[Garnet::UI::Icon])
     router.move(1_f32, 1_f32)
     editor.show_sidebar(false)
   end
 ensure
   router.try &.close
+  editor.try &.close
+end
+
+it "keeps a plugin's sidebar icons in sync with the accessible action across toolbar rebuilds" do
+  editor = mode_editor
+  icons = {
+    open:   Garnet::UI::Icon.new(Garnet::Vector::Path.circle(5, 5, 5), :primary),
+    closed: Garnet::UI::Icon.new(Garnet::Vector::Path.rect(0, 0, 10, 10), :muted),
+  }
+  editor.install_sidebar(Garnet::UI::Widgets.panel, poll: -> { nil }, close: -> { nil }, toggle_icons: icons)
+  editor.mode_context.commands.register("fixture.toggle_notes", "Notes") { editor.show_sidebar(!editor.sidebar_open?) }
+  editor.mode_context.contributions.toolbar_item("fixture.toggle_notes", "Notes", sidebar: true)
+  editor.refresh_toolbar
+  [false, true, false].each do |open|
+    editor.show_sidebar(open)
+    editor.refresh_toolbar if open
+    toggle = editor.frame(950_f32, 560_f32).find(test_id: "toolbar:fixture.toggle_notes").first
+    toggle[Garnet::UI::Icon].should eq(open ? icons[:open] : icons[:closed])
+    toggle[Garnet::UI::Semantics].label.should eq(open ? "Collapse Notes" : "Expand Notes")
+  end
+ensure
   editor.try &.close
 end
 

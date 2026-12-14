@@ -189,6 +189,40 @@ module Garnet::Editor
       active_file.try(&.reference)
     end
 
+    def attachment_sources : Array(AttachmentSource)
+      [
+        AttachmentSource.new(:file) { controller_attachment },
+        AttachmentSource.new(:selection) { node_attachment },
+      ]
+    end
+
+    private def controller_attachment : ModeAttachment
+      file = active_file
+      unless file && (document = file.document.as?(D::AnimGraphDocument))
+        raise ArgumentError.new("Open an animation controller first.")
+      end
+      ModeAttachment.new(File.basename(file.path), document.tree.to_json, [file.path])
+    end
+
+    private def node_attachment : ModeAttachment
+      document = active_graph_doc || raise ArgumentError.new("Open an animation controller first.")
+      editor = @graph_editor
+      if !editor || editor.selection.nodes.empty? || @seen_graph_rev != {@active_reference, @active_layer, document.revision}
+        raise ArgumentError.new("Select a state machine node first.")
+      end
+      layer = document.graph.layers.find!(&.name.==(@active_layer))
+      nodes = editor.selection.nodes.map do |id|
+        node = editor.graph.node?(id) || raise ArgumentError.new("Select a state machine node first.")
+        state = AnimationGraphProjection.state_name(editor.graph, id)
+        transitions = layer.transitions.select { |transition| transition.from == state || transition.to == state } unless id == AnimationGraphProjection::ENTRY_ID
+        {id: id, title: node.title, state: state.try { |name| layer.state(name).to_json_any },
+         transitions: transitions.try(&.map(&.to_json_any))}
+      end
+      text = {controller: @active_reference, revision: document.revision, layer: @active_layer, initial_state: layer.initial_state, nodes: nodes}.to_json
+      title = nodes.size == 1 ? "Node · #{nodes.first[:title]}" : "#{nodes.size} state machine nodes"
+      ModeAttachment.new(title, text)
+    end
+
     # Loads a scene node's model and authored components onto the sandbox stage
     # so any of its properties can be animated directly.
     def load_target_node(
@@ -207,6 +241,7 @@ module Garnet::Editor
       entry = session.database.entry?(reference) || return false
       return false unless entry.kind == D::AnimClipDocument::KIND || entry.kind == D::AnimGraphDocument::KIND
       file = session.document(entry.reference)
+      @graph_editor.try(&.selection.clear)
       @active_reference = file.reference
       @preview.pause
       @preview.clear_staged_pose
@@ -534,7 +569,7 @@ module Garnet::Editor
       elsif graph_doc = active_graph_doc
         ref = @active_reference || ""
         unless graph_doc.graph.layers.any?(&.name.==(@active_layer))
-          @active_layer = graph_doc.graph.layers.first.name
+          select_layer(graph_doc.graph.layers.first.name)
         end
         key = {ref, @active_layer, graph_doc.revision}
         if @seen_graph_rev != key
@@ -1461,18 +1496,24 @@ module Garnet::Editor
       end
     end
 
+    def select_layer(name : String) : Nil
+      return unless active_graph_doc.try(&.graph.layers.any?(&.name.==(name)))
+      @graph_editor.try(&.selection.clear) unless name == @active_layer
+      @active_layer = name
+      @seen_graph_rev = nil
+      @seen_editor_key = nil
+      @needs_graph_frame = true
+      @graph_frame_wait = 2
+      @ui_revision &+= 1
+    end
+
     private def attach_graph_subbar(subbar : Entity, graph : A::AnimationGraph) : Nil
       font = context.font
       graph.layers.each do |layer|
         lname = layer.name
         subbar << UIHelp.action_button(font, lname, marked: @active_layer == lname,
           tooltip: "Animation layer: #{lname}", test_id: "anim-layer:#{lname}") do
-          @active_layer = lname
-          @seen_graph_rev = nil
-          @seen_editor_key = nil
-          @needs_graph_frame = true
-          @graph_frame_wait = 2
-          @ui_revision &+= 1
+          select_layer(lname)
         end
       end
       subbar << UIHelp.spacer
@@ -1671,7 +1712,7 @@ module Garnet::Editor
         apply_clip_ops: ->(ops : Array(JSON::Any)) { apply_clip_operations(ops); nil },
         apply_graph_ops: ->(ops : Array(JSON::Any)) { apply_graph_operations(ops); nil },
         jump_to: ->(time : Float64) { @playhead.time = time; @ui_revision &+= 1; nil },
-        select_layer: ->(name : String) { @active_layer = name; @seen_graph_rev = nil; @seen_editor_key = nil; @needs_graph_frame = true; @graph_frame_wait = 2; @ui_revision &+= 1; nil },
+        select_layer: ->select_layer(String),
         project_clips: -> { project_clip_references },
         on_param_changed: -> { @ui_revision &+= 1; nil },
         on_key_pose: -> { key_current_pose; nil },

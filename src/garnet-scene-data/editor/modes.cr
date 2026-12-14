@@ -275,6 +275,30 @@ module Garnet::Editor
   # state and contributions.
   alias ModeContext = Context
 
+  enum AttachmentKind
+    File
+    Selection
+    Diagnostics
+  end
+
+  # Snapshot the user explicitly chose. Files are the selected source files
+  # to link, while source_path identifies the origin of a text-only excerpt.
+  record ModeAttachment, name : String, text : String,
+    files : Array(String) = [] of String, source_path : String? = nil
+
+  # A mode advertises its controls without reading files or serializing the
+  # selection. Capture runs on the editor thread when the user asks for it.
+  class AttachmentSource
+    getter kind : AttachmentKind
+
+    def initialize(@kind : AttachmentKind, &@capture : -> ModeAttachment)
+    end
+
+    def capture : ModeAttachment
+      @capture.call
+    end
+  end
+
   # Base class of editor modes (see `Mode`). A mode is created once per
   # editor window with no arguments, then `#attach`ed to the editor.
   abstract class EditorMode
@@ -299,6 +323,12 @@ module Garnet::Editor
     # The mode's root view, shown below the top bar while the mode is
     # active. Called once; the editor shows and hides the same entity.
     abstract def view : Garnet::Entity
+
+    # Other workbench views can request a snapshot from this mode. Modes
+    # opt in independently and never inherit a hidden view's selection.
+    def attachment_sources : Array(AttachmentSource)
+      [] of AttachmentSource
+    end
 
     # Called when the mode becomes active.
     def activated : Nil

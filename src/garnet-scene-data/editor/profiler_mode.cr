@@ -36,6 +36,7 @@ module Garnet::Editor
     getter timeline_frame : UInt32? = nil
     getter selected_range : Tuple(UInt32, UInt32)? = nil
     getter selected_timeline_item : P::TimelineSelection? = nil
+    @span_session_id : UInt64?
     getter selected_gpu_pass_index : Int32? = nil
     getter selected_lane_id : String? = nil
     getter activity_grouping : P::ActivityGrouping = P::ActivityGrouping::None
@@ -159,6 +160,55 @@ module Garnet::Editor
       return unless ext.finite? && ext >= 0_f32
       split.delete(U::Amount) if split[U::Amount]?
       split << U::SplitExtent.new(ext)
+    end
+
+    def attachment_sources : Array(AttachmentSource)
+      [
+        AttachmentSource.new(:file) { profile_attachment },
+        AttachmentSource.new(:selection) { span_attachment },
+      ]
+    end
+
+    private def profile_attachment : ModeAttachment
+      workspace = context.workspace
+      path = workspace.profile_session_path || raise ArgumentError.new("Open a profile recording first.")
+      session = workspace.profile_session || raise ArgumentError.new("Open a profile recording first.")
+      # The link names the entire recording. Keep the inline overview useful
+      # even for large captures with thousands of markers and counters.
+      summary = session.summary
+      overview = {frames: summary.frames, seconds: summary.seconds, frame_ms: summary.frame_milliseconds,
+                  gpu_ms: summary.gpu_milliseconds, work_ms: summary.work_milliseconds,
+                  gc_pause_ms: summary.gc_pause_milliseconds, heap_mb: summary.heap_megabytes,
+                  slowest_systems: summary.systems.first(20), passes: summary.passes.first(20)}
+      ModeAttachment.new(File.basename(path), overview.to_json, [path])
+    end
+
+    private def span_attachment : ModeAttachment
+      workspace = context.workspace
+      session = workspace.profile_session
+      path = workspace.profile_session_path
+      unless session && path && @span_session_id == session.object_id
+        raise ArgumentError.new("Select a span in the current profile first.")
+      end
+      if (index = @selected_gpu_pass_index) && (pass = @timeline_canvas.gpu_passes.find(&.index.==(index)))
+        name = pass.name
+        span = {kind: "gpu", lane_id: "gpu", name: name, pass_index: pass.index, start_ms: pass.gpu_start_ms,
+                milliseconds: pass.gpu_ms, cpu_ms: pass.cpu_ms, draws: pass.draws, triangles: pass.triangles}
+      elsif item = @selected_timeline_item
+        name = item.name
+        span = {kind: item.kind, lane_id: item.lane_id, lane_name: item.lane_name, name: name,
+                phase: item.phase, start_ms: item.start_ms, milliseconds: item.milliseconds, runs: item.runs,
+                depth: item.depth, stack: item.stack, pass_index: item.pass_index, group: item.group}
+      else
+        raise ArgumentError.new("Select a timeline span first.")
+      end
+      frame = representative_frame_index(session, scope_frames(session))
+      # Projects resolve symlinks when opened, but the recording can be
+      # selected through an alias of the project directory (e.g. /var).
+      full = File.realpath(path) rescue path
+      relative = Path[full].relative_to?(workspace.profile_root)
+      profile = relative && relative.each_part.next != ".." ? relative.to_posix.to_s : File.basename(path)
+      ModeAttachment.new("Span · #{name}", {profile: profile, frame: frame, range: @selected_range, span: span}.to_json)
     end
 
     def select_tab(tab : ViewTab) : Nil
@@ -287,11 +337,8 @@ module Garnet::Editor
     def inspect_gpu_pass(index : Int32) : Nil
       @selected_lane_id = "gpu"
       @timeline_canvas.selected_lane_id = "gpu"
-      @selected_gpu_pass_index = index
-      @gpu_queue_canvas.selected_index = index
-      @timeline_canvas.selected_gpu_pass_index = index
       @active_tab = ViewTab::Summary
-      bump_ui
+      focus_gpu_pass(index)
     end
 
     def choose_session : Nil
@@ -577,6 +624,8 @@ module Garnet::Editor
         clear_timeline_selection
         return
       end
+      clear_gpu_selection
+      @span_session_id = context.workspace.profile_session.try(&.object_id)
       @selected_timeline_item = selection
       @timeline_canvas.selected = selection
       P::CpuTree.ancestor_ids_for(@cpu_tree_roots, selection).each do |ancestor_id|
@@ -610,6 +659,12 @@ module Garnet::Editor
         clear_gpu_selection
         return
       end
+      focus_gpu_pass(index)
+    end
+
+    private def focus_gpu_pass(index : Int32) : Nil
+      clear_timeline_selection
+      @span_session_id = context.workspace.profile_session.try(&.object_id)
       @selected_gpu_pass_index = index
       @gpu_queue_canvas.selected_index = index
       @timeline_canvas.selected_gpu_pass_index = index

@@ -387,6 +387,54 @@ describe "Profiler Workbench Models & Operations" do
 end
 
 describe "Profiler Workbench MCP Tools & Interactive UI" do
+  it "captures the open recording or the selected timeline span within that recording" do
+    ProfilerWorkbenchFixture.with_project do |root, factory|
+      session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(root), factory)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, ProfilerWorkbenchFixture.font, session.active.path,
+        project_session: session)
+      begin
+        editor.set_mode("profiler")
+        mode = editor.plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+        path = File.join(root, ".garnet", "profiles", "boat.gprof")
+        ProfilerWorkbenchFixture.sample_session.write(path)
+        mode.open_session(path).should be_true
+        sources = mode.attachment_sources
+        file = sources.find!(&.kind.file?).capture
+        file.files.should eq([path])
+        file.text.should contain("game.ai")
+        selection = sources.find!(&.kind.selection?)
+        expect_raises(ArgumentError, /Select/) { selection.capture }
+        mode.select_frame(6)
+        mode.refresh
+        item = Garnet::Editor::Profiler::TimelineSelection.new(:system, "cpu", "Main", "game.ai", "update", 0.2, 18.0, stack: ["tick"])
+        mode.select_timeline_item(item)
+        span = JSON.parse(selection.capture.text)
+        span["profile"].should eq(".garnet/profiles/boat.gprof")
+        span["frame"].should eq(6)
+        span["span"]["name"].should eq("game.ai")
+        span["span"]["lane_id"].should eq("cpu")
+        span["span"]["start_ms"].should eq(0.2)
+        span["span"]["milliseconds"].should eq(18.0)
+        span["span"]["stack"][0].should eq("tick")
+        mode.select_gpu_pass(0)
+        gpu = JSON.parse(selection.capture.text)["span"]
+        gpu["name"].should eq("shadow")
+        gpu["lane_id"].should eq("gpu")
+        mode.select_timeline_item(item)
+        JSON.parse(selection.capture.text)["span"]["name"].should eq("game.ai")
+        mode.select_frame(7)
+        expect_raises(ArgumentError, /Select/) { selection.capture }
+        mode.select_timeline_item(item)
+        editor.open_profile_session(path)
+        expect_raises(ArgumentError, /Select/) { selection.capture }
+        mode.close_session
+        expect_raises(ArgumentError, /profile/) { sources.find!(&.kind.file?).capture }
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "serves enhanced get_profile_summary(range), find_hitches, and get_frame_capture over MCP" do
     ProfilerWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
