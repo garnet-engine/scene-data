@@ -145,7 +145,7 @@ module Garnet::SceneData
   # | `replace_document` | `value` |
   class AnimClipDocument < SnapshotAssetDocument
     KIND       = "anim"
-    OPERATIONS = %w[set_name set_duration set_loop add_track set_track rename_track remove_track set_keyframe
+    OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_link remove_link add_track set_track rename_track remove_track set_keyframe
       remove_keyframe set_pose_key remove_keys move_keys scale_keys set_easing set_tangents paste_keys add_event
       remove_event set_events add_marker remove_marker set_marker set_markers replace_document]
 
@@ -175,6 +175,10 @@ module Garnet::SceneData
       op.call("set_name", {"name" => JSON::Any.new(to.name)}) unless from.name == to.name
       op.call("set_duration", {"duration" => JSON::Any.new(to.duration)}) unless from.duration == to.duration
       op.call("set_loop", {"loop" => JSON::Any.new(to.looping?)}) unless from.looping? == to.looping?
+      op.call("set_frame_rate", {"frame_rate" => JSON::Any.new(to.frame_rate)}) unless from.frame_rate == to.frame_rate
+      if from.links != to.links
+        return [JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => to.to_json_any})]
+      end
       from.tracks.each do |track|
         op.call("remove_track", {"path" => JSON::Any.new(track.path)}) unless to.track?(track.path)
       end
@@ -245,6 +249,13 @@ module Garnet::SceneData
 
     private def meta_op(clip : A::PropertyClip, op : String, obj : Hash(String, JSON::Any)) : A::PropertyClip?
       case op
+      when "set_frame_rate" then clip.with(frame_rate: F.float(obj, "frame_rate"))
+      when "set_link"
+        link = A::PropertyLink.from_json_any(JSON::Any.new(obj))
+        clip.with(links: clip.links.reject(&.target.==(link.target)) + [link])
+      when "remove_link"
+        target = F.string(obj, "target")
+        clip.with(links: clip.links.reject(&.target.==(target)))
       when "set_name"         then clip.with(name: F.string(obj, "name"))
       when "set_duration"     then clip.with(duration: F.float(obj, "duration"))
       when "set_loop"         then clip.with(looping: F.bool(obj, "loop"))
@@ -271,7 +282,8 @@ module Garnet::SceneData
         path, to = F.string(obj, "path"), F.string(obj, "to")
         track = require_track(clip, path)
         raise Error.new("Track #{to} already exists", code: "duplicate", path: "to") if path != to && clip.track?(to)
-        clip.with(tracks: clip.tracks.map { |entry| entry.path == path ? A::PropertyTrack.new(to, track.keyframes) : entry })
+        links = clip.links.map { |link| link.source == path ? link.copy_with(source: to) : link }
+        clip.with(links: links, tracks: clip.tracks.map { |entry| entry.path == path ? A::PropertyTrack.new(to, track.keyframes) : entry })
       when "remove_track"
         path = F.string(obj, "path")
         require_track(clip, path)
@@ -492,7 +504,7 @@ module Garnet::SceneData
     KIND       = "animgraph"
     OPERATIONS = %w[set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
       set_state rename_state set_initial_state set_graph_node_position remove_state add_transition set_transition
-      remove_transition replace_document]
+      move_transition remove_transition replace_document]
     TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time]
 
     private alias F = AnimationFields
@@ -712,6 +724,16 @@ module Garnet::SceneData
             value.raw.nil? ? fields.delete(key) : (fields[key] = value)
           end
           transitions[index] = A::Transition.from_json_any(JSON::Any.new(fields)).to_json_any
+          layer["transitions"] = JSON::Any.new(transitions)
+        end
+      when "move_transition"
+        edit_layer(layers, obj) do |layer|
+          transitions = list(layer, "transitions")
+          index = transition_index(obj, transitions)
+          dest = F.int(obj, "to_index")
+          raise Error.new("Invalid priority", code: "out_of_range") unless 0 <= dest < transitions.size
+          transition = transitions.delete_at(index)
+          transitions.insert(dest, transition)
           layer["transitions"] = JSON::Any.new(transitions)
         end
       when "remove_transition"

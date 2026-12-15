@@ -47,8 +47,8 @@ module Garnet::Editor
     private STAGED_BG  = Garnet::Color.hex(0x362c22)
     private SEG_BG     = Garnet::Color.hex(0x181c22)
     private SEG_EDGE   = U::Border.new(1_f32, Garnet::Color.hex(0x3b424d))
-    private FRAME_STEP = 1.0 / 30.0
-    private TRACK_COL  = 204_f32
+    @timeline_fit_wait = -1
+    private TRACK_COL = 204_f32
 
     private TIMELINE_PALETTE = TL::Palette.new(
       background: Garnet::Color.hex(0x1b1f25),
@@ -100,6 +100,7 @@ module Garnet::Editor
     @timeline_view : TL::TimelineView?
     @curve_editor : TL::CurveEditor?
     @isolated_curve : String? = nil
+    @link_source : String?
     @property_picker_open = false
     @property_picker_query = ""
     @collapsed_controllers = Set(String).new
@@ -281,18 +282,19 @@ module Garnet::Editor
       file = session.document(entry.reference)
       @graph_editor.try(&.selection.clear)
       @active_reference = file.reference
-      @preview.pause
-      @preview.clear_staged_pose
+      @preview.reset_document
       @playhead.time = 0.0
       @timeline_selection.clear
       @isolated_curve = nil
+      @link_source = nil
       @property_picker_open = false
+      @property_picker_query = ""
       @curve_editor.try(&.tracks=(nil))
 
       restore_saved_preview_target(entry)
 
-      if clip_doc = file.document.as?(D::AnimClipDocument)
-        @timeline_axis.fit(0.0, {clip_doc.clip.duration, 0.25}.max, 680.0, 24.0)
+      if file.document.is_a?(D::AnimClipDocument)
+        @timeline_fit_wait = 2
         @needs_curve_frame = true
         @curve_frame_wait = 2
       elsif doc = file.document.as?(D::AnimGraphDocument)
@@ -366,7 +368,7 @@ module Garnet::Editor
     def step_frames(frames : Int32) : Nil
       @preview.pause
       if doc = active_clip_doc
-        @playhead.time = (@playhead.time + frames * FRAME_STEP).clamp(0.0, doc.clip.duration)
+        @playhead.time = (@playhead.time + frames / doc.clip.frame_rate).clamp(0.0, doc.clip.duration)
         @ui_revision &+= 1
       end
     end
@@ -375,7 +377,7 @@ module Garnet::Editor
       @preview.pause
       @preview.reset_time(@playhead)
       if doc = active_graph_doc
-        @preview.restart_graph(doc.graph, context.session)
+        @preview.restart_graph(doc.graph, context.workspace.animation_library)
       end
       @ui_revision &+= 1
     end
@@ -454,7 +456,7 @@ module Garnet::Editor
     def set_parameter(name : String, value : JSON::Any) : Bool
       doc = active_graph_doc || return false
       param = doc.graph.parameters.find(&.name.==(name)) || return false
-      @preview.tick_graph(@active_reference || "", doc.revision, doc.graph, context.session)
+      @preview.tick_graph(@active_reference || "", doc.revision, doc.graph, context.workspace.animation_library)
       eval = @preview.evaluator || return false
       return false unless apply_parameter_value(eval, param, value)
       @ui_revision &+= 1
@@ -488,17 +490,22 @@ module Garnet::Editor
     end
 
     def preview_state_json : JSON::Any
+      evaluator = @preview.evaluator if active_graph_doc && @preview.active_state(@active_layer)
+      time = evaluator.try(&.state_time(@active_layer)) || @playhead.time
       JSON::Any.new({
-        "reference"      => optional_json(@active_reference),
-        "model"          => optional_json(@preview.model_asset),
-        "playing"        => JSON::Any.new(@preview.playing?),
-        "looping"        => JSON::Any.new(@preview.looping?),
-        "time"           => JSON::Any.new(@playhead.time.round(4)),
-        "sub_view"       => JSON::Any.new(@clip_sub_view.to_s.downcase),
-        "active_layer"   => JSON::Any.new(@active_layer),
-        "active_state"   => optional_json(@preview.active_state(@active_layer)),
-        "outgoing_state" => optional_json(@preview.outgoing_state(@active_layer)),
-        "events"         => JSON::Any.new(@preview.event_log.size.to_i64),
+        "reference"       => optional_json(@active_reference),
+        "model"           => optional_json(@preview.model_asset),
+        "playing"         => JSON::Any.new(@preview.playing?),
+        "looping"         => JSON::Any.new(@preview.looping?),
+        "time"            => JSON::Any.new(time.round(4)),
+        "normalized_time" => JSON::Any.new(evaluator.try(&.normalized_time(@active_layer))),
+        "audition"        => JSON.parse(@preview.audition.to_json),
+        "issues"          => JSON.parse(binding_issues.to_json),
+        "sub_view"        => JSON::Any.new(@clip_sub_view.to_s.downcase),
+        "active_layer"    => JSON::Any.new(@active_layer),
+        "active_state"    => optional_json(@preview.active_state(@active_layer)),
+        "outgoing_state"  => optional_json(@preview.outgoing_state(@active_layer)),
+        "events"          => JSON::Any.new(@preview.event_log.size.to_i64),
       })
     end
 
@@ -510,6 +517,7 @@ module Garnet::Editor
       ensure_sandbox_attached
       check_pending_open
       tick_active_preview
+      @preview.fit_subject
       sync_active_projections
       refresh_toolbar
       refresh_status_banner
@@ -587,7 +595,7 @@ module Garnet::Editor
         end
       elsif graph_doc = active_graph_doc
         ref = @active_reference || ""
-        @preview.tick_graph(ref, graph_doc.revision, graph_doc.graph, context.session)
+        @preview.tick_graph(ref, graph_doc.revision, graph_doc.graph, context.workspace.animation_library)
         cur_state = @preview.active_state(@active_layer)
         if cur_state != @last_active_state
           @last_active_state = cur_state
@@ -618,12 +626,12 @@ module Garnet::Editor
     end
 
     private def sync_timeline_mirror(clip : A::PropertyClip) : Nil
-      ruler, raw_tracks, items = TL::ClipProjection.contents(clip, frame_rate: 30.0)
-      tracks = friendly_timeline_tracks(raw_tracks)
+      ruler, raw_tracks, items = TL::ClipProjection.contents(clip, frame_rate: clip.frame_rate)
+      tracks = friendly_timeline_tracks(raw_tracks, clip)
       if mirror = @timeline_doc
         prior_selected = @timeline_selection.ids.dup
         prior_copy = TL::Document.new(mirror.ruler, mirror.tracks, mirror.items)
-        next_ruler = TL::Ruler.new(mirror.ruler.frame_rate, mirror.ruler.tempo, mirror.ruler.beats_per_bar,
+        next_ruler = TL::Ruler.new(clip.frame_rate, mirror.ruler.tempo, mirror.ruler.beats_per_bar,
           mirror.ruler.display, clip.duration)
         mirror.replace(next_ruler, tracks, items)
         followed = TL::ClipProjection.follow(prior_selected, prior_copy, mirror)
@@ -636,11 +644,13 @@ module Garnet::Editor
       end
     end
 
-    private def friendly_timeline_tracks(tracks : Array(TL::Track)) : Array(TL::Track)
+    private def friendly_timeline_tracks(tracks : Array(TL::Track), clip : A::PropertyClip) : Array(TL::Track)
       tracks.map do |track|
         if track.parent.nil?
           label = D::AnimationBinding.display_label(track.name, context.registry)
-          TL::Track.new(track.id, label, track.kind, track.parent, track.group, track.curve,
+          held = clip.track?(track.name).try(&.held?)
+          label += " (hold)" if held
+          TL::Track.new(track.id, label, track.kind, track.parent, track.group, track.curve && !held,
             track.collapsed, track.muted, track.solo, track.locked, track.color, track.data)
         else
           track
@@ -652,7 +662,7 @@ module Garnet::Editor
       view = TL::TimelineView.new(mirror, context.font,
         selection: @timeline_selection, playhead: @playhead, axis: @timeline_axis,
         snap: @timeline_snap, palette: TIMELINE_PALETTE, header_width: TRACK_COL.to_f64,
-        show_toolbar: false)
+        show_toolbar: false, cue_lanes: true)
       view.on_edit = ->(ops : Array(TL::Operation)) { handle_timeline_edit(ops); nil }
       view
     end
@@ -693,9 +703,30 @@ module Garnet::Editor
         editor.on_edit = ->(ops : Array(UG::Operation)) { handle_graph_canvas_edit(ops); nil }
         editor.on_undo = -> { history(true); nil }
         editor.on_redo = -> { history(false); nil }
+        editor.on_activate = ->(id : String) { open_state_clip(id); nil }
         editor.node_highlight = ->(node : UG::Node) { highlight_color_for(node) }
         @graph_editor = editor
       end
+      layer = graph.layers.find(&.name.==(@active_layer)) || graph.layers.first
+      editor.minimap = layer.states.size > 5
+      editor.edge_caption = ->(edge : UG::Edge) { route_caption(projected, layer, edge) }
+    end
+
+    private def route_caption(canvas : UG::Graph, layer : A::GraphLayer, edge : UG::Edge) : String?
+      endpoints = AnimationGraphProjection.edge_endpoints(canvas, edge) || return
+      rules = layer.transitions.select { |rule| {rule.from, rule.to} == endpoints }
+      return "#{rules.size} rules" if rules.size > 1
+      rules.first?.try { |rule| "#{rule.duration.round(3)}s" }
+    end
+
+    private def open_state_clip(id : String) : Nil
+      canvas = @canvas_graph || return
+      name = AnimationGraphProjection.state_name(canvas, id) || return
+      layer = active_graph_doc.try(&.graph.layers.find(&.name.==(@active_layer))) || return
+      clip = layer.states.find(&.name.==(name)).try(&.motion.clip) || return
+      session = context.session || return
+      entry = index_clips(session.database.entries(D::AnimClipDocument::KIND))[clip]? || return
+      open_asset(entry.reference)
     end
 
     private def highlight_color_for(node : UG::Node) : Garnet::Color?
@@ -720,11 +751,13 @@ module Garnet::Editor
 
     private def record_pose_values(doc : D::AnimClipDocument, pose : Hash(String, Array(Float64))) : Nil
       return if pose.empty?
-      time = @playhead.time.clamp(0.0, doc.clip.duration).round(4)
+      time = @playhead.time.clamp(0.0, doc.clip.duration)
       values = {} of String => JSON::Any
-      pose.each do |path, nums|
+      @preview.expand_pose(doc.clip, pose).each do |path, nums|
+        next if doc.clip.links.any? { |link| D::AnimationBinding.resolve_track_path(link.target) == D::AnimationBinding.resolve_track_path(path) }
         values[path] = JSON::Any.new(nums.map { |num| JSON::Any.new(num.round(4)) })
       end
+      return if values.empty?
       apply_clip_operations([JSON::Any.new({
         "op"     => JSON::Any.new("set_pose_key"),
         "time"   => JSON::Any.new(time),
@@ -746,6 +779,7 @@ module Garnet::Editor
       file = active_file || return
       return unless file.document.is_a?(D::AnimGraphDocument)
       file.document.apply_json(ops)
+      @preview.audition = nil
       @ui_revision &+= 1
       context.workspace.refresh_toolbar
     rescue error : Exception
@@ -974,24 +1008,29 @@ module Garnet::Editor
       font = context.font
 
       bar << UIHelp.icon_button(Icons::JUMP_START, "Jump to start", icon_size: 11_f32, test_id: "anim-jump-start") { jump_to_start }
-      bar << UIHelp.icon_button(Icons::STEP_BACK, "Step back 1 frame", icon_size: 11_f32, test_id: "anim-step-back") { step_frames(-1) }
+      if active_clip_doc
+        bar << UIHelp.icon_button(Icons::STEP_BACK, "Step back 1 frame", icon_size: 11_f32, test_id: "anim-step-back") { step_frames(-1) }
+      end
       bar << UIHelp.icon_button(@preview.playing? ? Icons::PAUSE : Icons::PLAY,
         @preview.playing? ? "Pause playback" : "Play animation",
         marked: @preview.playing?, icon_size: 11_f32, test_id: "anim-play") { @preview.toggle_play; @ui_revision &+= 1 }
-      bar << UIHelp.icon_button(Icons::STEP_FORWARD, "Step forward 1 frame", icon_size: 11_f32, test_id: "anim-step-forward") { step_frames(1) }
-      bar << UIHelp.icon_button(Icons::JUMP_END, "Jump to end", icon_size: 11_f32, test_id: "anim-jump-end") { jump_to_end }
+      if active_clip_doc
+        bar << UIHelp.icon_button(Icons::STEP_FORWARD, "Step forward 1 frame", icon_size: 11_f32, test_id: "anim-step-forward") { step_frames(1) }
+        bar << UIHelp.icon_button(Icons::JUMP_END, "Jump to end", icon_size: 11_f32, test_id: "anim-jump-end") { jump_to_end }
 
-      bar << UIHelp.divider
-      bar << UIHelp.icon_button(Icons::LOOP, @preview.looping? ? "Loop playback: On" : "Loop playback: Off",
-        marked: @preview.looping?, test_id: "anim-loop") do
-        @preview.looping = !@preview.looping?
-        @ui_revision &+= 1
+        bar << UIHelp.divider
+        bar << UIHelp.icon_button(Icons::LOOP, @preview.looping? ? "Loop playback: On" : "Loop playback: Off",
+          marked: @preview.looping?, test_id: "anim-loop") do
+          @preview.looping = !@preview.looping?
+          @ui_revision &+= 1
+        end
       end
       bar << UIHelp.action_button(font, "#{@preview.speed}x",
         tooltip: "Cycle playback speed", test_id: "anim-speed") { cycle_speed }
 
       build_toolbar_readout(bar, font)
       bar << UIHelp.spacer
+      bar << UIHelp.icon_button(Icons::FIT_ALL, "Frame preview subject", test_id: "anim-frame-subject") { @preview.frame_subject }
       build_toolbar_gizmo_and_model(bar, font)
     end
 
@@ -1404,6 +1443,28 @@ module Garnet::Editor
     end
 
     private def apply_deferred_framing : Nil
+      if @timeline_fit_wait >= 0 && active_clip_doc && @clip_sub_view.dopesheet?
+        @timeline_view.try(&.frame_all) if @timeline_fit_wait == 0
+        @timeline_fit_wait -= 1
+      end
+      frame_editors
+    end
+
+    @last_graph_size : Tuple(Float64, Float64)?
+
+    private def frame_editors : Nil
+      if active_graph_doc && (canvas = @graph_editor)
+        size = {canvas.viewport_width, canvas.viewport_height}
+        if @last_graph_size != size
+          @needs_graph_frame = true
+          @last_graph_size = size
+        end
+      end
+      frame_pending_curves
+      frame_pending_graph
+    end
+
+    private def frame_pending_curves : Nil
       if @needs_curve_frame && @clip_sub_view.curves?
         if editor = @curve_editor
           if @curve_frame_wait > 0
@@ -1414,6 +1475,9 @@ module Garnet::Editor
           end
         end
       end
+    end
+
+    private def frame_pending_graph : Nil
       if @needs_graph_frame && active_graph_doc
         if editor = @graph_editor
           if @graph_frame_wait > 0
@@ -1538,6 +1602,7 @@ module Garnet::Editor
     def select_layer(name : String) : Nil
       return unless active_graph_doc.try(&.graph.layers.any?(&.name.==(name)))
       @graph_editor.try(&.selection.clear) unless name == @active_layer
+      @preview.audition = nil
       @active_layer = name
       @seen_graph_rev = nil
       @seen_editor_key = nil
@@ -1576,7 +1641,7 @@ module Garnet::Editor
         @graph_editor.try &.frame_all(28.0)
       end
       subbar << UIHelp.icon_button(Icons::RESET, "Restart state machine", test_id: "anim-restart-graph") do
-        @preview.restart_graph(graph, context.session)
+        @preview.restart_graph(graph, context.workspace.animation_library)
         @ui_revision &+= 1
       end
     end
@@ -1595,13 +1660,20 @@ module Garnet::Editor
       host << card
     end
 
+    @seen_route_selection = 0_u64
+
     private def refresh_inspector : Nil
       scroll = @inspector_scroll || return
       file = active_file
       graph_sel = @graph_editor.try(&.selection.revision) || 0_u64
-      pose_time_bucket = @preview.playing? ? 0_i64 : (@playhead.time * 20.0).round.to_i64
+      if @seen_route_selection != graph_sel
+        @preview.audition = nil
+        @seen_route_selection = graph_sel
+      end
+      pose_time_bucket = @preview.playing? ? 0.0 : @playhead.time
       key = {
         @active_reference,
+        context.workspace.animation_library.revision,
         file.try(&.document.revision),
         @timeline_selection.revision,
         graph_sel,
@@ -1623,6 +1695,7 @@ module Garnet::Editor
       font = context.font
       cb = inspector_callbacks
 
+      show_diagnostics(scroll, font)
       if clip_doc = active_clip_doc
         if mirror = @timeline_doc
           UIHelp.build_clip_inspector(
@@ -1639,9 +1712,35 @@ module Garnet::Editor
       end
     end
 
+    private def show_diagnostics(scroll, font) : Nil
+      issues = binding_issues
+      return if issues.empty?
+      scroll << UIHelp.section_card(font, "Check bindings (#{issues.size})") do |card|
+        issues.first(4).each { |issue| card << UIHelp.text_label(font, issue, size: 11_f32) }
+      end
+    end
+
+    private def binding_issues : Array(String)
+      if doc = active_clip_doc
+        return D::AnimationBinding.issues(doc.clip, context.registry)
+      end
+      graph = active_graph_doc.try(&.graph) || return [] of String
+      library = context.workspace.animation_library
+      messages = [] of String
+      graph.layers.each do |layer|
+        layer.states.each do |state|
+          collect_motion_clip_names(state.motion).each do |name|
+            messages << "#{state.name} missing clip #{name}" unless library.clip?(name)
+          end
+        end
+      end
+      messages.uniq
+    end
+
     # --- Helpers & Commands ---------------------------------------------------
 
     private def toggle_property_picker : Nil
+      @link_source = nil
       @property_picker_open = !@property_picker_open
       @property_picker_query = "" unless @property_picker_open
       select_panel(:inspector) if @property_picker_open
@@ -1653,6 +1752,25 @@ module Garnet::Editor
       @preview.ensure_target_component(prop.component_id, context.registry)
       schema = context.registry.schema?(prop.component_id)
       field = schema.try(&.fields.find(&.key.==(prop.field_key)))
+      if source = @link_source
+        apply_clip_operations([JSON.parse({op: "set_link", source: source, target: prop.path}.to_json)])
+      elsif prop.channels == 0 || prop.kind.boolean?
+        initial = @preview.target_components[prop.component_id]?.try(&.[prop.field_key]?) || field.try(&.default)
+        if initial
+          apply_clip_operations([UIHelp.held_key_op(prop.path, 0.0, initial, false)])
+        else
+          context.report(ArgumentError.new("Enter a value for #{prop.display_label} on the target to create its first key."))
+        end
+      else
+        add_numeric_track(doc, prop, field)
+      end
+      @link_source = nil
+      @property_picker_open = false
+      @needs_curve_frame = true if @clip_sub_view.curves?
+      @ui_revision &+= 1
+    end
+
+    private def add_numeric_track(doc : D::AnimClipDocument, prop : D::AnimatableProperty, field : D::Field?) : Nil
       initial = @preview.live_property_floats(prop.component_id, prop.field_key, prop.kind, field, context.registry)
       path = prop.path
       unless doc.clip.track?(path)
@@ -1665,9 +1783,6 @@ module Garnet::Editor
           "keyframes" => JSON::Any.new([kf0, kf1]),
         })])
       end
-      @property_picker_open = false
-      @needs_curve_frame = true if @clip_sub_view.curves?
-      @ui_revision &+= 1
     end
 
     private def key_component_property(comp_id : String, field_key : String, values : Array(Float64)) : Nil
@@ -1758,6 +1873,17 @@ module Garnet::Editor
         on_key_property: ->(cid : String, fkey : String, vals : Array(Float64)) { key_component_property(cid, fkey, vals); nil },
         on_edit_property: ->(cid : String, fkey : String, vals : Array(Float64)) { edit_component_property(cid, fkey, vals); nil },
         on_add_property: ->(prop : D::AnimatableProperty) { add_property_track(prop); nil },
+        preview: @preview,
+        pick_clip: ->(choose : Proc(String, Nil)) { context.pick_asset("Animation clip", kinds: [D::AnimClipDocument::KIND], &choose); nil },
+        link_source: @link_source,
+        on_drive: ->(source : String) {
+          @link_source = source
+          @property_picker_query = ""
+          @property_picker_open = true
+          @ui_revision &+= 1
+          nil
+        },
+        report: ->(error : Exception) { context.report(error); nil },
         on_toggle_picker: -> { toggle_property_picker; nil },
         on_revert_pose: -> { revert_staged_pose; nil },
         on_clear_events: -> { @preview.clear_events; @ui_revision &+= 1; nil },

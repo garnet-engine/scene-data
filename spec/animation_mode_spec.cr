@@ -1,4 +1,5 @@
 require "spec"
+require "garnet-ui/testing"
 require "file_utils"
 require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
@@ -42,6 +43,37 @@ private def wait_anim(timeout : Time::Span = 8.seconds, & : -> Bool) : Bool
 end
 
 describe "Animation mode" do
+  it "previews staged drivers and keys a held property without an existing track" do
+    doc = Garnet::SceneData::AnimClipDocument.blank
+    doc.apply_json([
+      JSON.parse({op: "add_track", path: "demo.source", keyframes: [{time: 0.0, values: [2.0]}]}.to_json),
+      JSON.parse({op: "set_link", source: "demo.source", target: "demo.output", scale: 2, offset: 1}.to_json),
+      Garnet::Editor::AnimationInspector.held_key_op("garnet.visibility.visible", 0.0, JSON::Any.new(false), false),
+      Garnet::Editor::AnimationInspector.held_key_op("garnet.visibility.visible", 0.5, JSON::Any.new(true), true),
+    ])
+    doc.clip.held_values(0.3)["garnet.visibility.visible"].as_bool.should be_false
+    doc.clip.held_values(0.5)["garnet.visibility.visible"].as_bool.should be_true
+    preview = Garnet::Editor::AnimationPreview.new
+    preview.preview_property_edit("demo", "source", [6.0], Garnet::SceneData::Registry.new)
+    preview.sampled_properties(doc.clip, 0.0)["demo.output"].should eq([13.0])
+    preview.current_subject_pose(doc.clip)["demo.source"].should eq([6.0])
+    preview.clear_staged_pose
+    preview.sampled_properties(doc.clip, 0.0)["demo.output"].should eq([5.0])
+  end
+
+  it "retains scalar transform drivers and diagnoses broken component paths" do
+    doc = Garnet::SceneData::AnimClipDocument.blank
+    doc.apply_json([
+      JSON.parse({op: "add_track", path: "garnet.transform3d.y", keyframes: [{time: 0.0, values: [1.0]}]}.to_json),
+      JSON.parse({op: "set_link", source: "garnet.transform3d.y", target: "missing.output"}.to_json),
+    ])
+    preview = Garnet::Editor::AnimationPreview.new
+    pose = preview.expand_pose(doc.clip, {"subject.position" => [1.0, 3.0, 4.0]})
+    pose["garnet.transform3d.y"].should eq([3.0])
+    pose.has_key?("subject.position").should be_false
+    Garnet::SceneData::AnimationBinding.issues(doc.clip, Garnet::SceneData::Registry.new).should eq(["missing.output · Unknown component"])
+  end
+
   it "projects AnimationGraph layers to UIGraph and translates canvas edits into AnimGraphDocument operations" do
     doc = Garnet::SceneData::AnimGraphDocument.blank("idle")
     reg = Garnet::Editor::AnimationGraphProjection.registry
@@ -90,6 +122,12 @@ describe "Animation mode" do
       to: Garnet::UIGraph::PortRef.new(sprint_id, "in"),
       from: Garnet::UIGraph::PortRef.new(idle_id, "out"),
     )
+    doc.apply_json([JSON.parse({op: "add_transition", layer: "base", from: "idle", to: "sprint", duration: 0.3, has_exit_time: true}.to_json)])
+    expect_raises(ArgumentError, /several transitions/) do
+      Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [disc_op.as(Garnet::UIGraph::Operation)])
+    end
+    doc.graph.layers.first.transitions.size.should eq(2)
+    doc.undo
     doc.apply_json(Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [disc_op.as(Garnet::UIGraph::Operation)]))
     doc.graph.layers.first.transitions.should be_empty
   end
@@ -154,6 +192,14 @@ describe "Animation mode" do
         }),
       ])
       ws.frame(1280_f32, 820_f32)
+
+      clip_doc.apply_json([JSON.parse({op: "set_frame_rate", frame_rate: 24}.to_json)])
+      ws.frame(1280_f32, 820_f32)
+      mode.timeline_view.try(&.document.ruler.frame_rate).should eq(24.0)
+      mode.step_frames(1)
+      mode.playhead.time.should be_close(1.0 / 24, 1e-7)
+      mode.step_frames(-1)
+      mode.playhead.time.should eq(0.0)
 
       # Scrub to 0.5s -> subject moves halfway to (2.0, 1.0, 0.0) and logs `apex` event!
       mode.playhead.time = 0.5
@@ -222,6 +268,20 @@ describe "Animation mode" do
       selected["nodes"][0]["transitions"][0]["from"].should eq("idle")
       mode.preview.active_state("base").should eq "idle"
 
+      edge = graph_editor.graph.edges.find!(&.to.node.==(run_id))
+      graph_editor.edge_caption.try(&.call(edge)).should eq("0.1s")
+      graph_editor.selection.replace(edges: [edge])
+      ws.frame(1280_f32, 820_f32)
+      driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      driver.click(test_id: "anim-op:0:0:gte")
+      graph_doc.graph.layers.first.transitions.first.conditions.first.op.gte?.should be_true
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-audition:0")
+      mode.preview.audition.try(&.[2]).should eq(0.5)
+      ws.frame(1280_f32, 820_f32)
+      mode.preview.active_state("base").should eq("idle")
+      mode.preview.playing?.should be_false
+
       # Drive live float parameter `speed = 1.0` and play -> state transitions to `run`!
       eval = mode.preview.evaluator || fail("Expected graph evaluator")
       eval.set_float("speed", 1.0)
@@ -229,6 +289,7 @@ describe "Animation mode" do
       sleep 30.milliseconds
       ws.frame(1280_f32, 820_f32)
       mode.preview.active_state("base").should eq "run"
+      mode.preview.audition.should be_nil
       graph_doc.apply_json([JSON.parse({op: "add_layer", name: "upper", initial_state: "run",
                                         states: [{name: "run", motion: {type: "clip", clip: clip_rel}}]}.to_json)])
       mode.select_layer("upper")
@@ -248,7 +309,26 @@ describe "Animation mode" do
       ws.frame(1280_f32, 820_f32)
       graph_editor.selection.replace(nodes: [upper_run])
       JSON.parse(node.capture.text)["layer"].should eq("upper")
-      mode.open_asset(clip_rel).should be_true
+      ws.frame(1280_f32, 820_f32)
+      graph_doc.apply_json([
+        JSON.parse({op: "set_parameter", name: "side", kind: "float"}.to_json),
+        JSON.parse({op: "set_state", layer: "upper", name: "run",
+                    motion: {type: "blend2d", parameter_x: "side", parameter_y: "speed",
+                             samples: [{clip: clip_rel, x: 0, y: 0}, {clip: clip_rel, x: 1, y: 1}]}}.to_json),
+      ])
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-interpolation:synchronized")
+      graph_doc.graph.layers.last.state("run").motion.blend_mode.should eq("synchronized")
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-blend-pad")
+      (mode.preview.evaluator || fail("No evaluator")).parameters.float("side").should be_close(0.5, 1e-5)
+      graph_doc.undo.should be_true
+      graph_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      graph_editor.on_activate.try(&.call(upper_run))
+      mode.active_reference.should eq(clip_rel)
+      mode.preview.playing?.should be_false
+      mode.preview.event_log.should be_empty
       expect_raises(ArgumentError, /controller/) { node.capture }
       expect_raises(ArgumentError, /controller/) { sources.find!(&.kind.file?).capture }
     ensure

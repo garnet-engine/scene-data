@@ -137,7 +137,7 @@ module Garnet::Editor
       result = [] of JSON::Any
       added_nodes = {} of String => String
       existing_names = layer.states.map(&.name).to_set
-      existing_params = anim_graph.parameters.map(&.name).to_set
+      existing_params = anim_graph.parameters.to_h { |param| {param.name, param.kind.float?} }
 
       operations.each do |operation|
         case operation
@@ -162,7 +162,7 @@ module Garnet::Editor
       layer_name : String,
       operation : UG::AddNode,
       existing_names : Set(String),
-      existing_params : Set(String),
+      existing_params : Hash(String, Bool),
       added_nodes : Hash(String, String),
       default_clip : String,
       out_ops : Array(JSON::Any),
@@ -186,7 +186,7 @@ module Garnet::Editor
     private def self.build_motion_for_type(
       type_id : String,
       default_clip : String,
-      existing_params : Set(String),
+      existing_params : Hash(String, Bool),
       out_ops : Array(JSON::Any),
     ) : JSON::Any
       case type_id
@@ -202,9 +202,10 @@ module Garnet::Editor
       end
     end
 
-    private def self.ensure_float_param(preferred : String, existing : Set(String), out_ops : Array(JSON::Any)) : String
-      return preferred if existing.includes?(preferred)
-      existing << preferred
+    private def self.ensure_float_param(preferred : String, existing : Hash(String, Bool), out_ops : Array(JSON::Any)) : String
+      return preferred if existing[preferred]?
+      preferred = unique_name(preferred, existing.keys.to_set)
+      existing[preferred] = true
       out_ops << JSON::Any.new({
         "op"      => JSON::Any.new("set_parameter"),
         "name"    => JSON::Any.new(preferred),
@@ -309,6 +310,9 @@ module Garnet::Editor
 
       has_from, filter_from = from_filter
       indices = matching_transition_indices(layer, has_from, filter_from, filter_to)
+      if indices.size > 1
+        raise ArgumentError.new("This connection represents several transitions. Select the arrow and remove individual rules in the Inspector.")
+      end
       indices.reverse_each do |idx|
         out_ops << JSON::Any.new({
           "op"    => JSON::Any.new("remove_transition"),

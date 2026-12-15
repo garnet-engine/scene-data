@@ -454,7 +454,7 @@ module Garnet::SceneData
     end
 
     # Checks the JSON shape of *value* without resolving references.
-    protected def validate(value : JSON::Any, location : String) : Nil
+    def validate(value : JSON::Any, location : String) : Nil
       if kind.components
         validate_vector(value, location)
       elsif kind.array? || kind.set? || kind.map? || kind.record? || kind.tagged_union? || kind.bit_flags? || kind.tag_container?

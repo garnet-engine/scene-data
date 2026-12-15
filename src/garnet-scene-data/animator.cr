@@ -60,7 +60,7 @@ module Garnet::SceneData
       result = [] of AnimatableProperty
       schema.fields.each do |field|
         next if field.read_only?
-        count = channel_count(field.kind) || next
+        count = channel_count(field.kind) || 0
         defaults = json_to_floats(field.kind, field.default) || default_floats(field.kind, count)
         field_label = field.label || field.key.gsub('_', ' ').split.map(&.capitalize).join(' ')
         result << AnimatableProperty.new(
@@ -189,6 +189,32 @@ module Garnet::SceneData
       {child, comp_id, field_key}
     end
 
+    # A clip can be reused across registries. Keep unresolved tracks intact
+    # and report them to the author instead of silently dropping them.
+    def issues(clip : Garnet::Animation::PropertyClip, registry : Registry) : Array(String)
+      arities = clip.tracks.to_h { |track| {track.path, track.held? ? 0 : track.arity} }
+      clip.links.each { |link| arities[link.target] = arities[link.source] }
+      arities.compact_map do |path, arity|
+        issue = binding_issue(path, arity, registry)
+        issue ? "#{path} · #{issue}" : nil
+      end
+    end
+
+    private def binding_issue(path, arity, registry) : String?
+      _, id, key = resolve_track_path(path) || return "Unknown path"
+      return transform_issue(key, arity) if id == Transform3D::TYPE
+      schema = registry.schema?(id) || return "Unknown component"
+      field = schema.fields.find(&.key.==(key)) || return "Unknown field"
+      return "Read only" if field.read_only? || id == AnimatorData::TYPE || !registry.live_editable?(id)
+      "Wrong channel count" if arity > 0 && channel_count(field.kind) != arity
+    end
+
+    private def transform_issue(key, arity) : String?
+      return if arity == 3 && key.in?("position", "rotation", "scale")
+      return if arity == 1 && key.in?("x", "y", "z", "rx", "ry", "rz", "sx", "sy", "sz")
+      "Invalid transform channel"
+    end
+
     # Human-readable short label for a track path using *registry* schemas when available.
     def display_label(path : String, registry : Registry? = nil) : String
       resolved = resolve_track_path(path) || return path
@@ -218,11 +244,12 @@ module Garnet::SceneData
       samples : Hash(String, Array(Float64)),
       registry : Registry,
       *,
+      held : Hash(String, JSON::Any) = {} of String => JSON::Any,
       children : Hash(String, Garnet::Entity)? = nil,
       base_cache : Hash(Tuple(UInt64, String), Registry::Values)? = nil,
       entities : Hash(String, Garnet::Entity)? = nil,
     ) : Nil
-      return if root.dead? || samples.empty?
+      return if root.dead? || (samples.empty? && held.empty?)
       grouped = {} of Tuple(Garnet::Entity, String) => Hash(String, Array(Float64))
 
       samples.each do |path, values|
@@ -235,13 +262,28 @@ module Garnet::SceneData
         bucket[field_key] = values
       end
 
+      literals = group_literals(root, children, held, grouped)
+
       grouped.each do |(target, comp_id), fields|
         if comp_id == Transform3D::TYPE
           apply_transform3d(target, fields)
         else
-          apply_generic_component(target, comp_id, fields, registry, base_cache, entities)
+          apply_generic_component(target, comp_id, fields, registry, base_cache, entities, literals[{target, comp_id}]?)
         end
       end
+    end
+
+    private def group_literals(root, children, held, grouped)
+      literals = {} of Tuple(Garnet::Entity, String) => Registry::Values
+      held.each do |path, value|
+        child, component, field = resolve_track_path(path) || next
+        target = child ? (children.try(&.[child]?) || find_child(root, child)) : root
+        next if target.nil? || target.dead?
+        key = {target, component}
+        grouped[key] ||= {} of String => Array(Float64)
+        (literals[key] ||= Registry::Values.new)[field] = value
+      end
+      literals
     end
 
     private def apply_transform3d(entity : Garnet::Entity, fields : Hash(String, Array(Float64))) : Nil
@@ -287,7 +329,9 @@ module Garnet::SceneData
       registry : Registry,
       base_cache : Hash(Tuple(UInt64, String), Registry::Values)?,
       entities : Hash(String, Garnet::Entity)?,
+      literals : Registry::Values?,
     ) : Nil
+      return if comp_id == AnimatorData::TYPE
       schema = registry.schema?(comp_id) || return
       cache_key = {entity.id.to_u64, comp_id}
       base = if cache = base_cache
@@ -297,8 +341,15 @@ module Garnet::SceneData
              end
       values = base.dup
       changed = false
+      literals.try &.each do |name, value|
+        info = schema.fields.find(&.key.==(name)) || next
+        next if info.read_only?
+        values[name] = value
+        changed = true
+      end
       fields.each do |field_key, nums|
         info = schema.fields.find(&.key.==(field_key)) || next
+        next if info.read_only? || channel_count(info.kind) != nums.size
         values[field_key] = floats_to_json(info.kind, nums, info.minimum, info.maximum)
         changed = true
       end
@@ -434,6 +485,89 @@ module Garnet::SceneData
     end
   end
 
+  # Preview and gameplay share the same blend, layer and held-value policy.
+  module PropertyMixer
+    extend self
+    alias A = Garnet::Animation
+
+    def sample(layers : Array(A::LayerEvaluation), clips : Hash(String, A::PropertyClip)) : Tuple(Hash(String, Array(Float64)), Registry::Values)
+      merged = {} of String => Array(Float64)
+      held = Registry::Values.new
+      layers.each do |layer_eval|
+        next if layer_eval.weight <= 0.0_f32
+        layer_samples = sample_layer(layer_eval, clips)
+        if layer_eval.weight >= 0.5_f32
+          group = layer_eval.blend_alpha < 0.5_f32 ? (layer_eval.from_samples || layer_eval.to_samples) : layer_eval.to_samples
+          if dominant = group.max_by?(&.weight)
+            clips[dominant.clip]?.try { |clip| held.merge!(clip.held_values(dominant.time, wrap: false)) }
+          end
+        end
+        weight = layer_eval.weight.to_f64
+        layer_samples.each do |path, vals|
+          if existing = merged[path]?
+            if existing.size == vals.size
+              merged[path] = existing.each_with_index.map do |cur, idx|
+                layer_eval.additive ? (cur + vals[idx] * weight) : (cur + (vals[idx] - cur) * weight)
+              end.to_a
+            end
+          else
+            merged[path] = vals
+          end
+        end
+      end
+      {merged, held}
+    end
+
+    private def sample_layer(layer_eval : A::LayerEvaluation, clips : Hash(String, A::PropertyClip)) : Hash(String, Array(Float64))
+      to_map = blend_clip_weights(layer_eval.to_samples, clips)
+      from_samples = layer_eval.from_samples
+      return to_map unless from_samples
+      from_map = blend_clip_weights(from_samples, clips)
+      alpha = layer_eval.blend_alpha.to_f64
+      keys = (from_map.keys + to_map.keys).uniq!
+      result = {} of String => Array(Float64)
+      keys.each do |path|
+        a = from_map[path]?
+        b = to_map[path]?
+        if a && b && a.size == b.size
+          result[path] = a.each_with_index.map { |from_val, idx| from_val + (b[idx] - from_val) * alpha }.to_a
+        elsif b
+          result[path] = b
+        elsif a
+          result[path] = a
+        end
+      end
+      result
+    end
+
+    private def blend_clip_weights(samples : Array(A::ClipSample), clips : Hash(String, A::PropertyClip)) : Hash(String, Array(Float64))
+      accum = {} of String => Array(Float64)
+      weights = {} of String => Float64
+      samples.each do |sample|
+        next if sample.weight <= 0.0_f32
+        clip = clips[sample.clip]? || next
+        w = sample.weight.to_f64
+        clip.sample(sample.time, wrap: false).each do |path, vals|
+          if sum = accum[path]?
+            if sum.size == vals.size
+              vals.each_with_index { |val, idx| sum[idx] += val * w }
+              weights[path] += w
+            end
+          else
+            accum[path] = vals.map { |val| val * w }
+            weights[path] = w
+          end
+        end
+      end
+      result = {} of String => Array(Float64)
+      accum.each do |path, sum|
+        w = weights[path]
+        result[path] = w > 1e-6 ? sum.map { |val| val / w } : sum
+      end
+      result
+    end
+  end
+
   # Live ECS component driving an animation clip or state machine on an entity
   # (and its children) in both Scenes Preview and built standalone games.
   struct Animator < Garnet::Component
@@ -541,21 +675,13 @@ module Garnet::SceneData
       next_time = prev + dt
       looping = @loop && clip_data.looping?
       @state.recent_events.clear
-      if clip_data.duration > 0.0
-        if looping && next_time >= clip_data.duration
-          emit_clip_events(clip_data.crossed_events(prev, clip_data.duration))
-          wrapped = next_time % clip_data.duration
-          emit_clip_events(clip_data.crossed_events(0.0, wrapped))
-          @state.time = wrapped
-        else
-          clamped = next_time.clamp(0.0, clip_data.duration)
-          emit_clip_events(clip_data.crossed_events(prev, clamped))
-          @state.time = clamped
-          @state.playing = false if !looping && @state.time >= clip_data.duration
-        end
-      end
-      samples = clip_data.sample(@state.time)
-      AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities)
+      end_time = looping ? next_time : next_time.clamp(0.0, clip_data.duration)
+      emit_clip_events(clip_data.crossed_events(prev, end_time))
+      @state.time = looping ? end_time % clip_data.duration : end_time
+      @state.playing = false if !looping && end_time >= clip_data.duration
+      samples = clip_data.sample(@state.time, wrap: false)
+      AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities,
+        held: clip_data.held_values(@state.time, wrap: false))
     end
 
     private def step_graph(
@@ -576,14 +702,12 @@ module Garnet::SceneData
       flush_pending_parameters(eval)
       @state.recent_events.clear
       eval.advance(dt.seconds).each { |fired| @state.recent_events << fired }
-      samples = blend_graph_samples(eval, library)
-      AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities)
+      samples, held = PropertyMixer.sample(eval.evaluate, library.clips)
+      AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities, held: held)
     end
 
     private def rebuild_evaluator(graph_data : A::AnimationGraph, library : AnimationLibrary) : Nil
-      durations = {} of String => Float64
-      library.clips.each { |name, clip| durations[name] = clip.duration }
-      fresh = A::GraphEvaluator.new(graph_data, durations)
+      fresh = A::GraphEvaluator.new(graph_data, clips: library.clips)
       if prev = @state.evaluator
         graph_data.parameters.each do |defn|
           next unless prev.graph.parameters.any? { |old| old.name == defn.name && old.kind == defn.kind }
@@ -606,76 +730,6 @@ module Garnet::SceneData
       @state.pending_bools.clear
       @state.pending_ints.clear
       @state.pending_triggers.clear
-    end
-
-    private def blend_graph_samples(eval : A::GraphEvaluator, library : AnimationLibrary) : Hash(String, Array(Float64))
-      merged = {} of String => Array(Float64)
-      eval.evaluate.each do |layer_eval|
-        next if layer_eval.weight <= 0.0_f32
-        layer_samples = sample_layer(layer_eval, library)
-        weight = layer_eval.weight.to_f64
-        layer_samples.each do |path, vals|
-          if existing = merged[path]?
-            if existing.size == vals.size
-              merged[path] = existing.each_with_index.map do |cur, idx|
-                layer_eval.additive ? (cur + vals[idx] * weight) : (cur + (vals[idx] - cur) * weight)
-              end.to_a
-            end
-          else
-            merged[path] = vals
-          end
-        end
-      end
-      merged
-    end
-
-    private def sample_layer(layer_eval : A::LayerEvaluation, library : AnimationLibrary) : Hash(String, Array(Float64))
-      to_map = blend_clip_weights(layer_eval.to_samples, library)
-      from_samples = layer_eval.from_samples
-      return to_map unless from_samples
-      from_map = blend_clip_weights(from_samples, library)
-      alpha = layer_eval.blend_alpha.to_f64
-      keys = (from_map.keys + to_map.keys).uniq!
-      result = {} of String => Array(Float64)
-      keys.each do |path|
-        a = from_map[path]?
-        b = to_map[path]?
-        if a && b && a.size == b.size
-          result[path] = a.each_with_index.map { |from_val, idx| from_val + (b[idx] - from_val) * alpha }.to_a
-        elsif b
-          result[path] = b
-        elsif a
-          result[path] = a
-        end
-      end
-      result
-    end
-
-    private def blend_clip_weights(samples : Array(A::ClipSample), library : AnimationLibrary) : Hash(String, Array(Float64))
-      accum = {} of String => Array(Float64)
-      weights = {} of String => Float64
-      samples.each do |sample|
-        next if sample.weight <= 0.0_f32
-        clip = library.clip?(sample.clip) || next
-        w = sample.weight.to_f64
-        clip.sample(sample.time).each do |path, vals|
-          if sum = accum[path]?
-            if sum.size == vals.size
-              vals.each_with_index { |val, idx| sum[idx] += val * w }
-              weights[path] += w
-            end
-          else
-            accum[path] = vals.map { |val| val * w }
-            weights[path] = w
-          end
-        end
-      end
-      result = {} of String => Array(Float64)
-      accum.each do |path, sum|
-        w = weights[path]
-        result[path] = w > 1e-6 ? sum.map { |val| val / w } : sum
-      end
-      result
     end
 
     private def emit_clip_events(events : Array(A::ClipEvent)) : Nil
