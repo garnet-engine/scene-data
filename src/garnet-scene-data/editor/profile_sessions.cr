@@ -370,6 +370,11 @@ class Garnet::Editor::Workspace
   def open_profile_session(path : String) : Garnet::Profile::Session
     full = File.expand_path(path, profile_root)
     session = Garnet::Profile::Session.read(full)
+    use_profile_session(full, session)
+  end
+
+  # References inspect a recording before replacing the visible session.
+  def use_profile_session(full : String, session : Garnet::Profile::Session) : Garnet::Profile::Session
     @profile_session = session
     @profile_sources = nil
     @profile_session_path = full

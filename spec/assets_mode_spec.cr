@@ -61,6 +61,34 @@ private module AssetsModeFixture
 end
 
 describe Garnet::Editor::AssetsMode do
+  it "reopens the captured scene or asset selection only when every target still exists" do
+    AssetsModeFixture.with_project do |_, editor, session, plugins|
+      editor.select_nodes(["main", "door"])
+      scene = plugins.mode("scenes").mode.attachment_sources.first.capture
+      editor.select_node(nil)
+      editor.set_mode("assets")
+      mode = plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode)
+      guid = session.database.entry("tex.crate").guid
+      mode.select_asset(guid)
+      asset = mode.attachment_sources.first.capture
+      mode.clear_selection
+      mode.search = "missing"
+      mode.open_trash
+      editor.reveal_reference("garnet://scenes/main/door/gone").should be_false
+      editor.mode.should eq("assets")
+      editor.selection.should be_nil
+      editor.reveal_reference(scene.target || fail("Missing attachment target")).should be_true
+      editor.mode.should eq("scenes")
+      editor.mode_context.selection.should eq(["main", "door"])
+      editor.reveal_reference("garnet://assets/tex.crate/missing").should be_false
+      editor.mode.should eq("scenes")
+      editor.reveal_reference(asset.target || fail("Missing attachment target")).should be_true
+      editor.frame(1280_f32, 820_f32).find(test_id: "assets-item:tex.crate").size.should eq(1)
+      mode.selected.should eq([guid])
+      editor.mode.should eq("assets")
+    end
+  end
+
   it "captures only the selected scene entities or asset sources when requested" do
     AssetsModeFixture.with_project do |root, editor, session, plugins|
       scene = plugins.mode("scenes").mode.attachment_sources

@@ -8,6 +8,7 @@ require "./asset_picker"
 require "./asset_operations"
 require "./releases"
 require "./thumbnail_cache"
+require "./mode_attachment"
 
 module Garnet::Editor
   # Marks a subclass of `EditorMode` as an editor mode: a workspace in the
@@ -281,11 +282,6 @@ module Garnet::Editor
     Diagnostics
   end
 
-  # Snapshot the user explicitly chose. Files are the selected source files
-  # to link, while source_path identifies the origin of a text-only excerpt.
-  record ModeAttachment, name : String, text : String,
-    files : Array(String) = [] of String, source_path : String? = nil
-
   # A mode advertises its controls without reading files or serializing the
   # selection. Capture runs on the editor thread when the user asks for it.
   class AttachmentSource
@@ -328,6 +324,12 @@ module Garnet::Editor
     # opt in independently and never inherit a hidden view's selection.
     def attachment_sources : Array(AttachmentSource)
       [] of AttachmentSource
+    end
+
+    # Resolve against current project state before changing the selection.
+    # Only modes opting in can be reached through a message reference.
+    def reveal_reference(parts : Array(String)) : Bool
+      false
     end
 
     # Called when the mode becomes active.

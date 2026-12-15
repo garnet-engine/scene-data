@@ -1,4 +1,5 @@
 require "./modes"
+require "digest/sha256"
 
 module Garnet::Editor
   class Context
@@ -32,8 +33,28 @@ module Garnet::Editor
          instance: document.instance_asset(id), origin: document.override_origin(id)}
       end
       title = ids.size == 1 ? "Entity · #{nodes[ids.first].name || ids.first}" : "#{ids.size} scene entities"
-      ModeAttachment.new(title, {scene: context.session.try(&.active_id), revision: document.revision,
-                                 selection: ids, entities: entities}.to_json)
+      scene = context.session.try(&.active_id)
+      target = ModeAttachment.link("scenes", [scene || "current"] + ids)
+      ModeAttachment.new(title, {scene: scene, revision: document.revision,
+                                 selection: ids, entities: entities}.to_json, target: target)
+    end
+
+    def reveal_reference(parts : Array(String)) : Bool
+      scene = parts.first
+      ids = parts.skip(1)
+      if session = context.session
+        entry = session.database.entry?(scene) || return false
+        return false unless entry.kind == "scene"
+        document = session.scene(entry.reference).document
+      else
+        return false unless scene == "current"
+        document = context.document
+      end
+      return false unless ids.all? { |id| document.preview[id]? }
+      workspace = context.workspace
+      workspace.open_scene(scene) if session && session.active_id != entry.try(&.reference)
+      workspace.reveal_nodes(ids)
+      true
     end
 
     def deactivated : Nil
@@ -62,24 +83,32 @@ module Garnet::Editor
       pane = context.workspace.code_pane
       buffer = pane.active_buffer || raise ArgumentError.new("Open a text file in Code first.")
       path = pane.active_path
-      name = if path && (root = context.project_root)
-               Path[path].relative_to?(root).try(&.to_posix.to_s) || File.basename(path)
-             else
-               path ? File.basename(path) : "Untitled"
-             end
+      name = attachment_name(path)
+      target = ModeAttachment.link("code", name.split('/')) if path
       case kind
       in .file?
         raise ArgumentError.new("Open a text file in Code first.") unless path
-        ModeAttachment.new(name, buffer.text, source_path: path)
+        ModeAttachment.new(name, buffer.text, source_path: path, target: target)
       in .selection?
         text = buffer.selected_text.presence || raise ArgumentError.new("Select some code first.")
-        ModeAttachment.new("Selection · #{name}", text, source_path: path)
+        range = buffer.selection
+        target = "#{target}#B#{range.begin}-#{range.end}-#{Digest::SHA256.hexdigest(text)}" if target
+        ModeAttachment.new("Selection · #{name}", text, source_path: path, target: target)
       in .diagnostics?
         items = pane.editor.diagnostics
         raise ArgumentError.new("No diagnostics in the active code file.") if items.empty?
         text = items.map { |diag| "#{diag.line + 1} · #{diag.severity} · #{diag.message}" }.join('\n')
-        ModeAttachment.new("Diagnostics · #{name}", text, source_path: path)
+        target = "#{target}#L#{items.first.line + 1}" if target
+        ModeAttachment.new("Diagnostics · #{name}", text, source_path: path, target: target)
       end
+    end
+
+    private def attachment_name(path : String?) : String
+      return "Untitled" unless path
+      if root = context.project_root
+        return Path[path].relative_to?(root).try(&.to_posix.to_s) || File.basename(path)
+      end
+      File.basename(path)
     end
 
     # Saves the open file; with none open, the editor saves the scene.

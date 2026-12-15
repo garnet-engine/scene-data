@@ -947,6 +947,21 @@ class Garnet::Editor::Workspace
     build_toolbar
   end
 
+  # Navigation is a user action. A URI can neither invoke a command nor
+  # fall through to a different mode when a resource has been removed.
+  def reveal_reference(target : String) : Bool
+    return false if target.bytesize > 4096 || target.matches?(/%(?![0-9a-fA-F]{2})/)
+    match = /\Agarnet:\/\/([a-z][a-z0-9_-]*)\/([^?#\s]+)\z/.match(target) || return false
+    info = @plugins.mode?(match[1]) || return false
+    parts = match[2].split('/').map { |part| URI.decode(part) }
+    return false if parts.any? { |part| !part.valid_encoding? || part.blank? || part.matches?(/\p{Cc}/) }
+    return false unless info.mode.reveal_reference(parts)
+    set_mode(match[1])
+    true
+  rescue ArgumentError | IO::Error | D::Error | JSON::ParseException | Garnet::Profile::FormatError
+    false
+  end
+
   def collapse_files(collapsed : Bool) : Nil
     files = @file_navigator.entity
     collapsed ? (files << U::Collapsed.new) : files.delete(U::Collapsed)
