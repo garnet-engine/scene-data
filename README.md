@@ -868,6 +868,20 @@ buffer. Scenes and Assets expose only their own selection. Profiler and
 Animation expose a recording or controller and a selection within it. Code
 exposes the active buffer, selected text and diagnostics.
 
+Supply an optional `target` built with `ModeAttachment.link(mode_id, parts)`
+for a selection the user can revisit. Each part is a separate URL-encoded
+identifier. `Workspace#reveal_reference` routes these links to the named
+mode's `reveal_reference(parts)` on an explicit click. Resolve the identifiers
+against the current project and return false before changing anything if any
+target is missing or ambiguous. Return true once the selection is ready and
+Workshop will activate the mode. By default a mode declines every link.
+
+Scenes resolve a scene and entity IDs, Assets resolve GUIDs or asset IDs, and
+Animation resolves a controller, layer and state names. Profiler resolves a
+project recording, frame or frame range, lane, sample name and optional start
+time or GPU pass index. The Agent validates Code links with its file policy
+and checks the exact selected bytes in the current draft.
+
 ### Workbench sidebar
 
 A `WorkbenchPlugin` can install a resizable right sidebar with

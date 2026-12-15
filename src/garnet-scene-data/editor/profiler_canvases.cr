@@ -937,6 +937,20 @@ module Garnet::Editor::Profiler
       RULER_HEIGHT + @lanes.sum { |lane| lane_height(lane) + LANE_GAP } + 8_f32
     end
 
+    # Place the selected flamegraph row just below a header's worth of
+    # context. The scroll view clamps the offset at the last lane.
+    def selection_offset : Float32
+      y = RULER_HEIGHT + LANE_GAP
+      @lanes.each do |lane|
+        if lane.id == @selected_lane_id
+          depth = @selected.try(&.depth) || 0
+          return y + depth * (SUB_ROW_HEIGHT + SUB_ROW_GAP)
+        end
+        y += lane_height(lane) + LANE_GAP
+      end
+      0_f32
+    end
+
     def hit_test(x : Float32, y : Float32) : TimelineSelection?
       @hits.reverse_each do |box|
         if x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height

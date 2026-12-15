@@ -103,6 +103,17 @@ class Garnet::Editor::Workspace
     @tree ||= E::HierarchyTree.new(SceneTree.new(self), @font, THEME)
   end
 
+  # A reference can point outside the current search or a collapsed branch.
+  def reveal_nodes(ids : Array(String)) : Nil
+    docks.select(:scene)
+    docks.select(:hierarchy)
+    @filter.buffer.replace_all("")
+    @filtered = ""
+    select_nodes(ids)
+    @tree_state &+= 1
+    ids.last?.try { |id| hierarchy_tree.reveal(id) }
+  end
+
   # What the editor hides and locks in the open scene (editor state, kept
   # per scene with the layout; see `SceneVisibility`).
   def visibility : E::SceneVisibility

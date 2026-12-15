@@ -339,8 +339,24 @@ module Garnet::Editor
       paths = entries.map { |entry| database.source(entry.guid).path }
       assets = entries.map { |entry| Headless.asset_json(database, entry) }
       title = paths.size == 1 ? File.basename(paths.first) : "#{paths.size} asset files"
-      ModeAttachment.new(title, {assets: assets}.to_json, paths)
+      ModeAttachment.new(title, {assets: assets}.to_json, paths, target: ModeAttachment.link("assets", @selected))
     end
+
+    def reveal_reference(parts : Array(String)) : Bool
+      database = context.assets || return false
+      return false if context.asset_picker.pending
+      entries = parts.map { |part| database.entry?(part) || return false }
+      return false unless entries.all? { |entry| File.file?(database.source(entry.guid).path) }
+      self.search = ""
+      self.kind_filter = nil
+      folders = entries.map { |entry| folder_of(entry.path) }.uniq!
+      select_folder(folders.one? ? folders.first : "")
+      entries.uniq.each_with_index { |entry, index| select_asset(entry.guid, toggle: index > 0) }
+      @reveal_guid = @selected.last
+      true
+    end
+
+    @reveal_guid : String?
 
     def select_asset(guid : String, *, range : Bool = false, toggle : Bool = false) : Nil
       if range && (anchor = @anchor_guid) && (a = @visible_guids.index(anchor)) && (b = @visible_guids.index(guid))
@@ -860,6 +876,11 @@ module Garnet::Editor
       @browser_data_rev &+= 1
       append_subbar_status(subbar, entries.size)
       render_browser_body(content, database, entries, query_error, reset_scroll: prev_guids != @visible_guids)
+      if (guid = @reveal_guid) && (index = @visible_guids.index(guid)) && (list = @virtual_list)
+        row = @grid_view ? (index // @grid_columns) * GRID_ROW_H : index * LIST_ROW_H
+        list[U::Scroll].position.offset = row
+        @reveal_guid = nil
+      end
     end
 
     private def append_breadcrumbs(subbar : Entity) : Nil

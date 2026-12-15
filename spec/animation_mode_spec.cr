@@ -235,6 +235,17 @@ describe "Animation mode" do
       ws.frame(1280_f32, 820_f32)
       expect_raises(ArgumentError, /Select/) { node.capture }
       upper_run = Garnet::Editor::AnimationGraphProjection.node_id_for_state(graph_editor.graph, "run") || fail("Missing upper run state")
+      ws.set_mode("scenes")
+      ws.reveal_reference("garnet://animation/#{graph_rel}/base/missing").should be_false
+      ws.mode.should eq("scenes")
+      mode.active_layer.should eq("upper")
+      ws.reveal_reference(snapshot.target || fail("Missing attachment target")).should be_true
+      ws.frame(1280_f32, 820_f32)
+      ws.mode.should eq("animation")
+      mode.active_layer.should eq("base")
+      graph_editor.selection.nodes.to_a.should eq([run_id])
+      mode.select_layer("upper")
+      ws.frame(1280_f32, 820_f32)
       graph_editor.selection.replace(nodes: [upper_run])
       JSON.parse(node.capture.text)["layer"].should eq("upper")
       mode.open_asset(clip_rel).should be_true

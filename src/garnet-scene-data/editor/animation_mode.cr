@@ -201,7 +201,8 @@ module Garnet::Editor
       unless file && (document = file.document.as?(D::AnimGraphDocument))
         raise ArgumentError.new("Open an animation controller first.")
       end
-      ModeAttachment.new(File.basename(file.path), document.tree.to_json, [file.path])
+      target = ModeAttachment.link("animation", [file.reference])
+      ModeAttachment.new(File.basename(file.path), document.tree.to_json, [file.path], target: target)
     end
 
     private def node_attachment : ModeAttachment
@@ -220,8 +221,45 @@ module Garnet::Editor
       end
       text = {controller: @active_reference, revision: document.revision, layer: @active_layer, initial_state: layer.initial_state, nodes: nodes}.to_json
       title = nodes.size == 1 ? "Node · #{nodes.first[:title]}" : "#{nodes.size} state machine nodes"
-      ModeAttachment.new(title, text)
+      states = nodes.map do |node|
+        state = AnimationGraphProjection.state_name(editor.graph, node[:id])
+        state ? state.sub(/^@/, "@@") : "@#{node[:id]}"
+      end
+      reference = @active_reference || raise ArgumentError.new("Open a controller first.")
+      target = ModeAttachment.link("animation", [reference, @active_layer] + states)
+      ModeAttachment.new(title, text, target: target)
     end
+
+    def reveal_reference(parts : Array(String)) : Bool
+      session = context.session || return false
+      entry = session.database.entry?(parts.first) || return false
+      return false unless entry.kind == D::AnimGraphDocument::KIND
+      file = session.document(entry.reference)
+      graph = file.document.as(D::AnimGraphDocument).graph
+      layer = parts[1]? || graph.layers.first.name
+      return false unless graph.layers.any?(&.name.==(layer))
+      # Canvas IDs can be reassigned when states have similar names. Look
+      # up names in the live graph, including any unsaved controller edits.
+      projected = AnimationGraphProjection.build(graph, layer, @graph_registry)
+      ids = parts.skip(2).map do |name|
+        case name
+        when "@entry" then AnimationGraphProjection::ENTRY_ID
+        when "@any"   then AnimationGraphProjection::ANY_ID
+        else
+          AnimationGraphProjection.node_id_for_state(projected, name.sub(/^@@/, "@")) || return false
+        end
+      end
+      return false unless @active_reference == file.reference || open_asset(file.reference)
+      select_panel(:timeline)
+      select_layer(layer)
+      sync_active_projections
+      editor = @graph_editor || return false
+      editor.selection.replace(nodes: ids)
+      @frame_reference = !ids.empty?
+      true
+    end
+
+    @frame_reference = false
 
     # Loads a scene node's model and authored components onto the sandbox stage
     # so any of its properties can be animated directly.
@@ -1381,7 +1419,8 @@ module Garnet::Editor
           if @graph_frame_wait > 0
             @graph_frame_wait -= 1
           else
-            editor.frame_all(28.0)
+            @frame_reference ? editor.frame_selection(28.0) : editor.frame_all(28.0)
+            @frame_reference = false
             @needs_graph_frame = false
           end
         end

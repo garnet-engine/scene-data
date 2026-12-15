@@ -180,12 +180,13 @@ module Garnet::Editor
                   gpu_ms: summary.gpu_milliseconds, work_ms: summary.work_milliseconds,
                   gc_pause_ms: summary.gc_pause_milliseconds, heap_mb: summary.heap_megabytes,
                   slowest_systems: summary.systems.first(20), passes: summary.passes.first(20)}
-      ModeAttachment.new(File.basename(path), overview.to_json, [path])
+      target = recording_name(path).try { |name| ModeAttachment.link("profiler", [name]) }
+      ModeAttachment.new(File.basename(path), overview.to_json, [path], target: target)
     end
 
     private def span_attachment : ModeAttachment
       payload = selected_span_context
-      ModeAttachment.new("Span · #{payload[:span][:name]}", payload.to_json)
+      ModeAttachment.new("Span · #{payload[:span][:name]}", payload.to_json, target: span_reference)
     end
 
     # Both the explicit attachment and an agent asking about the visible
@@ -222,9 +223,7 @@ module Garnet::Editor
       end
       # Projects resolve symlinks when opened, but the recording can be
       # selected through an alias of the project directory (e.g. /var).
-      full = File.realpath(path) rescue path
-      relative = Path[full].relative_to?(workspace.profile_root)
-      profile = relative && relative.each_part.next != ".." ? relative.to_posix.to_s : File.basename(path)
+      profile = recording_name(path) || File.basename(path)
       {profile: profile, frame: frame, range: @selected_range, span: span, source: source, timing: timing, recording_ms: recording_ms}
     end
 
@@ -2317,3 +2316,5 @@ module Garnet::Editor
     end
   end
 end
+
+require "./profiler_references"

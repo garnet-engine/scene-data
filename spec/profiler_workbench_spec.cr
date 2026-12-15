@@ -456,6 +456,27 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         gpu = gpu_payload["span"]
         gpu["name"].should eq("shadow")
         gpu["lane_id"].should eq("gpu")
+        gpu_reference = selection.capture.target || fail("Missing GPU pass link")
+        mode.close_session
+        mode.detail_scroll_position.offset = 200_f32
+        editor.set_mode("scenes")
+        editor.reveal_reference(gpu_reference).should be_true
+        mode.selected_gpu_pass_index.should eq(0)
+        mode.detail_scroll_position.offset.should eq(0_f32)
+        timeline = editor.frame(1200_f32, 600_f32).find(test_id: "profiler-timeline-canvas").first
+        scroll = timeline.parent || fail("Timeline not mounted")
+        scroll[Garnet::UI::Scroll].position.offset.should be > 0
+        JSON.parse(selection.capture.text)["frame"].should eq(6)
+        mode.select_range({3_u32, 5_u32})
+        mode.refresh
+        mode.select_gpu_pass(0)
+        range_reference = selection.capture.target || fail("Missing range link")
+        mode.select_frame(7)
+        editor.reveal_reference(range_reference).should be_true
+        mode.selected_range.should eq({3_u32, 5_u32})
+        JSON.parse(selection.capture.text)["span"]["averaged_over_frames"].should eq(3)
+        mode.select_frame(6)
+        mode.refresh
         mode.select_timeline_item(item)
         JSON.parse(selection.capture.text)["span"]["name"].should eq("game.ai")
         mode.select_frame(7)
@@ -532,6 +553,19 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         item = editor.profile_span_source_json("foam", 0, "0", 3.0)
         item["span"]["milliseconds"].should eq(2.0)
         item["timing"].should eq(data["timing"])
+        mode.close_session
+        editor.set_mode("scenes")
+        editor.reveal_reference("garnet://profiler/ocean.gprof/0/0/foam").should be_false
+        editor.reveal_reference("garnet://profiler/..%2Focean.gprof").should be_false
+        editor.profile_session.should be_nil
+        editor.mode.should eq("scenes")
+        editor.reveal_reference(selection.target || fail("Missing attachment target")).should be_true
+        editor.mode.should eq("profiler")
+        mode.refresh
+        restored = mode.selected_timeline_item || fail("Missing restored selection")
+        restored.start_ms.should eq(3.0)
+        restored.name.should eq("foam")
+        data = JSON.parse(mode.attachment_sources.find!(&.kind.selection?).capture.text)
         url = editor.start_mcp
         current = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_span_source", {} of String => JSON::Any)
         current["structuredContent"].should eq(data)
