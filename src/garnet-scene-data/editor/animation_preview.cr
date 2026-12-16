@@ -32,6 +32,20 @@ module Garnet::Editor
       source : String,
       payload : String?
 
+    property direction = "down"
+    property? onion_skin = false
+
+    def sprite_region(column : Int32) : G::TextureRegion?
+      entity = @stage.try(&.instance).try(&.[SUBJECT_ID]?) || return
+      return if entity.dead?
+      sprite = entity[S::Flipbook3D]? || return
+      texture = sprite.texture || return
+      width = texture.width // sprite.columns
+      height = texture.height // sprite.rows
+      return if width <= 0 || height <= 0 || !column.in?(0...sprite.columns)
+      G::TextureRegion.new(texture, column * width, sprite.row * height, width, height)
+    end
+
     getter stage : SandboxStage?
     getter gizmo : SandboxGizmo
     getter model_asset : String? = nil
@@ -54,9 +68,34 @@ module Garnet::Editor
     @subject_doc_revision : UInt64 = 0_u64
     @graph_revision_key : Tuple(String, UInt64, UInt64)? = nil
     @framed = false
+    getter review_index : Int32?
+    getter loop_range : Tuple(Float64, Float64)?
+
+    def loop_range=(range : Tuple(Float64, Float64)?)
+      if range && !(0 <= range[0] && range[1] - range[0] >= 0.001 && range[1].finite?)
+        raise ArgumentError.new("Invalid preview range")
+      end
+      @loop_range = range
+    end
+
+    def review(index : Int32?) : Nil
+      if index
+        raise ArgumentError.new("Unknown trace frame") unless index >= 0 && @evaluator.try(&.history[index]?)
+        pause
+        @audition = nil
+      end
+      @review_index = index
+    end
+
+    def trace_frame : A::TraceFrame?
+      frames = @evaluator.try(&.history) || return
+      @review_index.try { |index| frames[index]? } || frames.last?
+    end
+
     getter audition : Tuple(String, Int32, Float64)? = nil
 
     def audition=(value : Tuple(String, Int32, Float64)?) : Nil
+      @review_index = nil if value
       pause if value
       @audition = value
     end
@@ -76,6 +115,9 @@ module Garnet::Editor
       clear_events
       clear_staged_pose
       @last_scrub_time = 0.0
+      @review_index = nil
+      @loop_range = nil
+      @direction = "down"
       @evaluator = nil
       @audition = nil
       @graph_revision_key = nil
@@ -175,6 +217,7 @@ module Garnet::Editor
     end
 
     def play : Nil
+      @review_index = nil
       @audition = nil
       @playing = true
       clear_staged_pose
@@ -369,7 +412,7 @@ module Garnet::Editor
       if @playing && dt > 0.0
         fired = eval.advance((dt * @speed).seconds)
         fired.each do |event|
-          push_event(LoggedEvent.new(event.time, event.name, "#{event.layer}/#{event.state}", event.payload))
+          push_event(LoggedEvent.new(event.time, event_label(event), "#{event.layer}/#{event.state}", event.data.try(&.to_json) || event.payload))
         end
       end
 
@@ -389,10 +432,14 @@ module Garnet::Editor
     def active_state(layer_name : String) : String?
       eval = @evaluator || return
       return unless eval.graph.layers.any?(&.name.==(layer_name))
+      if @review_index
+        return trace_frame.try(&.poses.find(&.layer.==(layer_name))).try(&.state)
+      end
       eval.current_state(layer_name)
     end
 
     def outgoing_state(layer_name : String) : String?
+      return if @review_index
       eval = @evaluator || return
       return unless eval.graph.layers.any?(&.name.==(layer_name))
       eval.outgoing_state(layer_name)
@@ -413,6 +460,10 @@ module Garnet::Editor
 
     private def advance_clip_playhead(clip : A::PropertyClip, playhead : TL::Playhead, dt : Float64) : Nil
       return if dt <= 0.0 || clip.duration <= 0.0
+      if (range = @loop_range) && range[1] <= clip.duration
+        playhead.time = advance_range(clip, range, playhead.time, dt * @speed)
+        return
+      end
       from = playhead.time
       next_time = from + dt * @speed
       loop_mode = @looping && clip.looping?
@@ -429,10 +480,32 @@ module Garnet::Editor
       end
     end
 
+    private def advance_range(clip, range, from, delta)
+      start, finish = range
+      from = start unless start <= from < finish
+      remaining = delta
+      while remaining >= finish - from
+        log_clip_events(clip.crossed_events(from, finish), clip.name)
+        remaining -= finish - from
+        from = start
+        unless @looping
+          pause
+          return finish
+        end
+      end
+      log_clip_events(clip.crossed_events(from, from + remaining), clip.name)
+      from + remaining
+    end
+
     private def log_clip_events(events : Array(A::ClipEvent), clip_name : String) : Nil
       events.each do |event|
-        push_event(LoggedEvent.new(event.time, event.name, clip_name, event.payload))
+        push_event(LoggedEvent.new(event.time, event_label(event), clip_name, event.data.try(&.to_json) || event.payload))
       end
+    end
+
+    private def event_label(event)
+      name = event.receiver.try { |receiver| "#{receiver} · #{event.name}" } || event.name
+      event.phase == "point" ? name : "#{name} · #{event.phase}"
     end
 
     private def push_event(entry : LoggedEvent) : Nil
@@ -483,7 +556,7 @@ module Garnet::Editor
       end
       return if @model_asset
       entity = stage.instance.try(&.[SUBJECT_ID]?) || return
-      return if entity.dead? || @subject_mesh_applied.try(&.same?(entity))
+      return if entity.dead? || entity.has_component?(S::Flipbook3D) || @subject_mesh_applied.try(&.same?(entity))
       material = G::Material3D.new(tint: Garnet::Color.hex(0xf6b47c))
       entity << S::MeshDrawable3D.new(G::Mesh3D::UNIT_BOX, material)
       @subject_mesh_applied = entity
@@ -557,29 +630,49 @@ module Garnet::Editor
 
     # Preview edits to a driver before the author commits a key.
     def sampled_properties(clip : A::PropertyClip, time : Float64) : Hash(String, Array(Float64))
-      sampled = clip.sample(time, wrap: false)
-      return sampled unless staged_pose?
-      if @staged_pose
-        sampled.merge!(expand_pose(clip, current_subject_pose(clip)))
+      return clip.sample(time, wrap: false) unless staged_pose?
+      overrides = if @staged_pose
+                    expand_pose(clip, current_subject_pose(clip))
+                  else
+                    @staged_properties.to_h { |(id, key), values| {"#{id}.#{key}", values} }
+                  end
+      clip.sample(time, wrap: false, overrides: overrides)
+    end
+
+    @sprite_subject : Garnet::Entity?
+
+    private def prepare_subject(stage, entity, held)
+      if held.has_key?("garnet.flipbook3d.frame")
+        if @subject_mesh_applied.try(&.same?(entity))
+          entity.delete(S::MeshDrawable3D)
+          @subject_mesh_applied = nil
+        end
+        unless entity.has_component?(S::Flipbook3D)
+          entity << S::Billboard3D.new(false)
+          @sprite_subject = entity
+        end
+      elsif @sprite_subject.try(&.same?(entity))
+        entity.delete(S::Flipbook3D)
+        entity.delete(S::Drawables3D)
+        entity.delete(S::Billboard3D)
+        @sprite_subject = nil
+        ensure_default_mesh(stage)
       else
-        @staged_properties.each { |(id, key), values| sampled["#{id}.#{key}"] = values }
+        ensure_default_mesh(stage)
       end
-      clip.links.each do |link|
-        sampled[link.target] = sampled[link.source].map { |value| value * link.scale + link.offset }
-      end
-      sampled
     end
 
     private def apply_clip_pose(clip : A::PropertyClip, time : Float64) : Nil
       sampled = sampled_properties(clip, time)
       stage = @stage
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
-        ensure_default_mesh(stage)
+        held = SceneData::PropertyMixer.held_values(clip, time, direction)
+        prepare_subject(stage, entity, held)
         SceneData::AnimationBinding.apply_samples(
           entity,
           sampled,
           stage.registry,
-          held: clip.held_values(time, wrap: false),
+          held: held,
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )
@@ -591,7 +684,7 @@ module Garnet::Editor
 
     private def apply_graph_pose(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Nil
       stage = @stage
-      layers = eval.evaluate
+      layers = (@review_index ? trace_frame.try(&.poses) : nil) || eval.evaluate
       if request = @audition
         name, index, progress = request
         if layer_idx = eval.graph.layers.index(&.name.==(name))
@@ -600,9 +693,9 @@ module Garnet::Editor
           end
         end
       end
-      merged, held = SceneData::PropertyMixer.sample(layers, clips)
+      merged, held = SceneData::PropertyMixer.sample(layers, clips, direction)
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
-        ensure_default_mesh(stage)
+        prepare_subject(stage, entity, held)
         SceneData::AnimationBinding.apply_samples(
           entity,
           merged,
@@ -659,7 +752,9 @@ module Garnet::Editor
 
     private def rebuild_evaluator(graph : A::AnimationGraph, clips : Hash(String, A::PropertyClip)) : Nil
       prev = @evaluator
+      @review_index = nil
       fresh = A::GraphEvaluator.new(graph, clips: clips)
+      fresh.record(180)
       if prev
         graph.parameters.each do |defn|
           old_def = prev.graph.parameters.find(&.name.==(defn.name))

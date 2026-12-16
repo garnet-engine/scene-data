@@ -1919,3 +1919,36 @@ when their entry point or shared `cli/src/worker_output.cr` changes. CI builds
 both from the same sources installed by Shards. Each child keeps its pipes on
 one fiber while a standby moves from the background loader to the editor.
 The worker must send a `ready` event before it can be used.
+
+### Animation authoring and playback
+
+- In the clip inspector use **Add sheet** to pick a texture. Set columns
+  and rows and choose **Slice** to replace the sequence at the clip FPS.
+  Choose a facing, row and mirror flag. Select a frame on the dope sheet
+  to edit its column, exposure in seconds, pivot, anchors and hitboxes.
+  Coordinates are fractions of the cell, measured from its top left before
+  reflection. **Onion skin** compares neighbouring cells at the same pivot.
+  The `set_sprite` operation accepts a sprite sequence or null to remove it.
+- **Add driver** creates a numeric track with a `$` prefix. Use **Drive**
+  to link it to properties. Vector sources can drive a scalar from one
+  channel. A response curve runs before scale, offset and optional limits.
+  The preview range is local to the editor. Select multiple keys to
+  stretch timing around the earliest one, or select a curve key to set
+  individual slopes and weights. **Normalize** and **Ghost** change the view.
+- Event markers accept a receiver label, optional JSON data and duration.
+  The sandbox logs cues without running gameplay handlers. Read
+  `Animator#recent_events` for the receiver, phase and data in a game.
+- Graph states support entry and exit cues. Float parameters can smooth
+  over a half-life in seconds and wrap at a period such as 360 degrees.
+  **Edit blend space** opens the sample plot. Drag an existing point to
+  reposition it or empty space to test inputs. Snap uses tenths of each
+  displayed axis. **Arrange** places reachable states by distance from Entry.
+- Select a transition to set destination offset, phase synchronization,
+  easing and interruption. Pause after playback to review up to 180
+  evaluated poses and the decisions made on each update. **Live** returns
+  to the latest pose. Review does not re-dispatch events. MCP
+  `control_animation` accepts `direction` and `trace_frame` (zero-based,
+  or -1 for live) and returns the sampled motions and decisions.
+- In a game call `animator.face("left")` for directional sprites,
+  `animator.override_motions({"walk" => "walk_heavy"})` to remap clips
+  per actor, and `animator.record(120)` for opt-in evaluator history.

@@ -359,6 +359,15 @@ module Garnet::SceneData
       @[Property(min: 0.0, max: 31.0, label: "Row")]
       getter row : Int32 = 0
 
+      @[Property(min: 0.0, max: 31.0, label: "Frame")]
+      getter frame : Int32 = 0
+
+      @[Property(label: "Pivot X")]
+      getter pivot_x : Float32 = 0.5_f32
+
+      @[Property(label: "Pivot Y")]
+      getter pivot_y : Float32 = 1_f32
+
       @[Property(min: 0.0, max: 60.0, label: "FPS")]
       getter fps : Float32 = 8.0_f32
 
@@ -395,13 +404,20 @@ module Garnet::SceneData
       def initialize(@texture_asset = nil, @columns = 4, @rows = 4, @row = 0, @fps = 8.0_f32,
                      @width = 1.4_f32, @height = 1.8_f32, @playing = true, @flip_x = false,
                      @casts_shadow = true, @tint = Garnet::Color::WHITE,
-                     @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3)
+                     @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3,
+                     @frame = 0, @pivot_x = 0.5_f32, @pivot_y = 1_f32)
+      end
+
+      def self.from(sprite : S::Flipbook3D) : self
+        new(sprite.texture_asset, sprite.columns, sprite.rows, sprite.row, sprite.fps, sprite.width, sprite.height,
+          sprite.playing?, sprite.flip_x?, sprite.casts_shadow?, sprite.tint, sprite.down_row, sprite.up_row,
+          sprite.left_row, sprite.right_row, sprite.frame, sprite.pivot_x, sprite.pivot_y)
       end
 
       def component(resolver : Proc(String, G::Texture?)? = nil) : S::Flipbook3D
         tex = texture_asset.try { |id| resolver.try(&.call(id)) }
-        S::Flipbook3D.new(columns, rows, row, 0, fps, 0_f32, width, height, playing?, flip_x?,
-          casts_shadow?, tint, tex, texture_asset, down_row, up_row, left_row, right_row)
+        S::Flipbook3D.new(columns, rows, row, frame, fps, 0_f32, width, height, playing?, flip_x?,
+          casts_shadow?, tint, tex, texture_asset, down_row, up_row, left_row, right_row, pivot_x, pivot_y)
       end
     end
 
@@ -703,7 +719,7 @@ module Garnet::SceneData
       registry.register(FoliageField3D, S::FoliageField3D, live: true) { |f| f.component(texture_resolver) }
       registry.register(ParticleEmitter3D, S::ParticleEmitter3D, live: true) { |p| p.component }
       registry.register(LightShaft3D, S::LightShaft3D, live: true) { |l| l.component }
-      registry.register(Flipbook3D, S::Flipbook3D, live: true) { |f| f.component(texture_resolver) }
+      registry.register(Flipbook3D.scene_binding, S::Flipbook3D, live: true, read_back: ->Flipbook3D.from(S::Flipbook3D)) { |f| f.component(texture_resolver) }
       registry.register(ContactShadow3D, S::ContactShadow3D, live: true) { |c| c.component }
       registry.register(AtmospherePresets3D, S::AtmospherePresets3D, live: true) { |a| a.component }
       registry.register(WalkSurface3D, S::WalkSurface3D, live: true) { |w| w.component }

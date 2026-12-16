@@ -193,8 +193,9 @@ module Garnet::SceneData
     # and report them to the author instead of silently dropping them.
     def issues(clip : Garnet::Animation::PropertyClip, registry : Registry) : Array(String)
       arities = clip.tracks.to_h { |track| {track.path, track.held? ? 0 : track.arity} }
-      clip.links.each { |link| arities[link.target] = arities[link.source] }
+      clip.links.each { |link| arities[link.target] = link.output_size(arities[link.source]) }
       arities.compact_map do |path, arity|
+        next if path.starts_with?('$')
         issue = binding_issue(path, arity, registry)
         issue ? "#{path} · #{issue}" : nil
       end
@@ -253,6 +254,7 @@ module Garnet::SceneData
       grouped = {} of Tuple(Garnet::Entity, String) => Hash(String, Array(Float64))
 
       samples.each do |path, values|
+        next if path.starts_with?('$')
         resolved = resolve_track_path(path) || next
         child_name, comp_id, field_key = resolved
         target = child_name ? (children.try(&.[child_name]?) || find_child(root, child_name)) : root
@@ -472,6 +474,9 @@ module Garnet::SceneData
     property? playing : Bool
     property time : Float64 = 0.0
     getter recent_events = [] of A::FiredEvent
+    property direction : String = "down"
+    property overrides = {} of String => String
+    property trace_capacity = 0
     property evaluator : A::GraphEvaluator? = nil
     getter pending_floats = {} of String => Float64
     getter pending_bools = {} of String => Bool
@@ -490,7 +495,22 @@ module Garnet::SceneData
     extend self
     alias A = Garnet::Animation
 
-    def sample(layers : Array(A::LayerEvaluation), clips : Hash(String, A::PropertyClip)) : Tuple(Hash(String, Array(Float64)), Registry::Values)
+    def held_values(clip : A::PropertyClip, time : Float64, direction : String = "down") : Registry::Values
+      held = clip.held_values(time, wrap: false)
+      pose = clip.sprite_pose(time, direction, wrap: false) || return held
+      held["garnet.flipbook3d.texture_asset"] = JSON::Any.new(pose.texture)
+      held["garnet.flipbook3d.columns"] = JSON::Any.new(pose.columns.to_i64)
+      held["garnet.flipbook3d.rows"] = JSON::Any.new(pose.rows.to_i64)
+      held["garnet.flipbook3d.row"] = JSON::Any.new(pose.row.to_i64)
+      held["garnet.flipbook3d.frame"] = JSON::Any.new(pose.frame.column.to_i64)
+      held["garnet.flipbook3d.pivot_x"] = JSON::Any.new(pose.pivot[0])
+      held["garnet.flipbook3d.pivot_y"] = JSON::Any.new(pose.pivot[1])
+      held["garnet.flipbook3d.playing"] = JSON::Any.new(false)
+      held["garnet.flipbook3d.flip_x"] = JSON::Any.new(pose.mirror)
+      held
+    end
+
+    def sample(layers : Array(A::LayerEvaluation), clips : Hash(String, A::PropertyClip), direction : String = "down") : Tuple(Hash(String, Array(Float64)), Registry::Values)
       merged = {} of String => Array(Float64)
       held = Registry::Values.new
       layers.each do |layer_eval|
@@ -499,7 +519,7 @@ module Garnet::SceneData
         if layer_eval.weight >= 0.5_f32
           group = layer_eval.blend_alpha < 0.5_f32 ? (layer_eval.from_samples || layer_eval.to_samples) : layer_eval.to_samples
           if dominant = group.max_by?(&.weight)
-            clips[dominant.clip]?.try { |clip| held.merge!(clip.held_values(dominant.time, wrap: false)) }
+            clips[dominant.clip]?.try { |clip| held.merge!(held_values(clip, dominant.time, direction)) }
           end
         end
         weight = layer_eval.weight.to_f64
@@ -599,6 +619,21 @@ module Garnet::SceneData
       @state.time
     end
 
+    def face(direction : String)
+      @state.direction = direction
+    end
+
+    def override_motions(slots : Hash(String, String))
+      @state.overrides = slots.dup
+      @state.loaded_source = nil
+    end
+
+    def record(capacity : Int32) : Nil
+      raise ArgumentError.new("Invalid trace capacity") if capacity < 0
+      @state.trace_capacity = capacity
+      @state.evaluator.try(&.record(capacity))
+    end
+
     def recent_events : Array(A::FiredEvent)
       @state.recent_events
     end
@@ -681,7 +716,7 @@ module Garnet::SceneData
       @state.playing = false if !looping && end_time >= clip_data.duration
       samples = clip_data.sample(@state.time, wrap: false)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities,
-        held: clip_data.held_values(@state.time, wrap: false))
+        held: PropertyMixer.held_values(clip_data, @state.time, @state.direction))
     end
 
     private def step_graph(
@@ -702,12 +737,13 @@ module Garnet::SceneData
       flush_pending_parameters(eval)
       @state.recent_events.clear
       eval.advance(dt.seconds).each { |fired| @state.recent_events << fired }
-      samples, held = PropertyMixer.sample(eval.evaluate, library.clips)
+      samples, held = PropertyMixer.sample(eval.evaluate, library.clips, @state.direction)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, entities: entities, held: held)
     end
 
     private def rebuild_evaluator(graph_data : A::AnimationGraph, library : AnimationLibrary) : Nil
-      fresh = A::GraphEvaluator.new(graph_data, clips: library.clips)
+      fresh = A::GraphEvaluator.new(graph_data, clips: library.clips, overrides: @state.overrides)
+      fresh.record(@state.trace_capacity)
       if prev = @state.evaluator
         graph_data.parameters.each do |defn|
           next unless prev.graph.parameters.any? { |old| old.name == defn.name && old.kind == defn.kind }
@@ -734,7 +770,7 @@ module Garnet::SceneData
 
     private def emit_clip_events(events : Array(A::ClipEvent)) : Nil
       events.each do |event|
-        @state.recent_events << A::FiredEvent.new("clip", @clip, event.name, event.payload, event.time)
+        @state.recent_events << A::FiredEvent.from_event("clip", @clip, event)
       end
     end
   end
@@ -763,11 +799,14 @@ module Garnet::SceneData
     @[Property(label: "Loop")]
     getter? loop : Bool = true
 
-    def initialize(@clip = nil, @graph = nil, @autoplay = true, @speed = 1.0_f32, @loop = true)
+    @[Property(label: "Sprite direction")]
+    getter direction : String = "down"
+
+    def initialize(@clip = nil, @graph = nil, @autoplay = true, @speed = 1.0_f32, @loop = true, @direction = "down")
     end
 
     def component : Animator
-      Animator.new(clip || "", graph || "", autoplay?, speed, loop?)
+      Animator.new(clip || "", graph || "", autoplay?, speed, loop?).tap(&.face(direction))
     end
 
     def self.register(registry : Registry) : Nil

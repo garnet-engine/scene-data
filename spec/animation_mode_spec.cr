@@ -84,6 +84,11 @@ describe "Animation mode" do
     idle_id = Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas, "idle") || fail("Missing idle node")
     canvas.edges.any? { |edge| edge.from.node == "entry" && edge.to.node == idle_id }.should be_true
 
+    placed = Garnet::Editor::AnimationGraphProjection.arrange(doc.graph.layers.first)
+    doc.apply_json(placed)
+    doc.graph.layers.first.state("idle").position.should eq({40.0, 40.0})
+    doc.undo.should be_true
+
     # Add a Blend1D state on the canvas -> auto-creates float param `blend` + state node
     add_op = Garnet::UIGraph::AddNode.new("n_run", Garnet::Editor::AnimationGraphProjection::NODE_BLEND1D, 260.0, 80.0, title: "run")
     ops = Garnet::Editor::AnimationGraphProjection.translate_operations(doc.graph, "base", canvas, [add_op.as(Garnet::UIGraph::Operation)], default_clip: "walk")
@@ -139,6 +144,8 @@ describe "Animation mode" do
       reg = Garnet::SceneData::Registry.new
       Garnet::SceneData::Standard3D.register(reg)
       Garnet::SceneData::Standard2D.register(reg)
+      Garnet::SceneData::World3D.register(reg)
+      reg.asset("koa", "texture")
       reg
     end)
     ws = Garnet::Editor::Workspace.new(
@@ -186,6 +193,23 @@ describe "Animation mode" do
       # Author a position track + event on the open clip document
       clip_file = session.document(clip_rel)
       clip_doc = clip_file.document.as(Garnet::SceneData::AnimClipDocument)
+      sheet = Garnet::Animation::SpriteSequence.grid("koa", 64, 32, 16, 16, 8.0)
+      clip_doc.apply_json([JSON.parse({op: "set_sprite", sprite: sheet}.to_json)])
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh
+      sidebar.click(test_id: "anim-mirror")
+      ws.frame(1280_f32, 820_f32)
+      clip_doc.clip.sprite_pose(0.0).try(&.mirror).should be_true
+      clip_doc.undo.should be_true
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      clip_doc.clip.sprite.should be_nil
+      sidebar.refresh
+      sidebar.click(test_id: "anim-add-driver")
+      ws.frame(1280_f32, 820_f32)
+      clip_doc.clip.track?("$driver").should_not be_nil
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
       clip_doc.apply_json([
         JSON::Any.new({
           "op"        => JSON::Any.new("add_track"),
@@ -307,6 +331,10 @@ describe "Animation mode" do
       ws.frame(1280_f32, 820_f32)
       mode.preview.active_state("base").should eq "run"
       mode.preview.audition.should be_nil
+      mode.preview.review(0)
+      mode.preview.playing?.should be_false
+      mode.preview_state_json["trace"]["decisions"][0]["reason"].should eq("taken")
+      mode.preview.review(nil)
       graph_doc.apply_json([JSON.parse({op: "add_layer", name: "upper", initial_state: "run",
                                         states: [{name: "run", motion: {type: "clip", clip: clip_rel}}]}.to_json)])
       mode.select_layer("upper")
@@ -336,6 +364,11 @@ describe "Animation mode" do
       ws.frame(1280_f32, 820_f32)
       driver.click(test_id: "anim-interpolation:synchronized")
       graph_doc.graph.layers.last.state("run").motion.blend_mode.should eq("synchronized")
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-expand-blend")
+      ws.frame(1280_f32, 820_f32)
+      driver.refresh.accessibility.any?(&.test_id.==("anim-sample-plot")).should be_true
+      driver.click(test_id: "anim-close-blend")
       ws.frame(1280_f32, 820_f32)
       driver.click(test_id: "anim-blend-pad")
       (mode.preview.evaluator || fail("No evaluator")).parameters.float("side").should be_close(0.5, 1e-5)

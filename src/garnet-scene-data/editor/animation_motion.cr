@@ -19,6 +19,7 @@ module Garnet::Editor
         card << clip_selector(font, name, "anim-state-clip", cb) { |ref| save.call(data.merge({"clip" => JSON::Any.new(ref)})) }
       else
         card << line
+        card << action_button(font, "Edit blend space", test_id: "anim-expand-blend") { cb.expand_blend.call(state.name) }
         blend_settings(card, font, graph, data, save)
         blend_surface(card, font, data, cb)
         blend_samples(card, font, motion, data, cb, save)
@@ -151,6 +152,123 @@ module Garnet::Editor
         end
       end
       state.on(:pointer_up) { |event| event.defer { cb.on_param_changed.call } }
+    end
+  end
+end
+
+module Garnet::Editor
+  module AnimationInspector
+    # Keep the axis range fixed until pointer-up, including when an endpoint moves.
+    private class BlendPlot
+      alias Point = Tuple(Float64, Float64)
+      getter points : Array(Point)
+      getter px : String
+      getter py : String?
+      property width = 1.0
+      property height = 1.0
+      property dragging : Int32?
+      @left : Float64
+      @bottom : Float64
+      @dx : Float64
+      @dy : Float64
+
+      def initialize(@data : Hash(String, JSON::Any), @snap : Bool)
+        @px = (@data["parameter"]? || @data["parameter_x"]).as_s
+        @py = @data["parameter_y"]?.try(&.as_s)
+        @points = @data["samples"].as_a.map { |item| {(item["threshold"]? || item["x"]).as_f, item["y"]?.try(&.as_f) || 0.0} }
+        @left = @points.min_of(&.[0])
+        @bottom = @points.min_of(&.[1])
+        @dx = @points.max_of(&.[0]) - @left
+        @dy = @points.max_of(&.[1]) - @bottom
+        @dx = 1.0 if @dx.zero?
+        @dy = 1.0 if @dy.zero?
+      end
+
+      def screen(x, y) : Point
+        {16.0 + width * ((x - @left) / @dx).clamp(0.0, 1.0),
+         16.0 + height * (py ? 1.0 - ((y - @bottom) / @dy).clamp(0.0, 1.0) : 0.5)}
+      end
+
+      def begin_drag(point)
+        @dragging = @points.index do |x, y|
+          sx, sy = screen(x, y)
+          (sx - point[0]) ** 2 + (sy - point[1]) ** 2 <= 144
+        end
+      end
+
+      def update(point, eval)
+        x = ((point[0] - 16.0) / width).clamp(0.0, 1.0)
+        y = (1.0 - (point[1] - 16.0) / height).clamp(0.0, 1.0)
+        if index = @dragging
+          x, y = (x * 10).round / 10, (y * 10).round / 10 if @snap
+          @points[index] = {@left + x * @dx, py ? @bottom + y * @dy : 0.0}
+        elsif eval
+          eval.parameters.set_float(px, @left + x * @dx)
+          py.try { |key| eval.parameters.set_float(key, @bottom + y * @dy) }
+        end
+      end
+
+      def commit(layer, state, cb)
+        index = @dragging || return
+        @dragging = nil
+        samples = @data["samples"].as_a.dup
+        if @points.uniq.size < @points.size
+          cb.report.call(ArgumentError.new("Blend samples need distinct positions"))
+          @points = BlendPlot.new(@data, @snap).points
+          return
+        end
+        fields = samples[index].as_h.dup
+        x, y = @points[index]
+        fields[py ? "x" : "threshold"] = JSON::Any.new(x)
+        fields["y"] = JSON::Any.new(y) if py
+        samples[index] = JSON::Any.new(fields)
+        motion = @data.merge({"samples" => JSON::Any.new(samples)})
+        cb.apply_graph_ops.call([JSON.parse({op: "set_state", layer: layer.name, name: state.name, motion: motion}.to_json)])
+      end
+
+      def paint(canvas, w, h, eval)
+        @width = {w.to_f64 - 32, 1.0}.max
+        @height = {h.to_f64 - 32, 1.0}.max
+        11.times do |i|
+          color = MUTED.with_alpha(i == 5 ? 0.4_f32 : 0.16_f32)
+          canvas.fill(Garnet::Vector::Path.rect(16 + i * width / 10, 16, 1, height), color)
+          canvas.fill(Garnet::Vector::Path.rect(16, 16 + i * height / 10, width, 1), color) if py || i == 5
+        end
+        @points.each_with_index do |(x, y), index|
+          sx, sy = screen(x, y)
+          canvas.fill(Garnet::Vector::Path.circle(sx, sy, 7), index == @dragging ? ACCENT : FG)
+          canvas.fill(Garnet::Vector::Path.circle(sx, sy, 4), INPUT_BG)
+        end
+        if eval
+          sx, sy = screen(eval.parameters.float(px), py.try { |key| eval.parameters.float(key) } || 0.0)
+          canvas.fill(Garnet::Vector::Path.circle(sx, sy, 4), ACCENT)
+        end
+      end
+    end
+
+    def blend_workspace(slot, font, layer, state, snap, cb)
+      plot = BlendPlot.new(state.motion.to_json_any.as_h, snap)
+      slot << text_label(font, "#{plot.px}  #{plot.py}    ·    Drag a sample to move it or drag empty space to preview", muted: true)
+      pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32), background: INPUT_BG))
+      pad << U::ContentPaint.new { |canvas, width, height| plot.paint(canvas, width, height, cb.preview.evaluator) }
+      pad << U::Interactive.new
+      pad << U::Semantics.new(:slider, "Blend samples", test_id: "anim-sample-plot")
+      input = pad[U::Interactive].state
+      input.on(:pointer_down) do |event|
+        if point = event.local_position
+          plot.begin_drag(point)
+          plot.update(point, cb.preview.evaluator) unless plot.dragging
+        end
+      end
+      input.on(:pointer_move) do |event|
+        if input.pressed? && (point = event.local_position)
+          plot.update(point, cb.preview.evaluator)
+        end
+      end
+      input.on(:pointer_up) do |event|
+        event.defer { plot.commit(layer, state, cb); cb.on_param_changed.call }
+      end
+      slot << pad
     end
   end
 end

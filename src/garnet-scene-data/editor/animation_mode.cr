@@ -91,6 +91,9 @@ module Garnet::Editor
     @curves_legend : Entity?
     @curves_host : Entity?
     @graph_slot : Entity?
+    @blend_slot : Entity?
+    @blend_state : String?
+    @blend_grid = true
     @empty_slot : Entity?
     @inspector_scroll : Entity?
     @events_scroll : Entity?
@@ -282,6 +285,7 @@ module Garnet::Editor
       return false unless entry.kind == D::AnimClipDocument::KIND || entry.kind == D::AnimGraphDocument::KIND
       file = session.document(entry.reference)
       @graph_editor.try(&.selection.clear)
+      @blend_state = nil
       @active_reference = file.reference
       @preview.reset_document
       @playhead.time = 0.0
@@ -291,6 +295,7 @@ module Garnet::Editor
       @property_picker_open = false
       @property_picker_query = ""
       @curve_editor.try(&.tracks=(nil))
+      @curve_editor.try(&.clear_ghost)
 
       restore_saved_preview_target(entry)
 
@@ -500,6 +505,8 @@ module Garnet::Editor
         "looping"         => JSON::Any.new(@preview.looping?),
         "time"            => JSON::Any.new(time.round(4)),
         "normalized_time" => JSON::Any.new(evaluator.try(&.normalized_time(@active_layer))),
+        "trace"           => trace_json,
+        "direction"       => JSON::Any.new(@preview.direction),
         "audition"        => JSON.parse(@preview.audition.to_json),
         "issues"          => JSON.parse(binding_issues.to_json),
         "sub_view"        => JSON::Any.new(@clip_sub_view.to_s.downcase),
@@ -508,6 +515,18 @@ module Garnet::Editor
         "outgoing_state"  => optional_json(@preview.outgoing_state(@active_layer)),
         "events"          => JSON::Any.new(@preview.event_log.size.to_i64),
       })
+    end
+
+    private def trace_json : JSON::Any
+      frame = @preview.trace_frame || return JSON::Any.new(nil)
+      decisions = frame.decisions.map do |decision|
+        {layer: decision.layer, index: decision.index, from: decision.from, to: decision.to, reason: decision.reason}
+      end
+      poses = frame.poses.map do |pose|
+        {layer: pose.layer, state: pose.state, alpha: pose.blend_alpha,
+         samples: pose.to_samples.map { |sample| {clip: sample.clip, time: sample.time, weight: sample.weight} }}
+      end
+      JSON.parse({index: @preview.review_index, time: frame.time, decisions: decisions, poses: poses}.to_json)
     end
 
     private def optional_json(value : String?) : JSON::Any
@@ -643,6 +662,7 @@ module Garnet::Editor
         @timeline_view = build_timeline_view(mirror)
         @curve_editor = build_curve_editor(mirror)
       end
+      @timeline_view.try(&.row_height=(clip.sprite ? 72.0 : 24.0))
     end
 
     private def friendly_timeline_tracks(tracks : Array(TL::Track), clip : A::PropertyClip) : Array(TL::Track)
@@ -664,6 +684,9 @@ module Garnet::Editor
         selection: @timeline_selection, playhead: @playhead, axis: @timeline_axis,
         snap: @timeline_snap, palette: TIMELINE_PALETTE, header_width: TRACK_COL.to_f64,
         show_toolbar: false, cue_lanes: true)
+      view.thumbnail = ->(item : TL::Item) {
+        item.track == "sprite" ? @preview.sprite_region(item.data["column"].as_i) : nil
+      }
       view.on_edit = ->(ops : Array(TL::Operation)) { handle_timeline_edit(ops); nil }
       view
     end
@@ -915,11 +938,14 @@ module Garnet::Editor
       @dopesheet_slot = dopesheet_slot
       @curves_slot = curves_slot
       @graph_slot = graph_slot
+      blend_slot = build_editor_slot(visible: false)
+      @blend_slot = blend_slot
       @empty_slot = empty_slot
 
       editor_host << dopesheet_slot
       editor_host << curves_slot
       editor_host << graph_slot
+      editor_host << blend_slot
       editor_host << empty_slot
       @editor_host = editor_host
       bottom << editor_host
@@ -1301,6 +1327,7 @@ module Garnet::Editor
 
       subbar.children.to_a.each &.kill!
 
+      set_slot_visible(@blend_slot, false)
       if active_clip_doc
         update_timeline_dock_title("Timeline")
         mount_timeline_widgets
@@ -1312,6 +1339,10 @@ module Garnet::Editor
       elsif graph_doc = active_graph_doc
         update_timeline_dock_title("State Machine")
         mount_graph_widget
+        if show_blend_workspace(subbar, graph_doc.graph)
+          set_slot_visible(@graph_slot, false)
+          return
+        end
         attach_graph_subbar(subbar, graph_doc.graph)
         set_slot_visible(@dopesheet_slot, false)
         set_slot_visible(@curves_slot, false)
@@ -1403,6 +1434,18 @@ module Garnet::Editor
       head << UIHelp.icon_button(Icons::PLUS, "Add component property track", size: 22_f32, icon_size: 10_f32,
         marked: @property_picker_open) { toggle_property_picker }
       legend << head
+      if editor = @curve_editor
+        compare = UIHelp.row(wrap: true)
+        compare << UIHelp.action_button(font, "Normalize", marked: editor.normalized?, test_id: "anim-normalize") do
+          editor.normalized = !editor.normalized?
+          @ui_revision &+= 1
+        end
+        compare << UIHelp.action_button(font, "Ghost", marked: editor.ghost?, tooltip: "Keep a reference copy of the visible curves", test_id: "anim-ghost") do
+          editor.ghost? ? editor.clear_ghost : editor.capture_ghost
+          @ui_revision &+= 1
+        end
+        legend << compare
+      end
 
       curve_tracks.each_with_index do |track, index|
         tid = track.id
@@ -1603,6 +1646,7 @@ module Garnet::Editor
     end
 
     def select_layer(name : String) : Nil
+      @blend_state = nil
       return unless active_graph_doc.try(&.graph.layers.any?(&.name.==(name)))
       @graph_editor.try(&.selection.clear) unless name == @active_layer
       @preview.audition = nil
@@ -1612,6 +1656,29 @@ module Garnet::Editor
       @needs_graph_frame = true
       @graph_frame_wait = 2
       @ui_revision &+= 1
+    end
+
+    private def show_blend_workspace(bar, graph) : Bool
+      name = @blend_state || return false
+      slot = @blend_slot || return false
+      layer = graph.layers.find(&.name.==(@active_layer)) || return false
+      state = layer.states.find(&.name.==(name)) || return false
+      return false if state.motion.clip
+      update_timeline_dock_title("Blend Space")
+      set_slot_visible(slot, true)
+      slot.children.to_a.each &.kill!
+      font = context.font
+      bar << UIHelp.action_button(font, "‹ States", test_id: "anim-close-blend") do
+        @blend_state = nil
+        @seen_editor_key = nil
+      end
+      bar << UIHelp.flex_label(font, state.name)
+      bar << UIHelp.action_button(font, "Snap", marked: @blend_grid, test_id: "anim-blend-snap") do
+        @blend_grid = !@blend_grid
+        @seen_editor_key = nil
+      end
+      UIHelp.blend_workspace(slot, font, layer, state, @blend_grid, inspector_callbacks)
+      true
     end
 
     private def attach_graph_subbar(subbar : Entity, graph : A::AnimationGraph) : Nil
@@ -1637,6 +1704,14 @@ module Garnet::Editor
         add_state_via_button(AnimationGraphProjection::NODE_BLEND2D)
       end
       subbar << UIHelp.divider
+      subbar << UIHelp.action_button(font, "Arrange", tooltip: "Lay out states by distance from Entry", test_id: "anim-arrange") do
+        if layer = graph.layers.find(&.name.==(@active_layer))
+          apply_graph_operations(AnimationGraphProjection.arrange(layer))
+          @graph_frame_wait = 2
+          @frame_reference = false
+          @needs_graph_frame = true
+        end
+      end
       subbar << UIHelp.icon_button(Icons::PARAMETERS, "Open Parameters panel", test_id: "anim-open-params") do
         select_panel(:parameters)
       end
@@ -1688,6 +1763,8 @@ module Garnet::Editor
         @preview.target_components.keys,
         @property_picker_open,
         @property_picker_query,
+        @preview.playing?,
+        @preview.review_index,
         pose_time_bucket,
         @ui_revision,
       }.hash
@@ -1723,14 +1800,31 @@ module Garnet::Editor
       end
     end
 
+    private def diagnose_routes(layer, messages)
+      layer.unreachable.each { |name| messages << "#{layer.name} · #{name} is unreachable" }
+      layer.transitions.each_with_index do |rule, index|
+        prior = layer.transitions.first(index).index do |other|
+          other.from == rule.from && other.conditions == rule.conditions && other.has_exit_time == rule.has_exit_time &&
+            (!rule.has_exit_time || other.exit_time <= rule.exit_time) && (rule.from || other.to == rule.to)
+        end
+        messages << "#{layer.name} · rule #{index + 1} shadowed by #{prior + 1}" if prior
+      end
+    end
+
     private def binding_issues : Array(String)
       if doc = active_clip_doc
-        return D::AnimationBinding.issues(doc.clip, context.registry)
+        issues = D::AnimationBinding.issues(doc.clip, context.registry)
+        if sheet = doc.clip.sprite
+          issues << "Missing sprite texture #{sheet.texture}" unless context.registry.asset_kind?(sheet.texture) == "texture"
+          issues << "Sheet is longer than the clip" if sheet.duration > doc.clip.duration + A::PropertyClip::TIME_EPSILON
+        end
+        return issues
       end
       graph = active_graph_doc.try(&.graph) || return [] of String
       library = context.workspace.animation_library
       messages = [] of String
       graph.layers.each do |layer|
+        diagnose_routes(layer, messages)
         layer.states.each do |state|
           collect_motion_clip_names(state.motion).each do |name|
             messages << "#{state.name} missing clip #{name}" unless library.clip?(name)
@@ -1756,7 +1850,9 @@ module Garnet::Editor
       schema = context.registry.schema?(prop.component_id)
       field = schema.try(&.fields.find(&.key.==(prop.field_key)))
       if source = @link_source
-        apply_clip_operations([JSON.parse({op: "set_link", source: source, target: prop.path}.to_json)])
+        size = doc.clip.sample(0.0)[source]?.try(&.size) || return
+        link = A::PropertyLink.new(source, prop.path, channel: size > 1 && prop.channels == 1 ? 0 : nil)
+        apply_clip_operations([JSON::Any.new(link.to_json_any.as_h.merge({"op" => JSON::Any.new("set_link")}))])
       elsif prop.channels == 0 || prop.kind.boolean?
         initial = @preview.target_components[prop.component_id]?.try(&.[prop.field_key]?) || field.try(&.default)
         if initial
@@ -1879,6 +1975,8 @@ module Garnet::Editor
         registry: context.registry,
         folded: @folded_sections,
         preview: @preview,
+        expand_blend: ->(name : String) { @blend_state = name; @seen_editor_key = nil; nil },
+        pick_texture: ->(choose : Proc(String, Nil)) { context.pick_asset("Sprite sheet", kinds: ["texture"], &choose); nil },
         pick_clip: ->(choose : Proc(String, Nil)) { context.pick_asset("Animation clip", kinds: [D::AnimClipDocument::KIND], &choose); nil },
         link_source: @link_source,
         on_drive: ->(source : String) {

@@ -65,6 +65,29 @@ module Garnet::Editor
       reg
     end
 
+    # Breadth-first columns keep cycles stable and disconnected states visible.
+    def self.arrange(layer : A::GraphLayer) : Array(JSON::Any)
+      depth = {layer.initial_state => 0}
+      pending = Deque{layer.initial_state}
+      until pending.empty?
+        source = pending.shift
+        layer.transitions.each do |rule|
+          next unless rule.from == source || rule.from.nil?
+          next if depth.has_key?(rule.to)
+          depth[rule.to] = depth[source] + 1
+          pending << rule.to
+        end
+      end
+      rows = Hash(Int32, Int32).new(0)
+      last = depth.values.max + 1
+      layer.states.map do |state|
+        col = depth.fetch(state.name, last)
+        pos = [40.0 + col * 260, 40.0 + rows[col] * 150]
+        rows[col] += 1
+        JSON.parse({op: "set_graph_node_position", layer: layer.name, state: state.name, position: pos}.to_json)
+      end
+    end
+
     # Projects *layer* of *anim_graph* into a fresh `UIGraph::Graph`.
     def self.build(anim_graph : A::AnimationGraph, layer_name : String, reg : UG::Registry = registry) : UG::Graph
       layer = anim_graph.layers.find(&.name.==(layer_name)) || anim_graph.layers.first

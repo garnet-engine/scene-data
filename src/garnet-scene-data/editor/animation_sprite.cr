@@ -1,0 +1,207 @@
+module Garnet::Editor
+  module AnimationInspector
+    private def sprite_card(font, clip, time, cb) : Entity
+      section_card(font, "Sprite sheet", cb) do |card|
+        sheet = clip.sprite || next
+        pose = sheet.pose(time, cb.preview.direction)
+        header = row
+        header << flex_label(font, sheet.texture)
+        header << icon_button(AnimationIcons::CLOSE_X, "Remove sprite sequence", size: 22_f32) do
+          cb.apply_clip_ops.call([JSON.parse({op: "set_sprite", sprite: nil}.to_json)])
+        end
+        card << header
+        grid_fields(card, font, clip, sheet, cb)
+        direction_fields(card, font, sheet, cb)
+        onion_view(card, font, sheet, pose, cb)
+        frame_fields(card, font, sheet, pose, cb)
+      end
+    end
+
+    private def onion_view(card, font, sheet, pose, cb)
+      preview = cb.preview
+      line = row
+      line << action_button(font, "Onion skin", marked: preview.onion_skin?, test_id: "anim-onion") do
+        preview.onion_skin = !preview.onion_skin?
+        cb.on_param_changed.call
+      end
+      line << text_label(font, "Pivot & shapes", muted: true) if preview.onion_skin? || !pose.frame.anchors.empty? || !pose.frame.hitboxes.empty?
+      card << line
+      return if !preview.onion_skin? && pose.frame.anchors.empty? && pose.frame.hitboxes.empty?
+      pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(148_f32), shrink: 0_f32), background: INPUT_BG, clip: true))
+      pad << U::ContentPaint.new do |canvas, width, height|
+        if region = preview.sprite_region(pose.frame.column)
+          scale = {(width - 12) / region.width, (height - 12) / region.height}.min
+          w, h = region.width * scale, region.height * scale
+          canvas.save do
+            canvas.translate((width - w) / 2, (height - h) / 2)
+            paint_sheet(canvas, preview, sheet, pose, w, h)
+          end
+        end
+      end
+      card << pad
+    end
+
+    private def paint_sheet(canvas, preview, sheet, pose, w, h)
+      if preview.onion_skin?
+        {-1, 1}.each do |step|
+          index = pose.index + step
+          next unless index.in?(0...sheet.frames.size)
+          frame = sheet.frames[index]
+          tint = (step < 0 ? Garnet::Color.hex(0x64cbea) : ACCENT).with_alpha(0.32_f32)
+          paint_cell(canvas, preview, pose.copy_with(frame: frame), pose.pivot, w, h, tint)
+        end
+      end
+      paint_cell(canvas, preview, pose, pose.pivot, w, h, Garnet::Color::WHITE)
+      pose.frame.hitboxes.each_key do |name|
+        if rect = pose.hitbox(name)
+          canvas.stroke(Garnet::Vector::Path.rect(rect[0]*w, rect[1]*h, rect[2]*w, rect[3]*h), ACCENT, Garnet::Vector::Stroke.new(width: 1.5))
+        end
+      end
+      pose.frame.anchors.each_key do |name|
+        if point = pose.anchor(name)
+          canvas.fill(Garnet::Vector::Path.circle(point[0]*w, point[1]*h, 3), ACTIVE_GRN)
+        end
+      end
+      canvas.fill(Garnet::Vector::Path.circle(pose.pivot[0]*w, pose.pivot[1]*h, 3), ACCENT)
+    end
+
+    private def paint_cell(canvas, preview, pose, pivot, w, h, tint)
+      region = preview.sprite_region(pose.frame.column) || return
+      canvas.save do
+        canvas.translate((pivot[0] - pose.pivot[0]) * w, (pivot[1] - pose.pivot[1]) * h)
+        canvas.translate(w, 0) if pose.mirror
+        canvas.scale(pose.mirror ? -w : w, h)
+        canvas.draw_mesh(Garnet::Graphics::Drawing::QUAD, Garnet::Graphics::Material.new(region, tint: tint))
+      end
+    end
+
+    private def store_sheet(cb, sheet, *, fit = false)
+      ops = [JSON.parse({op: "set_sprite", sprite: sheet}.to_json)]
+      ops << JSON.parse({op: "set_duration", duration: sheet.duration}.to_json) if fit
+      cb.apply_clip_ops.call(ops)
+    end
+
+    private def grid_fields(card, font, clip, sheet, cb)
+      grid = row(wrap: true)
+      grid << text_label(font, "Grid", muted: true)
+      cols, col_input = text_input(font, sheet.columns.to_s, width: 46_f32, name: "Columns", test_id: "anim-columns") { }
+      lines, row_input = text_input(font, sheet.rows.to_s, width: 46_f32, name: "Rows", test_id: "anim-rows") { }
+      grid << col_input
+      grid << text_label(font, "×", muted: true)
+      grid << row_input
+      grid << action_button(font, "Slice", tooltip: "Replace frames and direction rows at clip FPS", test_id: "anim-slice") do
+        columns, rows = cols.buffer.text.to_i?, lines.buffer.text.to_i?
+        unless columns && rows && 1 <= columns <= 32 && 1 <= rows <= 32
+          cb.report.call(ArgumentError.new("Enter 1 to 32 columns and rows"))
+          next
+        end
+        next if columns == sheet.columns && rows == sheet.rows
+        store_sheet(cb, A::SpriteSequence.grid(sheet.texture, columns, rows, 1, 1, clip.frame_rate), fit: true)
+      end
+      card << grid
+    end
+
+    private def direction_fields(card, font, sheet, cb)
+      line = row(wrap: true)
+      %w[down up left right].each do |name|
+        line << action_button(font, name.capitalize, marked: cb.preview.direction == name, test_id: "anim-facing:#{name}") do
+          cb.preview.direction = name
+          cb.on_param_changed.call
+        end
+      end
+      card << line
+      name = cb.preview.direction
+      dir = sheet.directions[name]? || A::SpriteDirection.new(0)
+      save = ->(value : A::SpriteDirection) {
+        edited = A::SpriteSequence.from_json(sheet.to_json)
+        edited.directions[name] = value
+        store_sheet(cb, edited)
+      }
+      line = row(wrap: true)
+      line << text_label(font, "Row", muted: true)
+      line << number_box(font, dir.row.to_f64, "anim-sprite-row") { |v| save.call(dir.copy_with(row: v.clamp(0, sheet.rows - 1).to_i)) }
+      line << action_button(font, "Mirror", marked: dir.mirror, test_id: "anim-mirror") { save.call(dir.copy_with(mirror: !dir.mirror)) }
+      card << line
+    end
+
+    private def frame_fields(card, font, sheet, pose, cb)
+      frame = pose.frame
+      index = pose.index
+      save = ->(value : A::SpriteFrame) {
+        edited = A::SpriteSequence.from_json(sheet.to_json)
+        edited.frames[index] = value
+        store_sheet(cb, edited, fit: frame.duration != value.duration)
+      }
+      nav = row(wrap: true)
+      nav << text_label(font, "Frame #{index + 1} / #{sheet.frames.size}", color: ACCENT)
+      nav << spacer
+      {"Prev" => index - 1, "Next" => index + 1}.each do |title, dest|
+        nav << action_button(font, title, enabled: dest.in?(0...sheet.frames.size)) do
+          cb.preview.pause
+          cb.jump_to.call(sheet.frames.first(dest).sum(&.duration))
+        end
+      end
+      card << nav
+      line = row(wrap: true)
+      line << text_label(font, "Cell", muted: true)
+      line << number_box(font, frame.column.to_f64, "anim-cell") { |v| save.call(frame.copy_with(column: v.clamp(0, sheet.columns - 1).to_i)) }
+      line << text_label(font, "Seconds", muted: true)
+      line << number_box(font, frame.duration, "anim-cell-duration") { |v| save.call(frame.copy_with(duration: v)) }
+      card << line
+      pivot = row(wrap: true)
+      pivot << text_label(font, "Pivot X / Y", muted: true)
+      pivot << number_box(font, frame.pivot[0], "anim-pivot-x") { |x| save.call(frame.copy_with(pivot: {x, frame.pivot[1]})) }
+      pivot << number_box(font, frame.pivot[1], "anim-pivot-y") { |y| save.call(frame.copy_with(pivot: {frame.pivot[0], y})) }
+      card << pivot
+      shape_fields(card, font, frame, save, cb)
+    end
+
+    private def shape_fields(card, font, frame, save, cb)
+      tools = row(wrap: true)
+      tools << action_button(font, "+ Anchor") do
+        name = next_unique("anchor", frame.anchors.keys.to_set)
+        save.call(frame.copy_with(anchors: frame.anchors.merge({name => {0.5, 0.5}})))
+      end
+      tools << action_button(font, "+ Hitbox") do
+        name = next_unique("hitbox", frame.hitboxes.keys.to_set)
+        save.call(frame.copy_with(hitboxes: frame.hitboxes.merge({name => {0.25, 0.25, 0.5, 0.5}})))
+      end
+      card << tools
+      shape_rows(card, font, frame.anchors, "Anchor", cb) { |points| save.call(frame.copy_with(anchors: points)) }
+      shape_rows(card, font, frame.hitboxes, "Hitbox", cb) { |boxes| save.call(frame.copy_with(hitboxes: boxes)) }
+    end
+
+    private def shape_rows(card, font, shapes : T, title, cb, &submit : T ->) forall T
+      shapes.each do |name, coords|
+        header = row
+        header << text_label(font, title, muted: true)
+        header << input_field(font, name, width: 104_f32) do |text|
+          edited = shapes.dup
+          edited.delete(name)
+          if edited.has_key?(text)
+            cb.report.call(ArgumentError.new("Name already used"))
+          else
+            edited[text] = coords
+            submit.call(edited)
+          end
+        end
+        header << icon_button(AnimationIcons::CLOSE_X, "Remove #{name}", size: 22_f32) do
+          edited = shapes.dup
+          edited.delete(name)
+          submit.call(edited)
+        end
+        card << header
+        line = row(wrap: true)
+        coords.each_with_index do |value, index|
+          key = %w[X Y W H][index]
+          line << text_label(font, key, muted: true)
+          line << number_box(font, value, "anim-#{title}:#{name}:#{key}") do |number|
+            updated = coords.map_with_index { |old, i| i == index ? number : old }
+            submit.call(shapes.merge({name => updated}))
+          end
+        end
+        card << line
+      end
+    end
+  end
+end
