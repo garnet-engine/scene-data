@@ -103,6 +103,7 @@ module Garnet::Editor
     @link_source : String?
     @property_picker_open = false
     @property_picker_query = ""
+    @folded_sections = Set(String).new
     @collapsed_controllers = Set(String).new
     @needs_curve_frame = false
     @curve_frame_wait = 0
@@ -824,7 +825,7 @@ module Garnet::Editor
 
     private def build_animations_sidebar : Entity
       pane = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 6_f32, gap: 6_f32),
+        layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 8_f32),
         clip: true,
       ))
 
@@ -832,15 +833,15 @@ module Garnet::Editor
       filter, filter_entity = UIHelp.text_input(context.font, "", grow: 1_f32, name: "Filter animations",
         test_id: "anim-asset-filter") { |_| @ui_revision &+= 1 }
       @asset_filter = filter
+      filter_row << UIHelp.text_label(context.font, "Search", muted: true)
       filter_row << filter_entity
       pane << filter_row
 
-      create_row = UIHelp.row(gap: 4_f32)
-      create_row << UIHelp.icon_label_button(context.font, Icons::STATE_MACHINE, "+ Graph",
-        tooltip: "New State Machine Controller (.animgraph.json)",
-        icon_color: UIHelp::ACCENT, test_id: "anim-new-graph") { create_new_graph }
-      create_row << UIHelp.icon_label_button(context.font, Icons::CLIP_ASSET, "+ Clip",
-        tooltip: "New Animation Clip (.anim.json)", test_id: "anim-new-clip") { create_new_clip }
+      create_row = UIHelp.row(gap: 5_f32, wrap: true)
+      create_row << UIHelp.icon_label_button(context.font, Icons::PLUS, "Controller",
+        tooltip: "New state machine controller", test_id: "anim-new-graph", height: 28_f32) { create_new_graph }
+      create_row << UIHelp.icon_label_button(context.font, Icons::PLUS, "Clip",
+        tooltip: "New animation clip", test_id: "anim-new-clip", height: 28_f32) { create_new_clip }
       pane << create_row
 
       assets_scroll = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 3_f32))
@@ -851,7 +852,7 @@ module Garnet::Editor
 
     private def build_parameters_sidebar : Entity
       params_scroll = U::Widgets.scroll_view(L::Style.new(
-        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 6_f32, gap: 6_f32,
+        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32,
       ))
       @params_slot = params_scroll
       params_scroll
@@ -963,7 +964,7 @@ module Garnet::Editor
 
     private def build_right_pane : Entity
       scroll = U::Widgets.scroll_view(L::Style.new(
-        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 8_f32,
+        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32,
       ))
       @inspector_scroll = scroll
       scroll
@@ -971,7 +972,7 @@ module Garnet::Editor
 
     private def build_events_pane : Entity
       scroll = U::Widgets.scroll_view(L::Style.new(
-        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 8_f32, gap: 8_f32,
+        grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32,
       ))
       @events_scroll = scroll
       scroll
@@ -1099,13 +1100,16 @@ module Garnet::Editor
       entries = animation_asset_entries
       query = @asset_filter.try(&.buffer.text.strip.downcase) || ""
       dirty_flags = entries.map { |entry| context.session.try(&.open_document?(entry.reference)).try(&.dirty?) || false }
-      key = {entries.map(&.reference), dirty_flags, query, @active_reference, @collapsed_controllers.to_a, @ui_revision}.hash
+      key = {context.workspace.animation_library.revision, entries.map(&.reference), dirty_flags, query, @active_reference, @collapsed_controllers.to_a, @ui_revision}.hash
       return if key == @seen_assets
       @seen_assets = key
 
       list.children.to_a.each &.kill!
-      font = context.font
+      populate_library(list, entries, query)
+    end
 
+    private def populate_library(list, entries, query) : Nil
+      font = context.font
       graphs = entries.select { |entry| entry.kind == D::AnimGraphDocument::KIND }
       clips = entries.select { |entry| entry.kind == D::AnimClipDocument::KIND }
       clip_by_key = index_clips(clips)
@@ -1116,8 +1120,8 @@ module Garnet::Editor
         return
       end
 
+      shown = 0
       unless graphs.empty?
-        list << UIHelp.text_label(font, "CONTROLLERS", size: 10_f32, muted: true)
         graphs.each do |graph_entry|
           child_clips = controller_clips(graph_entry, clip_by_key)
           child_clips.each { |clip_entry| owned_clip_refs << clip_entry.reference }
@@ -1125,6 +1129,8 @@ module Garnet::Editor
           matching_children = child_clips.select { |clip_entry| matches_query?(clip_entry, query) }
           next if !query.empty? && !matches_graph && matching_children.empty?
 
+          list << UIHelp.library_heading(font, "Controllers") if shown == 0
+          shown += 1
           render_controller_row(list, font, graph_entry, child_clips, query)
         end
       end
@@ -1132,8 +1138,11 @@ module Garnet::Editor
       standalone = clips.reject { |entry| owned_clip_refs.includes?(entry.reference) }
       visible_standalone = standalone.select { |entry| matches_query?(entry, query) }
       unless visible_standalone.empty?
-        list << UIHelp.text_label(font, "CLIPS", size: 10_f32, muted: true)
+        list << UIHelp.library_heading(font, "Clips")
         visible_standalone.each { |clip_entry| render_clip_row(list, font, clip_entry, indent: 0_f32) }
+      end
+      if shown == 0 && visible_standalone.empty?
+        list << UIHelp.text_label(font, "No matching animations", muted: true)
       end
     end
 
@@ -1149,19 +1158,16 @@ module Garnet::Editor
       dirty = context.session.try(&.open_document?(ref)).try(&.dirty?) ? " *" : ""
       name = "#{File.basename(entry.path, ".animgraph.json")}#{dirty}"
 
-      row = UIHelp.row(gap: 3_f32)
-      if children.empty?
-        row << UIHelp.icon_glyph(Icons::STATE_MACHINE, size: 13_f32, color: UIHelp::ACCENT)
-      else
+      row = UIHelp.row(gap: 2_f32)
+      unless children.empty?
         row << UIHelp.icon_button(collapsed ? Icons::CHEVRON_RIGHT : Icons::CHEVRON_DOWN,
-          collapsed ? "Expand clips" : "Collapse clips", variant: :quiet, size: 18_f32, icon_size: 8_f32, color: :muted) do
+          collapsed ? "Expand clips" : "Collapse clips", variant: :quiet, size: 18_f32, icon_size: 10_f32, color: :muted) do
           @collapsed_controllers.delete(ref) unless @collapsed_controllers.add?(ref)
           @ui_revision &+= 1
         end
-        row << UIHelp.icon_glyph(Icons::STATE_MACHINE, size: 13_f32, color: UIHelp::ACCENT)
       end
-      row << UIHelp.action_button(font, name, variant: :quiet, marked: @active_reference == ref,
-        tooltip: "State Machine: #{entry.path}", test_id: "anim-asset:#{ref}") { open_asset(ref) }
+      row << UIHelp.library_item(font, Icons::STATE_MACHINE, name, ref, entry.path, @active_reference == ref,
+        children.size.to_s, UIHelp::ACCENT) { open_asset(ref) }
       list << row
 
       return if collapsed
@@ -1181,16 +1187,13 @@ module Garnet::Editor
       ref = entry.reference
       dirty = context.session.try(&.open_document?(ref)).try(&.dirty?) ? " *" : ""
       name = "#{File.basename(entry.path, ".anim.json")}#{dirty}"
-      row = U::Widgets.panel(U::Style.new(layout: L::Style.new(
-        direction: :row, align: :center, gap: 4_f32, shrink: 0_f32,
-        padding: L::Style.new(padding: 0_f32).padding,
-      )))
-      if indent > 0_f32
-        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(indent), shrink: 0_f32)))
+      row = UIHelp.row(gap: 0_f32)
+      if indent > 0
+        row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(indent + 20_f32), shrink: 0_f32)))
       end
-      row << UIHelp.icon_glyph(Icons::CLIP_ASSET, size: 12_f32, color: :muted)
-      row << UIHelp.action_button(font, name, variant: :quiet, marked: @active_reference == ref,
-        tooltip: "Clip: #{entry.path}", test_id: "anim-asset:#{ref}") { open_asset(ref) }
+      duration = context.workspace.animation_library.clip?(ref).try { |clip| "#{clip.duration.round(2)}s" }
+      row << UIHelp.library_item(font, Icons::CLIP_ASSET, name, ref, entry.path, @active_reference == ref,
+        duration, UIHelp::MUTED) { open_asset(ref) }
       list << row
     end
 
@@ -1715,7 +1718,7 @@ module Garnet::Editor
     private def show_diagnostics(scroll, font) : Nil
       issues = binding_issues
       return if issues.empty?
-      scroll << UIHelp.section_card(font, "Check bindings (#{issues.size})") do |card|
+      scroll << UIHelp.section_card(font, "Check bindings (#{issues.size})", inspector_callbacks) do |card|
         issues.first(4).each { |issue| card << UIHelp.text_label(font, issue, size: 11_f32) }
       end
     end
@@ -1873,6 +1876,8 @@ module Garnet::Editor
         on_key_property: ->(cid : String, fkey : String, vals : Array(Float64)) { key_component_property(cid, fkey, vals); nil },
         on_edit_property: ->(cid : String, fkey : String, vals : Array(Float64)) { edit_component_property(cid, fkey, vals); nil },
         on_add_property: ->(prop : D::AnimatableProperty) { add_property_track(prop); nil },
+        registry: context.registry,
+        folded: @folded_sections,
         preview: @preview,
         pick_clip: ->(choose : Proc(String, Nil)) { context.pick_asset("Animation clip", kinds: [D::AnimClipDocument::KIND], &choose); nil },
         link_source: @link_source,

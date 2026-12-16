@@ -166,6 +166,16 @@ describe "Animation mode" do
       mode.timeline_view.should_not be_nil
       mode.curve_editor.should_not be_nil
 
+      sidebar = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      asset = sidebar.refresh.accessibility.find!(&.test_id.==("anim-asset:#{clip_rel}"))
+      asset.bounds.width.should be > 150_f32
+      sidebar.click(test_id: "anim-section:Clip")
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-clip-name")).should be_false
+      sidebar.click(test_id: "anim-section:Clip")
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-clip-name")).should be_true
+
       # Switch between Dopesheet and Curves
       ws.run_command("animation.view_curves").should be_true
       ws.frame(1280_f32, 820_f32)
@@ -270,9 +280,16 @@ describe "Animation mode" do
 
       edge = graph_editor.graph.edges.find!(&.to.node.==(run_id))
       graph_editor.edge_caption.try(&.call(edge)).should eq("0.1s")
-      graph_editor.selection.replace(edges: [edge])
+      graph_editor.selection.clear
       ws.frame(1280_f32, 820_f32)
       driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      driver.click(test_id: "anim-layer-weight")
+      graph_doc.graph.layers.first.weight.should be_close(0.5_f32, 0.01_f32)
+      graph_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-route:0")
+      graph_editor.selection.edges.should contain(edge)
+      ws.frame(1280_f32, 820_f32)
       driver.click(test_id: "anim-op:0:0:gte")
       graph_doc.graph.layers.first.transitions.first.conditions.first.op.gte?.should be_true
       ws.frame(1280_f32, 820_f32)

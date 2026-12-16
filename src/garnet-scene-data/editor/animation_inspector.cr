@@ -23,7 +23,7 @@ module Garnet::Editor
     THEME      = U::Theme.palette(0x1e2228, 0x262a30, 0xfbf8f2, 0xb8c0ce, 0xf6b47c, 0x795c4d, 0x3b424d, 0xf5a18e)
     CARD_BG    = Garnet::Color.hex(0x232830)
     CARD_EDGE  = U::Border.new(1_f32, Garnet::Color.hex(0x343b46))
-    INPUT_BG   = Garnet::Color.hex(0x181c22)
+    INPUT_BG   = THEME.color(:background)
     ACCENT     = Garnet::Color.hex(0xf6b47c)
     ACTIVE_GRN = Garnet::Color.hex(0x52c480)
     MUTED      = THEME.color(:muted)
@@ -43,6 +43,8 @@ module Garnet::Editor
       getter on_key_property : Proc(String, String, Array(Float64), Nil)
       getter on_edit_property : Proc(String, String, Array(Float64), Nil)
       getter on_add_property : Proc(SceneData::AnimatableProperty, Nil)
+      getter registry : SceneData::Registry
+      getter folded : Set(String)
       getter preview : AnimationPreview
       getter pick_clip : Proc(Proc(String, Nil), Nil)
       getter link_source : String?
@@ -63,6 +65,8 @@ module Garnet::Editor
         @on_key_property : Proc(String, String, Array(Float64), Nil),
         @on_edit_property : Proc(String, String, Array(Float64), Nil),
         @on_add_property : Proc(SceneData::AnimatableProperty, Nil),
+        @registry : SceneData::Registry,
+        @folded : Set(String),
         @preview : AnimationPreview,
         @pick_clip : Proc(Proc(String, Nil), Nil),
         @link_source : String?,
@@ -86,15 +90,55 @@ module Garnet::Editor
         U::Style.new(layout: L::Style.new(shrink: 0_f32)))
     end
 
-    def section_card(font : Garnet::Text::FontFamily, title : String, & : Entity ->) : Entity
-      card = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(padding: 8_f32, gap: 6_f32, shrink: 0_f32),
-        background: CARD_BG,
-      ))
-      card << U::BoxStyle.new(fill: CARD_BG, radius: 6_f32, border: CARD_EDGE)
-      card << text_label(font, title, size: 12_f32, color: ACCENT)
-      yield card
-      card
+    # Contain long filenames and references inside the flexible column.
+    def flex_label(font, text, *, color = FG, size = 13_f32) : Entity
+      U::Widgets.label(U::Label.new(text, font, size, color),
+        U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_width: 0_f32,
+          height: L::Length.points(18_f32)), clip: true))
+    end
+
+    private def section_rule : Entity
+      U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(1_f32), shrink: 0_f32), background: THEME.color(:border)))
+    end
+
+    def library_heading(font, title) : Entity
+      line = row(gap: 8_f32)
+      line << text_label(font, title, size: 12_f32, muted: true)
+      line << U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(1_f32), grow: 1_f32),
+        background: THEME.color(:border)))
+      line
+    end
+
+    def library_item(font, icon, name, ref, path, selected, detail, tint, &action : ->) : Entity
+      item = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+        height: L::Length.points(30_f32), padding: 6_f32, grow: 1_f32, basis: 0_f32, min_width: 0_f32, gap: 7_f32), clip: true))
+      style_button_entity(item, :quiet, selected, path, name, "anim-asset:#{ref}", &action)
+      item << icon_glyph(icon, size: 15_f32, color: selected ? FG : tint)
+      item << flex_label(font, name)
+      item << text_label(font, detail, size: 11_f32, muted: !selected) if detail
+      item
+    end
+
+    def section_card(font : Garnet::Text::FontFamily, title : String, cb : Callbacks, & : Entity ->) : Entity
+      key = title.sub(/ \(\d+\)$/, "")
+      folded = cb.folded.includes?(key)
+      section = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32), clip: true))
+      header = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+        height: L::Length.points(33_f32), padding: 8_f32, gap: 8_f32, shrink: 0_f32), background: INPUT_BG))
+      style_button_entity(header, :quiet, false, nil, title, "anim-section:#{key}") do
+        cb.folded.delete(key) unless cb.folded.add?(key)
+        cb.on_param_changed.call
+      end
+      header << icon_glyph(folded ? AnimationIcons::CHEVRON_RIGHT : AnimationIcons::CHEVRON_DOWN, size: 11_f32)
+      header << flex_label(font, key, size: 14_f32)
+      header << text_label(font, title[(key.size + 2)...-1], muted: true) unless key == title
+      section << header
+      unless folded
+        body = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 10_f32, gap: 7_f32, shrink: 0_f32, min_width: 0_f32)))
+        yield body
+        section << body
+      end
+      section
     end
 
     def row(*, gap : Float32 = 4_f32, wrap : Bool = false) : Entity
@@ -226,14 +270,18 @@ module Garnet::Editor
       test_id : String? = nil,
       &on_submit : String ->
     ) : Tuple(U::TextField, Entity)
-      tf = U::TextField.new(initial, font, 11_f32)
+      tf = U::TextField.new(initial, font, 12_f32)
       layout = if width
-                 L::Style.new(width: L::Length.points(width), height: L::Length.points(24_f32), padding: 4_f32, shrink: 0_f32)
+                 L::Style.new(width: L::Length.points(width), height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32)
                else
-                 L::Style.new(grow: grow, min_width: L::Length.points(60_f32), height: L::Length.points(24_f32), padding: 4_f32)
+                 L::Style.new(grow: grow, min_width: L::Length.points(32_f32), basis: 0_f32, height: L::Length.points(27_f32), padding: 4_f32)
                end
       entity = U::Widgets.text_field(tf, U::Style.new(layout: layout, background: INPUT_BG, rounded_clip: false))
-      entity << U::BoxStyle.new(fill: INPUT_BG, radius: 4_f32, border: CARD_EDGE)
+      interaction = entity[U::Interactive].state
+      entity << U::Bind.apply(-> { interaction.focused? }, -> { interaction.revision }) do |node, focused|
+        node << U::BoxStyle.new(fill: :background, radius: 4_f32,
+          border: U::Border.new(1_f32, focused ? :primary : :border))
+      end
       entity << U::Semantics.new(:text_field, name, test_id: test_id)
       entity[U::Interactive].state.on(:click) do |event|
         event.defer { on_submit.call(tf.buffer.text) } unless event.local_position
@@ -298,7 +346,7 @@ module Garnet::Editor
       on_query : Proc(String, Nil),
       cb : Callbacks,
     ) : Entity
-      section_card(font, cb.link_source ? "Drive from #{cb.link_source}" : "Add Property Track") do |card|
+      section_card(font, cb.link_source ? "Drive from #{cb.link_source}" : "Add Property Track", cb) do |card|
         search_row = row(gap: 4_f32)
         _, field_ent = text_input(font, query, grow: 1_f32, name: "Search components & properties",
           test_id: "anim-prop-search") { |text| on_query.call(text) }
@@ -355,17 +403,18 @@ module Garnet::Editor
         break if shown_count >= 30
         label = props.first.component_label
         on_target = target_ids.includes?(comp_id)
-        card << text_label(font, on_target ? "#{label} •" : label, size: 10_f32, color: on_target ? ACCENT : MUTED)
+        card << library_heading(font, on_target ? "#{label}  ·  On target" : label)
         props.each do |prop|
           break if shown_count >= 30
           shown_count += 1
           chosen = prop
-          prow = row(gap: 4_f32)
-          prow << action_button(font, chosen.field_label, variant: :quiet,
-            tooltip: "Add #{chosen.path} (#{chosen.kind.label})",
-            test_id: "anim-pick-prop:#{chosen.path}") { cb.on_add_property.call(chosen) }
-          prow << spacer
-          prow << text_label(font, chosen.kind.label, size: 10_f32, muted: true)
+          prow = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+            gap: 6_f32, height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32)))
+          style_button_entity(prow, :quiet, false, "Add #{chosen.path} (#{chosen.kind.label})",
+            chosen.field_label, "anim-pick-prop:#{chosen.path}") { cb.on_add_property.call(chosen) }
+          prow << icon_glyph(AnimationIcons::PLUS, size: 11_f32)
+          prow << flex_label(font, chosen.field_label)
+          prow << text_label(font, chosen.kind.label, size: 11_f32, muted: true)
           card << prow
         end
       end
@@ -415,7 +464,7 @@ module Garnet::Editor
       cb : Callbacks,
     ) : Entity
       title = schema.label || schema.id
-      section_card(font, title) do |card|
+      section_card(font, title, cb) do |card|
         props.each do |prop|
           field = schema.fields.find(&.key.==(prop.field_key))
           build_schema_property_row(card, font, prop, field, clip, time, preview, registry, cb)
@@ -448,11 +497,11 @@ module Garnet::Editor
       values = preview.live_property_floats(comp_id, prop.field_key, prop.kind, field, registry)
 
       header = row(gap: 4_f32)
-      header << text_label(font, prop.field_label, size: 11_f32, muted: track.nil?)
-      header << spacer
+      header << flex_label(font, prop.field_label, color: track ? FG : MUTED)
       if track
         tpath = track.path
-        header << drive_button(font, tpath, cb)
+        header << icon_button(AnimationIcons::DRIVER, "Drive another property from #{tpath}",
+          variant: :quiet, size: 23_f32, icon_size: 15_f32, test_id: "anim-drive:#{tpath}") { cb.on_drive.call(tpath) }
         header << icon_button(AnimationIcons::CLOSE_X, "Remove #{prop.display_label} track",
           size: 22_f32, icon_size: 9_f32, color: :muted, test_id: "anim-remove-track:#{tpath}") do
           cb.apply_clip_ops.call([op("remove_track", {"path" => JSON::Any.new(tpath)})])
@@ -488,17 +537,18 @@ module Garnet::Editor
       end
 
       labels = property_axis_labels(prop.kind)
-      box_width = labels.size >= 4 ? 42_f32 : (labels.size == 3 ? 52_f32 : 76_f32)
       axes = row(gap: 3_f32)
       labels.each_with_index do |axis_label, idx|
-        axes << text_label(font, axis_label, size: 10_f32, muted: true) unless axis_label.empty?
+        colors = {Garnet::Color.hex(0xf09a91), Garnet::Color.hex(0x94d5aa), Garnet::Color.hex(0x91bdfa), MUTED}
+        axes << text_label(font, axis_label, color: colors[idx]) unless axis_label.empty?
         cur = values[idx]? || 0.0
-        axes << input_field(font, cur.round(3).to_s, width: box_width,
+        _, axis_input = text_input(font, cur.round(3).to_s, grow: 1_f32, name: "#{prop.field_label} #{axis_label}",
           test_id: "anim-prop-val:#{comp_id}.#{fkey}:#{idx}") do |text|
           if parsed = text.strip.to_f64?
             cb.on_edit_property.call(comp_id, fkey, replace_axis_value(values, idx, parsed))
           end
         end
+        axes << axis_input
       end
       card << axes
     end
@@ -546,7 +596,7 @@ module Garnet::Editor
     end
 
     private def build_clip_meta_card(font : Garnet::Text::FontFamily, clip : A::PropertyClip, cb : Callbacks) : Entity
-      section_card(font, "Clip") do |card|
+      section_card(font, "Clip", cb) do |card|
         name_row = row(gap: 6_f32)
         name_row << text_label(font, "Name", muted: true)
         name_row << spacer
@@ -600,18 +650,22 @@ module Garnet::Editor
       end.uniq!
       return if refs.empty?
 
-      section_card(font, "Selected Keys (#{refs.size})") do |card|
+      section_card(font, refs.size == 1 ? "Keyframe" : "Selected keys (#{refs.size})", cb) do |card|
         if refs.size == 1
           ref = refs.first
           if track = clip.track?(ref.path)
             if kf = track.keyframes.find { |frame| (frame.time - ref.time).abs < A::PropertyClip::TIME_EPSILON }
-              card << text_label(font, "#{ref.path} @ #{kf.time.round(3)}s", size: 11_f32, muted: true)
+              heading = row
+              heading << icon_glyph(AnimationIcons::KEYFRAME, size: 11_f32, color: ACCENT)
+              heading << flex_label(font, SceneData::AnimationBinding.display_label(ref.path, cb.registry))
+              heading << action_button(font, "Drive…", variant: :quiet, tooltip: "Drive another property from #{ref.path}",
+                test_id: "anim-key-drive") { cb.on_drive.call(ref.path) } unless kf.literal
+              card << heading
               key_timing(card, font, clip, ref.path, kf, cb)
               if literal = kf.literal
                 card << text_label(font, "Hold · #{literal.to_json[0, 25]}", muted: true)
               else
                 build_single_key_values(card, font, ref.path, kf, cb)
-                card << drive_button(font, ref.path, cb)
               end
             end
           end
@@ -622,17 +676,24 @@ module Garnet::Editor
         end)
 
         unless refs.any? { |entry| clip.track?(entry.path).try(&.held?) }
-          ease_row = row(gap: 3_f32, wrap: true)
-          EASINGS.each do |easing|
-            ease_row << action_button(font, easing, variant: :quiet, test_id: "anim-easing:#{easing}") do
-              cb.apply_clip_ops.call([op("set_easing", {"keys" => keys_json, "easing" => JSON::Any.new(easing)})])
+          easing_names = refs.compact_map { |entry| clip.track?(entry.path).try(&.keyframe?(entry.time)).try(&.easing) }.uniq!
+          card << text_label(font, "Interpolation", muted: true)
+          EASINGS.each_slice(3) do |options|
+            ease_row = row(gap: 4_f32)
+            options.each do |easing|
+              button = action_button(font, easing.tr("_", " ").capitalize, marked: easing_names == [easing], test_id: "anim-easing:#{easing}") do
+                cb.apply_clip_ops.call([op("set_easing", {"keys" => keys_json, "easing" => JSON::Any.new(easing)})])
+              end
+              button << button[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: 0_f32, min_width: 0_f32, height: L::Length.points(26_f32), padding: 4_f32))
+              ease_row << button
             end
+            card << ease_row
           end
-          card << ease_row
         end
 
         del_row = row(gap: 4_f32)
-        del_row << action_button(font, "Delete Selected", variant: :danger, test_id: "anim-delete-keys") do
+        del_row << spacer
+        del_row << action_button(font, "Delete selected", variant: :danger, test_id: "anim-delete-keys") do
           cb.apply_clip_ops.call([op("remove_keys", {"keys" => keys_json})])
         end
         card << del_row
@@ -649,10 +710,10 @@ module Garnet::Editor
       labels = %w[X Y Z W]
       kf.values.each_with_index do |val, idx|
         vrow = row(gap: 4_f32)
-        axis_label = kf.values.size == 1 ? "Val" : (labels[idx]? || "##{idx}")
-        vrow << text_label(font, axis_label, size: 11_f32, muted: true)
+        axis_label = kf.values.size == 1 ? "Value" : (labels[idx]? || "##{idx}")
+        vrow << text_label(font, axis_label, muted: true)
         vrow << spacer
-        vrow << input_field(font, val.round(3).to_s, width: 92_f32, test_id: "anim-key-val:#{idx}") do |text|
+        vrow << input_field(font, val.round(5).to_s, width: 70_f32, test_id: "anim-key-val:#{idx}") do |text|
           if parsed = text.strip.to_f64?
             updated = kf.values.dup
             updated[idx] = parsed
@@ -671,9 +732,9 @@ module Garnet::Editor
       playhead_time : Float64,
       cb : Callbacks,
     ) : Entity
-      section_card(font, "Events (#{clip.events.size})") do |card|
+      section_card(font, "Events (#{clip.events.size})", cb) do |card|
         add_row = row(gap: 4_f32)
-        add_row << text_label(font, "Name", size: 10_f32, muted: true)
+        add_row << text_label(font, "Name", muted: true)
         ev_field, ev_entity = text_input(font, "", grow: 1_f32, name: "Event name") do |text|
           name = text.strip
           unless name.empty?
@@ -717,9 +778,9 @@ module Garnet::Editor
       playhead_time : Float64,
       cb : Callbacks,
     ) : Entity
-      section_card(font, "Markers (#{clip.markers.size})") do |card|
+      section_card(font, "Markers (#{clip.markers.size})", cb) do |card|
         add_row = row(gap: 4_f32)
-        add_row << text_label(font, "Label", size: 10_f32, muted: true)
+        add_row << text_label(font, "Label", muted: true)
         mk_field, mk_entity = text_input(font, "", grow: 1_f32, name: "Marker name") do |text|
           name = text.strip
           unless name.empty?
@@ -773,7 +834,7 @@ module Garnet::Editor
       preview : AnimationPreview,
       cb : Callbacks,
     ) : Nil
-      panel << section_card(font, "Parameters (#{graph.parameters.size})") do |card|
+      panel << section_card(font, "Parameters (#{graph.parameters.size})", cb) do |card|
         add_row = row(gap: 3_f32, wrap: true)
         {
           {"+ Float", "float", "param"},
@@ -798,6 +859,7 @@ module Garnet::Editor
         card << add_row
 
         graph.parameters.each do |param|
+          card << section_rule
           card << build_parameter_row(font, param, preview, cb)
         end
       end
@@ -809,17 +871,17 @@ module Garnet::Editor
       preview : AnimationPreview,
       cb : Callbacks,
     ) : Entity
-      container = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 3_f32, shrink: 0_f32)))
+      container = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 6_f32, shrink: 0_f32)))
       header = row(gap: 4_f32)
       pname = param.name
-      header << input_field(font, pname, width: 92_f32, test_id: "anim-param-name:#{pname}") do |new_name|
+      _, name_input = text_input(font, pname, grow: 1_f32, name: "Parameter name", test_id: "anim-param-name:#{pname}") do |new_name|
         trimmed = new_name.strip
         unless trimmed.empty? || trimmed == pname
           cb.apply_graph_ops.call([op("rename_parameter", {"name" => JSON::Any.new(pname), "to" => JSON::Any.new(trimmed)})])
         end
       end
-      header << text_label(font, param.kind.wire_name, size: 10_f32, muted: true)
-      header << spacer
+      header << name_input
+      header << text_label(font, param.kind.wire_name.capitalize, muted: true)
       header << icon_button(AnimationIcons::CLOSE_X, "Remove parameter #{pname}", size: 22_f32, icon_size: 9_f32,
         color: :destructive, test_id: "anim-remove-param:#{pname}") do
         cb.apply_graph_ops.call([op("remove_parameter", {"name" => JSON::Any.new(pname)})])
@@ -836,7 +898,9 @@ module Garnet::Editor
       preview : AnimationPreview,
       cb : Callbacks,
     ) : Entity
-      ctrl = row(gap: 4_f32)
+      ctrl = row(gap: 4_f32, wrap: true)
+      ctrl << text_label(font, "Live", muted: true)
+      ctrl << spacer
       eval = preview.evaluator
       case param.kind
       when .float?   then add_float_param_controls(ctrl, font, param, eval, cb)
@@ -946,6 +1010,44 @@ module Garnet::Editor
       end
     end
 
+    private def layer_properties(card, font, layer, preview, cb) : Nil
+      if active = preview.active_state(layer.name)
+        status = row(wrap: true)
+        status << text_label(font, "Active state", muted: true)
+        status << spacer
+        status << icon_glyph(AnimationIcons::PLAY, size: 12_f32, color: ACTIVE_GRN)
+        if outgoing = preview.outgoing_state(layer.name)
+          status << text_label(font, outgoing, muted: true)
+          status << icon_glyph(AnimationIcons::CHEVRON_RIGHT, size: 10_f32)
+        end
+        status << text_label(font, active, color: ACTIVE_GRN, size: 13_f32)
+        card << status
+      end
+      weight = row(gap: 6_f32)
+      weight << text_label(font, "Weight", muted: true)
+      slider = U::Widgets.slider(layer.weight.to_f32, step: 0.01_f32, style: U::Style.new(
+        layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_width: 30_f32, height: L::Length.points(24_f32))))
+      slider << U::Semantics.new(:slider, "Layer weight", test_id: "anim-layer-weight")
+      commit = ->(value : Float64) {
+        cb.apply_graph_ops.call([JSON.parse({op: "set_layer", name: layer.name, weight: value.clamp(0.0, 1.0)}.to_json)])
+      }
+      slider[U::Interactive].state.on(:pointer_up) do |event|
+        event.defer { commit.call(slider[U::Amount].value.to_f64) }
+      end
+      weight << slider
+      weight << number_box(font, layer.weight, "anim-weight-value", &commit)
+      card << weight
+      modes = row(wrap: true)
+      modes << text_label(font, "Blending", muted: true)
+      modes << spacer
+      {"Override" => false, "Additive" => true}.each do |label, additive|
+        modes << action_button(font, label, marked: layer.additive? == additive) do
+          cb.apply_graph_ops.call([JSON.parse({op: "set_layer", name: layer.name, additive: additive}.to_json)]) unless layer.additive? == additive
+        end
+      end
+      card << modes
+    end
+
     private def build_layer_card(
       font : Garnet::Text::FontFamily,
       graph : A::AnimationGraph,
@@ -953,39 +1055,10 @@ module Garnet::Editor
       preview : AnimationPreview,
       cb : Callbacks,
     ) : Entity
-      section_card(font, "Layer: #{layer.name}") do |card|
-        if active = preview.active_state(layer.name)
-          status = if out_state = preview.outgoing_state(layer.name)
-                     pct = ((preview.transition_progress(layer.name) || 0.0) * 100.0).round.to_i
-                     "Active: #{out_state} -> #{active} (#{pct}%)"
-                   else
-                     "Active: #{active}"
-                   end
-          card << text_label(font, status, size: 11_f32, color: ACTIVE_GRN)
-        end
-
-        wrow = row(gap: 4_f32)
-        wrow << text_label(font, "Weight", muted: true)
-        wrow << spacer
-        wrow << icon_button(AnimationIcons::MINUS, "Decrease layer weight", size: 22_f32, icon_size: 10_f32) do
-          next_w = (layer.weight.to_f64 - 0.1).clamp(0.0, 1.0).round(2)
-          cb.apply_graph_ops.call([op("set_layer", {"name" => JSON::Any.new(layer.name), "weight" => JSON::Any.new(next_w)})])
-        end
-        wrow << text_label(font, layer.weight.round(2).to_s)
-        wrow << icon_button(AnimationIcons::PLUS, "Increase layer weight", size: 22_f32, icon_size: 10_f32) do
-          next_w = (layer.weight.to_f64 + 0.1).clamp(0.0, 1.0).round(2)
-          cb.apply_graph_ops.call([op("set_layer", {"name" => JSON::Any.new(layer.name), "weight" => JSON::Any.new(next_w)})])
-        end
-        card << wrow
-
-        opt = row(gap: 6_f32)
-        opt << action_button(font, layer.additive? ? "Additive: On" : "Additive: Off", marked: layer.additive?) do
-          cb.apply_graph_ops.call([op("set_layer", {
-            "name"     => JSON::Any.new(layer.name),
-            "additive" => JSON::Any.new(!layer.additive?),
-          })])
-        end
-        opt << action_button(font, "+ Layer", test_id: "anim-add-layer") do
+      section_card(font, "Layer  /  #{layer.name}", cb) do |card|
+        layer_properties(card, font, layer, preview, cb)
+        opt = row(gap: 6_f32, wrap: true)
+        opt << action_button(font, "+ Add layer", test_id: "anim-add-layer") do
           lname = next_unique("layer", graph.layers.map(&.name).to_set)
           new_layer = A::GraphLayer.new(lname, "idle", [A::StateNode.new("idle", A::StateMotion.clip(cb.project_clips.call.first? || "idle"), position: {40.0, 40.0})])
           fields = new_layer.to_json_any.as_h.dup
@@ -994,7 +1067,8 @@ module Garnet::Editor
           cb.select_layer.call(lname)
         end
         if graph.layers.size > 1
-          opt << action_button(font, "Remove", variant: :danger) do
+          opt << spacer
+          opt << action_button(font, "Remove layer", variant: :danger) do
             cb.apply_graph_ops.call([op("remove_layer", {"name" => JSON::Any.new(layer.name)})])
           end
         end
@@ -1009,7 +1083,7 @@ module Garnet::Editor
       state : A::StateNode,
       cb : Callbacks,
     ) : Entity
-      section_card(font, "State: #{state.name}") do |card|
+      section_card(font, "State  /  #{state.name}", cb) do |card|
         name_row = row(gap: 6_f32)
         name_row << text_label(font, "Name", muted: true)
         name_row << spacer
@@ -1050,7 +1124,7 @@ module Garnet::Editor
       cb : Callbacks,
     ) : Entity
       heading = "#{from_state || "Any State"} -> #{to_state}"
-      section_card(font, "Transitions: #{heading}") do |card|
+      section_card(font, "Transitions: #{heading}", cb) do |card|
         matches = [] of Tuple(Int32, A::Transition)
         layer.transitions.each_with_index do |transition, idx|
           matches << {idx, transition} if transition.from == from_state && transition.to == to_state
@@ -1180,14 +1254,22 @@ module Garnet::Editor
     # --- Event Log Card -------------------------------------------------------
 
     def build_event_log_card(font : Garnet::Text::FontFamily, preview : AnimationPreview, cb : Callbacks) : Entity
-      section_card(font, "Event Log (#{preview.event_log.size})") do |card|
+      section_card(font, "Event Log (#{preview.event_log.size})", cb) do |card|
         if preview.event_log.empty?
           card << text_label(font, "Play or scrub forward to log events", size: 11_f32, muted: true)
         else
           card << action_button(font, "Clear", test_id: "anim-clear-events") { cb.on_clear_events.call }
-          preview.event_log.reverse_each.first(12).each do |entry|
-            detail = entry.payload ? " (#{entry.payload})" : ""
-            card << text_label(font, "#{entry.time.round(2)}s [#{entry.source}] #{entry.name}#{detail}", size: 11_f32)
+          preview.event_log.reverse_each do |entry|
+            title = row(gap: 6_f32)
+            title << icon_glyph(AnimationIcons::MARKER_NEXT, size: 14_f32, color: ACCENT)
+            title << flex_label(font, entry.name)
+            title << text_label(font, "#{entry.time.round(3)} s", muted: true)
+            card << title
+            card << text_label(font, entry.source, muted: true)
+            if payload = entry.payload
+              card << text_label(font, payload)
+            end
+            card << section_rule
           end
         end
       end

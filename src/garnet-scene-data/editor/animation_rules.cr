@@ -28,17 +28,32 @@ module Garnet::Editor
     end
 
     private def route_summary(font, layer, graph, selection, cb) : Entity
-      section_card(font, "Transitions · first match wins") do |card|
+      section_card(font, "Transitions (#{layer.transitions.size})", cb) do |card|
+        card << text_label(font, "First matching rule wins", muted: true) unless layer.transitions.empty?
         if layer.transitions.empty?
           card << text_label(font, "Drag between state ports to connect.", muted: true)
         end
         layer.transitions.each_with_index do |rule, idx|
           edge = graph.edges.find { |candidate| AnimationGraphProjection.edge_endpoints(graph, candidate) == {rule.from, rule.to} } || next
-          label = "#{idx + 1}   #{rule.from || "Any"} -> #{rule.to}"
-          card << action_button(font, label, variant: :quiet, test_id: "anim-route:#{idx}") { selection.replace(edges: [edge]) }
-          card << text_label(font, route_status(layer, rule, cb.preview), muted: true, size: 11_f32)
+          card << route_item(font, layer, rule, idx, cb.preview) { selection.replace(edges: [edge]) }
         end
       end
+    end
+
+    private def route_item(font, layer, rule, index, preview, &choose : ->) : Entity
+      source = rule.from || "Any state"
+      item = U::Widgets.button(style: U::Style.new(layout: L::Style.new(padding: 7_f32, gap: 4_f32, shrink: 0_f32), clip: true))
+      style_button_entity(item, :default, false, nil, "#{source} to #{rule.to}", "anim-route:#{index}", &choose)
+      title = row(gap: 6_f32)
+      title << flex_label(font, source)
+      title << icon_glyph(AnimationIcons::CHEVRON_RIGHT, size: 11_f32, color: ACCENT)
+      title << flex_label(font, rule.to)
+      item << title
+      info = row(gap: 4_f32)
+      info << flex_label(font, route_status(layer, rule, preview), color: MUTED, size: 11_f32)
+      info << text_label(font, "#{rule.duration.round(3)} s", size: 11_f32, muted: true)
+      item << info
+      item
     end
 
     private def route_status(layer, rule, preview) : String
@@ -52,7 +67,7 @@ module Garnet::Editor
         return "Waiting for #{blocked.parameter} #{operator[blocked.op.wire_name]} #{blocked.to_json_any["value"]?}"
       end
       return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time
-      "Ready · #{rule.duration.round(3)}s fade"
+      "Ready"
     end
 
     private def transition_preview(box, font, layer, idx, cb) : Nil
