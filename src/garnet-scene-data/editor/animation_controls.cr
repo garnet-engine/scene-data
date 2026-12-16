@@ -28,6 +28,7 @@ module Garnet::Editor
             cb.apply_clip_ops.call([op("set_link", link.copy_with(offset: offset).to_json_any.as_h)])
           end
           card << line
+          response_fields(card, font, link, values[link.source].size, cb)
           actions = row(wrap: true)
           actions << text_label(font, values[link.target].map(&.round(3)).join(", "), size: 11_f32)
           actions << spacer
@@ -128,6 +129,146 @@ module Garnet::Editor
       end
       payload << field
       card << payload
+      timing = row(wrap: true)
+      timing << text_label(font, "Length (s)", muted: true)
+      timing << number_box(font, event.duration, "anim-window:#{index}") { |value| save.call(event.copy_with(duration: value)) }
+      timing << input_field(font, event.receiver || "", placeholder: "Receiver", test_id: "anim-receiver:#{index}") do |text|
+        save.call(event.copy_with(receiver: text.strip.presence))
+      end
+      card << timing
+      _, data = text_input(font, event.data.try(&.to_json) || "", grow: 1_f32, name: "Typed JSON", test_id: "anim-json:#{index}") do |text|
+        save.call(event.copy_with(data: text.strip.empty? ? nil : JSON.parse(text)))
+      rescue error : JSON::ParseException
+        cb.report.call(error)
+      end
+      card << text_label(font, "Typed data · JSON", muted: true)
+      card << data
+    end
+  end
+end
+
+module Garnet::Editor
+  module AnimationInspector
+    private def drivers_card(font, clip, time, cb)
+      section_card(font, "Drivers", cb) do |card|
+        clip.tracks.select(&.path.starts_with?('$')).each do |track|
+          line = row(wrap: true)
+          line << input_field(font, track.path.lchop, width: 100_f32) do |name|
+            cb.apply_clip_ops.call([JSON.parse({op: "rename_track", path: track.path, to: "$#{name.strip}"}.to_json)])
+          end
+          values = track.sample(time)
+          values.each_with_index do |number, index|
+            line << number_box(font, number, "anim-driver:#{track.path}:#{index}") do |value|
+              edited = values.dup
+              edited[index] = value
+              key = track.keyframe?(time) || A::PropertyKeyframe.new(time, edited)
+              fields = key.copy_with(values: edited).to_json_any.as_h
+              fields["path"] = JSON::Any.new(track.path)
+              cb.apply_clip_ops.call([op("set_keyframe", fields)])
+            end
+          end
+          line << drive_button(font, track.path, cb)
+          card << line
+        end
+      end
+    end
+
+    private def tangent_fields(card, font, ref, key, cb)
+      return unless key.curve?
+      key.values.each_index do |index|
+        tangent = key.tangent(index)
+        card << text_label(font, "Channel #{index + 1} · slope / weight", muted: true)
+        {"In" => {tangent.in_slope, tangent.in_weight}, "Out" => {tangent.out_slope, tangent.out_weight}}.each do |side, pair|
+          line = row
+          line << text_label(font, side, muted: true)
+          line << spacer
+          %w[slope weight].each_with_index do |part, i|
+            field = "#{side.downcase}_#{part}"
+            line << number_box(font, pair[i], "anim-#{field}:#{index}") do |value|
+              fields = JSON.parse({keys: [ref.to_json_any], mode: "free", component: index}.to_json).as_h
+              fields[field] = JSON::Any.new(value)
+              cb.apply_clip_ops.call([op("set_tangents", fields)])
+            end
+          end
+          card << line
+        end
+      end
+    end
+  end
+end
+
+module Garnet::Editor
+  module AnimationInspector
+    private def response_fields(card, font, link, count, cb)
+      save = ->(edited : A::PropertyLink) {
+        cb.apply_clip_ops.call([op("set_link", edited.to_json_any.as_h)])
+      }
+      if link.channel
+        channels = row(wrap: true)
+        channels << text_label(font, "Channel", muted: true)
+        count.times do |index|
+          channels << action_button(font, %w[X Y Z W][index]? || (index + 1).to_s, marked: link.channel == index) do
+            save.call(link.copy_with(channel: index))
+          end
+        end
+        card << channels
+      end
+      limits = row(wrap: true)
+      {"Min" => link.minimum, "Max" => link.maximum}.each do |name, bound|
+        limits << text_label(font, name, muted: true)
+        limits << input_field(font, bound.try(&.to_s) || "", width: 68_f32, placeholder: "None", test_id: "anim-#{name}:#{link.target}") do |text|
+          value = text.strip.empty? ? nil : text.to_f64
+          save.call(name == "Min" ? link.copy_with(minimum: value) : link.copy_with(maximum: value))
+        rescue error : ArgumentError
+          cb.report.call(error)
+        end
+      end
+      card << limits
+      response_curve(card, font, link, save, cb)
+    end
+
+    private def response_curve(card, font, link, save, cb)
+      curve = link.response
+      line = row
+      line << text_label(font, "Response", muted: true)
+      line << spacer
+      line << action_button(font, curve ? "Remove curve" : "Add curve", test_id: "anim-response:#{link.target}") do
+        fresh = A::Curve.new([A::CurveKey.new(0.0, 0.0), A::CurveKey.new(1.0, 1.0)]) unless curve
+        save.call(link.copy_with(response: fresh))
+      end
+      card << line
+      return unless curve
+      card << text_label(font, "Input / output", muted: true)
+      update = ->(keys : Array(A::CurveKey)) {
+        begin
+          save.call(link.copy_with(response: A::Curve.new(keys.sort_by(&.time))))
+        rescue error : ArgumentError
+          cb.report.call(error)
+        end
+      }
+      curve.keys.each_with_index do |key, index|
+        line = row
+        line << number_box(font, key.time, "anim-response-x:#{index}:#{link.target}") do |time|
+          keys = curve.keys.dup
+          keys[index] = key.copy_with(time: time)
+          update.call(keys)
+        end
+        line << number_box(font, key.value, "anim-response-y:#{index}:#{link.target}") do |value|
+          keys = curve.keys.dup
+          keys[index] = key.copy_with(value: value)
+          update.call(keys)
+        end
+        if right = curve.keys[index + 1]?
+          line << icon_button(AnimationIcons::PLUS, "Insert point", size: 21_f32) do
+            time = (key.time + right.time) / 2
+            update.call(curve.keys + [A::CurveKey.new(time, curve.sample(time))])
+          end
+        end
+        if curve.keys.size > 2
+          line << icon_button(AnimationIcons::CLOSE_X, "Remove point", size: 21_f32) { update.call(curve.keys.reject(&.time.==(key.time))) }
+        end
+        card << line
+      end
     end
   end
 end

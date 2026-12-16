@@ -164,3 +164,35 @@ describe Garnet::SceneData::Animator do
     entity[Garnet::SceneData::Animator].recent_events.map(&.name).should eq(["shine"])
   end
 end
+
+describe Garnet::SceneData::PropertyMixer do
+  it "plays mirrored sprite cells from a motion override and traces the selected clip" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::World3D.register(registry)
+    registry.asset("koa", "texture")
+    world = Garnet::World.new
+    world.add_resource(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    world.add_plugin(Garnet::Scene::Flipbook3DPlugin.new)
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    sheet = Garnet::Animation::SpriteSequence.grid("koa", 32, 32, 16, 16, 5.0)
+    sheet.directions["west"] = Garnet::Animation::SpriteDirection.new(1, true)
+    sheet.frames[1] = Garnet::Animation::SpriteFrame.new(1, 0.2, {0.25, 0.75})
+    library.register_clip("swim", Garnet::Animation::PropertyClip.new("swim", 0.4, sprite: sheet))
+    library.register_graph("hero", Garnet::SceneData::AnimGraphDocument.blank("walk").graph)
+    player = Garnet::SceneData::Animator.new(graph: "hero")
+    player.face("west")
+    player.override_motions({"walk" => "swim"})
+    player.record(2)
+    entity = world.spawn(player, Garnet::Scene::Components::Flipbook3D.new(width: 3_f32))
+    world.frame(0.25_f32)
+    sprite = entity[Garnet::Scene::Components::Flipbook3D]
+    sprite.width.should eq(3_f32)
+    sprite.frame.should eq(1)
+    sprite.row.should eq(1)
+    sprite.flip_x?.should be_true
+    sprite.pivot_x.should eq(0.75_f32)
+    sprite.playing?.should be_false
+    player.evaluator.try(&.history.last.poses.first.to_samples.first.clip).should eq("swim")
+  end
+end

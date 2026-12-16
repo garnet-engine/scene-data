@@ -177,3 +177,41 @@ describe SD::AnimGraphDocument do
     doc.graph.layers.first.transitions.map(&.duration).should eq([0.2, 0.5])
   end
 end
+
+describe "animation production controls" do
+  it "saves sprite edits and typed cues as one reversible change" do
+    doc = SD::AnimClipDocument.blank
+    before = doc.tree
+    sheet = Garnet::Animation::SpriteSequence.grid("koa", 64, 32, 16, 16, 8.0)
+    doc.apply_json([
+      JSON.parse({op: "set_sprite", sprite: sheet}.to_json),
+      JSON.parse({op: "add_event", time: 0.3, name: "step", duration: 0.2, receiver: "feet", data: {gain: 1}}.to_json),
+    ])
+    copy = SD::AnimClipDocument.new(doc.tree)
+    copy.clip.sprite_pose(0.26).try(&.index).should eq(2)
+    copy.clip.events.first.data.try(&.["gain"].as_i).should eq(1)
+    doc.undo.should be_true
+    doc.tree.should eq(before)
+    doc.redo.should be_true
+    doc.tree.should eq(copy.tree)
+  end
+
+  it "keeps lifecycle cues through motion edits and timing settings through reload" do
+    doc = SD::AnimGraphDocument.blank
+    doc.apply_json(ops(<<-JSON))
+      [
+        {"op":"set_state","name":"run","layer":"base","motion":{"type":"clip","clip":"run"},"on_enter":"start"},
+        {"op":"set_state","name":"run","layer":"base","motion":{"type":"clip","clip":"sprint"}},
+        {"op":"add_transition","layer":"base","from":"idle","to":"run"},
+        {"op":"set_transition","layer":"base","index":0,"offset":0.4,"sync_phase":true,"interruptible":false,"easing":"ease_out"}
+      ]
+      JSON
+    layer = SD::AnimGraphDocument.new(doc.tree).graph.layers.first
+    layer.state("run").on_enter.should eq("start")
+    rule = layer.transitions.first
+    rule.offset.should eq(0.4)
+    rule.sync_phase.should be_true
+    rule.interruptible.should be_false
+    rule.easing.should eq("ease_out")
+  end
+end

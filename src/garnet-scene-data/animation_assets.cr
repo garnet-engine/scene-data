@@ -145,7 +145,7 @@ module Garnet::SceneData
   # | `replace_document` | `value` |
   class AnimClipDocument < SnapshotAssetDocument
     KIND       = "anim"
-    OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_link remove_link add_track set_track rename_track remove_track set_keyframe
+    OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_sprite set_link remove_link add_track set_track rename_track remove_track set_keyframe
       remove_keyframe set_pose_key remove_keys move_keys scale_keys set_easing set_tangents paste_keys add_event
       remove_event set_events add_marker remove_marker set_marker set_markers replace_document]
 
@@ -176,7 +176,7 @@ module Garnet::SceneData
       op.call("set_duration", {"duration" => JSON::Any.new(to.duration)}) unless from.duration == to.duration
       op.call("set_loop", {"loop" => JSON::Any.new(to.looping?)}) unless from.looping? == to.looping?
       op.call("set_frame_rate", {"frame_rate" => JSON::Any.new(to.frame_rate)}) unless from.frame_rate == to.frame_rate
-      if from.links != to.links
+      if from.links != to.links || from.sprite != to.sprite
         return [JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => to.to_json_any})]
       end
       from.tracks.each do |track|
@@ -226,7 +226,7 @@ module Garnet::SceneData
       clip = @clip
       operations.each_with_index do |item, index|
         clip = apply_one(clip, item)
-      rescue ex : ArgumentError
+      rescue ex : ArgumentError | JSON::ParseException
         raise Error.new(ex.message || "Invalid animation clip operation", code: "invalid_value", path: "operations.#{index}")
       end
       @clip = clip
@@ -249,6 +249,10 @@ module Garnet::SceneData
 
     private def meta_op(clip : A::PropertyClip, op : String, obj : Hash(String, JSON::Any)) : A::PropertyClip?
       case op
+      when "set_sprite"
+        raw = obj["sprite"]? || raise ArgumentError.new("Expected sprite or null")
+        sprite = A::SpriteSequence.from_json(raw.to_json) unless raw.raw.nil?
+        clip.with(sprite: sprite)
       when "set_frame_rate" then clip.with(frame_rate: F.float(obj, "frame_rate"))
       when "set_link"
         link = A::PropertyLink.from_json_any(JSON::Any.new(obj))
@@ -465,6 +469,19 @@ module Garnet::SceneData
             "name": {"type": "string"},
             "duration": {"type": "number", "exclusiveMinimum": 0},
             "loop": {"type": "boolean"},
+            "frame_rate": {"type": "number", "minimum": 1, "maximum": 1000},
+            "sprite": {
+              "type": "object",
+              "required": ["texture", "columns", "rows", "frames", "directions"],
+              "properties": {
+                "texture": {"type": "string"},
+                "columns": {"type": "integer", "minimum": 1, "maximum": 32},
+                "rows": {"type": "integer", "minimum": 1, "maximum": 32},
+                "frames": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["column", "duration"]}},
+                "directions": {"type": "object", "additionalProperties": {"type": "object", "required": ["row"]}}
+              }
+            },
+            "links": {"type": "array", "items": {"type": "object", "required": ["source", "target"]}},
             "tracks": {"type": "array", "items": {"type": "object", "required": ["path", "keyframes"]}},
             "events": {"type": "array", "items": {"type": "object", "required": ["time", "name"]}},
             "markers": {"type": "array", "items": {"type": "object", "required": ["time", "name"]}}
@@ -505,7 +522,7 @@ module Garnet::SceneData
     OPERATIONS = %w[set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
       set_state rename_state set_initial_state set_graph_node_position remove_state add_transition set_transition
       move_transition remove_transition replace_document]
-    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time]
+    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase]
 
     private alias F = AnimationFields
     private alias A = Animation
@@ -651,6 +668,8 @@ module Garnet::SceneData
             existing = A::StateNode.from_json_any(states[index])
             given = given.copy_with(position: existing.position) unless obj.has_key?("position")
             given = given.copy_with(events: existing.events) unless obj.has_key?("events")
+            given = given.copy_with(on_enter: existing.on_enter) unless obj.has_key?("on_enter")
+            given = given.copy_with(on_exit: existing.on_exit) unless obj.has_key?("on_exit")
             states[index] = given.to_json_any
           else
             states << given.to_json_any

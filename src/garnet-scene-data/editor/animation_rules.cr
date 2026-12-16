@@ -29,6 +29,17 @@ module Garnet::Editor
 
     private def route_summary(font, layer, graph, selection, cb) : Entity
       section_card(font, "Transitions (#{layer.transitions.size})", cb) do |card|
+        _, search = text_input(font, grow: 1_f32, name: "Find states", test_id: "anim-find-state") do |query|
+          ids = layer.states.compact_map do |state|
+            AnimationGraphProjection.node_id_for_state(graph, state.name) if state.name.downcase.includes?(query.strip.downcase)
+          end
+          selection.replace(nodes: ids)
+          cb.on_param_changed.call
+        end
+        find = row
+        find << text_label(font, "Find state", muted: true)
+        find << search
+        card << find
         card << text_label(font, "First matching rule wins", muted: true) unless layer.transitions.empty?
         if layer.transitions.empty?
           card << text_label(font, "Drag between state ports to connect.", muted: true)
@@ -66,7 +77,14 @@ module Garnet::Editor
         operator = {"eq" => "=", "neq" => "!=", "gt" => ">", "gte" => ">=", "lt" => "<", "lte" => "<="}
         return "Waiting for #{blocked.parameter} #{operator[blocked.op.wire_name]} #{blocked.to_json_any["value"]?}"
       end
-      return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time
+      return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time && eval.normalized_time(layer.name) < rule.exit_time
+      last_route_status(preview, layer, active, rule)
+    end
+
+    private def last_route_status(preview, layer, active, rule)
+      if decision = preview.trace_frame.try(&.decisions.find { |item| item.layer == layer.name && item.from == active && item.to == rule.to })
+        return "Transition locked" if decision.reason == "blocked: locked"
+      end
       "Ready"
     end
 
@@ -126,6 +144,108 @@ module Garnet::Editor
         line << number_box(font, cond.float_value || 0.0, id) { |number| save.call(cond.copy_with(float_value: number)) }
       end
       box << line
+    end
+  end
+end
+
+module Garnet::Editor
+  module AnimationInspector
+    private def parameter_filter(container, font, param, cb)
+      line = row(wrap: true)
+      line << text_label(font, "Half-life (s)", muted: true)
+      line << number_box(font, param.half_life, "anim-half-life:#{param.name}") do |value|
+        cb.apply_graph_ops.call([op("set_parameter", param.copy_with(half_life: value).to_json_any.as_h)])
+      end
+      line << text_label(font, "Period", muted: true)
+      line << number_box(font, param.period, "anim-period:#{param.name}") do |value|
+        cb.apply_graph_ops.call([op("set_parameter", param.copy_with(period: value).to_json_any.as_h)])
+      end
+      container << line
+    end
+
+    private def lifecycle_fields(card, font, state, layer, cb)
+      {"on_enter" => state.on_enter, "on_exit" => state.on_exit}.each do |key, value|
+        line = row
+        line << text_label(font, key == "on_enter" ? "On enter" : "On exit", muted: true)
+        line << spacer
+        line << input_field(font, value || "", placeholder: "Event name", test_id: "anim-#{key}") do |text|
+          fields = state.to_json_any.as_h
+          fields["layer"] = JSON::Any.new(layer.name)
+          fields[key] = JSON::Any.new(text.strip.presence)
+          cb.apply_graph_ops.call([op("set_state", fields)])
+        end
+        card << line
+      end
+    end
+
+    private def transition_settings(box, font, layer, idx, rule, cb)
+      commit = ->(key : String, value : JSON::Any) {
+        cb.apply_graph_ops.call([op("set_transition", {"layer" => JSON::Any.new(layer.name), "index" => JSON::Any.new(idx.to_i64), key => value})])
+      }
+      line = row(wrap: true)
+      line << text_label(font, "Start offset", muted: true)
+      line << number_box(font, rule.offset, "anim-offset:#{idx}") { |v| commit.call("offset", JSON::Any.new(v)) }
+      line << action_button(font, "Sync phase", marked: rule.sync_phase) { commit.call("sync_phase", JSON::Any.new(!rule.sync_phase)) }
+      line << action_button(font, "Interruptible", marked: rule.interruptible) { commit.call("interruptible", JSON::Any.new(!rule.interruptible)) }
+      box << line
+      easing = row(wrap: true)
+      {"Linear" => "linear", "In" => "ease_in", "Out" => "ease_out", "In / Out" => "ease_in_out"}.each do |title, value|
+        easing << action_button(font, title, marked: rule.easing == value, test_id: "anim-fade-#{value}:#{idx}") { commit.call("easing", JSON::Any.new(value)) }
+      end
+      box << easing
+    end
+  end
+end
+
+module Garnet::Editor
+  module AnimationInspector
+    private def trace_card(font, preview, cb)
+      section_card(font, "Playback history", cb) do |card|
+        eval = preview.evaluator || next
+        frame = preview.trace_frame || next
+        index = preview.review_index || eval.history.size - 1
+        nav = row(wrap: true)
+        nav << text_label(font, "#{frame.time.round(3)} s", color: ACCENT)
+        nav << spacer
+        {"Prev" => index - 1, "Next" => index + 1}.each do |title, dest|
+          nav << action_button(font, title, enabled: dest.in?(0...eval.history.size), test_id: "anim-history-#{title}") do
+            preview.review(dest)
+            cb.on_param_changed.call
+          end
+        end
+        nav << action_button(font, "Live", marked: preview.review_index.nil?) { preview.review(nil); cb.on_param_changed.call }
+        card << nav
+        frame.poses.each do |pose|
+          card << text_label(font, "#{pose.layer} / #{pose.state}", muted: true)
+          pose.to_samples.each do |sample|
+            card << text_label(font, "#{sample.clip} · #{(100 * sample.weight).round(1)}% · #{sample.time.round(3)} s", size: 11_f32)
+          end
+        end
+        frame.decisions.each do |decision|
+          card << text_label(font, "#{decision.from} → #{decision.to} · #{decision.reason}", size: 11_f32, muted: !decision.taken?)
+        end
+      end
+    end
+
+    private def preview_range(card, font, clip, cb)
+      line = row(wrap: true)
+      range = cb.preview.loop_range || {0.0, clip.duration}
+      line << text_label(font, "Preview", muted: true)
+      %w[In Out].each_with_index do |title, index|
+        line << number_box(font, range[index], "anim-range-#{title}") do |value|
+          if value.in?(0.0..clip.duration)
+            cb.preview.loop_range = index == 0 ? {value, range[1]} : {range[0], value}
+            cb.on_param_changed.call
+          end
+        rescue error : ArgumentError
+          cb.report.call(error)
+        end
+      end
+      line << action_button(font, "Full", enabled: !cb.preview.loop_range.nil?) do
+        cb.preview.loop_range = nil
+        cb.on_param_changed.call
+      end
+      card << line
     end
   end
 end

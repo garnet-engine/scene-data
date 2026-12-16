@@ -46,6 +46,8 @@ module Garnet::Editor
       getter registry : SceneData::Registry
       getter folded : Set(String)
       getter preview : AnimationPreview
+      getter expand_blend : Proc(String, Nil)
+      getter pick_texture : Proc(Proc(String, Nil), Nil)
       getter pick_clip : Proc(Proc(String, Nil), Nil)
       getter link_source : String?
       getter on_drive : Proc(String, Nil)
@@ -68,6 +70,8 @@ module Garnet::Editor
         @registry : SceneData::Registry,
         @folded : Set(String),
         @preview : AnimationPreview,
+        @expand_blend : Proc(String, Nil),
+        @pick_texture : Proc(Proc(String, Nil), Nil),
         @pick_clip : Proc(Proc(String, Nil), Nil),
         @link_source : String?,
         @on_drive : Proc(String, Nil),
@@ -322,12 +326,14 @@ module Garnet::Editor
       if picker_open
         panel << build_property_picker_card(font, clip, preview, registry, picker_query, on_picker_query, cb)
       end
+      panel << sprite_card(font, clip, playhead_time, cb) if clip.sprite
       cue = selection.ids.first?.try(&.split(':', 2).first)
       panel << build_clip_events_card(font, clip, playhead_time, cb) if cue == "event"
       panel << build_clip_markers_card(font, clip, playhead_time, cb) if cue == "marker"
       if card = build_selected_keys_card(font, clip, mirror, selection, cb)
         panel << card
       end
+      panel << drivers_card(font, clip, playhead_time, cb) if clip.tracks.any?(&.path.starts_with?('$'))
       panel << links_card(font, clip, playhead_time, cb) unless clip.links.empty?
       build_component_property_cards(panel, font, clip, playhead_time, preview, registry, cb)
       panel << build_clip_meta_card(font, clip, cb)
@@ -362,7 +368,7 @@ module Garnet::Editor
         filtered.reject! { |prop| clip.links.any?(&.target.==(prop.path)) }
         if source = cb.link_source
           size = clip.sample(0.0)[source]?.try(&.size)
-          filtered.select! { |prop| prop.channels == size }
+          filtered.select! { |prop| prop.channels == size || (prop.channels == 1 && !!size) }
         end
         card << text_label(font, "No matching properties", muted: true) if filtered.empty?
         card << text_label(font, "First 30 of #{filtered.size} · refine search", muted: true) if filtered.size > 30
@@ -634,6 +640,22 @@ module Garnet::Editor
           cb.apply_clip_ops.call([JSON.parse({op: "set_frame_rate", frame_rate: rate}.to_json)])
         end
         card << fps
+        preview_range(card, font, clip, cb)
+        tools = row(wrap: true)
+        tools << action_button(font, "Add driver", test_id: "anim-add-driver") do
+          path = next_unique("$driver", clip.tracks.map(&.path).to_set)
+          cb.apply_clip_ops.call([JSON.parse({op: "add_track", path: path, keyframes: [{time: 0, values: [0]}]}.to_json)])
+        end
+        unless clip.sprite
+          tools << action_button(font, "Add sheet…", test_id: "anim-add-sheet") do
+            cb.pick_texture.call(->(texture : String) {
+              sheet = A::SpriteSequence.grid(texture, 1, 1, 1, 1, clip.frame_rate)
+              cb.apply_clip_ops.call([JSON.parse({op: "set_sprite", sprite: sheet}.to_json)])
+              nil
+            })
+          end
+        end
+        card << tools
       end
     end
 
@@ -666,6 +688,7 @@ module Garnet::Editor
                 card << text_label(font, "Hold · #{literal.to_json[0, 25]}", muted: true)
               else
                 build_single_key_values(card, font, ref.path, kf, cb)
+                tangent_fields(card, font, ref, kf, cb)
               end
             end
           end
@@ -691,6 +714,15 @@ module Garnet::Editor
           end
         end
 
+        if refs.size > 1
+          stretch = row
+          stretch << text_label(font, "Time scale", muted: true)
+          stretch << spacer
+          stretch << number_box(font, 1.0, "anim-stretch") do |factor|
+            cb.apply_clip_ops.call([JSON.parse({op: "scale_keys", keys: keys_json, factor: factor, pivot: refs.min_of(&.time)}.to_json)]) if factor > 0
+          end
+          card << stretch
+        end
         del_row = row(gap: 4_f32)
         del_row << spacer
         del_row << action_button(font, "Delete selected", variant: :danger, test_id: "anim-delete-keys") do
@@ -888,6 +920,7 @@ module Garnet::Editor
       end
       container << header
       container << build_parameter_live_control(font, param, preview, cb)
+      parameter_filter(container, font, param, cb) if param.kind.float?
       container << defaults_row(font, param, preview, cb) unless param.kind.trigger?
       container
     end
@@ -1005,6 +1038,7 @@ module Garnet::Editor
         end
       end
       panel << build_layer_card(font, graph, layer, preview, cb)
+      panel << trace_card(font, preview, cb) if !preview.playing? && preview.trace_frame
       if selection.nodes.empty? && selection.edges.empty?
         panel << route_summary(font, layer, canvas_graph, selection, cb)
       end
@@ -1099,6 +1133,7 @@ module Garnet::Editor
           end
         end
         card << name_row
+        lifecycle_fields(card, font, state, layer, cb)
 
         init_row = row(gap: 6_f32)
         is_init = layer.initial_state == state.name
@@ -1191,6 +1226,7 @@ module Garnet::Editor
       end
       box << exit_row
       box << text_label(font, "1.0 = one source cycle", muted: true, size: 10_f32) if transition.has_exit_time
+      transition_settings(box, font, layer, idx, transition, cb)
       transition_preview(box, font, layer, idx, cb)
 
       build_transition_conditions(box, font, graph, layer, idx, transition, cb)
@@ -1291,6 +1327,7 @@ module Garnet::Editor
 end
 
 require "./animation_controls"
+require "./animation_sprite"
 
 require "./animation_rules"
 require "./animation_motion"
