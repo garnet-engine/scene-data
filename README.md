@@ -1424,6 +1424,12 @@ the curve editor, record a pose, and preview state transitions. The
 stage previews a model independently of Play. Saving, undoing and
 redoing operate on the active clip or graph.
 
+The animation library shows controllers with their clips, durations and
+unsaved changes. Search by name, expand a controller, then click a row to
+open it. Click inspector headers to fold sections while editing. The
+transition list opens the matching arrow and shows why a rule is waiting.
+Layer weight can be dragged or typed as a number from 0 to 1.
+
 Use **+ Track** to search writable properties on registered live components.
 Numeric channels interpolate. A held key stores a typed JSON `literal` and
 switches at its key time. Use held keys for visibility, text, enums, asset
@@ -1432,7 +1438,8 @@ also need to exist on the playback target. The animator cannot key itself.
 Select a key to enter a time in seconds or frames. The clip's `frame_rate`
 (default 30) sets stepping and snapping, while saved key times use seconds.
 
-Choose **Drive…** on a numeric track and pick a target with the same channel
+Choose **Drive…** on a selected numeric key or the branching icon beside
+a property track. Pick a target with the same channel
 count. For example, one glow track can also control light intensity.
 
 ```json

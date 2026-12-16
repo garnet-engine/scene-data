@@ -37,6 +37,15 @@ module Garnet::Editor
       pen.close
     end
 
+    # One source branches to two output channels.
+    DRIVER = combine(
+      stroke(1.4) do |pen|
+        pen.move_to(3, 8); pen.line_to(7, 8)
+        pen.move_to(11, 4); pen.line_to(7, 4); pen.line_to(7, 12); pen.line_to(11, 12)
+      end,
+      Path.circle(3, 8, 2), Path.circle(12, 4, 2), Path.circle(12, 12, 2)
+    )
+
     # --- Transport ------------------------------------------------------------
 
     PLAY = Path.build do |pen|

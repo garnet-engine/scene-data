@@ -14,7 +14,7 @@ module Garnet::Editor
 
     private def links_card(font, clip, time, cb) : Entity
       values = cb.preview.sampled_properties(clip, time)
-      section_card(font, "Linked properties") do |card|
+      section_card(font, "Linked properties", cb) do |card|
         clip.links.each do |link|
           card << text_label(font, link.target, color: ACCENT)
           card << text_label(font, "From #{link.source}", size: 11_f32, muted: true)
@@ -103,9 +103,10 @@ module Garnet::Editor
           cb.jump_to.call(time)
         end
       }
-      line << text_label(font, "Sec")
+      line << text_label(font, "Time (s)", muted: true)
+      line << spacer
       line << number_box(font, key.time, "anim-key-time") { |time| move.call(time) }
-      line << text_label(font, "Frame")
+      line << text_label(font, "Frame", muted: true)
       line << number_box(font, key.time * clip.frame_rate, "anim-key-frame") { |frame| move.call(frame.round / clip.frame_rate) }
       card << line
     end
@@ -120,9 +121,13 @@ module Garnet::Editor
       line << number_box(font, event.time, "anim-event-time:#{index}") { |time| save.call(event.copy_with(time: time)) }
       line << input_field(font, event.name, width: 130_f32, test_id: "anim-event-name:#{index}") { |name| save.call(event.copy_with(name: name.strip)) }
       card << line
-      card << input_field(font, event.payload || "", width: 190_f32, placeholder: "Event payload", test_id: "anim-event-data:#{index}") do |text|
+      payload = row
+      payload << text_label(font, "Payload", muted: true)
+      _, field = text_input(font, event.payload || "", grow: 1_f32, name: "Event payload", test_id: "anim-event-data:#{index}") do |text|
         save.call(event.copy_with(payload: text.empty? ? nil : text))
       end
+      payload << field
+      card << payload
     end
   end
 end
