@@ -43,6 +43,11 @@ module Garnet::Editor
       getter on_key_property : Proc(String, String, Array(Float64), Nil)
       getter on_edit_property : Proc(String, String, Array(Float64), Nil)
       getter on_add_property : Proc(SceneData::AnimatableProperty, Nil)
+      getter preview : AnimationPreview
+      getter pick_clip : Proc(Proc(String, Nil), Nil)
+      getter link_source : String?
+      getter on_drive : Proc(String, Nil)
+      getter report : Proc(Exception, Nil)
       getter on_toggle_picker : Proc(Nil)
       getter on_revert_pose : Proc(Nil)
       getter on_clear_events : Proc(Nil)
@@ -58,6 +63,11 @@ module Garnet::Editor
         @on_key_property : Proc(String, String, Array(Float64), Nil),
         @on_edit_property : Proc(String, String, Array(Float64), Nil),
         @on_add_property : Proc(SceneData::AnimatableProperty, Nil),
+        @preview : AnimationPreview,
+        @pick_clip : Proc(Proc(String, Nil), Nil),
+        @link_source : String?,
+        @on_drive : Proc(String, Nil),
+        @report : Proc(Exception, Nil),
         @on_toggle_picker : Proc(Nil),
         @on_revert_pose : Proc(Nil),
         @on_clear_events : Proc(Nil),
@@ -264,13 +274,17 @@ module Garnet::Editor
       if picker_open
         panel << build_property_picker_card(font, clip, preview, registry, picker_query, on_picker_query, cb)
       end
+      cue = selection.ids.first?.try(&.split(':', 2).first)
+      panel << build_clip_events_card(font, clip, playhead_time, cb) if cue == "event"
+      panel << build_clip_markers_card(font, clip, playhead_time, cb) if cue == "marker"
       if card = build_selected_keys_card(font, clip, mirror, selection, cb)
         panel << card
       end
+      panel << links_card(font, clip, playhead_time, cb) unless clip.links.empty?
       build_component_property_cards(panel, font, clip, playhead_time, preview, registry, cb)
       panel << build_clip_meta_card(font, clip, cb)
-      panel << build_clip_events_card(font, clip, playhead_time, cb)
-      panel << build_clip_markers_card(font, clip, playhead_time, cb)
+      panel << build_clip_events_card(font, clip, playhead_time, cb) unless cue == "event"
+      panel << build_clip_markers_card(font, clip, playhead_time, cb) unless cue == "marker"
     end
 
     # Schema-driven Component -> Property picker discovering animatable fields
@@ -284,7 +298,7 @@ module Garnet::Editor
       on_query : Proc(String, Nil),
       cb : Callbacks,
     ) : Entity
-      section_card(font, "Add Property Track") do |card|
+      section_card(font, cb.link_source ? "Drive from #{cb.link_source}" : "Add Property Track") do |card|
         search_row = row(gap: 4_f32)
         _, field_ent = text_input(font, query, grow: 1_f32, name: "Search components & properties",
           test_id: "anim-prop-search") { |text| on_query.call(text) }
@@ -297,6 +311,13 @@ module Garnet::Editor
         target_ids = preview.target_components.keys.to_set
         target_ids << SceneData::Transform3D::TYPE
         filtered = filter_animatable_properties(clip, registry, target_ids, query)
+        filtered.reject! { |prop| clip.links.any?(&.target.==(prop.path)) }
+        if source = cb.link_source
+          size = clip.sample(0.0)[source]?.try(&.size)
+          filtered.select! { |prop| prop.channels == size }
+        end
+        card << text_label(font, "No matching properties", muted: true) if filtered.empty?
+        card << text_label(font, "First 30 of #{filtered.size} · refine search", muted: true) if filtered.size > 30
         append_picker_groups(card, font, filtered, target_ids, cb)
       end
     end
@@ -309,7 +330,8 @@ module Garnet::Editor
     ) : Array(SceneData::AnimatableProperty)
       term = query.strip.downcase
       filtered = SceneData::AnimationBinding.all_animatable_properties(registry).select do |prop|
-        next false if clip.track?(prop.path)
+        next false unless registry.live_editable?(prop.component_id) || prop.component_id == SceneData::Transform3D::TYPE
+        next false if find_track_for_property(clip, prop.component_id, prop.field_key)
         term.empty? || prop_matches_query?(prop, term)
       end
       filtered.sort_by! { |prop| {target_ids.includes?(prop.component_id) ? 0 : 1, prop.component_label, prop.field_label} }
@@ -375,6 +397,7 @@ module Garnet::Editor
 
       comp_ids.each do |cid|
         schema = registry.schema?(cid) || next
+        next unless registry.live_editable?(cid) || cid == SceneData::Transform3D::TYPE
         props = SceneData::AnimationBinding.animatable_properties(schema)
         next if props.empty?
         panel << build_single_component_card(font, schema, props, clip, clamped, preview, registry, cb)
@@ -414,6 +437,11 @@ module Garnet::Editor
       comp_id = prop.component_id
       fkey = prop.field_key
       track = find_track_for_property(clip, comp_id, fkey)
+      return if clip.links.any?(&.target.==(prop.path))
+      if track.try(&.held?) || (track.nil? && (prop.channels == 0 || prop.kind.boolean?))
+        held_property(card, font, prop, track, field, time, preview, cb)
+        return
+      end
       has_key = track.try do |found|
         found.keyframes.any? { |frame| (frame.time - time).abs < A::PropertyClip::TIME_EPSILON }
       end || false
@@ -424,6 +452,7 @@ module Garnet::Editor
       header << spacer
       if track
         tpath = track.path
+        header << drive_button(font, tpath, cb)
         header << icon_button(AnimationIcons::CLOSE_X, "Remove #{prop.display_label} track",
           size: 22_f32, icon_size: 9_f32, color: :muted, test_id: "anim-remove-track:#{tpath}") do
           cb.apply_clip_ops.call([op("remove_track", {"path" => JSON::Any.new(tpath)})])
@@ -536,7 +565,9 @@ module Garnet::Editor
           next_dur = {clip.duration - 0.5, 0.1}.max.round(3)
           cb.apply_clip_ops.call([op("set_duration", {"duration" => JSON::Any.new(next_dur)})])
         end
-        dur_row << text_label(font, "#{clip.duration.round(2)}s")
+        dur_row << number_box(font, clip.duration, "anim-duration") do |duration|
+          cb.apply_clip_ops.call([JSON.parse({op: "set_duration", duration: duration}.to_json)])
+        end
         dur_row << icon_button(AnimationIcons::PLUS, "Extend clip by 0.5s", size: 22_f32) do
           next_dur = (clip.duration + 0.5).round(3)
           cb.apply_clip_ops.call([op("set_duration", {"duration" => JSON::Any.new(next_dur)})])
@@ -546,6 +577,13 @@ module Garnet::Editor
           cb.apply_clip_ops.call([op("set_loop", {"loop" => JSON::Any.new(!clip.looping?)})])
         end
         card << dur_row
+        fps = row
+        fps << text_label(font, "Frames per second", muted: true)
+        fps << spacer
+        fps << number_box(font, clip.frame_rate, "anim-frame-rate") do |rate|
+          cb.apply_clip_ops.call([JSON.parse({op: "set_frame_rate", frame_rate: rate}.to_json)])
+        end
+        card << fps
       end
     end
 
@@ -568,7 +606,13 @@ module Garnet::Editor
           if track = clip.track?(ref.path)
             if kf = track.keyframes.find { |frame| (frame.time - ref.time).abs < A::PropertyClip::TIME_EPSILON }
               card << text_label(font, "#{ref.path} @ #{kf.time.round(3)}s", size: 11_f32, muted: true)
-              build_single_key_values(card, font, ref.path, kf, cb)
+              key_timing(card, font, clip, ref.path, kf, cb)
+              if literal = kf.literal
+                card << text_label(font, "Hold · #{literal.to_json[0, 25]}", muted: true)
+              else
+                build_single_key_values(card, font, ref.path, kf, cb)
+                card << drive_button(font, ref.path, cb)
+              end
             end
           end
         end
@@ -577,13 +621,15 @@ module Garnet::Editor
           JSON::Any.new({"path" => JSON::Any.new(key_ref.path), "time" => JSON::Any.new(key_ref.time)})
         end)
 
-        ease_row = row(gap: 3_f32, wrap: true)
-        EASINGS.each do |easing|
-          ease_row << action_button(font, easing, variant: :quiet, test_id: "anim-easing:#{easing}") do
-            cb.apply_clip_ops.call([op("set_easing", {"keys" => keys_json, "easing" => JSON::Any.new(easing)})])
+        unless refs.any? { |entry| clip.track?(entry.path).try(&.held?) }
+          ease_row = row(gap: 3_f32, wrap: true)
+          EASINGS.each do |easing|
+            ease_row << action_button(font, easing, variant: :quiet, test_id: "anim-easing:#{easing}") do
+              cb.apply_clip_ops.call([op("set_easing", {"keys" => keys_json, "easing" => JSON::Any.new(easing)})])
+            end
           end
+          card << ease_row
         end
-        card << ease_row
 
         del_row = row(gap: 4_f32)
         del_row << action_button(font, "Delete Selected", variant: :danger, test_id: "anim-delete-keys") do
@@ -610,12 +656,9 @@ module Garnet::Editor
           if parsed = text.strip.to_f64?
             updated = kf.values.dup
             updated[idx] = parsed
-            cb.apply_clip_ops.call([op("set_keyframe", {
-              "path"   => JSON::Any.new(path),
-              "time"   => JSON::Any.new(kf.time),
-              "values" => JSON::Any.new(updated.map { |num| JSON::Any.new(num) }),
-              "easing" => JSON::Any.new(kf.easing),
-            })])
+            fields = kf.copy_with(values: updated).to_json_any.as_h
+            fields["path"] = JSON::Any.new(path)
+            cb.apply_clip_ops.call([op("set_keyframe", fields)])
           end
         end
         card << vrow
@@ -652,7 +695,7 @@ module Garnet::Editor
         end
         card << add_row
 
-        clip.events.each do |event|
+        clip.events.each_with_index do |event, index|
           erow = row(gap: 4_f32)
           etime = event.time
           ename = event.name
@@ -663,6 +706,7 @@ module Garnet::Editor
             cb.apply_clip_ops.call([op("remove_event", {"time" => JSON::Any.new(etime), "name" => JSON::Any.new(ename)})])
           end
           card << erow
+          event_fields(card, font, clip, event, index, cb)
         end
       end
     end
@@ -697,7 +741,7 @@ module Garnet::Editor
         end
         card << add_row
 
-        clip.markers.each do |marker|
+        clip.markers.each_with_index do |marker, index|
           mrow = row(gap: 4_f32)
           mtime = marker.time
           mname = marker.name
@@ -708,6 +752,14 @@ module Garnet::Editor
             cb.apply_clip_ops.call([op("remove_marker", {"name" => JSON::Any.new(mname)})])
           end
           card << mrow
+          edits = row(wrap: true)
+          edits << number_box(font, marker.time, "anim-marker-time:#{index}") do |time|
+            cb.apply_clip_ops.call([JSON.parse({op: "set_marker", name: mname, time: time}.to_json)])
+          end
+          edits << input_field(font, mname, width: 124_f32, test_id: "anim-marker-name:#{index}") do |text|
+            cb.apply_clip_ops.call([JSON.parse({op: "set_marker", name: mname, to: text.strip}.to_json)])
+          end
+          card << edits
         end
       end
     end
@@ -774,6 +826,7 @@ module Garnet::Editor
       end
       container << header
       container << build_parameter_live_control(font, param, preview, cb)
+      container << defaults_row(font, param, preview, cb) unless param.kind.trigger?
       container
     end
 
@@ -804,7 +857,10 @@ module Garnet::Editor
         eval.try &.set_float(pname, next_val)
         cb.on_param_changed.call
       end
-      ctrl << text_label(font, val.round(2).to_s, size: 11_f32, color: ACCENT)
+      ctrl << number_box(font, val, "anim-live:#{pname}") do |number|
+        eval.try(&.set_float(pname, number))
+        cb.on_param_changed.call
+      end
       ctrl << action_button(font, "+0.5", test_id: "anim-param-inc:#{pname}") do
         next_val = ((eval ? eval.parameters.float(pname) : param.default_float) + 0.5).round(2)
         eval.try &.set_float(pname, next_val)
@@ -834,7 +890,12 @@ module Garnet::Editor
         eval.try { |evaluator| evaluator.set_int(pname, evaluator.parameters.int(pname) - 1) }
         cb.on_param_changed.call
       end
-      ctrl << text_label(font, val.to_s, size: 11_f32, color: ACCENT)
+      ctrl << input_field(font, val.to_s, width: 70_f32, test_id: "anim-live:#{pname}") do |text|
+        if number = text.strip.to_i?
+          eval.try(&.set_int(pname, number))
+          cb.on_param_changed.call
+        end
+      end
       ctrl << icon_button(AnimationIcons::PLUS, "Increment #{pname}", size: 22_f32, icon_size: 10_f32,
         test_id: "anim-param-inc:#{pname}") do
         eval.try { |evaluator| evaluator.set_int(pname, evaluator.parameters.int(pname) + 1) }
@@ -865,7 +926,6 @@ module Garnet::Editor
       cb : Callbacks,
     ) : Nil
       layer = graph.layers.find(&.name.==(layer_name)) || graph.layers.first
-      panel << build_layer_card(font, graph, layer, preview, cb)
 
       if node_id = selection.nodes.first?
         if sname = AnimationGraphProjection.state_name(canvas_graph, node_id)
@@ -879,6 +939,10 @@ module Garnet::Editor
         if endpoints = AnimationGraphProjection.edge_endpoints(canvas_graph, edge)
           panel << build_transitions_card(font, graph, layer, endpoints[0], endpoints[1], cb)
         end
+      end
+      panel << build_layer_card(font, graph, layer, preview, cb)
+      if selection.nodes.empty? && selection.edges.empty?
+        panel << route_summary(font, layer, canvas_graph, selection, cb)
       end
     end
 
@@ -923,7 +987,7 @@ module Garnet::Editor
         end
         opt << action_button(font, "+ Layer", test_id: "anim-add-layer") do
           lname = next_unique("layer", graph.layers.map(&.name).to_set)
-          new_layer = A::GraphLayer.new(lname, "idle", [A::StateNode.new("idle", A::StateMotion.clip("idle"), position: {40.0, 40.0})])
+          new_layer = A::GraphLayer.new(lname, "idle", [A::StateNode.new("idle", A::StateMotion.clip(cb.project_clips.call.first? || "idle"), position: {40.0, 40.0})])
           fields = new_layer.to_json_any.as_h.dup
           fields["op"] = JSON::Any.new("add_layer")
           cb.apply_graph_ops.call([JSON::Any.new(fields)])
@@ -977,60 +1041,6 @@ module Garnet::Editor
       end
     end
 
-    private def build_state_motion_controls(
-      card : Entity,
-      font : Garnet::Text::FontFamily,
-      graph : A::AnimationGraph,
-      layer : A::GraphLayer,
-      state : A::StateNode,
-      cb : Callbacks,
-    ) : Nil
-      motion = state.motion
-      if clip_name = motion.clip
-        crow = row(gap: 4_f32)
-        crow << text_label(font, "Clip", muted: true)
-        crow << spacer
-        crow << input_field(font, clip_name, width: 130_f32, test_id: "anim-state-clip") do |value|
-          trimmed = value.strip
-          next if trimmed.empty?
-          next_motion = A::StateMotion.clip(trimmed, speed: motion.speed, looping: motion.looping?)
-          cb.apply_graph_ops.call([op("set_state", {
-            "layer"  => JSON::Any.new(layer.name),
-            "name"   => JSON::Any.new(state.name),
-            "motion" => next_motion.to_json_any,
-          })])
-        end
-        card << crow
-
-        clips = cb.project_clips.call
-        unless clips.empty?
-          picks = row(gap: 3_f32, wrap: true)
-          clips.first(6).each do |ref|
-            short = File.basename(ref, ".anim.json")
-            picks << action_button(font, short, marked: clip_name == ref || clip_name == short) do
-              next_motion = A::StateMotion.clip(ref, speed: motion.speed, looping: motion.looping?)
-              cb.apply_graph_ops.call([op("set_state", {
-                "layer"  => JSON::Any.new(layer.name),
-                "name"   => JSON::Any.new(state.name),
-                "motion" => next_motion.to_json_any,
-              })])
-            end
-          end
-          card << picks
-        end
-      elsif b1 = motion.blend1d
-        card << text_label(font, "Blend 1D (#{b1.parameter})", size: 11_f32, muted: true)
-        b1.samples.each do |sample|
-          card << text_label(font, "  #{sample.threshold.round(2)} -> #{sample.clip}", size: 11_f32)
-        end
-      elsif b2 = motion.blend2d
-        card << text_label(font, "Blend 2D (#{b2.parameter_x}, #{b2.parameter_y})", size: 11_f32, muted: true)
-        b2.samples.each do |sample|
-          card << text_label(font, "  (#{sample.x.round(2)}, #{sample.y.round(2)}) -> #{sample.clip}", size: 11_f32)
-        end
-      end
-    end
-
     private def build_transitions_card(
       font : Garnet::Text::FontFamily,
       graph : A::AnimationGraph,
@@ -1077,22 +1087,9 @@ module Garnet::Editor
       box << U::BoxStyle.new(fill: INPUT_BG, radius: 4_f32, border: CARD_EDGE)
 
       top = row(gap: 4_f32)
-      top << text_label(font, "Fade #{transition.duration.round(2)}s", size: 11_f32)
-      top << icon_button(AnimationIcons::MINUS, "Shorten transition fade", size: 22_f32, icon_size: 10_f32) do
-        next_d = {transition.duration - 0.05, 0.0}.max.round(2)
-        cb.apply_graph_ops.call([op("set_transition", {
-          "layer"    => JSON::Any.new(layer.name),
-          "index"    => JSON::Any.new(idx.to_i64),
-          "duration" => JSON::Any.new(next_d),
-        })])
-      end
-      top << icon_button(AnimationIcons::PLUS, "Lengthen transition fade", size: 22_f32, icon_size: 10_f32) do
-        next_d = (transition.duration + 0.05).round(2)
-        cb.apply_graph_ops.call([op("set_transition", {
-          "layer"    => JSON::Any.new(layer.name),
-          "index"    => JSON::Any.new(idx.to_i64),
-          "duration" => JSON::Any.new(next_d),
-        })])
+      top << text_label(font, "Fade (s)", size: 11_f32)
+      top << number_box(font, transition.duration, "anim-fade:#{idx}") do |duration|
+        cb.apply_graph_ops.call([JSON.parse({op: "set_transition", layer: layer.name, index: idx, duration: duration}.to_json)])
       end
       top << spacer
       top << icon_button(AnimationIcons::CLOSE_X, "Remove transition", size: 22_f32, icon_size: 9_f32,
@@ -1113,7 +1110,14 @@ module Garnet::Editor
           "has_exit_time" => JSON::Any.new(!transition.has_exit_time),
         })])
       end
+      if transition.has_exit_time
+        exit_row << number_box(font, transition.exit_time, "anim-exit:#{idx}") do |fraction|
+          cb.apply_graph_ops.call([JSON.parse({op: "set_transition", layer: layer.name, index: idx, exit_time: fraction}.to_json)])
+        end
+      end
       box << exit_row
+      box << text_label(font, "1.0 = one source cycle", muted: true, size: 10_f32) if transition.has_exit_time
+      transition_preview(box, font, layer, idx, cb)
 
       build_transition_conditions(box, font, graph, layer, idx, transition, cb)
       box
@@ -1130,13 +1134,8 @@ module Garnet::Editor
     ) : Nil
       transition.conditions.each_with_index do |cond, cidx|
         crow = row(gap: 4_f32)
-        summary = case cond.op
-                  when .trigger? then "#{cond.parameter} (trigger)"
-                  else
-                    val = cond.float_value || cond.bool_value || cond.int_value
-                    "#{cond.parameter} #{cond.op.wire_name} #{val}"
-                  end
-        crow << text_label(font, summary, size: 11_f32, muted: true)
+        passed = cb.preview.evaluator.try { |eval| cond.satisfied?(eval.parameters) }
+        crow << text_label(font, "#{passed ? "Pass" : "Waiting"} · #{cond.parameter}", size: 11_f32, color: passed ? ACTIVE_GRN : MUTED)
         crow << spacer
         crow << icon_button(AnimationIcons::CLOSE_X, "Remove condition", size: 22_f32, icon_size: 9_f32, color: :destructive) do
           kept = transition.conditions.dup
@@ -1148,6 +1147,7 @@ module Garnet::Editor
           })])
         end
         box << crow
+        edit_condition(box, font, cond, idx, cidx, transition, layer, cb) unless cond.op.trigger?
       end
 
       unless graph.parameters.empty?
@@ -1207,3 +1207,8 @@ module Garnet::Editor
     end
   end
 end
+
+require "./animation_controls"
+
+require "./animation_rules"
+require "./animation_motion"

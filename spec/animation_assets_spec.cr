@@ -144,3 +144,36 @@ describe SD::AnimGraphDocument do
     registry["animgraph"].create_blank(SD::Registry.new).as(SD::AnimGraphDocument).graph.layers.first.initial_state.should eq("idle")
   end
 end
+
+describe SD::AnimClipDocument do
+  it "retains a linked property through edits, rename, undo and save" do
+    doc = SD::AnimClipDocument.blank
+    doc.apply_json(ops(%([{"op":"set_frame_rate","frame_rate":24},{"op":"add_track","path":"a.x","keyframes":[{"time":0,"values":[0.5]}]},{"op":"set_link","source":"a.x","target":"b.power","scale":4}])))
+    doc.clip.frame_rate.should eq(24.0)
+    doc.apply_json(ops(%([{"op":"rename_track","path":"a.x","to":"a.z"}])))
+    doc.clip.links.first.source.should eq("a.z")
+    expect_raises(SD::Error) { doc.apply_json(ops(%([{"op":"remove_track","path":"a.z"}]))) }
+    doc.undo.should be_true
+    doc.clip.links.first.source.should eq("a.x")
+    SD::AnimClipDocument.new(doc.tree).clip.sample(0.0)["b.power"].should eq([2.0])
+    doc.apply_json(ops(%([{"op":"remove_link","target":"b.power"}])))
+    doc.clip.links.should be_empty
+  end
+end
+
+describe SD::AnimGraphDocument do
+  it "moves transition priority atomically and restores the order on undo" do
+    doc = SD::AnimGraphDocument.blank
+    doc.apply_json(ops(<<-JSON))
+      [
+      {"op":"set_state","layer":"base","name":"run","motion":{"type":"clip","clip":"run"}},
+      {"op":"add_transition","layer":"base","from":"idle","to":"run","duration":0.2,"has_exit_time":true},
+      {"op":"add_transition","layer":"base","from":"idle","to":"run","duration":0.5,"has_exit_time":true}
+      ]
+      JSON
+    doc.apply_json(ops(%([{"op":"move_transition","layer":"base","index":1,"to_index":0}])))
+    doc.graph.layers.first.transitions.map(&.duration).should eq([0.5, 0.2])
+    doc.undo.should be_true
+    doc.graph.layers.first.transitions.map(&.duration).should eq([0.2, 0.5])
+  end
+end

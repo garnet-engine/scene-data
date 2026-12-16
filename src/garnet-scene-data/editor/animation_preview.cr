@@ -2,6 +2,7 @@ require "garnet-animation"
 require "garnet-ui-timeline"
 require "../animator"
 require "./sandbox"
+require "./asset_previewers"
 require "./sandbox_gizmo"
 require "./session"
 
@@ -51,7 +52,36 @@ module Garnet::Editor
     @staged_properties = {} of Tuple(String, String) => Array(Float64)
     @base_cache = {} of Tuple(UInt64, String) => SceneData::Registry::Values
     @subject_doc_revision : UInt64 = 0_u64
-    @graph_revision_key : Tuple(String, UInt64)? = nil
+    @graph_revision_key : Tuple(String, UInt64, UInt64)? = nil
+    @framed = false
+    getter audition : Tuple(String, Int32, Float64)? = nil
+
+    def audition=(value : Tuple(String, Int32, Float64)?) : Nil
+      pause if value
+      @audition = value
+    end
+
+    def frame_subject : Nil
+      @framed = false
+      fit_subject
+    end
+
+    def fit_subject : Nil
+      stage = @stage || return
+      @framed = StagePreviewer.frame_loaded_bounds(stage, SUBJECT_ID) unless @framed
+    end
+
+    def reset_document : Nil
+      pause
+      clear_events
+      clear_staged_pose
+      @last_scrub_time = 0.0
+      @evaluator = nil
+      @audition = nil
+      @graph_revision_key = nil
+      @recording = false
+    end
+
     @subject_mesh_applied : Garnet::Entity? = nil
     @floor_mesh_applied : Garnet::Entity? = nil
 
@@ -72,6 +102,7 @@ module Garnet::Editor
       ensure_default_mesh(stage)
       stage.frame(SUBJECT_ID)
       @subject_doc_revision = stage.document.revision
+      @framed = false
       @stage = stage
     end
 
@@ -123,6 +154,7 @@ module Garnet::Editor
           defaults[field.key] = val
         end
       end
+      return if schema.fields.any? { |field| field.required? && !defaults.has_key?(field.key) }
       @target_components[comp_id] = defaults
       rebuild_subject_on_stage
     end
@@ -132,6 +164,7 @@ module Garnet::Editor
         @base_cache.clear
         @subject_mesh_applied = nil
         @floor_mesh_applied = nil
+        @framed = false
         stage.clear
         place_subject(stage)
         stage.restart
@@ -142,8 +175,9 @@ module Garnet::Editor
     end
 
     def play : Nil
+      @audition = nil
       @playing = true
-      @staged_pose = nil
+      clear_staged_pose
       @last_tick = Time.instant
     end
 
@@ -283,7 +317,7 @@ module Garnet::Editor
     def tick_clip(clip : A::PropertyClip, playhead : TL::Playhead) : Hash(String, Array(Float64))?
       dt = consume_delta
       time_moved = (playhead.time - @last_scrub_time).abs > A::PropertyClip::TIME_EPSILON
-      @staged_pose = nil if time_moved
+      clear_staged_pose if time_moved
       if @playing && !@gizmo.dragging?
         @staged_pose = nil
         advance_clip_playhead(clip, playhead, dt)
@@ -294,11 +328,7 @@ module Garnet::Editor
 
       recorded = detect_recorded_gizmo_pose(clip)
       @staged_pose = nil if recorded
-      if staged = @staged_pose
-        write_subject_pose(staged) unless @gizmo.dragging?
-      elsif !@gizmo.dragging?
-        apply_clip_pose(clip, playhead.time)
-      end
+      apply_clip_pose(clip, playhead.time) unless @gizmo.dragging?
       recorded
     end
 
@@ -309,11 +339,13 @@ module Garnet::Editor
       pos_path = track_path_for(clip, "position")
       rot_path = track_path_for(clip, "rotation")
       scl_path = track_path_for(clip, "scale")
-      {
+      pose = {
         pos_path => [xf.position.x.to_f64, xf.position.y.to_f64, xf.position.z.to_f64],
         rot_path => [xf.rotation.x.to_f64, xf.rotation.y.to_f64, xf.rotation.z.to_f64],
         scl_path => [xf.scale.x.to_f64, xf.scale.y.to_f64, xf.scale.z.to_f64],
       }
+      @staged_properties.each { |(id, key), values| pose["#{id}.#{key}"] = values }
+      pose
     end
 
     # Ensures the `GraphEvaluator` matches *graph* (preserving matching parameter
@@ -322,11 +354,12 @@ module Garnet::Editor
       graph_id : String,
       revision : UInt64,
       graph : A::AnimationGraph,
-      session : ProjectSession?,
+      library : SceneData::AnimationLibrary,
     ) : Nil
-      clips = load_project_clips(session)
-      key = {graph_id, revision}
+      clips = library.clips
+      key = {graph_id, revision, library.revision}
       if @graph_revision_key != key || @evaluator.nil?
+        @audition = nil
         rebuild_evaluator(graph, clips)
         @graph_revision_key = key
       end
@@ -344,8 +377,9 @@ module Garnet::Editor
     end
 
     # Restarts the graph evaluator at initial states while keeping live parameters.
-    def restart_graph(graph : A::AnimationGraph, session : ProjectSession?) : Nil
-      clips = load_project_clips(session)
+    def restart_graph(graph : A::AnimationGraph, library : SceneData::AnimationLibrary) : Nil
+      @audition = nil
+      clips = library.clips
       rebuild_evaluator(graph, clips)
       if eval = @evaluator
         apply_graph_pose(eval, clips)
@@ -501,8 +535,43 @@ module Garnet::Editor
       recorded
     end
 
+    # A legacy clip can animate a single axis (such as a boat's vertical
+    # position). Update those tracks so they cannot override the keyed pose.
+    def expand_pose(clip : A::PropertyClip, pose : Hash(String, Array(Float64))) : Hash(String, Array(Float64))
+      result = pose.dup
+      {"position" => %w[x y z], "rotation" => %w[rx ry rz], "scale" => %w[sx sy sz]}.each do |channel, axes|
+        path = pose.keys.find { |key| track_suffix?(key, channel) } || next
+        values = pose[path]
+        next unless values.size == 3
+        scalar_paths = axes.map { |axis| existing_track_path(clip, axis) }
+        next if scalar_paths.all?(Nil)
+        grouped = clip.track?(path)
+        result.delete(path) unless grouped
+        scalar_paths.each_with_index do |scalar, index|
+          next if grouped && !scalar
+          result[scalar || "#{SceneData::Transform3D::TYPE}.#{axes[index]}"] = [values[index]]
+        end
+      end
+      result
+    end
+
+    # Preview edits to a driver before the author commits a key.
+    def sampled_properties(clip : A::PropertyClip, time : Float64) : Hash(String, Array(Float64))
+      sampled = clip.sample(time, wrap: false)
+      return sampled unless staged_pose?
+      if @staged_pose
+        sampled.merge!(expand_pose(clip, current_subject_pose(clip)))
+      else
+        @staged_properties.each { |(id, key), values| sampled["#{id}.#{key}"] = values }
+      end
+      clip.links.each do |link|
+        sampled[link.target] = sampled[link.source].map { |value| value * link.scale + link.offset }
+      end
+      sampled
+    end
+
     private def apply_clip_pose(clip : A::PropertyClip, time : Float64) : Nil
-      sampled = clip.sample(time)
+      sampled = sampled_properties(clip, time)
       stage = @stage
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         ensure_default_mesh(stage)
@@ -510,6 +579,7 @@ module Garnet::Editor
           entity,
           sampled,
           stage.registry,
+          held: clip.held_values(time, wrap: false),
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )
@@ -521,13 +591,23 @@ module Garnet::Editor
 
     private def apply_graph_pose(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Nil
       stage = @stage
-      merged = sample_graph_tracks(eval, clips)
+      layers = eval.evaluate
+      if request = @audition
+        name, index, progress = request
+        if layer_idx = eval.graph.layers.index(&.name.==(name))
+          if transition = eval.graph.layers[layer_idx].transitions[index]?
+            layers[layer_idx] = eval.audition(name, transition, progress)
+          end
+        end
+      end
+      merged, held = SceneData::PropertyMixer.sample(layers, clips)
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         ensure_default_mesh(stage)
         SceneData::AnimationBinding.apply_samples(
           entity,
           merged,
           stage.registry,
+          held: held,
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )
@@ -535,76 +615,6 @@ module Garnet::Editor
       else
         @last_applied_pose = pose_from_samples(merged)
       end
-    end
-
-    private def sample_graph_tracks(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Hash(String, Array(Float64))
-      merged = {} of String => Array(Float64)
-      eval.evaluate.each do |layer_eval|
-        next if layer_eval.weight <= 0.0_f32
-        layer_samples = sample_graph_layer(layer_eval, clips)
-        w = layer_eval.weight.to_f64
-        layer_samples.each do |path, vals|
-          if existing = merged[path]?
-            if existing.size == vals.size
-              merged[path] = existing.each_with_index.map do |cur, idx|
-                layer_eval.additive ? (cur + vals[idx] * w) : (cur + (vals[idx] - cur) * w)
-              end.to_a
-            end
-          else
-            merged[path] = vals
-          end
-        end
-      end
-      merged
-    end
-
-    private def sample_graph_layer(layer_eval : A::LayerEvaluation, clips : Hash(String, A::PropertyClip)) : Hash(String, Array(Float64))
-      to_map = blend_clip_track_samples(layer_eval.to_samples, clips)
-      from_samples = layer_eval.from_samples
-      return to_map unless from_samples
-      from_map = blend_clip_track_samples(from_samples, clips)
-      alpha = layer_eval.blend_alpha.to_f64
-      keys = (from_map.keys + to_map.keys).uniq!
-      result = {} of String => Array(Float64)
-      keys.each do |path|
-        a = from_map[path]?
-        b = to_map[path]?
-        if a && b && a.size == b.size
-          result[path] = a.each_with_index.map { |from_val, idx| from_val + (b[idx] - from_val) * alpha }.to_a
-        elsif b
-          result[path] = b
-        elsif a
-          result[path] = a
-        end
-      end
-      result
-    end
-
-    private def blend_clip_track_samples(samples : Array(A::ClipSample), clips : Hash(String, A::PropertyClip)) : Hash(String, Array(Float64))
-      accum = {} of String => Array(Float64)
-      weights = {} of String => Float64
-      samples.each do |sample|
-        next if sample.weight <= 0.0_f32
-        clip = clips[sample.clip]? || next
-        w = sample.weight.to_f64
-        clip.sample(sample.time).each do |path, vals|
-          if sum = accum[path]?
-            if sum.size == vals.size
-              vals.each_with_index { |val, idx| sum[idx] += val * w }
-              weights[path] += w
-            end
-          else
-            accum[path] = vals.map { |val| val * w }
-            weights[path] = w
-          end
-        end
-      end
-      result = {} of String => Array(Float64)
-      accum.each do |path, sum|
-        w = weights[path]
-        result[path] = w > 1e-6 ? sum.map { |val| val / w } : sum
-      end
-      result
     end
 
     private def pose_from_samples(sampled : Hash(String, Array(Float64))) : SceneData::Transform3D
@@ -649,9 +659,7 @@ module Garnet::Editor
 
     private def rebuild_evaluator(graph : A::AnimationGraph, clips : Hash(String, A::PropertyClip)) : Nil
       prev = @evaluator
-      durations = {} of String => Float64
-      clips.each { |name, clip| durations[name] = clip.duration }
-      fresh = A::GraphEvaluator.new(graph, durations)
+      fresh = A::GraphEvaluator.new(graph, clips: clips)
       if prev
         graph.parameters.each do |defn|
           old_def = prev.graph.parameters.find(&.name.==(defn.name))
@@ -666,36 +674,12 @@ module Garnet::Editor
       @evaluator = fresh
     end
 
-    private def load_project_clips(session : ProjectSession?) : Hash(String, A::PropertyClip)
-      clips = {} of String => A::PropertyClip
-      return clips unless session
-      session.database.entries(SceneData::AnimClipDocument::KIND).each do |entry|
-        clip = read_clip_for_entry(session, entry) || next
-        clips[entry.reference] = clip
-        clips[clip.name] ||= clip
-        clips[File.basename(entry.path, ".anim.json")] ||= clip
-      end
-      clips
-    end
-
-    private def read_clip_for_entry(session : ProjectSession, entry : Content::AssetDatabase::Entry) : A::PropertyClip?
-      if open_file = session.open_document?(entry.reference)
-        doc = open_file.document
-        return doc.clip if doc.is_a?(SceneData::AnimClipDocument)
-      end
-      full_path = File.join(session.database.root, entry.path)
-      return unless File.file?(full_path)
-      A::PropertyClip.from_json(File.read(full_path))
-    rescue ArgumentError | JSON::ParseException | IO::Error
-      nil
-    end
-
     private def existing_track_path(clip : A::PropertyClip, suffix : String) : String?
       clip.tracks.find { |track| track_suffix?(track.path, suffix) }.try(&.path)
     end
 
     private def track_suffix?(path : String, suffix : String) : Bool
-      path == suffix || path.ends_with?(".#{suffix}") || path.ends_with?("/#{suffix}")
+      SceneData::AnimationBinding.resolve_track_path(path) == {nil, SceneData::Transform3D::TYPE, suffix}
     end
 
     private def vec_close?(left : V, right : V) : Bool

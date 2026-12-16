@@ -145,3 +145,22 @@ describe Garnet::SceneData::AnimationBinding do
     entity[Garnet::Scene::Components::Transform3D].position.y.should be_close(5.0_f32, 0.1_f32)
   end
 end
+
+describe Garnet::SceneData::Animator do
+  it "applies linked values and held properties together and reports graph clip events" do
+    registry = Garnet::SceneData::Registry.new
+    registry.register(DemoLanternData, DemoLanternComponent, live: true) { |data| data.component }
+    world = Garnet::World.new
+    world.add_resource(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    clip = Garnet::Animation::PropertyClip.from_json(%({"version":1,"name":"pulse","duration":1,"tracks":[{"path":"control.power","keyframes":[{"time":0,"values":[0.8]}]},{"path":"demo.lantern.lit","keyframes":[{"time":0,"literal":false}]}],"links":[{"source":"control.power","target":"demo.lantern.glow","scale":10}],"events":[{"time":0.1,"name":"shine"}]}))
+    library.register_clip("pulse", clip)
+    library.register_graph("light", Garnet::SceneData::AnimGraphDocument.blank("pulse").graph)
+    entity = world.spawn(DemoLanternComponent.new, Garnet::SceneData::Animator.new(graph: "light"))
+    world.frame(0.2_f32)
+    entity[DemoLanternComponent].glow.should eq(8_f32)
+    entity[DemoLanternComponent].lit?.should be_false
+    entity[Garnet::SceneData::Animator].recent_events.map(&.name).should eq(["shine"])
+  end
+end

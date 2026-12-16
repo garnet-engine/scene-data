@@ -971,12 +971,6 @@ module Garnet::Editor
       )
       editor.editor_profile = profile
       editor.language_server_factory = Workspace.default_language_server unless capture_dir
-      # Reopen the last session; a scene named on the command line stays active.
-      editor.restore_session(activate: scene.nil?) unless capture_dir
-      # A Preview running when Rebuild Editor restarted the editor resumes.
-      editor.resume_preview unless capture_dir
-      ENV[CLI::EDITOR_BUILD_ERRORS_ENV]?.try { |log| editor.show_build_errors(log) unless log.empty? }
-      ENV["GARNET_EDITOR_MODE"]?.try { |mode_id| editor.set_mode(mode_id) if editor.plugins.mode?(mode_id) }
       # Engine and plugin code log with the standard `::Log`; their entries go
       # to the editor console (and its MCP server) as well as standard error.
       ::Log.setup do |config|
@@ -1119,6 +1113,13 @@ rescue
           end
           nil
         end
+
+        # Mode activation can create a sandbox immediately. Install its loaders first.
+        editor.restore_session(activate: scene.nil?) unless capture_dir
+        # A Preview running when Rebuild Editor restarted the editor resumes.
+        editor.resume_preview unless capture_dir
+        ENV[CLI::EDITOR_BUILD_ERRORS_ENV]?.try { |log| editor.show_build_errors(log) unless log.empty? }
+        ENV["GARNET_EDITOR_MODE"]?.try { |mode_id| editor.set_mode(mode_id) if editor.plugins.mode?(mode_id) }
 
         sync_world3d = ->(instance : SceneData::Instance, scene_time : Float32, editor_mode : Bool) do
           root = instance.root

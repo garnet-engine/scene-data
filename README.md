@@ -1424,6 +1424,38 @@ the curve editor, record a pose, and preview state transitions. The
 stage previews a model independently of Play. Saving, undoing and
 redoing operate on the active clip or graph.
 
+Use **+ Track** to search writable properties on registered live components.
+Numeric channels interpolate. A held key stores a typed JSON `literal` and
+switches at its key time. Use held keys for visibility, text, enums, asset
+IDs and structured values. The inspector checks the field's shape. References
+also need to exist on the playback target. The animator cannot key itself.
+Select a key to enter a time in seconds or frames. The clip's `frame_rate`
+(default 30) sets stepping and snapping, while saved key times use seconds.
+
+Choose **Drive…** on a numeric track and pick a target with the same channel
+count. For example, one glow track can also control light intensity.
+
+```json
+{"op":"set_link","source":"demo.lantern.glow","target":"garnet.light3d.intensity","scale":2.0,"offset":0.1}
+```
+
+Each output channel equals the source times scale plus offset. Links can
+branch or chain. Cycles, missing sources and duplicate writers fail the edit.
+Remove downstream links before deleting a driver. Links belong to the clip
+and resolve before layer mixing. They do not change unrelated scene values.
+
+In a controller, double-click a clip state to open its clip. Click an arrow
+to inspect rules in evaluation order. **Earlier** and **Later** reorder
+them across the layer. **Preview fade** pauses and samples the transition
+without consuming triggers. **Live** restores the evaluated pose. Play
+resumes the state machine. The Parameters panel separates temporary values
+from defaults. **Reset** restores the default and **Use live** saves it.
+
+Blend states use float parameters. Browse clips, set thresholds or XY
+positions and drag the preview to try weights. **Blend** mixes continuously,
+**Nearest** chooses one clip and **Sync phase** uses the first sample's
+cycle to align the chosen clip. The last two are useful for sprites.
+
 Attach `garnet.animator` to a scene node to use the result. Set `clip`
 to a clip asset reference or `graph` to a state machine. When both are
 present, the graph takes precedence. `autoplay`, `speed` and `loop` control
@@ -1439,7 +1471,8 @@ operation set. Every batch is atomic and one undo step; failures name the
 operation (`operations.N`) and carry domain codes (`unknown_track`,
 `unknown_key`, `unknown_marker`, `unknown_state`, `unknown_layer`, …).
 
-- Clips: `set_name`, `set_duration`, `set_loop`; tracks (`add_track`,
+- Clips support `set_name`, `set_duration`, `set_loop`, `set_frame_rate`,
+  `set_link`, `remove_link`, tracks (`add_track`,
   `set_track`, `rename_track`, `remove_track`); keys (`set_keyframe`,
   `remove_keyframe`, `set_pose_key` to key several tracks at one time,
   and `remove_keys`, `move_keys`, `scale_keys`, `set_easing`,
@@ -1453,7 +1486,8 @@ operation (`operations.N`) and carry domain codes (`unknown_track`,
   (`add_layer`, `set_layer`, `set_layer_mask`, `remove_layer`); states
   (`set_state`, `rename_state`, `set_initial_state`,
   `set_graph_node_position`, `remove_state`); transitions
-  (`add_transition`, `set_transition` by index, `remove_transition`).
+  (`add_transition`, `set_transition` by index, `move_transition` with `index`
+  and `to_index`, `remove_transition`).
 
 #### Domain error codes
 
@@ -1783,7 +1817,7 @@ tools:
 | `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
-| `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns the active state, playback time, and event count. |
+| `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns active state, playback time, normalized state time, transition audition, binding issues and event count. |
 | `get_schema` | JSON Schema of the project's scenes, of operations, of one data schema's assets or of data operations |
 | `get_overrides`, `apply_to_source` | A placed instance's overrides and the operations applying them would make; apply them to the source scene and inherit them back |
 | `create_variant` | Create a variant scene asset of a base scene, optionally starting from a placement's overrides |
