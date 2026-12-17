@@ -130,3 +130,28 @@ describe "the scene running in Preview" do
     end
   end
 end
+
+describe "Preview animation inspection" do
+  it "reads the running entity's own evaluator and releases its trace" do
+    with_preview do |editor, game|
+      graph = Garnet::Animation::AnimationGraph.new([] of Garnet::Animation::ParameterDef, [
+        Garnet::Animation::GraphLayer.new("base", "idle", [
+          Garnet::Animation::StateNode.new("idle", Garnet::Animation::StateMotion.clip("rest")),
+        ]),
+      ])
+      animator = Garnet::SceneData::Animator.new(graph: "live")
+      evaluator = Garnet::Animation::GraphEvaluator.new(graph, {"rest" => 1.0})
+      animator.state.evaluator = evaluator
+      game["rotor"] << animator
+      editor.inspect_animator("rotor", 3)["frames"].should eq(0)
+      evaluator.advance(0.25.seconds)
+      evaluator.advance(0.25.seconds)
+      first = editor.inspect_animator("rotor", index: 0)
+      first["trace"]["clocks"]["base"]["elapsed"].should eq(0.25)
+      first["trace"]["poses"][0]["state"].should eq("idle")
+      evaluator.state_time("base").should eq(0.5)
+      expect_raises(ArgumentError) { editor.inspect_animator("rotor", 601) }
+      editor.inspect_animator("rotor", 0)["frames"].should eq(0)
+    end
+  end
+end

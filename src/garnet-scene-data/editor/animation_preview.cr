@@ -64,6 +64,8 @@ module Garnet::Editor
     @last_applied_pose : SceneData::Transform3D = SceneData::Transform3D.new(position: V.new(0_f32, 0.6_f32, 0_f32))
     @staged_pose : SceneData::Transform3D? = nil
     @staged_properties = {} of Tuple(String, String) => Array(Float64)
+    getter diagnostics = Set(String).new
+    @rest_channels = {} of String => Array(Float64)
     @base_cache = {} of Tuple(UInt64, String) => SceneData::Registry::Values
     @subject_doc_revision : UInt64 = 0_u64
     @graph_revision_key : Tuple(String, UInt64, UInt64)? = nil
@@ -180,6 +182,8 @@ module Garnet::Editor
       @target_components = components.dup
       @staged_pose = nil
       @staged_properties.clear
+      @rest_channels.clear
+      @diagnostics.clear
       @base_cache.clear
       rebuild_subject_on_stage
     end
@@ -203,6 +207,8 @@ module Garnet::Editor
 
     private def rebuild_subject_on_stage : Nil
       if stage = @stage
+        @rest_channels.clear
+        @diagnostics.clear
         @base_cache.clear
         @subject_mesh_applied = nil
         @floor_mesh_applied = nil
@@ -328,6 +334,7 @@ module Garnet::Editor
           entity,
           {"#{comp_id}.#{field_key}" => values},
           registry,
+          diagnostics: @diagnostics,
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )
@@ -438,8 +445,33 @@ module Garnet::Editor
       eval.current_state(layer_name)
     end
 
+    def self.parameter_value(params : A::ParameterSet, param : A::ParameterDef)
+      case param.kind
+      when .float? then params.float(param.name)
+      when .int?   then params.int(param.name)
+      when .bool?  then params.bool(param.name)
+      else              params.triggered?(param.name)
+      end
+    end
+
+    def reviewed_clock(name : String) : A::LayerClock?
+      trace_frame.try(&.clocks[name]?) if @review_index
+    end
+
+    def displayed_events : Array(LoggedEvent)
+      return @event_log unless @review_index
+      frame = trace_frame || return [] of LoggedEvent
+      frame.events.map do |event|
+        LoggedEvent.new(event.time, event_label(event), "#{event.layer}/#{event.state}", event.data.try(&.to_json) || event.payload)
+      end
+    end
+
+    def displayed_parameters : A::ParameterSet?
+      @review_index ? trace_frame.try(&.parameters) : @evaluator.try(&.parameters)
+    end
+
     def outgoing_state(layer_name : String) : String?
-      return if @review_index
+      return reviewed_clock(layer_name).try(&.outgoing) if @review_index
       eval = @evaluator || return
       return unless eval.graph.layers.any?(&.name.==(layer_name))
       eval.outgoing_state(layer_name)
@@ -448,6 +480,7 @@ module Garnet::Editor
     def transition_progress(layer_name : String) : Float64?
       eval = @evaluator || return
       return unless eval.graph.layers.any?(&.name.==(layer_name))
+      return reviewed_clock(layer_name).try(&.progress) if @review_index
       eval.transition_progress(layer_name)
     end
 
@@ -663,6 +696,7 @@ module Garnet::Editor
     end
 
     private def apply_clip_pose(clip : A::PropertyClip, time : Float64) : Nil
+      @diagnostics.clear
       sampled = sampled_properties(clip, time)
       stage = @stage
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
@@ -673,6 +707,7 @@ module Garnet::Editor
           sampled,
           stage.registry,
           held: held,
+          diagnostics: @diagnostics,
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )
@@ -684,7 +719,7 @@ module Garnet::Editor
 
     private def apply_graph_pose(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Nil
       stage = @stage
-      layers = (@review_index ? trace_frame.try(&.poses) : nil) || eval.evaluate
+      layers = (@review_index ? trace_frame.try(&.poses.dup) : nil) || eval.evaluate
       if request = @audition
         name, index, progress = request
         if layer_idx = eval.graph.layers.index(&.name.==(name))
@@ -693,7 +728,9 @@ module Garnet::Editor
           end
         end
       end
-      merged, held = SceneData::PropertyMixer.sample(layers, clips, direction)
+      @diagnostics.clear
+      subject = stage.try(&.instance).try(&.[SUBJECT_ID]?)
+      merged, held = SceneData::PropertyMixer.sample(layers, clips, direction, rest: @rest_channels, entity: subject, registry: stage.try(&.registry), cache: @base_cache)
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         prepare_subject(stage, entity, held)
         SceneData::AnimationBinding.apply_samples(
@@ -701,6 +738,7 @@ module Garnet::Editor
           merged,
           stage.registry,
           held: held,
+          diagnostics: @diagnostics,
           base_cache: @base_cache,
           entities: stage.instance.try(&.entities),
         )

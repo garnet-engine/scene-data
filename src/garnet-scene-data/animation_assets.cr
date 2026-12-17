@@ -522,7 +522,7 @@ module Garnet::SceneData
     OPERATIONS = %w[set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
       set_state rename_state set_initial_state set_graph_node_position remove_state add_transition set_transition
       move_transition remove_transition replace_document]
-    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase]
+    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase sync_marker]
 
     private alias F = AnimationFields
     private alias A = Animation

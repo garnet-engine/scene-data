@@ -196,3 +196,53 @@ describe Garnet::SceneData::PropertyMixer do
     player.evaluator.try(&.history.last.poses.first.to_samples.first.clip).should eq("swim")
   end
 end
+
+describe Garnet::SceneData::PropertyMixer do
+  it "weights the first layer from authored channels and releases missing channels after fading" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    world = Garnet::World.new
+    entity = world.spawn(Garnet::Scene::Components::Transform3D.new(position: Garnet::Math::Vec3.new(0_f32, 2_f32, 0_f32)))
+    path = "garnet.transform3d.y"
+    clips = {"high" => Garnet::Animation::PropertyClip.new("high", 1.0, tracks: [
+      Garnet::Animation::PropertyTrack.new(path, [Garnet::Animation::PropertyKeyframe.new(0.0, [10.0])]),
+    ])}
+    sample = Garnet::Animation::ClipSample.new("high", 0.0, 1_f32, true)
+    empty = [] of Garnet::Animation::ClipSample
+    rest = {} of String => Array(Float64)
+    cache = {} of Tuple(UInt64, String) => Garnet::SceneData::Registry::Values
+    [0_f32, 0_f32, 0.5_f32, 1_f32].zip([6.0, 6.0, 4.0, 2.0]).each do |alpha, expected|
+      layer = Garnet::Animation::LayerEvaluation.new("base", "idle", 0.5_f32, false, nil, [sample], empty, alpha)
+      values, _ = Garnet::SceneData::PropertyMixer.sample([layer], clips, rest: rest, entity: entity, registry: registry, cache: cache)
+      values[path].first.should eq(expected)
+      Garnet::SceneData::AnimationBinding.apply_samples(entity, values, registry)
+    end
+    rest.should be_empty
+    issues = Set(String).new
+    Garnet::SceneData::AnimationBinding.apply_samples(entity, {"absent/position" => [1.0, 2.0, 3.0], "unknown.field" => [1.0]}, registry, diagnostics: issues)
+    issues.should contain("absent/position · Missing target absent")
+    issues.should contain("unknown.field · Unknown component")
+  end
+end
+
+describe "Typed animation cues" do
+  it "validates without dispatch in previews and delivers only freshly crossed valid events" do
+    registry = Garnet::SceneData::Registry.new
+    received = [] of Int32
+    registry.on_animation_cue("sound", "step", Int32) { |_, _, value| received << value }
+    cue = Garnet::Animation::ClipEvent.new(0.1, "step", receiver: "sound", data: JSON.parse("42"))
+    registry.route_animation_cue(Garnet::Animation::FiredEvent.from_event("clip", "walk", cue)).should be_nil
+    received.should be_empty
+    world = Garnet::World.new
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    clip = Garnet::Animation::PropertyClip.new("walk", 1.0, events: [cue, cue.copy_with(time: 0.2, data: JSON.parse("true"))])
+    world.resource(Garnet::SceneData::AnimationLibrary).register_clip("walk", clip)
+    entity = world.spawn(Garnet::SceneData::Animator.new(clip: "walk"))
+    world.frame(0.3_f32)
+    animator = entity[Garnet::SceneData::Animator]
+    animator.state.diagnostics.first.should contain("sound.step expected Int32")
+    animator.pause
+    world.frame(0.3_f32)
+    received.should eq([42])
+  end
+end

@@ -103,17 +103,22 @@ class Garnet::Editor::Workspace
     [
       tool("control_animation", "Controls the Animation mode: opens a clip or state machine, sets the preview 3D model, " \
                                 "switches Dopesheet/Curves or dock panels, scrubs/plays/pauses, selects a keyframe, or drives live graph parameters.",
-        {"reference"   => {"type" => "string", "description" => "Animation clip or graph asset id/path to open"},
-         "direction"   => {"type" => "string", "description" => "Named sprite direction"},
-         "trace_frame" => {"type" => "integer", "description" => "Inspect retained graph sample by zero-based index, or -1 for live"},
-         "model"       => {"type" => "string", "description" => "3D model asset path for the sandbox preview (empty string resets to default box)"},
-         "sub_view"    => {"enum" => ["dopesheet", "curves"], "description" => "Clip editor sub-view"},
-         "panel"       => {"enum" => ["animations", "parameters", "stage", "timeline", "inspector", "events"], "description" => "Dock panel tab to select"},
-         "playing"     => {"type" => "boolean", "description" => "Play or pause preview playback"},
-         "time"        => {"type" => "number", "description" => "Scrub clip playhead to this time in seconds"},
-         "select_key"  => {"type" => "object", "properties" => {"path" => {"type" => "string"}, "time" => {"type" => "number"}},
+        {"preview_node"   => {"type" => "string", "description" => "Inspect a running Scenes Preview animator by node id instead of the sandbox"},
+         "trace_capacity" => {"type" => "integer", "description" => "With preview_node, record up to 600 updates, 0 to stop"},
+         "reference"      => {"type" => "string", "description" => "Animation clip or graph asset id/path to open"},
+         "direction"      => {"type" => "string", "description" => "Named sprite direction"},
+         "trace_frame"    => {"type" => "integer", "description" => "Inspect retained graph sample by zero-based index, or -1 for live"},
+         "model"          => {"type" => "string", "description" => "3D model asset path for the sandbox preview (empty string resets to default box)"},
+         "sub_view"       => {"enum" => ["dopesheet", "curves"], "description" => "Clip editor sub-view"},
+         "panel"          => {"enum" => ["animations", "parameters", "stage", "timeline", "inspector", "events"], "description" => "Dock panel tab to select"},
+         "playing"        => {"type" => "boolean", "description" => "Play or pause preview playback"},
+         "time"           => {"type" => "number", "description" => "Scrub clip playhead to this time in seconds"},
+         "select_key"     => {"type" => "object", "properties" => {"path" => {"type" => "string"}, "time" => {"type" => "number"}},
                           "description" => "Select a keyframe in the active clip"},
          "parameters" => {"type" => "object", "description" => "Map of state-machine parameter name => value to drive live"}}) do |args, reply|
+        if node = args["preview_node"]?.try(&.as_s)
+          next reply.call(MCP::Reply.json(inspect_animator(node, args["trace_capacity"]?.try(&.as_i), args["trace_frame"]?.try(&.as_i))))
+        end
         anim = animation_mode?
         next reply.call(MCP::Reply.failure("Animation mode is not registered")) unless anim
         apply_animation_control(anim, args)

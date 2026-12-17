@@ -72,12 +72,12 @@ module Garnet::Editor
       active = preview.active_state(layer.name)
       return "Inactive source" if rule.from && rule.from != active
       return "Already active" if !rule.from && rule.to == active
-      if blocked = rule.conditions.find { |cond| !cond.satisfied?(eval.parameters) }
+      if blocked = rule.conditions.find { |cond| !cond.satisfied?(preview.displayed_parameters || eval.parameters) }
         return "Waiting for #{blocked.parameter}" if blocked.op.trigger?
         operator = {"eq" => "=", "neq" => "!=", "gt" => ">", "gte" => ">=", "lt" => "<", "lte" => "<="}
         return "Waiting for #{blocked.parameter} #{operator[blocked.op.wire_name]} #{blocked.to_json_any["value"]?}"
       end
-      return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time && eval.normalized_time(layer.name) < rule.exit_time
+      return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time && (preview.reviewed_clock(layer.name).try(&.normalized) || eval.normalized_time(layer.name)) < rule.exit_time
       last_route_status(preview, layer, active, rule)
     end
 
@@ -188,6 +188,13 @@ module Garnet::Editor
       line << action_button(font, "Sync phase", marked: rule.sync_phase) { commit.call("sync_phase", JSON::Any.new(!rule.sync_phase)) }
       line << action_button(font, "Interruptible", marked: rule.interruptible) { commit.call("interruptible", JSON::Any.new(!rule.interruptible)) }
       box << line
+      contact = row
+      contact << text_label(font, "Sync marker", muted: true)
+      _, input = text_input(font, rule.sync_marker || "", grow: 1_f32, name: "Shared marker name", test_id: "anim-sync-marker:#{idx}") do |name|
+        commit.call("sync_marker", JSON::Any.new(name.strip.presence)) unless name.strip.presence == rule.sync_marker
+      end
+      contact << input
+      box << contact
       easing = row(wrap: true)
       {"Linear" => "linear", "In" => "ease_in", "Out" => "ease_out", "In / Out" => "ease_in_out"}.each do |title, value|
         easing << action_button(font, title, marked: rule.easing == value, test_id: "anim-fade-#{value}:#{idx}") { commit.call("easing", JSON::Any.new(value)) }
@@ -215,6 +222,10 @@ module Garnet::Editor
         end
         nav << action_button(font, "Live", marked: preview.review_index.nil?) { preview.review(nil); cb.on_param_changed.call }
         card << nav
+        card << text_label(font, "Graph update · #{(frame.advance_ns / 1000.0).round(1)} µs", muted: true)
+        frame.events.each do |event|
+          card << text_label(font, "#{event.layer} · #{event.name} (#{event.phase})", color: ACCENT)
+        end
         frame.poses.each do |pose|
           card << text_label(font, "#{pose.layer} / #{pose.state}", muted: true)
           pose.to_samples.each do |sample|
