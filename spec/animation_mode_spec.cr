@@ -331,7 +331,14 @@ describe "Animation mode" do
       ws.frame(1280_f32, 820_f32)
       mode.preview.active_state("base").should eq "run"
       mode.preview.audition.should be_nil
+      eval.set_float("speed", 0.0)
+      eval.advance(0.3.seconds)
       mode.preview.review(0)
+      mode.preview_state_json["trace"]["parameters"]["speed"].as_f.should eq(1.0)
+      mode.preview_state_json["time"].as_f.should eq(eval.history.first.clocks["base"].elapsed.round(4))
+      mode.preview.displayed_parameters.try(&.float("speed")).should eq(1.0)
+      mode.set_parameter("speed", JSON::Any.new(2.0)).should be_false
+      mode.preview.displayed_events.size.should eq(eval.history.first.events.size)
       mode.preview.playing?.should be_false
       mode.preview_state_json["trace"]["decisions"][0]["reason"].should eq("taken")
       mode.preview.review(nil)
@@ -385,5 +392,25 @@ describe "Animation mode" do
       ws.close
       FileUtils.rm_rf(dir)
     end
+  end
+end
+
+describe Garnet::Editor::AnimationInspector::SpriteHandles do
+  it "converts mirrored and letterboxed pointer drags to undoable frame replacements" do
+    frame = Garnet::Animation::SpriteFrame.new(0, 0.1, anchors: {"hand" => {0.2, 0.5}}, hitboxes: {"body" => {0.25, 0.25, 0.5, 0.5}})
+    pose = Garnet::Animation::SpritePose.new("sheet", 1, 1, 0, frame, 0, true)
+    handles = Garnet::Editor::AnimationInspector::SpriteHandles.new(pose)
+    handles.layout(200, 120, 100, 100)
+    handles.pick(130, 60).should be_true
+    handles.move(120, 70)
+    (handles.finish || fail "Missing drag result").anchors["hand"][0].should be_close(0.3, 1e-8)
+    handles.finish.should be_nil
+    handles.pick(75, 35).should be_true
+    handles.move(60, 20)
+    (handles.finish || fail "Missing drag result").hitboxes["body"][2].should be_close(0.65, 1e-8)
+    frame.hitboxes["body"][2].should eq(0.5)
+    handles.pick(100, 110).should be_true
+    handles.move(125, 85)
+    (handles.finish || fail "Missing drag result").pivot.should eq({0.25, 0.75})
   end
 end

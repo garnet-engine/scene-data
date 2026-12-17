@@ -65,7 +65,7 @@ module Garnet::Editor
           save.call(data.merge({"samples" => JSON::Any.new(items)}))
         end
       }
-      weights = cb.preview.evaluator.try { |eval| motion.evaluate(eval.parameters) } || [] of A::ClipWeight
+      weights = cb.preview.displayed_parameters.try { |params| motion.evaluate(params) } || [] of A::ClipWeight
       samples.each_with_index do |sample, index|
         name = sample["clip"].as_s
         weight = weights.select(&.clip.==(name)).sum(&.weight)
@@ -113,6 +113,7 @@ module Garnet::Editor
 
     private def blend_surface(card, font, data, cb) : Nil
       eval = cb.preview.evaluator || return
+      params = cb.preview.displayed_parameters || eval.parameters
       px = (data["parameter"]? || data["parameter_x"]).as_s
       py = data["parameter_y"]?.try(&.as_s)
       points = data["samples"].as_a.map { |sample| {(sample["threshold"]? || sample["x"]).as_f, sample["y"]?.try(&.as_f) || 0.0} }
@@ -131,8 +132,8 @@ module Garnet::Editor
           cy = py ? height - 8 - (height - 16) * (y - bottom) / dy : height / 2
           canvas.fill(Garnet::Vector::Path.circle(cx, cy, 6.0), MUTED)
         end
-        cx = 8 + (width - 16) * ((eval.parameters.float(px) - left) / dx).clamp(0.0, 1.0)
-        cy = py ? height - 8 - (height - 16) * ((eval.parameters.float(py) - bottom) / dy).clamp(0.0, 1.0) : height / 2
+        cx = 8 + (width - 16) * ((params.float(px) - left) / dx).clamp(0.0, 1.0)
+        cy = py ? height - 8 - (height - 16) * ((params.float(py) - bottom) / dy).clamp(0.0, 1.0) : height / 2
         canvas.fill(Garnet::Vector::Path.circle(cx, cy, 4.0), ACCENT)
       end
       pad << U::Interactive.new
@@ -142,6 +143,7 @@ module Garnet::Editor
     end
 
     private def bind_surface(pad, eval, px, py, left, bottom, dx, dy, cb) : Nil
+      return if cb.preview.review_index
       state = pad[U::Interactive].state
       {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
         state.on(kind) do |event|
@@ -226,7 +228,7 @@ module Garnet::Editor
         cb.apply_graph_ops.call([JSON.parse({op: "set_state", layer: layer.name, name: state.name, motion: motion}.to_json)])
       end
 
-      def paint(canvas, w, h, eval)
+      def paint(canvas, w, h, params)
         @width = {w.to_f64 - 32, 1.0}.max
         @height = {h.to_f64 - 32, 1.0}.max
         11.times do |i|
@@ -239,8 +241,8 @@ module Garnet::Editor
           canvas.fill(Garnet::Vector::Path.circle(sx, sy, 7), index == @dragging ? ACCENT : FG)
           canvas.fill(Garnet::Vector::Path.circle(sx, sy, 4), INPUT_BG)
         end
-        if eval
-          sx, sy = screen(eval.parameters.float(px), py.try { |key| eval.parameters.float(key) } || 0.0)
+        if params
+          sx, sy = screen(params.float(px), py.try { |key| params.float(key) } || 0.0)
           canvas.fill(Garnet::Vector::Path.circle(sx, sy, 4), ACCENT)
         end
       end
@@ -250,19 +252,19 @@ module Garnet::Editor
       plot = BlendPlot.new(state.motion.to_json_any.as_h, snap)
       slot << text_label(font, "#{plot.px}  #{plot.py}    ·    Drag a sample to move it or drag empty space to preview", muted: true)
       pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32), background: INPUT_BG))
-      pad << U::ContentPaint.new { |canvas, width, height| plot.paint(canvas, width, height, cb.preview.evaluator) }
+      pad << U::ContentPaint.new { |canvas, width, height| plot.paint(canvas, width, height, cb.preview.displayed_parameters) }
       pad << U::Interactive.new
       pad << U::Semantics.new(:slider, "Blend samples", test_id: "anim-sample-plot")
       input = pad[U::Interactive].state
       input.on(:pointer_down) do |event|
         if point = event.local_position
           plot.begin_drag(point)
-          plot.update(point, cb.preview.evaluator) unless plot.dragging
+          plot.update(point, cb.preview.review_index ? nil : cb.preview.evaluator) unless plot.dragging
         end
       end
       input.on(:pointer_move) do |event|
         if input.pressed? && (point = event.local_position)
-          plot.update(point, cb.preview.evaluator)
+          plot.update(point, cb.preview.review_index ? nil : cb.preview.evaluator)
         end
       end
       input.on(:pointer_up) do |event|

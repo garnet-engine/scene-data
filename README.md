@@ -1952,3 +1952,28 @@ The worker must send a `ready` event before it can be used.
 - In a game call `animator.face("left")` for directional sprites,
   `animator.override_motions({"walk" => "walk_heavy"})` to remap clips
   per actor, and `animator.record(120)` for opt-in evaluator history.
+
+### Diagnosing animation playback
+
+A weighted numeric layer starts from the target's original values. Missing
+tracks fade back to the underlying layer or original value. Inspect
+`animator.state.diagnostics` for unresolved targets and rejected writes.
+
+Set **Sync marker** to a shared clip marker to align contacts during fades.
+Pause and select **Prev** in Playback history to see recorded inputs, clocks,
+events and graph update cost. **Live** returns to the current evaluator.
+On sprite sheets, drag the pivot, anchors or opposite box corners. A drag
+commits one undoable frame edit on release, including in mirrored directions.
+
+Register event handlers on the same registry used by AnimatorPlugin.
+For example, `registry.on_animation_cue("audio", "footstep", Int32) { |entity, event, surface| play_step(entity, surface) }`
+accepts an integer JSON payload. The event inspector lists registered names
+and validates data without running handlers. Only ECS playback dispatches
+events. Unaddressed events remain available via `recent_events`.
+
+In Scenes Preview, select an animated node in Runtime and choose **Trace animation**
+to retain the last 120 graph updates. **Stop trace** releases those frames.
+Agents can use `control_animation` with `preview_node` and optional
+`trace_capacity` (0–600) or a zero-based `trace_frame`. This reads the running
+entity without seeking it or changing the sandbox. Frame indices count from
+the oldest retained update. Pause Preview before comparing indices.

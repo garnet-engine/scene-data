@@ -24,9 +24,9 @@ module Garnet::Editor
         preview.onion_skin = !preview.onion_skin?
         cb.on_param_changed.call
       end
-      line << text_label(font, "Pivot & shapes", muted: true) if preview.onion_skin? || !pose.frame.anchors.empty? || !pose.frame.hitboxes.empty?
+      line << text_label(font, "Drag handles", muted: true)
       card << line
-      return if !preview.onion_skin? && pose.frame.anchors.empty? && pose.frame.hitboxes.empty?
+      drag = SpriteHandles.new(pose)
       pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(148_f32), shrink: 0_f32), background: INPUT_BG, clip: true))
       pad << U::ContentPaint.new do |canvas, width, height|
         if region = preview.sprite_region(pose.frame.column)
@@ -34,11 +34,114 @@ module Garnet::Editor
           w, h = region.width * scale, region.height * scale
           canvas.save do
             canvas.translate((width - w) / 2, (height - h) / 2)
-            paint_sheet(canvas, preview, sheet, pose, w, h)
+            drag.layout(width, height, w, h)
+            paint_sheet(canvas, preview, sheet, pose.copy_with(frame: drag.frame), w, h)
+          end
+        end
+      end
+      pad << U::Interactive.new
+      pad << U::Semantics.new(:image, "Sprite pivot, anchors and bounds", test_id: "anim-sprite-handles")
+      input = pad[U::Interactive].state
+      input.on(:pointer_down) do |event|
+        if point = event.local_position
+          preview.pause if drag.pick(point[0], point[1])
+        end
+      end
+      input.on(:pointer_move) do |event|
+        if input.pressed? && (point = event.local_position)
+          drag.move(point[0], point[1])
+        end
+      end
+      input.on(:pointer_up) do |event|
+        if frame = drag.finish
+          event.defer do
+            edited = A::SpriteSequence.from_json(sheet.to_json)
+            edited.frames[pose.index] = frame
+            store_sheet(cb, edited)
           end
         end
       end
       card << pad
+    end
+
+    # Work in unmirrored cell coordinates. Only pointer-up edits the document.
+    class SpriteHandles
+      getter frame : A::SpriteFrame
+      @width = 0.0
+      @height = 0.0
+      @left = 0.0
+      @top = 0.0
+      @selected : Tuple(Symbol, String)?
+
+      def initialize(@pose : A::SpritePose)
+        @frame = @pose.frame
+      end
+
+      def layout(width, height, w, h)
+        @left = (width - w).to_f64 / 2
+        @top = (height - h).to_f64 / 2
+        @width = w.to_f64
+        @height = h.to_f64
+      end
+
+      def pick(x, y) : Bool
+        @selected = nil
+        return false unless @width > 0 && @height > 0
+        @frame = @pose.frame
+        handles = [{:pivot, "", @frame.pivot}]
+        @frame.anchors.each { |name, point| handles << {:anchor, name, point} }
+        @frame.hitboxes.each do |name, rect|
+          l, t, w, h = rect
+          handles << {:start, name, {@pose.mirror ? l + w : l, t}}
+          handles << {:end, name, {@pose.mirror ? l : l + w, t + h}}
+        end
+        best = 81.0
+        handles.each do |kind, name, point|
+          px = @pose.mirror ? 1.0 - point[0] : point[0]
+          distance = (x - @left - px * @width) ** 2 + (y - @top - point[1] * @height) ** 2
+          next unless distance < best
+          best = distance
+          @selected = {kind, name}
+        end
+        !@selected.nil?
+      end
+
+      def move(x, y)
+        kind, name = @selected || return
+        u = ((x - @left) / @width).clamp(0.0, 1.0)
+        u = 1.0 - u if @pose.mirror
+        v = ((y - @top) / @height).clamp(0.0, 1.0)
+        source = @pose.frame
+        @frame = case kind
+                 when :pivot  then source.copy_with(pivot: {u, v})
+                 when :anchor then source.copy_with(anchors: source.anchors.merge({name => {u, v}}))
+                 else
+                   rect = resize(source.hitboxes[name], kind == :start, u, v)
+                   source.copy_with(hitboxes: source.hitboxes.merge({name => rect}))
+                 end
+      end
+
+      private def resize(rect, start, u, v)
+        l, t, w, h = rect
+        r, b = l + w, t + h
+        if start != @pose.mirror
+          l = {u, r - 0.001}.min
+        else
+          r = {u, l + 0.001}.max
+        end
+        if start
+          t = {v, b - 0.001}.min
+        else
+          b = {v, t + 0.001}.max
+        end
+        {l, t, r - l, b - t}
+      end
+
+      def finish : A::SpriteFrame?
+        return unless @selected
+        @selected = nil
+        @frame unless @frame == @pose.frame
+      end
     end
 
     private def paint_sheet(canvas, preview, sheet, pose, w, h)
@@ -54,6 +157,9 @@ module Garnet::Editor
       paint_cell(canvas, preview, pose, pose.pivot, w, h, Garnet::Color::WHITE)
       pose.frame.hitboxes.each_key do |name|
         if rect = pose.hitbox(name)
+          {0, 1}.each do |corner|
+            canvas.fill(Garnet::Vector::Path.circle((rect[0] + corner * rect[2]) * w, (rect[1] + corner * rect[3]) * h, 3), ACCENT)
+          end
           canvas.stroke(Garnet::Vector::Path.rect(rect[0]*w, rect[1]*h, rect[2]*w, rect[3]*h), ACCENT, Garnet::Vector::Stroke.new(width: 1.5))
         end
       end

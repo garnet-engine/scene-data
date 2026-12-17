@@ -149,10 +149,55 @@ class Garnet::Editor::Workspace
     controls << button("Step", enabled: viewport.paused?, test_id: "runtime-step") { viewport.step }
     controls << button("Keep Values", variant: :quiet, enabled: !selection.nil?, test_id: "runtime-keep") { keep_runtime_values }
     panel << controls
+    if (id = selection) && (target = game[id]?) && !target.dead? && (animator = target[D::Animator]?)
+      runtime_animation(panel, controls, id, animator)
+    end
     columns = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, gap: 12_f32)))
     columns << build_runtime_systems_column(schedule)
     columns << build_runtime_entities_column(game)
     panel << columns
+  end
+
+  def inspect_animator(id : String, capacity : Int32? = nil, index : Int32? = nil) : JSON::Any
+    entity = viewport.game.try(&.[id]?) || raise ArgumentError.new("No running Preview node #{id}")
+    raise ArgumentError.new("Removed Preview node #{id}") if entity.dead?
+    animator = entity[D::Animator]? || raise ArgumentError.new("No animator on #{id}")
+    configure_trace(animator, capacity) if capacity
+    evaluator = animator.evaluator
+    history = evaluator.try(&.history)
+    if index && index != -1 && (index < 0 || !history.try(&.[index]?))
+      raise ArgumentError.new("Unknown Preview animation frame")
+    end
+    frame = index && index >= 0 ? history.try(&.[index]?) : history.try(&.last?)
+    trace = frame.try { |entry| AnimationMode.trace_data(entry, evaluator, index) }
+    JSON.parse({node: id, graph: animator.graph, clip: animator.clip, playing: animator.playing?,
+                capacity: animator.state.trace_capacity, frames: history.try(&.size) || 0,
+                issues: animator.state.diagnostics.to_a, trace: trace}.to_json)
+  end
+
+  private def configure_trace(animator, capacity)
+    raise ArgumentError.new("Trace capacity must be 0–600") unless capacity.in?(0..600)
+    animator.record(capacity) unless capacity == animator.state.trace_capacity
+    @runtime_seen = nil
+  end
+
+  private def runtime_animation(panel, controls, id, animator)
+    recording = animator.state.trace_capacity > 0
+    unless animator.graph.empty?
+      controls << button(recording ? "Stop trace" : "Trace animation", marked: recording, test_id: "runtime-anim-trace") do
+        inspect_animator(id, recording ? 0 : 120)
+      end
+    end
+    line = animator.clip
+    if evaluator = animator.evaluator
+      line = evaluator.graph.layers.map { |layer| "#{layer.name} / #{evaluator.current_state(layer.name)}" }.join(" · ")
+      if frame = evaluator.history.last?
+        line += " · #{(frame.advance_ns / 1000.0).round(1)} µs"
+        frame.decisions.find(&.taken?).try { |decision| line += " · #{decision.from} → #{decision.to}" }
+      end
+    end
+    animator.state.diagnostics.first?.try { |issue| line += " · #{issue}" }
+    panel << label("#{id} · #{line}", size: 12_f32)
   end
 
   private def build_runtime_systems_column(schedule : Garnet::Schedule) : Entity

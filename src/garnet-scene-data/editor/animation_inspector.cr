@@ -919,6 +919,10 @@ module Garnet::Editor
         cb.apply_graph_ops.call([op("remove_parameter", {"name" => JSON::Any.new(pname)})])
       end
       container << header
+      if preview.review_index && (params = preview.displayed_parameters)
+        container << text_label(font, "Recorded · #{AnimationPreview.parameter_value(params, param)}", color: ACCENT)
+        return container
+      end
       container << build_parameter_live_control(font, param, preview, cb)
       parameter_filter(container, font, param, cb) if param.kind.float?
       container << defaults_row(font, param, preview, cb) unless param.kind.trigger?
@@ -1244,7 +1248,7 @@ module Garnet::Editor
     ) : Nil
       transition.conditions.each_with_index do |cond, cidx|
         crow = row(gap: 4_f32)
-        passed = cb.preview.evaluator.try { |eval| cond.satisfied?(eval.parameters) }
+        passed = cb.preview.displayed_parameters.try { |params| cond.satisfied?(params) }
         crow << text_label(font, "#{passed ? "Pass" : "Waiting"} · #{cond.parameter}", size: 11_f32, color: passed ? ACTIVE_GRN : MUTED)
         crow << spacer
         crow << icon_button(AnimationIcons::CLOSE_X, "Remove condition", size: 22_f32, icon_size: 9_f32, color: :destructive) do
@@ -1290,12 +1294,14 @@ module Garnet::Editor
     # --- Event Log Card -------------------------------------------------------
 
     def build_event_log_card(font : Garnet::Text::FontFamily, preview : AnimationPreview, cb : Callbacks) : Entity
-      section_card(font, "Event Log (#{preview.event_log.size})", cb) do |card|
-        if preview.event_log.empty?
-          card << text_label(font, "Play or scrub forward to log events", size: 11_f32, muted: true)
+      events = preview.displayed_events
+      title_text = preview.review_index ? "Frame events" : "Event Log"
+      section_card(font, "#{title_text} (#{events.size})", cb) do |card|
+        if events.empty?
+          card << text_label(font, preview.review_index ? "No events in this frame" : "Play or scrub forward to log events", size: 11_f32, muted: true)
         else
-          card << action_button(font, "Clear", test_id: "anim-clear-events") { cb.on_clear_events.call }
-          preview.event_log.reverse_each do |entry|
+          card << action_button(font, "Clear", test_id: "anim-clear-events") { cb.on_clear_events.call } unless preview.review_index
+          events.reverse_each do |entry|
             title = row(gap: 6_f32)
             title << icon_glyph(AnimationIcons::MARKER_NEXT, size: 14_f32, color: ACCENT)
             title << flex_label(font, entry.name)

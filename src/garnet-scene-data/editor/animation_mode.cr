@@ -460,6 +460,7 @@ module Garnet::Editor
     end
 
     def set_parameter(name : String, value : JSON::Any) : Bool
+      return false if @preview.review_index
       doc = active_graph_doc || return false
       param = doc.graph.parameters.find(&.name.==(name)) || return false
       @preview.tick_graph(@active_reference || "", doc.revision, doc.graph, context.workspace.animation_library)
@@ -497,14 +498,15 @@ module Garnet::Editor
 
     def preview_state_json : JSON::Any
       evaluator = @preview.evaluator if active_graph_doc && @preview.active_state(@active_layer)
-      time = evaluator.try(&.state_time(@active_layer)) || @playhead.time
+      clock = @preview.reviewed_clock(@active_layer)
+      time = clock.try(&.elapsed) || evaluator.try(&.state_time(@active_layer)) || @playhead.time
       JSON::Any.new({
         "reference"       => optional_json(@active_reference),
         "model"           => optional_json(@preview.model_asset),
         "playing"         => JSON::Any.new(@preview.playing?),
         "looping"         => JSON::Any.new(@preview.looping?),
         "time"            => JSON::Any.new(time.round(4)),
-        "normalized_time" => JSON::Any.new(evaluator.try(&.normalized_time(@active_layer))),
+        "normalized_time" => JSON::Any.new(clock.try(&.normalized) || evaluator.try(&.normalized_time(@active_layer))),
         "trace"           => trace_json,
         "direction"       => JSON::Any.new(@preview.direction),
         "audition"        => JSON.parse(@preview.audition.to_json),
@@ -513,20 +515,28 @@ module Garnet::Editor
         "active_layer"    => JSON::Any.new(@active_layer),
         "active_state"    => optional_json(@preview.active_state(@active_layer)),
         "outgoing_state"  => optional_json(@preview.outgoing_state(@active_layer)),
-        "events"          => JSON::Any.new(@preview.event_log.size.to_i64),
+        "events"          => JSON::Any.new((@preview.review_index ? @preview.trace_frame.try(&.events.size) || 0 : @preview.event_log.size).to_i64),
       })
     end
 
     private def trace_json : JSON::Any
       frame = @preview.trace_frame || return JSON::Any.new(nil)
+      AnimationMode.trace_data(frame, @preview.evaluator, @preview.review_index)
+    end
+
+    def self.trace_data(frame : A::TraceFrame, evaluator : A::GraphEvaluator?, index : Int32?) : JSON::Any
       decisions = frame.decisions.map do |decision|
         {layer: decision.layer, index: decision.index, from: decision.from, to: decision.to, reason: decision.reason}
       end
       poses = frame.poses.map do |pose|
-        {layer: pose.layer, state: pose.state, alpha: pose.blend_alpha,
+        {layer: pose.layer, state: pose.state, alpha: pose.blend_alpha, weight: pose.weight, additive: pose.additive,
+         outgoing: pose.from_samples.try(&.map { |sample| {clip: sample.clip, time: sample.time, weight: sample.weight} }),
          samples: pose.to_samples.map { |sample| {clip: sample.clip, time: sample.time, weight: sample.weight} }}
       end
-      JSON.parse({index: @preview.review_index, time: frame.time, decisions: decisions, poses: poses}.to_json)
+      parameters = evaluator.try(&.graph.parameters).try(&.to_h { |param| {param.name, AnimationPreview.parameter_value(frame.parameters, param)} })
+      events = frame.events.map { |event| {name: event.name, phase: event.phase, state: event.state, layer: event.layer, receiver: event.receiver, time: event.time} }
+      clocks = frame.clocks.transform_values { |clock| {elapsed: clock.elapsed, normalized: clock.normalized, outgoing: clock.outgoing, progress: clock.progress} }
+      JSON.parse({index: index, clocks: clocks, time: frame.time, decisions: decisions, poses: poses, parameters: parameters, events: events, advance_ns: frame.advance_ns}.to_json)
     end
 
     private def optional_json(value : String?) : JSON::Any
@@ -1287,9 +1297,9 @@ module Garnet::Editor
       slot = @params_slot || return
       graph_doc = active_graph_doc
       key = if graph_doc
-              eval_vals = @preview.evaluator.try do |eval|
+              eval_vals = @preview.displayed_parameters.try do |params|
                 graph_doc.graph.parameters.map do |param|
-                  {param.name, eval.parameters.float(param.name), eval.parameters.bool(param.name), eval.parameters.int(param.name)}
+                  {param.name, AnimationPreview.parameter_value(params, param), @preview.review_index}
                 end
               end
               {@active_reference, graph_doc.revision, eval_vals, @ui_revision}.hash
@@ -1309,7 +1319,7 @@ module Garnet::Editor
 
     private def refresh_events_panel : Nil
       scroll = @events_scroll || return
-      key = {@preview.event_log_revision, @ui_revision}.hash
+      key = {@preview.event_log_revision, @preview.review_index, @ui_revision}.hash
       return if key == @seen_events
       @seen_events = key
       scroll.children.to_a.each &.kill!
@@ -1800,6 +1810,18 @@ module Garnet::Editor
       end
     end
 
+    private def diagnose_contacts(layer, library, messages)
+      layer.transitions.each_with_index do |rule, index|
+        marker = rule.sync_marker || next
+        layer.states.each do |state|
+          next if rule.from && state.name != rule.from && state.name != rule.to
+          clip = state.motion.clip || state.motion.reference_clip
+          next if clip && library.clip?(clip).try(&.marker_time(marker))
+          messages << "#{layer.name} · rule #{index + 1} uses phase sync because #{state.name} lacks marker #{marker}"
+        end
+      end
+    end
+
     private def diagnose_routes(layer, messages)
       layer.unreachable.each { |name| messages << "#{layer.name} · #{name} is unreachable" }
       layer.transitions.each_with_index do |rule, index|
@@ -1813,7 +1835,10 @@ module Garnet::Editor
 
     private def binding_issues : Array(String)
       if doc = active_clip_doc
-        issues = D::AnimationBinding.issues(doc.clip, context.registry)
+        issues = D::AnimationBinding.issues(doc.clip, context.registry) | @preview.diagnostics.to_a
+        doc.clip.events.each do |cue|
+          context.registry.route_animation_cue(A::FiredEvent.from_event("clip", doc.clip.name, cue)).try { |issue| issues << issue }
+        end
         if sheet = doc.clip.sprite
           issues << "Missing sprite texture #{sheet.texture}" unless context.registry.asset_kind?(sheet.texture) == "texture"
           issues << "Sheet is longer than the clip" if sheet.duration > doc.clip.duration + A::PropertyClip::TIME_EPSILON
@@ -1822,9 +1847,10 @@ module Garnet::Editor
       end
       graph = active_graph_doc.try(&.graph) || return [] of String
       library = context.workspace.animation_library
-      messages = [] of String
+      messages = @preview.diagnostics.to_a
       graph.layers.each do |layer|
         diagnose_routes(layer, messages)
+        diagnose_contacts(layer, library, messages)
         layer.states.each do |state|
           collect_motion_clip_names(state.motion).each do |name|
             messages << "#{state.name} missing clip #{name}" unless library.clip?(name)

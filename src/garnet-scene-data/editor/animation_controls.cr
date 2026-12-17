@@ -136,6 +136,11 @@ module Garnet::Editor
         save.call(event.copy_with(receiver: text.strip.presence))
       end
       card << timing
+      cb.registry.animation_cues.each do |(receiver, cue), handler|
+        card << action_button(font, "#{receiver} · #{cue} (#{handler.type_name})", marked: receiver == event.receiver && cue == event.name) do
+          save.call(event.copy_with(receiver: receiver, name: cue))
+        end
+      end
       _, data = text_input(font, event.data.try(&.to_json) || "", grow: 1_f32, name: "Typed JSON", test_id: "anim-json:#{index}") do |text|
         save.call(event.copy_with(data: text.strip.empty? ? nil : JSON.parse(text)))
       rescue error : JSON::ParseException
