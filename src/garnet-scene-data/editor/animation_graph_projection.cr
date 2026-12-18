@@ -90,7 +90,7 @@ module Garnet::Editor
 
     # Projects *layer* of *anim_graph* into a fresh `UIGraph::Graph`.
     def self.build(anim_graph : A::AnimationGraph, layer_name : String, reg : UG::Registry = registry) : UG::Graph
-      layer = anim_graph.layers.find(&.name.==(layer_name)) || anim_graph.layers.first
+      layer = anim_graph.region?(layer_name) || anim_graph.layers.first
       nodes = {} of String => JSON::Any
       edges = [] of JSON::Any
       seen_edges = Set(Tuple(String, String)).new
@@ -156,7 +156,7 @@ module Garnet::Editor
       *,
       default_clip : String = "idle",
     ) : Array(JSON::Any)
-      layer = anim_graph.layers.find(&.name.==(layer_name)) || return [] of JSON::Any
+      layer = anim_graph.region?(layer_name) || return [] of JSON::Any
       result = [] of JSON::Any
       added_nodes = {} of String => String
       existing_names = layer.states.map(&.name).to_set

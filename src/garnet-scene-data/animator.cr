@@ -234,9 +234,9 @@ module Garnet::SceneData
       "#{prefix}#{comp_label}.#{field_label}"
     end
 
-    def base_channels(root : Garnet::Entity, path : String, registry : Registry, cache) : Array(Float64)?
+    def base_channels(root : Garnet::Entity, path : String, registry : Registry, cache, entities = nil) : Array(Float64)?
       child, id, key = resolve_track_path(path) || return
-      target = child ? find_child(root, child) : root
+      target = resolve_target(root, child, nil, entities)
       return if target.nil? || target.dead?
       schema = registry.schema?(id) || return
       values = cache[{target.id.to_u64, id}] ||= read_base_values(target, schema, registry)
@@ -271,8 +271,8 @@ module Garnet::SceneData
     ) : Nil
       return if root.dead? || (samples.empty? && held.empty?)
       if issues = diagnostics
-        samples.each { |path, values| check_binding(root, path, values.size, registry, children, issues) }
-        held.each_key { |path| check_binding(root, path, 0, registry, children, issues) }
+        samples.each { |path, values| check_binding(root, path, values.size, registry, children, entities, issues) }
+        held.each_key { |path| check_binding(root, path, 0, registry, children, entities, issues) }
       end
       grouped = {} of Tuple(Garnet::Entity, String) => Hash(String, Array(Float64))
 
@@ -280,14 +280,14 @@ module Garnet::SceneData
         next if path.starts_with?('$')
         resolved = resolve_track_path(path) || next
         child_name, comp_id, field_key = resolved
-        target = child_name ? (children.try(&.[child_name]?) || find_child(root, child_name)) : root
+        target = resolve_target(root, child_name, children, entities)
         next if target.nil? || target.dead?
         key = {target, comp_id}
         bucket = grouped[key] ||= {} of String => Array(Float64)
         bucket[field_key] = values
       end
 
-      literals = group_literals(root, children, held, grouped)
+      literals = group_literals(root, children, held, grouped, entities)
 
       grouped.each do |(target, comp_id), fields|
         if comp_id == Transform3D::TYPE
@@ -298,21 +298,21 @@ module Garnet::SceneData
       end
     end
 
-    private def check_binding(root, path, arity, registry, children, issues)
+    private def check_binding(root, path, arity, registry, children, entities, issues)
       return if path.starts_with?('$')
       if issue = binding_issue(path, arity, registry)
         issues << "#{path} · #{issue}"
       elsif child = resolve_track_path(path).try(&.[0])
-        target = children.try(&.[child]?) || find_child(root, child)
+        target = resolve_target(root, child, children, entities)
         issues << "#{path} · Missing target #{child}" if target.nil? || target.dead?
       end
     end
 
-    private def group_literals(root, children, held, grouped)
+    private def group_literals(root, children, held, grouped, entities)
       literals = {} of Tuple(Garnet::Entity, String) => Registry::Values
       held.each do |path, value|
         child, component, field = resolve_track_path(path) || next
-        target = child ? (children.try(&.[child]?) || find_child(root, child)) : root
+        target = resolve_target(root, child, children, entities)
         next if target.nil? || target.dead?
         key = {target, component}
         grouped[key] ||= {} of String => Array(Float64)
@@ -375,7 +375,7 @@ module Garnet::SceneData
              else
                read_base_values(entity, schema, registry)
              end
-      values = base.dup
+      values = (registry.live_values(entity, comp_id) || base).dup
       changed = false
       literals.try &.each do |name, value|
         info = schema.fields.find(&.key.==(name)) || next
@@ -414,16 +414,39 @@ module Garnet::SceneData
       defaults
     end
 
-    private def find_child(root : Garnet::Entity, name : String) : Garnet::Entity?
-      root.children.each do |child|
-        if (sn = child[SceneNode]?) && (sn.id == name || sn.id.ends_with?(".#{name}"))
-          return child
+    # @id is absolute within the owning scene. Legacy short names only
+    # resolve when unambiguous, with exact descendant IDs taking precedence.
+    private def resolve_target(root, child, children, entities) : Garnet::Entity?
+      return root unless child
+      return children[child] if children && children.has_key?(child)
+      if child.starts_with?('@')
+        id = child.lchop
+        return entities[id]? if entities
+        owner = root[SceneNode]? || return
+        branch = root
+        while (parent = branch.parent) && parent[SceneNode]?.try(&.scene) == owner.scene
+          branch = parent
         end
-        if found = find_child(child, name)
-          return found
-        end
+        return branch if branch[SceneNode]?.try(&.id) == id
+        return find_child(branch, id, owner.scene)
       end
-      nil
+      find_child(root, child)
+    end
+
+    private def find_child(root, name, serial = nil) : Garnet::Entity?
+      pending = root.children.to_a.dup
+      match = nil
+      multiple = false
+      while child = pending.pop?
+        pending.concat(child.children.to_a)
+        node = child[SceneNode]? || next
+        next if serial && node.scene != serial
+        return child if node.id == name
+        next if serial || !node.id.ends_with?(".#{name}")
+        multiple = true if match
+        match = child
+      end
+      multiple ? nil : match
     end
 
     private def default_floats(kind : FieldKind, count : Int32) : Array(Float64)
@@ -510,11 +533,33 @@ module Garnet::SceneData
   # Register typed receivers with project schemas. Sandbox previews only validate.
   class Registry
     alias AnimationCue = Garnet::Animation::FiredEvent
-    record CueHandler, type_name : String, invoke : Proc(Garnet::Entity?, AnimationCue, String?)
+    record CueHandler, type_name : String, invoke : Proc(Garnet::Entity?, AnimationCue, String?), template : JSON::Any?
+
+    # Derive defaults only for types with an unambiguous editor. Other payloads
+    # can supply a validated example or stay in the structured JSON editor.
+    def self.cue_template(type : T.class) : JSON::Any? forall T
+      {% if T == Bool %}
+        JSON::Any.new(false)
+      {% elsif T == String %}
+        JSON::Any.new("")
+      {% elsif T < Int %}
+        JSON::Any.new(0_i64)
+      {% elsif T < Float %}
+        JSON::Any.new(0.0)
+      {% elsif T < NamedTuple %}
+        fields = {} of String => JSON::Any
+        {% for key, value in T %}
+          fields[{{ key.stringify }}] = cue_template({{ value }}) || return nil
+        {% end %}
+        JSON::Any.new(fields)
+      {% else %}
+        nil
+      {% end %}
+    end
 
     getter animation_cues = {} of Tuple(String, String) => CueHandler
 
-    def on_animation_cue(receiver : String, name : String, type : T.class, &handle : Garnet::Entity, AnimationCue, T ->) : Nil forall T
+    def on_animation_cue(receiver : String, name : String, type : T.class, *, example : T? = nil, &handle : Garnet::Entity, AnimationCue, T ->) : Nil forall T
       key = {receiver, name}
       raise ArgumentError.new("Empty cue name or receiver") if receiver.strip.empty? || name.strip.empty?
       raise ArgumentError.new("Duplicate animation cue #{receiver}.#{name}") if @animation_cues.has_key?(key)
@@ -528,7 +573,8 @@ module Garnet::SceneData
           nil
         end
       }
-      @animation_cues[key] = CueHandler.new(type.name, invoke)
+      template = example.nil? ? Registry.cue_template(type) : JSON.parse(example.to_json)
+      @animation_cues[key] = CueHandler.new(type.name, invoke, template)
     end
 
     def route_animation_cue(event : AnimationCue, entity : Garnet::Entity? = nil) : String?
@@ -546,6 +592,7 @@ module Garnet::SceneData
     property time : Float64 = 0.0
     getter recent_events = [] of A::FiredEvent
     property direction : String = "down"
+    property animation_set : String?
     property overrides = {} of String => String
     property trace_capacity = 0
     property evaluator : A::GraphEvaluator? = nil
@@ -554,7 +601,7 @@ module Garnet::SceneData
     getter pending_ints = {} of String => Int32
     getter pending_triggers = [] of String
     property loaded_revision : UInt64 = 0_u64
-    property loaded_source : Tuple(String, String)? = nil
+    property loaded_source : Tuple(String, String, String?)? = nil
     getter diagnostics = Set(String).new
     getter rest_channels = {} of String => Array(Float64)
     getter base_cache = {} of Tuple(UInt64, String) => Registry::Values
@@ -578,31 +625,43 @@ module Garnet::SceneData
       held["garnet.flipbook3d.frame"] = JSON::Any.new(pose.frame.column.to_i64)
       held["garnet.flipbook3d.pivot_x"] = JSON::Any.new(pose.pivot[0])
       held["garnet.flipbook3d.pivot_y"] = JSON::Any.new(pose.pivot[1])
+      crop = pose.frame.region || {0.0, 0.0, 0.0, 0.0}
+      %w[x y width height].each_with_index { |key, index| held["garnet.flipbook3d.crop_#{key}"] = JSON::Any.new(crop[index]) }
       held["garnet.flipbook3d.playing"] = JSON::Any.new(false)
       held["garnet.flipbook3d.flip_x"] = JSON::Any.new(pose.mirror)
       held
     end
 
-    def sample(layers : Array(A::LayerEvaluation), clips : Hash(String, A::PropertyClip), direction : String = "down", *, rest = {} of String => Array(Float64), entity : Garnet::Entity? = nil, registry : Registry? = nil, cache = {} of Tuple(UInt64, String) => Registry::Values) : Tuple(Hash(String, Array(Float64)), Registry::Values)
+    # Optional snapshots for the inspector. Do not retain any history in
+    # normal gameplay. Property weights are namespaced separately from bones.
+    record Contribution, layer : String, path : String, before : Array(Float64), after : Array(Float64), weight : Float64
+
+    private def influence(layer, path)
+      factor = layer.mask.try(&.weights["property:#{path}"]?) || 1_f32
+      layer.weight.to_f64 * factor
+    end
+
+    def sample(layers : Array(A::LayerEvaluation), clips : Hash(String, A::PropertyClip), direction : String = "down", *, contributions : Array(Contribution)? = nil, diagnostics : Set(String)? = nil, entities : Hash(String, Garnet::Entity)? = nil, rest = {} of String => Array(Float64), entity : Garnet::Entity? = nil, registry : Registry? = nil, cache = {} of Tuple(UInt64, String) => Registry::Values) : Tuple(Hash(String, Array(Float64)), Registry::Values)
       merged = rest.dup
       active = Set(String).new
       held = Registry::Values.new
       layers.each do |layer_eval|
-        layer_samples, coverage = sample_layer(layer_eval, clips)
+        layer_samples, coverage = sample_layer(layer_eval, clips, diagnostics)
         mix_held(layer_eval, clips, held, direction)
         layer_samples.each do |path, vals|
           next if path.starts_with?('$')
           active << path
-          base = rest[path]? || (AnimationBinding.base_channels(entity, path, registry, cache) if entity && registry)
+          base = rest[path]? || (AnimationBinding.base_channels(entity, path, registry, cache, entities) if entity && registry)
           base = Array.new(vals.size, 0.0) unless base && base.size == vals.size
           rest[path] = base
           previous = merged[path]? || base
           next unless previous.size == vals.size
-          weight = layer_eval.weight.to_f64
+          weight = influence(layer_eval, path)
           merged[path] = Array.new(vals.size) do |idx|
             delta = layer_eval.additive ? vals[idx] : vals[idx] - previous[idx] * coverage[path]
             previous[idx] + weight * delta
           end
+          contributions.try(&.push(Contribution.new(layer_eval.layer, path, previous, merged[path], weight)))
         end
       end
       # Restore a disappearing channel once, then release it to gameplay.
@@ -614,26 +673,30 @@ module Garnet::SceneData
       if layer_eval.weight >= 0.5_f32
         group = layer_eval.blend_alpha < 0.5_f32 ? (layer_eval.from_samples || layer_eval.to_samples) : layer_eval.to_samples
         if dominant = group.max_by?(&.weight)
-          clips[dominant.clip]?.try { |clip| held.merge!(held_values(clip, dominant.time, direction)) }
+          if clip = clips[dominant.clip]?
+            held_values(clip, dominant.time, direction).each do |path, value|
+              held[path] = value if influence(layer_eval, path) >= 0.5
+            end
+          end
         end
       end
     end
 
-    private def sample_layer(layer, clips)
+    private def sample_layer(layer, clips, diagnostics)
       sums = {} of String => Array(Float64)
       coverage = Hash(String, Float64).new(0.0)
       alpha = layer.from_samples ? layer.blend_alpha.to_f64 : 1.0
-      layer.from_samples.try { |group| accumulate(group, clips, 1.0 - alpha, sums, coverage) }
-      accumulate(layer.to_samples, clips, alpha, sums, coverage)
+      layer.from_samples.try { |group| accumulate(group, clips, 1.0 - alpha, sums, coverage, diagnostics) }
+      accumulate(layer.to_samples, clips, alpha, sums, coverage, diagnostics)
       {sums, coverage}
     end
 
-    private def accumulate(samples, clips, factor, sums, coverage)
+    private def accumulate(samples, clips, factor, sums, coverage, diagnostics)
       samples.each do |sample|
         weight = factor * sample.weight
         next unless weight > 0
         clip = clips[sample.clip]? || next
-        clip.sample(sample.time, wrap: false).each do |path, values|
+        clip.sample(sample.time, wrap: false, diagnostics: diagnostics).each do |path, values|
           sum = sums[path] ||= Array.new(values.size, 0.0)
           next unless sum.size == values.size
           values.each_with_index { |value, index| sum[index] += weight * value }
@@ -770,7 +833,7 @@ module Garnet::SceneData
       emit_clip_events(clip_data.crossed_events(prev, end_time))
       @state.time = looping ? end_time % clip_data.duration : end_time
       @state.playing = false if !looping && end_time >= clip_data.duration
-      samples = clip_data.sample(@state.time, wrap: false)
+      samples = clip_data.sample(@state.time, wrap: false, diagnostics: @state.diagnostics)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities,
         held: PropertyMixer.held_values(clip_data, @state.time, @state.direction))
     end
@@ -783,7 +846,11 @@ module Garnet::SceneData
       entities : Hash(String, Garnet::Entity)?,
     ) : Nil
       graph_data = library.graph?(@graph) || return
-      source_key = {@graph, @clip}
+      source_key = {@graph, @clip, @state.animation_set}
+      if (name = @state.animation_set) && !graph_data.sets.has_key?(name)
+        @state.diagnostics << "Unknown animation set #{name}"
+        return
+      end
       if @state.evaluator.nil? || @state.loaded_revision != library.revision || @state.loaded_source != source_key
         rebuild_evaluator(graph_data, library)
         @state.loaded_revision = library.revision
@@ -792,12 +859,12 @@ module Garnet::SceneData
       eval = @state.evaluator || return
       flush_pending_parameters(eval)
       eval.advance(dt.seconds).each { |fired| @state.recent_events << fired }
-      samples, held = PropertyMixer.sample(eval.evaluate, library.clips, @state.direction, rest: @state.rest_channels, entity: entity, registry: registry, cache: @state.base_cache)
+      samples, held = PropertyMixer.sample(eval.evaluate, library.clips, @state.direction, diagnostics: @state.diagnostics, entities: entities, rest: @state.rest_channels, entity: entity, registry: registry, cache: @state.base_cache)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities, held: held)
     end
 
     private def rebuild_evaluator(graph_data : A::AnimationGraph, library : AnimationLibrary) : Nil
-      fresh = A::GraphEvaluator.new(graph_data, clips: library.clips, overrides: @state.overrides)
+      fresh = A::GraphEvaluator.new(graph_data, clips: library.clips, overrides: @state.overrides, animation_set: @state.animation_set)
       fresh.record(@state.trace_capacity)
       if prev = @state.evaluator
         graph_data.parameters.each do |defn|
@@ -845,6 +912,9 @@ module Garnet::SceneData
     @[Property(asset: "animgraph", label: "State Machine", doc: "Animation state machine (.animgraph.json); overrides Clip when set")]
     getter graph : String? = nil
 
+    @[Property(label: "Animation set")]
+    getter animation_set : String = ""
+
     @[Property(label: "Autoplay")]
     getter? autoplay : Bool = true
 
@@ -857,11 +927,14 @@ module Garnet::SceneData
     @[Property(label: "Sprite direction")]
     getter direction : String = "down"
 
-    def initialize(@clip = nil, @graph = nil, @autoplay = true, @speed = 1.0_f32, @loop = true, @direction = "down")
+    def initialize(@clip = nil, @graph = nil, @autoplay = true, @speed = 1.0_f32, @loop = true, @direction = "down", @animation_set = "")
     end
 
     def component : Animator
-      Animator.new(clip || "", graph || "", autoplay?, speed, loop?).tap(&.face(direction))
+      Animator.new(clip || "", graph || "", autoplay?, speed, loop?).tap do |animator|
+        animator.face(direction)
+        animator.state.animation_set = animation_set.presence
+      end
     end
 
     def self.register(registry : Registry) : Nil

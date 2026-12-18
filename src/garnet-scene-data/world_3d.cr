@@ -368,6 +368,18 @@ module Garnet::SceneData
       @[Property(label: "Pivot Y")]
       getter pivot_y : Float32 = 1_f32
 
+      @[Property(min: 0.0, max: 1.0, label: "Crop X")]
+      getter crop_x : Float32 = 0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Crop Y")]
+      getter crop_y : Float32 = 0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Crop Width")]
+      getter crop_width : Float32 = 0_f32
+
+      @[Property(min: 0.0, max: 1.0, label: "Crop Height")]
+      getter crop_height : Float32 = 0_f32
+
       @[Property(min: 0.0, max: 60.0, label: "FPS")]
       getter fps : Float32 = 8.0_f32
 
@@ -405,19 +417,22 @@ module Garnet::SceneData
                      @width = 1.4_f32, @height = 1.8_f32, @playing = true, @flip_x = false,
                      @casts_shadow = true, @tint = Garnet::Color::WHITE,
                      @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3,
-                     @frame = 0, @pivot_x = 0.5_f32, @pivot_y = 1_f32)
+                     @frame = 0, @pivot_x = 0.5_f32, @pivot_y = 1_f32,
+                     @crop_x = 0_f32, @crop_y = 0_f32, @crop_width = 0_f32, @crop_height = 0_f32)
       end
 
       def self.from(sprite : S::Flipbook3D) : self
         new(sprite.texture_asset, sprite.columns, sprite.rows, sprite.row, sprite.fps, sprite.width, sprite.height,
           sprite.playing?, sprite.flip_x?, sprite.casts_shadow?, sprite.tint, sprite.down_row, sprite.up_row,
-          sprite.left_row, sprite.right_row, sprite.frame, sprite.pivot_x, sprite.pivot_y)
+          sprite.left_row, sprite.right_row, sprite.frame, sprite.pivot_x, sprite.pivot_y,
+          sprite.crop_x, sprite.crop_y, sprite.crop_width, sprite.crop_height)
       end
 
       def component(resolver : Proc(String, G::Texture?)? = nil) : S::Flipbook3D
         tex = texture_asset.try { |id| resolver.try(&.call(id)) }
         S::Flipbook3D.new(columns, rows, row, frame, fps, 0_f32, width, height, playing?, flip_x?,
-          casts_shadow?, tint, tex, texture_asset, down_row, up_row, left_row, right_row, pivot_x, pivot_y)
+          casts_shadow?, tint, tex, texture_asset, down_row, up_row, left_row, right_row, pivot_x, pivot_y,
+          crop_x, crop_y, crop_width, crop_height)
       end
     end
 

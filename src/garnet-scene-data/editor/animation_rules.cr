@@ -69,16 +69,24 @@ module Garnet::Editor
 
     private def route_status(layer, rule, preview) : String
       eval = preview.evaluator || return "Waiting for preview"
-      active = preview.active_state(layer.name)
+      active = preview.active_state(layer.name) || return "Open parent to preview"
+      active = active.partition('/').first
       return "Inactive source" if rule.from && rule.from != active
       return "Already active" if !rule.from && rule.to == active
-      if blocked = rule.conditions.find { |cond| !cond.satisfied?(preview.displayed_parameters || eval.parameters) }
+      params = preview.displayed_parameters || eval.parameters
+      if blocked = rule.conditions.find { |cond| !cond.satisfied?(params) }
         return "Waiting for #{blocked.parameter}" if blocked.op.trigger?
         operator = {"eq" => "=", "neq" => "!=", "gt" => ">", "gte" => ">=", "lt" => "<", "lte" => "<="}
         return "Waiting for #{blocked.parameter} #{operator[blocked.op.wire_name]} #{blocked.to_json_any["value"]?}"
       end
-      return "Exit at #{rule.exit_time} cycles" if rule.has_exit_time && (preview.reviewed_clock(layer.name).try(&.normalized) || eval.normalized_time(layer.name)) < rule.exit_time
+      if rule.has_exit_time
+        return "Exit at #{rule.exit_time} cycles" if playback_phase(preview, layer, eval) < rule.exit_time
+      end
       last_route_status(preview, layer, active, rule)
+    end
+
+    private def playback_phase(preview, layer, eval)
+      preview.reviewed_clock(layer.name).try(&.normalized) || eval.normalized_time(layer.name)
     end
 
     private def last_route_status(preview, layer, active, rule)
@@ -100,6 +108,16 @@ module Garnet::Editor
       preview = cb.preview
       sample = preview.audition
       amount = sample && sample[0] == layer.name && sample[1] == idx ? sample[2] : 0.0
+      rule = layer.transitions[idx]
+      transition_plot(box, font, layer, idx, rule, cb)
+      phase = row(wrap: true)
+      phase << text_label(font, "Start phase", muted: true)
+      phase << number_box(font, preview.audition_phase || (rule.has_exit_time ? rule.exit_time : 0.0), "anim-source-phase:#{idx}") do |value|
+        preview.audition = {layer.name, idx, amount}
+        preview.audition_phase = value.clamp(0.0, 1.0)
+        cb.on_param_changed.call
+      end
+      box << phase
       caption = row
       caption << text_label(font, "Preview fade", muted: true)
       caption << spacer
@@ -117,6 +135,57 @@ module Garnet::Editor
       end
       state.on(:pointer_up) { |event| event.defer { cb.on_param_changed.call } }
       box << slider
+    end
+
+    # The bracket edits duration. The two envelopes use the runtime easing
+    # function and the vertical cursor follows the audition slider.
+    private def transition_plot(box, font, layer, idx, rule, cb)
+      preview = cb.preview
+      seconds = rule.duration
+      extent = {1.0, seconds * 1.5}.max
+      pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(76_f32), shrink: 0_f32), background: INPUT_BG, clip: true))
+      pad << U::ContentPaint.new do |canvas, width, _|
+        span = {1.0, (width - 24) * seconds / extent}.max
+        draw_envelopes(canvas, span, rule)
+        canvas.fill(Garnet::Vector::Path.rect(9 + span, 5, 6, 66), MUTED)
+        if sample = preview.audition
+          if sample[0] == layer.name && sample[1] == idx
+            canvas.fill(Garnet::Vector::Path.rect(12 + span * sample[2], 5, 2, 66), FG)
+          end
+        end
+      end
+      pad << U::Interactive.new
+      pad << U::Semantics.new(:slider, "Drag fade length in seconds", test_id: "anim-overlap:#{idx}")
+      input = pad[U::Interactive].state
+      {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
+        input.on(kind) do |event|
+          if input.pressed? && (point = event.local_position) && event.target_width > 24
+            seconds = (extent * ((point[0] - 12) / (event.target_width - 24)).clamp(0.0, 1.0)).round(3)
+          end
+        end
+      end
+      input.on(:pointer_up) do |event|
+        event.defer do
+          cb.apply_graph_ops.call([JSON.parse({op: "set_transition", layer: layer.name, index: idx, duration: seconds}.to_json)]) unless seconds == rule.duration
+        end
+      end
+      box << text_label(font, "Drag overlap · #{seconds.round(3)} s", muted: true, size: 11_f32)
+      box << pad
+    end
+
+    private def draw_envelopes(canvas, span, rule)
+      {ACCENT, ACTIVE_GRN}.each_with_index do |color, lane|
+        curve = Garnet::Vector::Path.build do |pen|
+          41.times do |step|
+            progress = step / 40.0
+            amount = rule.amount(progress)
+            x = 12 + span * progress
+            y = 10 + (lane.zero? ? amount : 1 - amount) * 56
+            step.zero? ? pen.move_to(x, y) : pen.line_to(x, y)
+          end
+        end
+        canvas.stroke(curve, color, Garnet::Vector::Stroke.new(width: 2.0))
+      end
     end
 
     private def edit_condition(box, font, cond, idx, cidx, rule, layer, cb) : Nil

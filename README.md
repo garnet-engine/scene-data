@@ -1977,3 +1977,52 @@ Agents can use `control_animation` with `preview_node` and optional
 `trace_capacity` (0–600) or a zero-based `trace_frame`. This reads the running
 entity without seeking it or changing the sandbox. Frame indices count from
 the oldest retained update. Pause Preview before comparing indices.
+
+### Animation authoring workflows
+
+* Open **+ Track** and choose the subject or search for an entity in the
+  current scene. A scene target uses `@scene-id/component.property`. Changing
+  its display name or parent preserves the binding. Changing its ID requires
+  rebinding. Legacy suffixes must be unambiguous. Preview builds separate
+  entities for the referenced components and reports missing targets.
+* A link can use `v` and named inputs such as `wind=$gust`. The evaluator
+  checks types and dependency cycles before applying a change. Arithmetic is
+  also accepted in the inspector's numeric input boxes.
+* In the dopesheet, filter tracks or focus and pin tracks from a selection.
+  **All** clears the filters. The selection inspector can reverse or distribute
+  key times and transform values. In **Clip**, enter positive seconds to
+  insert time at the playhead or negative seconds to cut, including cues and
+  markers. Sprite timing is edited with the frame exposures.
+* For a packed texture, **Slice transparent gutters** replaces the sequence
+  from the decoded image, preserving the source texture. Use undo to restore
+  the old frames. Use grid slicing if frames touch. Set onion depth and opacity
+  or use 1:1 scaling. Copy pivots, anchors or hitboxes across frames without
+  changing individual durations.
+* Select a controller state to create or reuse a subgraph. Open it by
+  double-clicking the state and use the parent button to return. History
+  resumes the last leaf on re-entry. Editing a shared machine affects every
+  referencing state. The layer overview lists animation sets. Pick overrides
+  per slot and select the same set on the Animator component for runtime use.
+  The underlying document operations are set_machine, remove_machine,
+  set_animation_set and remove_animation_set. State and transition operations
+  address a machine by passing its name as the layer.
+* Select a transition and drag the overlap chart to change duration. The
+  slider auditions the fade at the chosen source phase. **Live** returns to
+  normal evaluation. For 2D blends choose an interpolation method, axis limits
+  and snap intervals. The enlarged plot shows triangle edges and sample
+  influence. In direct mode, assign float inputs to individual samples.
+* **Debug** shows recorded decisions, frame clocks and active numeric
+  properties. Pause to edit a layer's per-property mask. Property weights
+  use the prefix `property:` in the layer mask. Unlisted properties keep full
+  influence. The preview recomputes mix and apply timings when reviewing a
+  frame. Only the graph update timing belongs to the original recording.
+  The panel reports animation contributions before subsequent game systems.
+* Register event handlers with Registry.on_animation_cue. Scalars and nested
+  named tuples supply default values for generated controls. Pass an example
+  for custom serializable payloads. Other structures retain a JSON editor.
+  Validation in preview does not dispatch the handler.
+* Search includes asset labels, paths and references. Standalone clips are
+  paged at 80 rows. Set GARNET_ANIMATION_BENCH=1 when running
+  `crystal spec -Dpreview_mt -Dexecution_context spec/animation_mode_spec.cr`
+  to print filter and projection timings on the scale fixtures. These are
+  CPU timings for the two operations and exclude rendering.

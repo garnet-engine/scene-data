@@ -2,14 +2,50 @@ module Garnet::Editor
   module AnimationInspector
     private def number_box(font, value, id, &submit : Float64 ->) : Entity
       input_field(font, value.round(5).to_s, width: 70_f32, test_id: id) do |text|
-        if (number = text.strip.to_f64?) && number.finite?
+        number = text.strip.to_f64? || Garnet::Expression.compile(text, Garnet::Expression::Schema.new).float
+        if number.finite?
           submit.call(number)
         end
+      rescue Garnet::Expression::Error | ArgumentError | OverflowError | DivisionByZeroError
+        nil
       end
     end
 
     private def drive_button(font, path, cb) : Entity
       action_button(font, "Drive…", variant: :quiet, tooltip: "Animate another property from #{path}", test_id: "anim-drive:#{path}") { cb.on_drive.call(path) }
+    end
+
+    private def formula_fields(card, font, link, cb)
+      card << text_label(font, "Formula · v is the source value", muted: true, size: 11_f32)
+      formula, field = text_input(font, link.formula || "v", grow: 1_f32, name: "Driver formula", test_id: "anim-formula:#{link.target}") { }
+      line = row
+      line << field
+      card << line
+      card << text_label(font, "Inputs · name=track, separated by commas", muted: true, size: 11_f32)
+      bindings = link.inputs.join(", ") { |name, path| "#{name}=#{path}" }
+      inputs, editor = text_input(font, bindings, grow: 1_f32, name: "Formula inputs", test_id: "anim-inputs:#{link.target}") { }
+      actions = row
+      actions << editor
+      actions << action_button(font, "Apply", test_id: "anim-apply-formula:#{link.target}") do
+        value = formula.buffer.text.strip
+        edited = link.copy_with(formula: value == "v" ? nil : value.presence, inputs: parse_inputs(inputs.buffer.text))
+        cb.apply_clip_ops.call([op("set_link", edited.to_json_any.as_h)])
+      rescue error : ArgumentError
+        cb.report.call(error)
+      end
+      card << actions
+    end
+
+    def parse_inputs(text : String)
+      inputs = {} of String => String
+      text.split(',').each do |pair|
+        next if pair.strip.empty?
+        name, _, path = pair.partition('=')
+        name = name.strip
+        raise ArgumentError.new("Use a unique name=track for every input") if path.strip.empty? || inputs.has_key?(name)
+        inputs[name] = path.strip
+      end
+      inputs
     end
 
     private def links_card(font, clip, time, cb) : Entity
@@ -28,9 +64,10 @@ module Garnet::Editor
             cb.apply_clip_ops.call([op("set_link", link.copy_with(offset: offset).to_json_any.as_h)])
           end
           card << line
-          response_fields(card, font, link, values[link.source].size, cb)
+          formula_fields(card, font, link, cb)
+          response_fields(card, font, link, values[link.source]?.try(&.size) || 1, cb)
           actions = row(wrap: true)
-          actions << text_label(font, values[link.target].map(&.round(3)).join(", "), size: 11_f32)
+          actions << text_label(font, values[link.target]?.try(&.map(&.round(3)).join(", ")) || "Unavailable", size: 11_f32)
           actions << spacer
           actions << drive_button(font, link.target, cb)
           actions << action_button(font, "Unlink", variant: :quiet) do
@@ -136,11 +173,17 @@ module Garnet::Editor
         save.call(event.copy_with(receiver: text.strip.presence))
       end
       card << timing
+      cue_data_fields(card, font, event, index, cb, save)
+    end
+
+    private def cue_data_fields(card, font, event, index, cb, save)
       cb.registry.animation_cues.each do |(receiver, cue), handler|
         card << action_button(font, "#{receiver} · #{cue} (#{handler.type_name})", marked: receiver == event.receiver && cue == event.name) do
-          save.call(event.copy_with(receiver: receiver, name: cue))
+          next if receiver == event.receiver && cue == event.name
+          save.call(event.copy_with(receiver: receiver, name: cue, data: handler.template || event.data))
         end
       end
+      return if show_cue_template(card, font, event, index, cb, save)
       _, data = text_input(font, event.data.try(&.to_json) || "", grow: 1_f32, name: "Typed JSON", test_id: "anim-json:#{index}") do |text|
         save.call(event.copy_with(data: text.strip.empty? ? nil : JSON.parse(text)))
       rescue error : JSON::ParseException
@@ -148,6 +191,60 @@ module Garnet::Editor
       end
       card << text_label(font, "Typed data · JSON", muted: true)
       card << data
+    end
+
+    private def show_cue_template(card, font, event, index, cb, save) : Bool
+      if handler = cb.registry.animation_cues[{event.receiver || "", event.name}]?
+        if template = handler.template
+          current = event.data || template
+          if current.raw.class == template.raw.class && editable_payload?(template)
+            payload_fields(card, font, template, current, "Data", "anim-payload:#{index}", ->(value : JSON::Any) { save.call(event.copy_with(data: value)); nil })
+            return true
+          end
+        end
+      end
+      false
+    end
+
+    private def editable_payload?(node : JSON::Any) : Bool
+      case raw = node.raw
+      when Hash                         then raw.values.all? { |child| editable_payload?(child) }
+      when Int64, Float64, Bool, String then true
+      else                                   false
+      end
+    end
+
+    private def payload_fields(card : Entity, font : Garnet::Text::FontFamily, template : JSON::Any, value : JSON::Any,
+                               label : String, id : String, write : Proc(JSON::Any, Nil)) : Nil
+      if children = template.as_h?
+        values = children.merge(value.as_h? || {} of String => JSON::Any)
+        children.each do |key, child|
+          path = label == "Data" ? key : "#{label}.#{key}"
+          payload_fields(card, font, child, values[key], path, "#{id}:#{key}", ->(edited : JSON::Any) {
+            write.call(JSON::Any.new(values.merge({key => edited})))
+          })
+        end
+        return
+      end
+      line = row(wrap: true)
+      line << text_label(font, label, muted: true)
+      line << spacer
+      payload_input(line, font, template, value, label, id, write)
+      card << line
+    end
+
+    private def payload_input(line, font, template, value, label, id, write)
+      case template.raw
+      when Bool
+        enabled = value.as_bool? || false
+        line << action_button(font, enabled ? "On" : "Off", marked: enabled, test_id: id) { write.call(JSON::Any.new(!enabled)) }
+      when String
+        line << input_field(font, value.as_s? || "", placeholder: label, test_id: id) { |text| write.call(JSON::Any.new(text)) }
+      when Int64
+        line << input_field(font, value.to_s, placeholder: label, test_id: id) { |text| text.to_i64?.try { |integer| write.call(JSON::Any.new(integer)) } }
+      when Float64
+        line << number_box(font, value.as_f? || value.as_i64?.try(&.to_f64) || 0.0, id) { |number| write.call(JSON::Any.new(number)) }
+      end
     end
   end
 end
