@@ -279,3 +279,55 @@ describe Garnet::SceneData::AnimationBinding do
     right[Garnet::Scene::Components::Transform3D].position.x.should eq(2)
   end
 end
+
+describe Garnet::SceneData::RigPlayback do
+  it "samples bind-relative joint tracks from the same clock as the game animator" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::World3D.register(registry)
+    world = Garnet::World.new
+    world.add_resource(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    library = world.resource(Garnet::SceneData::AnimationLibrary)
+    asset = Garnet::Model::Asset.new([Garnet::Model::Node.new("root", nil, transform: Garnet::Math::Transform3D.new)])
+    library.register_rig("boat", asset)
+    rig = library.rig?("boat") || fail "Missing registered rig"
+    clip = Garnet::Animation::PropertyClip.new("roll", 1.0)
+    clip = rig.key(clip, 0.0, "root", "move", [0.0, 0.0, 0.0])
+    clip = rig.key(clip, 1.0, "root", "move", [2.0, 0.0, 0.0])
+    library.register_clip("roll", clip)
+    state = Garnet::Animation::StateNode.new("test", Garnet::Animation::StateMotion.clip("roll"))
+    layer = Garnet::Animation::GraphLayer.new("base", "test", [state])
+    library.register_graph("controller", Garnet::Animation::AnimationGraph.new(layers: [layer]))
+    direct = world.spawn(Garnet::Scene::Components::Model3D.new("boat"), Garnet::SceneData::Animator.new(clip: "roll"))
+    graph = world.spawn(Garnet::Scene::Components::Model3D.new("boat"), Garnet::SceneData::Animator.new(graph: "controller"))
+    world.frame(0.25_f32)
+    [direct, graph].each do |entity|
+      playback = entity[Garnet::SceneData::Animator].state
+      playback.diagnostics.should be_empty
+      (playback.rig.pose || fail "No pose").joint_position(0).x.should be_close(0.5, 0.001)
+    end
+  end
+end
+
+it "permits sibling model textures within the project and rejects external resources" do
+  root = File.realpath(__DIR__)
+  Garnet::SceneData::AnimationLibrary.rig_resource(root, __FILE__).should eq(File.realpath(__FILE__))
+  expect_raises(ArgumentError, /outside project/) do
+    Garnet::SceneData::AnimationLibrary.rig_resource(root, File.join(root, "..", "shard.yml"))
+  end
+end
+
+describe Garnet::SceneData::PropertyMixer do
+  it "keeps held values on the outgoing state until the authored switch point" do
+    clips = ["left", "right"].to_h do |name|
+      key = Garnet::Animation::PropertyKeyframe.held(0.0, JSON::Any.new(name))
+      track = Garnet::Animation::PropertyTrack.new("demo.sprite", [key])
+      {name, Garnet::Animation::PropertyClip.new(name, 1.0, tracks: [track])}
+    end
+    first = Garnet::Animation::ClipSample.new("left", 0.4, 1_f32, false)
+    second = Garnet::Animation::ClipSample.new("right", 0.2, 1_f32, false)
+    layer = Garnet::Animation::LayerEvaluation.new("base", "right", 1_f32, false, nil, [first], [second], 0.7_f32, switch_at: 0.8_f32)
+    Garnet::SceneData::PropertyMixer.sample([layer], clips).last["demo.sprite"].as_s.should eq("left")
+    Garnet::SceneData::PropertyMixer.sample([layer.copy_with(blend_alpha: 0.8_f32)], clips).last["demo.sprite"].as_s.should eq("right")
+  end
+end

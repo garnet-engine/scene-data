@@ -12,9 +12,28 @@ module Garnet::Editor
         card << header
         grid_fields(card, font, clip, sheet, cb)
         direction_fields(card, font, sheet, cb)
+        compare_directions(card, sheet, cb.preview, time) if sheet.directions.size > 1
         onion_view(card, font, sheet, pose, cb)
         frame_fields(card, font, sheet, pose, cb)
       end
+    end
+
+    private def compare_directions(card, sheet, preview, time)
+      poses = sheet.directions.keys.first(4).map { |name| sheet.pose(time, name) }
+      pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(50_f32), shrink: 0_f32), background: INPUT_BG, clip: true))
+      pad << U::ContentPaint.new do |canvas, width, height|
+        span = width / poses.size
+        poses.each_with_index do |pose, index|
+          region = preview.sprite_region(pose.frame.column, pose.frame.region, pose.row) || next
+          scale = {span / region.width, height / region.height}.min
+          w, h = region.width * scale, region.height * scale
+          canvas.save do
+            canvas.translate(index * span + (span - w) / 2, (height - h) / 2)
+            paint_cell(canvas, preview, pose, pose.pivot, w, h, Garnet::Color::WHITE)
+          end
+        end
+      end
+      card << pad
     end
 
     private def onion_view(card, font, sheet, pose, cb)
@@ -173,7 +192,8 @@ module Garnet::Editor
           {0, 1}.each do |corner|
             canvas.fill(Garnet::Vector::Path.circle((rect[0] + corner * rect[2]) * w, (rect[1] + corner * rect[3]) * h, 3), ACCENT)
           end
-          canvas.stroke(Garnet::Vector::Path.rect(rect[0]*w, rect[1]*h, rect[2]*w, rect[3]*h), ACCENT, Garnet::Vector::Stroke.new(width: 1.5))
+          collision = pose.frame.collisions.fetch(name, A::SpriteCollision.new)
+          paint_collision(canvas, rect, w, h, collision)
         end
       end
       pose.frame.anchors.each_key do |name|
@@ -184,8 +204,31 @@ module Garnet::Editor
       canvas.fill(Garnet::Vector::Path.circle(pose.pivot[0]*w, pose.pivot[1]*h, 3), ACCENT)
     end
 
+    private def paint_collision(canvas, rect, w, h, collision)
+      color = case collision.category
+              when "damage"        then Garnet::Color.hex(0xf57c73)
+              when "vulnerability" then Garnet::Color.hex(0x64cbea)
+              else                      ACCENT
+              end
+      left, top, width, height = rect[0]*w, rect[1]*h, rect[2]*w, rect[3]*h
+      path = if collision.shape == "ellipse"
+               Garnet::Vector::Path.build do |pen|
+                 48.times do |i|
+                   angle = 2 * ::Math::PI * i / 48
+                   x = left + width * (1 + ::Math.cos(angle)) / 2
+                   y = top + height * (1 + ::Math.sin(angle)) / 2
+                   i.zero? ? pen.move_to(x, y) : pen.line_to(x, y)
+                 end
+                 pen.close
+               end
+             else
+               Garnet::Vector::Path.rect(left, top, width, height)
+             end
+      canvas.stroke(path, color, Garnet::Vector::Stroke.new(width: 1.5))
+    end
+
     private def paint_cell(canvas, preview, pose, pivot, w, h, tint)
-      region = preview.sprite_region(pose.frame.column, pose.frame.region) || return
+      region = preview.sprite_region(pose.frame.column, pose.frame.region, pose.row) || return
       canvas.save do
         canvas.translate((pivot[0] - pose.pivot[0]) * w, (pivot[1] - pose.pivot[1]) * h)
         canvas.translate(w, 0) if pose.mirror
@@ -298,7 +341,30 @@ module Garnet::Editor
       end
       card << tools
       shape_rows(card, font, frame.anchors, "Anchor", cb) { |points| save.call(frame.copy_with(anchors: points)) }
-      shape_rows(card, font, frame.hitboxes, "Hitbox", cb) { |boxes| save.call(frame.copy_with(hitboxes: boxes)) }
+      shape_rows(card, font, frame.hitboxes, "Hitbox", cb) do |boxes|
+        rules = frame.collisions.dup
+        if old = (frame.hitboxes.keys - boxes.keys).first?
+          removed = rules.delete(old)
+          if (added = (boxes.keys - frame.hitboxes.keys).first?) && removed
+            rules[added] = removed
+          end
+        end
+        save.call(frame.copy_with(hitboxes: boxes, collisions: rules))
+      end
+      frame.hitboxes.each_key { |name| collision_controls(card, font, frame, name, save) }
+    end
+
+    private def collision_controls(card, font, frame, name, save)
+      rule = frame.collisions.fetch(name, A::SpriteCollision.new)
+      line = row(wrap: true)
+      line << text_label(font, name)
+      %w[box ellipse damage interaction vulnerability].each do |id|
+        line << action_button(font, id.capitalize, variant: :quiet, marked: rule.shape == id || rule.category == id, test_id: "anim-contact:#{name}:#{id}") do
+          edited = id.in?("box", "ellipse") ? rule.copy_with(shape: id) : rule.copy_with(category: id)
+          save.call(frame.copy_with(collisions: frame.collisions.merge({name => edited})))
+        end
+      end
+      card << line
     end
 
     private def shape_rows(card, font, shapes : T, title, cb, &submit : T ->) forall T

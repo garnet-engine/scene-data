@@ -193,6 +193,37 @@ describe "Animation mode" do
       # Author a position track + event on the open clip document
       clip_file = session.document(clip_rel)
       clip_doc = clip_file.document.as(Garnet::SceneData::AnimClipDocument)
+      nodes = %w[shoulder elbow hand].map_with_index do |name, index|
+        offset = Garnet::Math::Vec3.new(0_f32, index.zero? ? 0_f32 : 1_f32, 0_f32)
+        Garnet::Model::Node.new(name, index.zero? ? nil : index - 1, transform: Garnet::Math::Transform3D.new(offset))
+      end
+      mode.preview.stage.try(&.registry.asset("arm", "model"))
+      ws.animation_library.register_rig("arm", Garnet::Model::Asset.new(nodes))
+      mode.preview_model = "arm"
+      ws.run_command("animation.view_skeleton").should be_true
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.find!(&.test_id.==("anim-rig-plot")).bounds.width.should be > 100_f32
+      sidebar.click(test_id: "anim-joint-key")
+      ws.frame(1280_f32, 820_f32)
+      clip_doc.clip.track?("$rig/move/shoulder").should_not be_nil
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      plot = sidebar.refresh.accessibility.find!(&.test_id.==("anim-rig-plot")).bounds
+      center = plot.x + plot.width / 2
+      y = plot.y + plot.height / 2
+      sidebar.router.move(center, y)
+      sidebar.router.down
+      sidebar.router.move(center + 14_f32, y)
+      sidebar.router.move(center + 24_f32, y)
+      sidebar.router.up
+      ws.frame(1280_f32, 820_f32)
+      clip_doc.clip.tracks.size.should eq(1)
+      clip_doc.clip.tracks.first.path.should start_with("$rig/move/")
+      clip_doc.undo.should be_true
+      clip_doc.clip.tracks.should be_empty
+      mode.preview_model = nil
+      ws.run_command("animation.view_dopesheet").should be_true
+      ws.frame(1280_f32, 820_f32)
       sheet = Garnet::Animation::SpriteSequence.grid("koa", 64, 32, 16, 16, 8.0)
       clip_doc.apply_json([JSON.parse({op: "set_sprite", sprite: sheet}.to_json)])
       ws.frame(1280_f32, 820_f32)

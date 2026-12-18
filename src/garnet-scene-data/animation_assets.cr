@@ -145,7 +145,7 @@ module Garnet::SceneData
   # | `replace_document` | `value` |
   class AnimClipDocument < SnapshotAssetDocument
     KIND       = "anim"
-    OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_sprite set_link remove_link add_track set_track rename_track remove_track set_keyframe
+    OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_sprite set_link remove_link add_track set_track rename_track rebind_target remove_track set_keyframe
       remove_keyframe set_pose_key remove_keys move_keys scale_keys arrange_keys transform_values splice_time set_easing set_tangents paste_keys add_event
       remove_event set_events add_marker remove_marker set_marker set_markers replace_document]
 
@@ -255,12 +255,15 @@ module Garnet::SceneData
       end
     end
 
+    private def set_sheet(clip, obj)
+      raw = obj["sprite"]? || raise ArgumentError.new("Expected sprite or null")
+      sprite = A::SpriteSequence.from_json(raw.to_json) unless raw.raw.nil?
+      clip.with(sprite: sprite)
+    end
+
     private def meta_op(clip : A::PropertyClip, op : String, obj : Hash(String, JSON::Any)) : A::PropertyClip?
       case op
-      when "set_sprite"
-        raw = obj["sprite"]? || raise ArgumentError.new("Expected sprite or null")
-        sprite = A::SpriteSequence.from_json(raw.to_json) unless raw.raw.nil?
-        clip.with(sprite: sprite)
+      when "set_sprite"     then set_sheet(clip, obj)
       when "set_frame_rate" then clip.with(frame_rate: F.float(obj, "frame_rate"))
       when "set_link"
         link = A::PropertyLink.from_json_any(JSON::Any.new(obj))
@@ -271,8 +274,24 @@ module Garnet::SceneData
       when "set_name"         then clip.with(name: F.string(obj, "name"))
       when "set_duration"     then clip.with(duration: F.float(obj, "duration"))
       when "set_loop"         then clip.with(looping: F.bool(obj, "loop"))
+      when "rebind_target"    then rebind(clip, F.string(obj, "from"), F.string(obj, "to"))
       when "replace_document" then A::PropertyClip.from_json(obj["value"]? || raise Error.new("replace_document requires value", code: "missing_property", path: "value"))
       end
+    end
+
+    # Rename an entire scene target atomically, including derived properties
+    # and every formula input. Only exact IDs match, never a child or prefix.
+    private def rebind(clip, from, to)
+      remap = ->(path : String) do
+        target, _, property = path.rpartition('/')
+        target == "@#{from}" ? "@#{to}/#{property}" : path
+      end
+      tracks = clip.tracks.map { |track| A::PropertyTrack.new(remap.call(track.path), track.keyframes) }
+      links = clip.links.map do |link|
+        link.copy_with(source: remap.call(link.source), target: remap.call(link.target), inputs: link.inputs.transform_values { |value| remap.call(value) })
+      end
+      raise Error.new("No bindings for #{from}", code: "unknown_entity", path: "from") if tracks.map(&.path) == clip.tracks.map(&.path) && links == clip.links
+      clip.with(tracks: tracks, links: links)
     end
 
     private def track_op(clip : A::PropertyClip, op : String, obj : Hash(String, JSON::Any)) : A::PropertyClip?
@@ -533,7 +552,7 @@ module Garnet::SceneData
     OPERATIONS = %w[set_machine remove_machine set_animation_set remove_animation_set set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
       set_state rename_state set_initial_state set_graph_node_position remove_state add_transition set_transition
       move_transition remove_transition replace_document]
-    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase sync_marker]
+    TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase sync_marker priority switch_at]
 
     private alias F = AnimationFields
     private alias A = Animation

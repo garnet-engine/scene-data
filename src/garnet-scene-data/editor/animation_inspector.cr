@@ -333,7 +333,7 @@ module Garnet::Editor
       if card = build_selected_keys_card(font, clip, mirror, selection, cb)
         panel << card
       end
-      panel << drivers_card(font, clip, playhead_time, cb) if clip.tracks.any?(&.path.starts_with?('$'))
+      panel << drivers_card(font, clip, playhead_time, cb) if clip.tracks.any? { |track| track.path.starts_with?('$') && !track.path.starts_with?(Model::RigMotion::PREFIX) }
       panel << links_card(font, clip, playhead_time, cb) unless clip.links.empty?
       build_component_property_cards(panel, font, clip, playhead_time, preview, registry, cb)
       panel << build_clip_meta_card(font, clip, playhead_time, cb)
@@ -710,6 +710,10 @@ module Garnet::Editor
           end
         end
 
+        card << action_button(font, "Repeat after selection", test_id: "anim-repeat-keys") do
+          updated = A::ClipEdits.repeat_keys(clip, refs)
+          cb.apply_clip_ops.call([JSON.parse({op: "replace_document", value: updated.to_json_any}.to_json)])
+        end
         keys_json = JSON::Any.new(refs.map do |key_ref|
           JSON::Any.new({"path" => JSON::Any.new(key_ref.path), "time" => JSON::Any.new(key_ref.time)})
         end)

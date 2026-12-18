@@ -1,5 +1,6 @@
 require "json"
 require "garnet-animation"
+require "garnet-model"
 require "garnet-scene"
 require "./registry"
 require "./transform3d"
@@ -472,10 +473,71 @@ module Garnet::SceneData
     alias A = Garnet::Animation
 
     getter clips = {} of String => A::PropertyClip
+    @registered_rigs = {} of String => Model::RigMotion
+    @loaded_rigs = {} of String => Model::RigMotion?
+    @rig_root : String?
+    @rig_failures = {} of String => String
+    @rig_source : Proc(String, String?)?
+
+    def register_rig(reference : String, asset : Model::Asset) : Nil
+      @registered_rigs[reference] = Model::RigMotion.new(asset)
+      @revision &+= 1
+    end
+
+    def rig_source(@rig_root : String? = nil, &resolve : String -> String?) : Nil
+      @rig_failures.clear
+      @loaded_rigs.clear
+      @rig_source = resolve
+      @revision &+= 1
+    end
+
+    def rig?(reference : String) : Model::RigMotion?
+      if rig = @registered_rigs[reference]?
+        return rig
+      end
+      if message = @rig_failures[reference]?
+        raise ArgumentError.new(message)
+      end
+      @loaded_rigs.fetch(reference) do
+        @loaded_rigs[reference] = load_rig(reference)
+      rescue error : Exception
+        message = @rig_failures[reference] = error.message || "Unreadable rig #{reference}"
+        raise ArgumentError.new(message)
+      end
+    end
+
+    def self.rig_resource(root : String, path : String) : String
+      file = File.realpath(path)
+      relative = Path[file].relative_to(Path[root])
+      raise ArgumentError.new("Model resource outside project") if relative.absolute? || relative.parts.first? == ".."
+      file
+    end
+
+    private def load_rig(reference : String) : Model::RigMotion?
+      {% if Garnet.has_constant?(:GLTF) %}
+        path = @rig_source.try(&.call(reference)) || return
+        base = File.realpath(File.dirname(path))
+        root = File.realpath(@rig_root || base)
+        path = AnimationLibrary.rig_resource(root, path)
+        decoder = {% if Garnet::Graphics.has_constant?(:STBDecoder) %}Garnet::Graphics::STBDecoder.new{% else %}nil{% end %}
+        asset = Garnet::GLTF.load(Garnet::Content::FileSource.new(path),
+          resolve: ->(uri : String) : Garnet::Content::Source {
+            file = AnimationLibrary.rig_resource(root, File.expand_path(uri, base))
+            Garnet::Content::FileSource.new(file)
+          }, decoder: decoder)
+        Model::RigMotion.new(asset)
+      {% else %}
+        nil
+      {% end %}
+    end
+
     getter graphs = {} of String => A::AnimationGraph
     getter revision : UInt64 = 0_u64
 
     def clear : Nil
+      @rig_failures.clear
+      @registered_rigs.clear
+      @loaded_rigs.clear
       @clips.clear
       @graphs.clear
       @revision &+= 1
@@ -584,8 +646,83 @@ module Garnet::SceneData
     end
   end
 
-  # Mutable runtime state held by an `Animator` ECS component.
+  # The sandbox and the game consume the same clock, layer samples and joint masks.
+  class RigPlayback
+    getter pose : Model::Pose?
+    @player : Model::GraphPlayer?
+    @revision = 0_u64
+
+    def apply(entity, library, samples, diagnostics)
+      return unless entity[Scene::Components::Model3D]?
+      if samples.any? { |path, _| path.starts_with?(Model::RigMotion::PREFIX) }
+        publish(entity, library, diagnostics) { |rig| rig.pose(samples) }
+      else
+        release(entity, library, diagnostics)
+      end
+    end
+
+    private def release(entity, library, diagnostics)
+      return unless @pose
+      publish(entity, library, diagnostics, &.rest)
+      @pose = nil
+      @player = nil
+    end
+
+    private def has_motion?(samples, library)
+      samples.any? { |sample| library.clip?(sample.clip).try { |clip| Model::RigMotion.rigged?(clip) } }
+    end
+
+    def graph(entity, library, graph, layers, diagnostics)
+      return unless entity[Scene::Components::Model3D]?
+      active = layers.any? do |layer|
+        has_motion?(layer.to_samples, library) || layer.from_samples.try { |samples| has_motion?(samples, library) }
+      end
+      return release(entity, library, diagnostics) unless active
+      publish(entity, library, diagnostics) do |rig|
+        player = @player
+        unless player && player.asset.same?(rig.asset) && player.graph.same?(graph) && @revision == library.revision
+          @player = player = Model::GraphPlayer.new(rig.asset, graph, motions: library.clips)
+          @revision = library.revision
+        end
+        player.evaluate_raw_pose(layers)
+      end
+    end
+
+    private def publish(entity, library, diagnostics, &)
+      model = entity[Scene::Components::Model3D]? || return
+      rig = library.rig?(model.asset) || raise ArgumentError.new("No skeleton for #{model.asset}")
+      @pose = pose = yield rig
+      draws = pose.draws
+      return if draws.empty?
+      unless model.scale == 1_f32 && model.casts_shadow?
+        scale = Math::Mat4.identity.scale(model.scale, model.scale, model.scale)
+        draws = draws.map do |draw|
+          material = model.casts_shadow? ? draw.material : without_shadow(draw.material)
+          Graphics::Draw3D.new(draw.mesh, scale * draw.transform, material: material, surface: draw.surface,
+            skin: draw.skin, highlighted: draw.highlighted?, morph_weights: draw.morph_weights)
+        end
+      end
+      entity << Scene::Components::Drawables3D.new(draws)
+    rescue ex : ArgumentError | IO::Error | KeyError
+      diagnostics << (ex.message || "Invalid skeleton")
+    end
+
+    private def without_shadow(m : Garnet::Graphics::Material3D) : Garnet::Graphics::Material3D
+      return m unless m.casts_shadow?
+      Garnet::Graphics::Material3D.new(
+        m.tint, m.texture, m.sampler, m.alpha, m.cutoff, m.unlit?, m.double_sided?,
+        region: m.region, program: m.program, parameters: m.parameters, casts_shadow: false,
+        physical: m.physical, outline_pixels: m.outline_pixels, outline_distance: m.outline_distance,
+        soft_depth: m.soft_depth, reads_scene_depth: m.reads_scene_depth?, depth_write: m.depth_write?,
+        receives_planar_reflection: m.receives_planar_reflection?, uv_set: m.uv_set,
+        lightmap: m.lightmap, vertex: m.vertex,
+      )
+    end
+  end
+
+  # Mutable runtime state held by an Animator ECS component.
   class AnimatorState
+    getter rig = RigPlayback.new
     alias A = Garnet::Animation
 
     property? playing : Bool
@@ -671,7 +808,7 @@ module Garnet::SceneData
 
     private def mix_held(layer_eval, clips, held, direction)
       if layer_eval.weight >= 0.5_f32
-        group = layer_eval.blend_alpha < 0.5_f32 ? (layer_eval.from_samples || layer_eval.to_samples) : layer_eval.to_samples
+        group = layer_eval.blend_alpha < layer_eval.switch_at ? (layer_eval.from_samples || layer_eval.to_samples) : layer_eval.to_samples
         if dominant = group.max_by?(&.weight)
           if clip = clips[dominant.clip]?
             held_values(clip, dominant.time, direction).each do |path, value|
@@ -834,6 +971,7 @@ module Garnet::SceneData
       @state.time = looping ? end_time % clip_data.duration : end_time
       @state.playing = false if !looping && end_time >= clip_data.duration
       samples = clip_data.sample(@state.time, wrap: false, diagnostics: @state.diagnostics)
+      @state.rig.apply(entity, library, samples, @state.diagnostics)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities,
         held: PropertyMixer.held_values(clip_data, @state.time, @state.direction))
     end
@@ -859,7 +997,9 @@ module Garnet::SceneData
       eval = @state.evaluator || return
       flush_pending_parameters(eval)
       eval.advance(dt.seconds).each { |fired| @state.recent_events << fired }
-      samples, held = PropertyMixer.sample(eval.evaluate, library.clips, @state.direction, diagnostics: @state.diagnostics, entities: entities, rest: @state.rest_channels, entity: entity, registry: registry, cache: @state.base_cache)
+      layers = eval.evaluate
+      @state.rig.graph(entity, library, graph_data, layers, @state.diagnostics)
+      samples, held = PropertyMixer.sample(layers, library.clips, @state.direction, diagnostics: @state.diagnostics, entities: entities, rest: @state.rest_channels, entity: entity, registry: registry, cache: @state.base_cache)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities, held: held)
     end
 

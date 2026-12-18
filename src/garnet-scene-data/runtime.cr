@@ -343,6 +343,10 @@ module Garnet::SceneData
       graph_sources = animation_sources(AnimGraphDocument::KIND)
       return if clip_sources.empty? && graph_sources.empty?
       library = @world.resource(AnimationLibrary) { AnimationLibrary.new }
+      library.rig_source(@project.try(&.root)) do |reference|
+        entry = @database.try(&.entry?(reference))
+        @project.try(&.resolve_asset_file?(entry.try(&.path) || reference)) || @artifacts[reference]?.try(&.path)
+      end
       library.publish(clip_sources, graph_sources).each do |id, message|
         Log.error { "Animation #{id} failed to load: #{message}" }
       end

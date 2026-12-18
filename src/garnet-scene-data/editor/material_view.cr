@@ -10,6 +10,7 @@ class Garnet::Editor::Workspace
   @materials_seen : UInt64?
   @animation_library = D::AnimationLibrary.new
   @animations_seen : UInt64?
+  @rig_database_key : UInt64?
   # The registry the library was last published from. Compared by
   # identity: an `object_id` in the key could match a new registry that
   # reuses a collected one's address.
@@ -33,15 +34,22 @@ class Garnet::Editor::Workspace
     @world.resource(D::AnimationLibrary) { @animation_library }
     viewport.game.try(&.root.world).try &.resource(D::AnimationLibrary) { @animation_library }
     session = @project_session || return
-    clips = session.database.entries(D::AnimClipDocument::KIND)
-    graphs = session.database.entries(D::AnimGraphDocument::KIND)
-    key = {
-      clips.map { |entry| {entry.reference, session.open_document?(entry.reference).try(&.document.revision) || 0_u64, entry.revision} },
-      graphs.map { |entry| {entry.reference, session.open_document?(entry.reference).try(&.document.revision) || 0_u64, entry.revision} },
-    }.hash
+    edited = session.document_ids.compact_map do |id|
+      doc = session.open_document?(id).try(&.document)
+      {id, doc.revision} if doc.is_a?(D::AnimClipDocument) || doc.is_a?(D::AnimGraphDocument)
+    end
+    key = {session.database.object_id, session.database.revision, edited}.hash
     return if key == @animations_seen
     @animations_seen = key
-
+    database_key = {session.database.object_id, session.database.revision}.hash
+    if @rig_database_key != database_key
+      @rig_database_key = database_key
+      @animation_library.rig_source(session.project.root) do |id|
+        session.project.resolve_asset_file?(session.database.entry?(id).try(&.path) || id)
+      end
+    end
+    clips = session.database.entries(D::AnimClipDocument::KIND)
+    graphs = session.database.entries(D::AnimGraphDocument::KIND)
     clip_sources = {} of String => Tuple(String, String?)
     clips.each do |entry|
       source = read_animation_source(session, entry) || next

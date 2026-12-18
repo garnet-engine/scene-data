@@ -58,7 +58,7 @@ module Garnet::Editor
       A::SpriteSequence.slice(sheet.texture, image.width, image.height, image.pixels.to_a, fps, image.row_stride)
     end
 
-    def sprite_region(column : Int32, region : A::SpriteRect? = nil) : G::TextureRegion?
+    def sprite_region(column : Int32, region : A::SpriteRect? = nil, row : Int32? = nil) : G::TextureRegion?
       entity = @stage.try(&.instance).try(&.[SUBJECT_ID]?) || return
       return if entity.dead?
       sprite = entity[S::Flipbook3D]? || return
@@ -74,11 +74,15 @@ module Garnet::Editor
       width = texture.width // sprite.columns
       height = texture.height // sprite.rows
       return if width <= 0 || height <= 0 || !column.in?(0...sprite.columns)
-      G::TextureRegion.new(texture, column * width, sprite.row * height, width, height)
+      row ||= sprite.row
+      return unless row.in?(0...sprite.rows)
+      G::TextureRegion.new(texture, column * width, row * height, width, height)
     end
 
     getter stage : SandboxStage?
     getter gizmo : SandboxGizmo
+    property rig_library : SceneData::AnimationLibrary?
+    getter rig = SceneData::RigPlayback.new
     getter model_asset : String? = nil
     property binding_node : String?
     property binding_types = Set(String).new
@@ -227,6 +231,7 @@ module Garnet::Editor
     # Replaces the preview subject's 3D model asset (`nil` restores the default box).
     def model_asset=(asset : String?) : String?
       return asset if @model_asset == asset
+      @rig = SceneData::RigPlayback.new
       @model_asset = asset
       @target_label = asset ? File.basename(asset) : nil
       rebuild_subject_on_stage
@@ -242,6 +247,7 @@ module Garnet::Editor
       components : Hash(String, SceneData::Registry::Values) = {} of String => SceneData::Registry::Values,
     ) : Nil
       @target_label = label
+      @rig = SceneData::RigPlayback.new
       @model_asset = model
       @target_components = components.dup
       @staged_pose = nil
@@ -800,6 +806,7 @@ module Garnet::Editor
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         held = SceneData::PropertyMixer.held_values(clip, time, direction)
         prepare_subject(stage, entity, held)
+        @rig_library.try { |library| @rig.apply(entity, library, sampled, @diagnostics) }
         SceneData::AnimationBinding.apply_samples(
           entity,
           sampled,
@@ -846,6 +853,7 @@ module Garnet::Editor
       end
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         prepare_subject(stage, entity, held)
+        @rig_library.try { |library| @rig.graph(entity, library, eval.graph, layers, @diagnostics) }
         SceneData::AnimationBinding.apply_samples(
           entity,
           merged,

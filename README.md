@@ -1496,6 +1496,42 @@ operation (`operations.N`) and carry domain codes (`unknown_track`,
   (`add_transition`, `set_transition` by index, `move_transition` with `index`
   and `to_index`, `remove_transition`).
 
+#### Animation workspace
+
+Choose a model and open **Skeleton** next to Dopesheet and Curves. Select a
+named transform in the hierarchy or plot. Drag in Front, Side or Top view to
+key the current tool at the playhead. Releasing a drag records one undo step.
+The plot shows the bind pose in grey. **Path** samples the selected trajectory.
+Matrix-only nodes are read-only. A single-transform model has no IK chain.
+
+For a planted hand, select the hand, key a **Two bone** point in model space,
+then edit **Pole** to choose the bend. Change Influence to release the hand.
+FABRIK uses a configurable chain length. A parent constraint accepts a joint
+name and a source-local offset. Remove a channel before replacing its solver.
+Open **Joint mask** on a graph to set influence on a joint or its whole branch.
+
+Poses saved by name are local to the project in `.garnet/poses.json`. On
+another model, enter `source=target` pairs for names that differ and set the
+translation scale before applying the pose. Importing a take and baking
+constraints replace joint tracks in the active clip. Both actions are undoable
+and leave the source model untouched.
+
+The preview and scene animator share `RigPlayback`. A host can supply assets
+with `AnimationLibrary#register_rig`. With the glTF loader linked, project
+assets load on first use. Their external resources must be inside the project.
+Pre-register rigs in packaged builds without source model files.
+
+**Curves** can compare another clip, match loop endpoints, and smooth,
+simplify or perturb a contiguous key selection. The sprite inspector compares
+direction rows and edits rectangular or elliptical damage, interaction and
+vulnerability regions. Transitions expose priority, shared synchronization
+markers and the switch point for held values and sprite frames.
+
+Use `rebind_target` with `from` and `to` scene IDs without the leading
+at-sign to repair every matching track, driver input and destination in a
+clip. The inspector suggests nodes with compatible component types and
+commits the selected repair as one undo step.
+
 #### Domain error codes
 
 Errors keep one of the stable `SceneData::Error::CODES` (`invalid_value`,
