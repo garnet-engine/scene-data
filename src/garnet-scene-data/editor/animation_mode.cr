@@ -36,6 +36,7 @@ module Garnet::Editor
     enum ClipSubView
       Dopesheet
       Curves
+      Skeleton
     end
 
     private PANEL_BG   = Garnet::Color.hex(0x1e2228)
@@ -290,6 +291,12 @@ module Garnet::Editor
       file = session.document(entry.reference)
       @graph_editor.try(&.selection.clear)
       @blend_state = nil
+      @rig_mask = false
+      @rig_joint = nil
+      @rig_draft = nil
+      @rig_search = ""
+      @rig_field = "move"
+      @rig_error = nil
       @active_reference = file.reference
       @preview.reset_document
       @track_settings.clear
@@ -420,6 +427,7 @@ module Garnet::Editor
 
     def clip_sub_view=(mode : ClipSubView) : ClipSubView
       return mode if @clip_sub_view == mode
+      @rig_draft = nil
       @clip_sub_view = mode
       if mode.curves?
         @needs_curve_frame = true
@@ -450,6 +458,12 @@ module Garnet::Editor
     # Sets the 3D preview model asset (and persists it into the active asset's
     # `.garnet.json` sidecar so reopening restores the same target).
     def preview_model=(reference : String?) : String?
+      @rig_joint = nil
+      @rig_draft = nil
+      @rig_field = "move"
+      @rig_search = ""
+      @rig_error = nil
+      @seen_editor_key = nil
       @preview.model_asset = reference
       persist_preview_target(reference)
       @ui_revision &+= 1
@@ -629,9 +643,10 @@ module Garnet::Editor
     end
 
     private def tick_active_preview : Nil
+      @preview.rig_library = context.workspace.animation_library
       if clip_doc = active_clip_doc
         @preview.sync_bindings(context.document, clip_doc.revision, @active_reference || "") { [clip_doc.clip] }
-        if recorded = @preview.tick_clip(clip_doc.clip, @playhead)
+        if recorded = @preview.tick_clip(@rig_draft || clip_doc.clip, @playhead)
           record_pose_values(clip_doc, recorded)
         end
       elsif graph_doc = active_graph_doc
@@ -660,6 +675,7 @@ module Garnet::Editor
         ref = @active_reference || ""
         key = {ref, clip_doc.revision}
         if @seen_clip_rev != key
+          @rig_draft = nil
           @seen_clip_rev = key
           sync_timeline_mirror(clip_doc.clip)
         end
@@ -705,6 +721,10 @@ module Garnet::Editor
       tracks.map do |track|
         if track.parent.nil?
           label = D::AnimationBinding.display_label(track.name, context.registry)
+          if track.name.starts_with?(Model::RigMotion::PREFIX)
+            field, _, joint = track.name.lchop(Model::RigMotion::PREFIX).partition('/')
+            label = "#{joint}  ·  #{field.tr("_", " ").capitalize}"
+          end
           held = clip.track?(track.name).try(&.held?)
           label += " (hold)" if held
           TL::Track.new(track.id, label, track.kind, track.parent, track.group, track.curve && !held,
@@ -1432,6 +1452,14 @@ module Garnet::Editor
       elsif graph_doc = active_graph_doc
         update_timeline_dock_title("State Machine")
         mount_graph_widget
+        if @rig_mask
+          subbar << UIHelp.action_button(context.font, "‹ States", test_id: "anim-close-mask") { toggle_rig_mask }
+          show_skeleton(subbar)
+          set_slot_visible(@graph_slot, false)
+          set_slot_visible(@dopesheet_slot, false)
+          set_slot_visible(@curves_slot, false)
+          return
+        end
         if show_blend_workspace(subbar, graph_doc.graph)
           set_slot_visible(@graph_slot, false)
           return
@@ -1664,7 +1692,12 @@ module Garnet::Editor
         tooltip: "Curves view (value interpolation & tangents)", variant: :quiet,
         marked: @clip_sub_view.curves?, height: 22_f32, icon_size: 11_f32,
         test_id: "anim-tab-curves") { self.clip_sub_view = ClipSubView::Curves }
+      seg << UIHelp.action_button(font, "Skeleton", variant: :quiet, marked: @clip_sub_view.skeleton?, test_id: "anim-tab-skeleton") { self.clip_sub_view = ClipSubView::Skeleton }
       subbar << seg
+      if @clip_sub_view.skeleton?
+        show_skeleton(subbar)
+        return
+      end
 
       subbar << UIHelp.divider
       subbar << UIHelp.icon_label_button(font, Icons::PLUS, "Track",
@@ -1782,8 +1815,15 @@ module Garnet::Editor
       true
     end
 
+    private def toggle_rig_mask
+      @rig_mask = !@rig_mask
+      @ui_revision &+= 1
+      @seen_editor_key = nil
+    end
+
     private def attach_graph_subbar(subbar : Entity, graph : A::AnimationGraph) : Nil
       font = context.font
+      subbar << UIHelp.action_button(font, "Joint mask", test_id: "anim-mask") { toggle_rig_mask }
       if graph.machines.has_key?(@active_layer)
         parent = @ancestors.last? || graph.layers.first.name
         subbar << UIHelp.action_button(font, "‹ #{parent}", tooltip: @ancestors.join(" / "), test_id: "anim-up") { select_layer(parent) }
@@ -1895,7 +1935,12 @@ module Garnet::Editor
     private def populate_inspector(scroll, font, cb)
       show_diagnostics(scroll, font)
       if clip_doc = active_clip_doc
+        if @clip_sub_view.skeleton?
+          rig_inspector(scroll, font, cb, clip_doc.clip)
+          return
+        end
         if mirror = @timeline_doc
+          curve_tools(scroll, font, cb, mirror, clip_doc.clip) if @clip_sub_view.curves?
           track_tools(scroll, font, mirror, clip_doc.clip) unless @property_picker_open
           binding_node_picker(scroll, font) if @property_picker_open
           UIHelp.build_clip_inspector(
@@ -1906,6 +1951,10 @@ module Garnet::Editor
           )
         end
       elsif graph_doc = active_graph_doc
+        if @rig_mask
+          rig_inspector(scroll, font, cb, nil)
+          return
+        end
         if (canvas = @canvas_graph) && (editor = @graph_editor)
           UIHelp.build_graph_inspector(scroll, font, graph_doc.graph, @active_layer, canvas, editor.selection, @preview, cb)
         end
@@ -1915,8 +1964,31 @@ module Garnet::Editor
     private def show_diagnostics(scroll, font) : Nil
       issues = binding_issues
       return if issues.empty?
+      repair_targets(scroll, font) if active_clip_doc
       scroll << UIHelp.section_card(font, "Check bindings (#{issues.size})", inspector_callbacks) do |card|
         issues.first(4).each { |issue| card << UIHelp.text_label(font, issue, size: 11_f32) }
+      end
+    end
+
+    private def repair_targets(scroll, font)
+      clip = active_clip_doc.try(&.clip) || return
+      paths = clip.tracks.map(&.path) + clip.links.map(&.target)
+      groups = paths.compact_map { |path| D::AnimationBinding.resolve_track_path(path) }.group_by(&.[0])
+      groups.each do |target, bindings|
+        next unless target && target.starts_with?('@')
+        missing = target.lchop
+        next if context.document.preview[missing]?
+        types = bindings.map(&.[1]).uniq!
+        matches = context.document.nodes.select { |node| (types - context.document.component_types(node.id)).empty? }
+        next if matches.empty?
+        scroll << UIHelp.section_card(font, "Replace #{missing}", inspector_callbacks) do |card|
+          sorted = matches.sort_by { |node| node.id.split('.').last == missing.split('.').last ? 0 : 1 }
+          sorted.first(4).each do |node|
+            card << UIHelp.action_button(font, node.id, tooltip: "Rebind #{bindings.size} properties", test_id: "anim-repair:#{missing}:#{node.id}") do
+              apply_clip_operations([JSON.parse({op: "rebind_target", from: missing, to: node.id}.to_json)])
+            end
+          end
+        end
       end
     end
 
@@ -1935,7 +2007,8 @@ module Garnet::Editor
     private def diagnose_routes(layer, messages)
       layer.unreachable.each { |name| messages << "#{layer.name} · #{name} is unreachable" }
       layer.transitions.each_with_index do |rule, index|
-        prior = layer.transitions.first(index).index do |other|
+        prior = layer.route_order.take_while { |i| i != index }.find do |i|
+          other = layer.transitions[i]
           other.from == rule.from && other.conditions == rule.conditions && other.has_exit_time == rule.has_exit_time &&
             (!rule.has_exit_time || other.exit_time <= rule.exit_time) && (rule.from || other.to == rule.to)
         end
@@ -2018,6 +2091,7 @@ module Garnet::Editor
       nodes = context.document.nodes.select { |node| "#{node.name} #{node.id}".downcase.includes?(@node_search) }
       nodes.first(6).each do |node|
         label = node.name ? "#{node.name} · #{node.id}" : node.id
+        label = "#{"  " * node.depth.clamp(0, 6)}#{label}"
         scroll << UIHelp.action_button(font, label, variant: :quiet, marked: @preview.binding_node == node.id, test_id: "anim-target:#{node.id}") { choose_target(node.id) }
       end
       scroll << UIHelp.text_label(font, "Search to narrow #{nodes.size} nodes", muted: true) if nodes.size > 6
@@ -2259,9 +2333,12 @@ module Garnet::Editor
       cmds.register("animation.prev_marker", "Animation: Previous Marker", category: "Animation") { jump_marker(false) }
       cmds.register("animation.key_pose", "Animation: Key Current Pose", category: "Animation") { key_current_pose }
       cmds.register("animation.view_dopesheet", "Animation: Show Dopesheet", category: "Animation") { self.clip_sub_view = ClipSubView::Dopesheet }
+      cmds.register("animation.view_skeleton", "Animation: Show Skeleton", category: "Animation") { self.clip_sub_view = ClipSubView::Skeleton }
       cmds.register("animation.view_curves", "Animation: Show Curve Editor", category: "Animation") { self.clip_sub_view = ClipSubView::Curves }
       cmds.register("animation.add_property", "Animation: Add Component Property Track", category: "Animation") { toggle_property_picker }
       cmds.register("animation.next_asset", "Animation: Next Clip / Controller", category: "Animation") { next_asset }
     end
   end
 end
+
+require "./animation_rig"

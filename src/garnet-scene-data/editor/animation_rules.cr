@@ -247,6 +247,33 @@ module Garnet::Editor
       end
     end
 
+    private def transition_choices(box, font, layer, idx, rule, cb, commit)
+      line = row(wrap: true)
+      line << text_label(font, "Priority", muted: true)
+      line << number_box(font, rule.priority.to_f64, "anim-priority:#{idx}") { |v| commit.call("priority", JSON::Any.new(v.clamp(-10000.0, 10000.0).to_i64)) }
+      box << line
+      line = row(wrap: true)
+      line << text_label(font, "Sprite switch", muted: true)
+      {"Start" => 0.0, "Half" => 0.5, "End" => 1.0}.each do |name, value|
+        line << action_button(font, name, marked: rule.switch_at == value) { commit.call("switch_at", JSON::Any.new(value)) }
+      end
+      box << line
+      library = cb.preview.rig_library || return
+      source = rule.from || return
+      contacts = [source, rule.to].map do |name|
+        motion = layer.state(name).motion
+        id = motion.clip || motion.reference_clip || return
+        clip = library.clip?(id) || return
+        clip.markers.map(&.name)
+      end
+      common = contacts.first & contacts.last
+      return if common.empty?
+      line = row(wrap: true)
+      line << text_label(font, "Shared contacts", muted: true)
+      common.each { |name| line << action_button(font, name, marked: rule.sync_marker == name) { commit.call("sync_marker", JSON::Any.new(name)) } }
+      box << line
+    end
+
     private def transition_settings(box, font, layer, idx, rule, cb)
       commit = ->(key : String, value : JSON::Any) {
         cb.apply_graph_ops.call([op("set_transition", {"layer" => JSON::Any.new(layer.name), "index" => JSON::Any.new(idx.to_i64), key => value})])
@@ -264,6 +291,7 @@ module Garnet::Editor
       end
       contact << input
       box << contact
+      transition_choices(box, font, layer, idx, rule, cb, commit)
       easing = row(wrap: true)
       {"Linear" => "linear", "In" => "ease_in", "Out" => "ease_out", "In / Out" => "ease_in_out"}.each do |title, value|
         easing << action_button(font, title, marked: rule.easing == value, test_id: "anim-fade-#{value}:#{idx}") { commit.call("easing", JSON::Any.new(value)) }

@@ -253,7 +253,7 @@ module Garnet::Editor
   module AnimationInspector
     private def drivers_card(font, clip, time, cb)
       section_card(font, "Drivers", cb) do |card|
-        clip.tracks.select(&.path.starts_with?('$')).each do |track|
+        clip.tracks.select { |track| track.path.starts_with?('$') && !track.path.starts_with?(Model::RigMotion::PREFIX) }.each do |track|
           line = row(wrap: true)
           line << input_field(font, track.path.lchop, width: 100_f32) do |name|
             cb.apply_clip_ops.call([JSON.parse({op: "rename_track", path: track.path, to: "$#{name.strip}"}.to_json)])

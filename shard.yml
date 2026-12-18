@@ -29,6 +29,9 @@ dependencies:
   garnet-color:
     github: garnet-engine/color
     branch: main
+  garnet-model:
+    github: garnet-engine/model
+    branch: main
   garnet-scene:
     github: garnet-engine/scene
     branch: main

@@ -238,3 +238,20 @@ describe "controller composition" do
     doc.tree.should eq(copy.tree)
   end
 end
+
+describe "Scene target repair" do
+  it "repairs exact targets including formula dependencies as one reversible edit" do
+    doc = SD::AnimClipDocument.blank
+    doc.apply_json(ops(<<-JSON))
+      [{"op":"add_track","path":"@old/demo.power","keyframes":[{"time":0.0,"values":[2.0]}]},
+       {"op":"add_track","path":"@old2/demo.power","keyframes":[{"time":0.0,"values":[3.0]}]},
+       {"op":"set_link","source":"@old2/demo.power","target":"@old/demo.glow","formula":"v + extra","inputs":{"extra":"@old/demo.power"}}]
+      JSON
+    before = doc.to_json
+    doc.apply_json(ops(%([{"op":"rebind_target","from":"old","to":"new"}])))
+    doc.clip.sample(0.0)["@new/demo.glow"].should eq([5.0])
+    doc.clip.track?("@old2/demo.power").should_not be_nil
+    doc.undo.should be_true
+    doc.to_json.should eq(before)
+  end
+end
