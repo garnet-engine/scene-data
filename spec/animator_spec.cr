@@ -218,6 +218,13 @@ describe Garnet::SceneData::PropertyMixer do
       Garnet::SceneData::AnimationBinding.apply_samples(entity, values, registry)
     end
     rest.should be_empty
+    mask = Garnet::Animation::BoneMask.new("arms", {"property:#{path}" => 0.25_f32})
+    layer = Garnet::Animation::LayerEvaluation.new("base", "idle", 1_f32, false, mask, nil, [sample], 1_f32)
+    trace = [] of Garnet::SceneData::PropertyMixer::Contribution
+    values, _ = Garnet::SceneData::PropertyMixer.sample([layer], clips, contributions: trace, entity: entity, registry: registry)
+    values[path].should eq([4.0])
+    trace.first.before.should eq([2.0])
+    trace.first.after.should eq([4.0])
     issues = Set(String).new
     Garnet::SceneData::AnimationBinding.apply_samples(entity, {"absent/position" => [1.0, 2.0, 3.0], "unknown.field" => [1.0]}, registry, diagnostics: issues)
     issues.should contain("absent/position · Missing target absent")
@@ -226,6 +233,13 @@ describe Garnet::SceneData::PropertyMixer do
 end
 
 describe "Typed animation cues" do
+  it "offers editable nested payloads from registered types without firing callbacks" do
+    registry = Garnet::SceneData::Registry.new
+    registry.on_animation_cue("fx", "step", NamedTuple(gain: Float64, ground: String, flags: NamedTuple(wet: Bool))) { |_, _, _| fail "dispatched" }
+    fields = registry.animation_cues[{"fx", "step"}].template || fail "missing template"
+    fields.should eq(JSON.parse(%({"gain":0.0,"ground":"","flags":{"wet":false}})))
+  end
+
   it "validates without dispatch in previews and delivers only freshly crossed valid events" do
     registry = Garnet::SceneData::Registry.new
     received = [] of Int32
@@ -244,5 +258,24 @@ describe "Typed animation cues" do
     animator.pause
     world.frame(0.3_f32)
     received.should eq([42])
+  end
+end
+
+describe Garnet::SceneData::AnimationBinding do
+  it "addresses exact scene IDs across branches and refuses ambiguous short paths" do
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    world = Garnet::World.new
+    root = world.spawn(Garnet::SceneData::SceneNode.new("rig", 1_u64))
+    left = world.spawn(Garnet::SceneData::SceneNode.new("left.hand", 1_u64), Garnet::Scene::Components::Transform3D.new)
+    right = world.spawn(Garnet::SceneData::SceneNode.new("right.hand", 1_u64), Garnet::Scene::Components::Transform3D.new)
+    root << left
+    root << right
+    issues = Set(String).new
+    Garnet::SceneData::AnimationBinding.apply_samples(root, {"hand/position" => [5.0, 0.0, 0.0]}, registry, diagnostics: issues)
+    issues.size.should eq(1)
+    Garnet::SceneData::AnimationBinding.apply_samples(left, {"@right.hand/position" => [2.0, 0.0, 0.0]}, registry)
+    left[Garnet::Scene::Components::Transform3D].position.x.should eq(0)
+    right[Garnet::Scene::Components::Transform3D].position.x.should eq(2)
   end
 end

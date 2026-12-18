@@ -35,11 +35,42 @@ module Garnet::Editor
     property direction = "down"
     property? onion_skin = false
 
-    def sprite_region(column : Int32) : G::TextureRegion?
+    property onion_depth = 1
+    property onion_opacity = 0.32_f32
+    property? pixel_scale = false
+    property audition_phase : Float64?
+    getter contributions = [] of SceneData::PropertyMixer::Contribution
+    getter mix_ns = 0_i64
+    getter apply_ns = 0_i64
+    getter? debugging = false
+
+    def debugging=(value : Bool)
+      @debugging = value
+      @contributions.clear
+    end
+
+    def slice_sheet(sheet, fps)
+      texture = sprite_region(0).try(&.texture) || raise ArgumentError.new("Load the sprite texture first")
+      resource = texture.resource
+      decoder = resource.decoder || raise ArgumentError.new("Texture has no CPU image decoder")
+      source = resource.source.as?(Garnet::Content::Source) || raise ArgumentError.new("This texture requires a source image")
+      image = source.open { |io| decoder.decode(io) }
+      A::SpriteSequence.slice(sheet.texture, image.width, image.height, image.pixels.to_a, fps, image.row_stride)
+    end
+
+    def sprite_region(column : Int32, region : A::SpriteRect? = nil) : G::TextureRegion?
       entity = @stage.try(&.instance).try(&.[SUBJECT_ID]?) || return
       return if entity.dead?
       sprite = entity[S::Flipbook3D]? || return
       texture = sprite.texture || return
+      if region
+        u, v, w, h = region
+        left = (u * texture.width).round.to_i.clamp(0, texture.width - 1)
+        top = (v * texture.height).round.to_i.clamp(0, texture.height - 1)
+        right = ((u + w) * texture.width).round.to_i.clamp(left + 1, texture.width)
+        bottom = ((v + h) * texture.height).round.to_i.clamp(top + 1, texture.height)
+        return G::TextureRegion.new(texture, left, top, right - left, bottom - top)
+      end
       width = texture.width // sprite.columns
       height = texture.height // sprite.rows
       return if width <= 0 || height <= 0 || !column.in?(0...sprite.columns)
@@ -49,6 +80,35 @@ module Garnet::Editor
     getter stage : SandboxStage?
     getter gizmo : SandboxGizmo
     getter model_asset : String? = nil
+    property binding_node : String?
+    property binding_types = Set(String).new
+    @bound_nodes = {} of String => Hash(String, SceneData::Registry::Values)
+    @bound_revision : Tuple(UInt64, UInt64, UInt64, String, UInt64, String?)?
+    @binding_errors = Set(String).new
+
+    def sync_bindings(document : SceneData::Document, revision : UInt64, reference : String, library_revision : UInt64 = 0_u64, &clips : -> Array(A::PropertyClip))
+      return unless @stage
+      key = {document.object_id, document.revision, revision, reference, library_revision, @animation_set}
+      return if @bound_revision == key
+      @bound_revision = key
+      paths = clips.call.flat_map { |clip| clip.tracks.map(&.path) + clip.links.map(&.target) }
+      nodes = {} of String => Hash(String, SceneData::Registry::Values)
+      paths.each do |path|
+        target, component, _ = SceneData::AnimationBinding.resolve_track_path(path) || next
+        next unless target && target.starts_with?('@')
+        id = target.lchop
+        next unless document.preview[id]?
+        fields = nodes[id] ||= {} of String => SceneData::Registry::Values
+        [component, SceneData::Transform3D::TYPE, "garnet.model3d"].each do |type|
+          next if type == SceneData::AnimatorData::TYPE
+          document.raw_component_values(id, type).try { |values| fields[type] = values }
+        end
+      end
+      return if nodes == @bound_nodes
+      @bound_nodes = nodes
+      rebuild_subject_on_stage
+    end
+
     getter target_label : String? = nil
     getter target_components = {} of String => SceneData::Registry::Values
     getter? playing : Bool = false
@@ -99,6 +159,7 @@ module Garnet::Editor
     def audition=(value : Tuple(String, Int32, Float64)?) : Nil
       @review_index = nil if value
       pause if value
+      @audition_phase = nil unless value
       @audition = value
     end
 
@@ -113,6 +174,9 @@ module Garnet::Editor
     end
 
     def reset_document : Nil
+      @binding_node = nil
+      @binding_types.clear
+      @bound_revision = nil
       pause
       clear_events
       clear_staged_pose
@@ -336,7 +400,7 @@ module Garnet::Editor
           registry,
           diagnostics: @diagnostics,
           base_cache: @base_cache,
-          entities: stage.instance.try(&.entities),
+          entities: target_entities(stage),
         )
       end
     end
@@ -427,6 +491,13 @@ module Garnet::Editor
     end
 
     # Restarts the graph evaluator at initial states while keeping live parameters.
+    getter animation_set : String?
+
+    def animation_set=(name : String?)
+      @animation_set = name
+      @graph_revision_key = nil
+    end
+
     def restart_graph(graph : A::AnimationGraph, library : SceneData::AnimationLibrary) : Nil
       @audition = nil
       clips = library.clips
@@ -559,7 +630,34 @@ module Garnet::Editor
       nil
     end
 
+    private def place_bound_nodes(stage)
+      @binding_errors.clear
+      @bound_nodes.each_with_index do |(id, components), index|
+        stage.place(id: "anim_target_#{index}", name: id) do |draft, holder|
+          components.each do |type, values|
+            if type == SceneData::Transform3D::TYPE
+              values.each { |key, value| draft.set(holder, type, key, value) }
+            elsif stage.registry.schema?(type)
+              draft.add_component(holder, type, values)
+            end
+          end
+        end
+      rescue error : SceneData::Error
+        @binding_errors << "#{id} · #{error.message}"
+      end
+    end
+
+    private def target_entities(stage)
+      entities = stage.try(&.instance).try(&.entities) || return
+      mapped = {} of String => Garnet::Entity
+      @bound_nodes.each_key.with_index do |id, index|
+        entities["anim_target_#{index}"]?.try { |entity| mapped[id] = entity }
+      end
+      mapped
+    end
+
     private def place_subject(stage : SandboxStage) : Nil
+      place_bound_nodes(stage)
       stage.place(id: STAGE_FLOOR_ID, position: V.new(0_f32, -0.05_f32, 0_f32), name: "Studio Floor") do |draft, holder|
         draft.set(holder, SceneData::Transform3D::TYPE, "sx", JSON::Any.new(28.0))
         draft.set(holder, SceneData::Transform3D::TYPE, "sy", JSON::Any.new(0.1))
@@ -663,13 +761,13 @@ module Garnet::Editor
 
     # Preview edits to a driver before the author commits a key.
     def sampled_properties(clip : A::PropertyClip, time : Float64) : Hash(String, Array(Float64))
-      return clip.sample(time, wrap: false) unless staged_pose?
+      return clip.sample(time, wrap: false, diagnostics: @diagnostics) unless staged_pose?
       overrides = if @staged_pose
                     expand_pose(clip, current_subject_pose(clip))
                   else
                     @staged_properties.to_h { |(id, key), values| {"#{id}.#{key}", values} }
                   end
-      clip.sample(time, wrap: false, overrides: overrides)
+      clip.sample(time, wrap: false, overrides: overrides, diagnostics: @diagnostics)
     end
 
     @sprite_subject : Garnet::Entity?
@@ -696,7 +794,7 @@ module Garnet::Editor
     end
 
     private def apply_clip_pose(clip : A::PropertyClip, time : Float64) : Nil
-      @diagnostics.clear
+      @diagnostics.clear.concat(@binding_errors)
       sampled = sampled_properties(clip, time)
       stage = @stage
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
@@ -709,7 +807,7 @@ module Garnet::Editor
           held: held,
           diagnostics: @diagnostics,
           base_cache: @base_cache,
-          entities: stage.instance.try(&.entities),
+          entities: target_entities(stage),
         )
         @last_applied_pose = read_subject_transform
       else
@@ -717,20 +815,35 @@ module Garnet::Editor
       end
     end
 
-    private def apply_graph_pose(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Nil
-      stage = @stage
+    private def preview_layers(eval)
       layers = (@review_index ? trace_frame.try(&.poses.dup) : nil) || eval.evaluate
       if request = @audition
         name, index, progress = request
-        if layer_idx = eval.graph.layers.index(&.name.==(name))
-          if transition = eval.graph.layers[layer_idx].transitions[index]?
-            layers[layer_idx] = eval.audition(name, transition, progress)
+        if transition = eval.graph.region?(name).try(&.transitions[index]?)
+          pose = eval.audition(name, transition, progress, source_phase: @audition_phase)
+          if layer_idx = eval.graph.layers.index(&.name.==(name))
+            layers[layer_idx] = pose
+          else
+            layers = [pose]
           end
         end
       end
-      @diagnostics.clear
+      layers
+    end
+
+    private def apply_graph_pose(eval : A::GraphEvaluator, clips : Hash(String, A::PropertyClip)) : Nil
+      stage = @stage
+      layers = preview_layers(eval)
+      @diagnostics.clear.concat(@binding_errors)
       subject = stage.try(&.instance).try(&.[SUBJECT_ID]?)
-      merged, held = SceneData::PropertyMixer.sample(layers, clips, direction, rest: @rest_channels, entity: subject, registry: stage.try(&.registry), cache: @base_cache)
+      @contributions.clear
+      start = Time.instant if @debugging
+      merged, held = SceneData::PropertyMixer.sample(layers, clips, direction, contributions: (@contributions if @debugging), diagnostics: @diagnostics, entities: target_entities(stage), rest: @rest_channels, entity: subject, registry: stage.try(&.registry), cache: @base_cache)
+      if start
+        now = Time.instant
+        @mix_ns = (now - start).total_nanoseconds.to_i64
+        start = now
+      end
       if stage && (entity = stage.instance.try(&.[SUBJECT_ID]?)) && !entity.dead?
         prepare_subject(stage, entity, held)
         SceneData::AnimationBinding.apply_samples(
@@ -740,12 +853,13 @@ module Garnet::Editor
           held: held,
           diagnostics: @diagnostics,
           base_cache: @base_cache,
-          entities: stage.instance.try(&.entities),
+          entities: target_entities(stage),
         )
         @last_applied_pose = read_subject_transform
       else
         @last_applied_pose = pose_from_samples(merged)
       end
+      @apply_ns = (Time.instant - start).total_nanoseconds.to_i64 if start
     end
 
     private def pose_from_samples(sampled : Hash(String, Array(Float64))) : SceneData::Transform3D
@@ -791,7 +905,8 @@ module Garnet::Editor
     private def rebuild_evaluator(graph : A::AnimationGraph, clips : Hash(String, A::PropertyClip)) : Nil
       prev = @evaluator
       @review_index = nil
-      fresh = A::GraphEvaluator.new(graph, clips: clips)
+      @animation_set = nil unless graph.sets.has_key?(@animation_set || "")
+      fresh = A::GraphEvaluator.new(graph, clips: clips, animation_set: @animation_set)
       fresh.record(180)
       if prev
         graph.parameters.each do |defn|

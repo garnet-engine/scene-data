@@ -215,3 +215,26 @@ describe "animation production controls" do
     rule.easing.should eq("ease_out")
   end
 end
+
+describe "controller composition" do
+  it "edits reusable regions independently and restores an entire variant on redo" do
+    doc = SD::AnimGraphDocument.blank
+    before = doc.tree
+    doc.apply_json(ops(<<-JSON))
+      [
+        {"op":"set_machine","name":"feet","initial_state":"idle","states":[{"name":"idle","motion":{"type":"clip","clip":"walk"}}]},
+        {"op":"set_state","name":"idle","layer":"base","machine":"feet","history":true,"comment":"Grounded"},
+        {"op":"set_state","name":"idle","layer":"feet","motion":{"type":"clip","clip":"run"}},
+        {"op":"set_animation_set","name":"Koa","overrides":{"run":"sprint"}}
+      ]
+      JSON
+    copy = SD::AnimGraphDocument.new(doc.tree)
+    copy.graph.machines["feet"].state("idle").motion.clip.should eq("run")
+    copy.graph.layers.first.state("idle").comment.should eq("Grounded")
+    copy.graph.sets["Koa"]["run"].should eq("sprint")
+    doc.undo.should be_true
+    doc.tree.should eq(before)
+    doc.redo.should be_true
+    doc.tree.should eq(copy.tree)
+  end
+end

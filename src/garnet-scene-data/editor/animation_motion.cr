@@ -46,6 +46,7 @@ module Garnet::Editor
         end
         card << line
       end
+      spatial_settings(card, font, graph, data, save) if axes.size == 2
       modes = row(wrap: true)
       {"continuous" => "Blend", "discrete" => "Nearest", "synchronized" => "Sync phase"}.each do |mode, label|
         modes << action_button(font, label, marked: (data["blend_mode"]?.try(&.as_s) || "continuous") == mode, test_id: "anim-interpolation:#{mode}") do
@@ -55,6 +56,63 @@ module Garnet::Editor
       card << modes
     end
 
+    private def spatial_settings(card, font, graph, data, save)
+      blend = A::BlendSpace2D.from_json_any(data)
+      methods = row(wrap: true)
+      inputs = graph.parameters.select(&.kind.float?).map(&.name)
+      %w[cartesian directional triangulated direct].each do |method|
+        methods << action_button(font, method.capitalize, marked: blend.interpolation == method, test_id: "anim-method:#{method}") do
+          edit = data.merge({"interpolation" => JSON::Any.new(method)})
+          if method == "direct" && blend.weights.empty?
+            edit["weights"] = JSON.parse(Array.new(blend.samples.size) { |i| inputs[i % inputs.size] }.to_json)
+          elsif method != "direct"
+            edit.delete("weights")
+          end
+          save.call(edit)
+        end
+      end
+      card << methods
+      if blend.interpolation == "direct"
+        weight_fields(card, font, blend, inputs, data, save)
+      else
+        axis_fields(card, font, blend, data, save)
+      end
+    end
+
+    private def weight_fields(card, font, blend, inputs, data, save)
+      blend.weights.each_with_index do |name, i|
+        line = row(wrap: true)
+        line << text_label(font, blend.samples[i].clip)
+        inputs.each do |input|
+          line << action_button(font, input, marked: input == name) do
+            weights = blend.weights.dup
+            weights[i] = input
+            save.call(data.merge({"weights" => JSON.parse(weights.to_json)}))
+          end
+        end
+        card << line
+      end
+    end
+
+    private def axis_fields(card, font, blend, data, save)
+      %w[x y].each do |key|
+        points = blend.samples.map { |sample| key == "x" ? sample.x : sample.y }
+        span = points.max - points.min
+        span = 1.0 if span.zero?
+        axis = blend.axes.fetch(key, A::BlendAxis.new(points.min, points.min + span, span / 10))
+        line = row(wrap: true)
+        line << text_label(font, "#{key.upcase}  min / max / snap", muted: true, size: 11_f32)
+        change = ->(a : A::BlendAxis) {
+          save.call(data.merge({"axes" => JSON.parse(blend.axes.merge({key => a}).to_json)}))
+        }
+        line << input_field(font, axis.unit, width: 52_f32, test_id: "anim-unit:#{key}") { |v| change.call(axis.copy_with(unit: v)) }
+        line << number_box(font, axis.minimum, "anim-min:#{key}") { |v| change.call(axis.copy_with(minimum: v)) }
+        line << number_box(font, axis.maximum, "anim-max:#{key}") { |v| change.call(axis.copy_with(maximum: v)) }
+        line << number_box(font, axis.step, "anim-step:#{key}") { |v| change.call(axis.copy_with(step: v)) }
+        card << line
+      end
+    end
+
     private def blend_samples(card, font, motion, data, cb, save) : Nil
       samples = data["samples"].as_a
       commit = ->(items : Array(JSON::Any)) {
@@ -62,7 +120,11 @@ module Garnet::Editor
         if positions.uniq.size != items.size
           cb.report.call(ArgumentError.new("Blend samples need distinct positions"))
         else
-          save.call(data.merge({"samples" => JSON::Any.new(items)}))
+          edit = data.merge({"samples" => JSON::Any.new(items)})
+          if (weights = data["weights"]?.try(&.as_a)) && items.size != samples.size
+            edit["weights"] = JSON::Any.new(items.map { |item| weights[samples.index(item) || 0] })
+          end
+          save.call(edit)
         end
       }
       weights = cb.preview.displayed_parameters.try { |params| motion.evaluate(params) } || [] of A::ClipWeight
@@ -169,6 +231,7 @@ module Garnet::Editor
       property width = 1.0
       property height = 1.0
       property dragging : Int32?
+      @space : A::BlendSpace2D?
       @left : Float64
       @bottom : Float64
       @dx : Float64
@@ -182,6 +245,15 @@ module Garnet::Editor
         @bottom = @points.min_of(&.[1])
         @dx = @points.max_of(&.[0]) - @left
         @dy = @points.max_of(&.[1]) - @bottom
+        if @py
+          space = @space = A::BlendSpace2D.from_json_any(@data)
+          if x = space.axes["x"]?
+            @left, @dx = x.minimum, x.maximum - x.minimum
+          end
+          if y = space.axes["y"]?
+            @bottom, @dy = y.minimum, y.maximum - y.minimum
+          end
+        end
         @dx = 1.0 if @dx.zero?
         @dy = 1.0 if @dy.zero?
       end
@@ -202,12 +274,20 @@ module Garnet::Editor
         x = ((point[0] - 16.0) / width).clamp(0.0, 1.0)
         y = (1.0 - (point[1] - 16.0) / height).clamp(0.0, 1.0)
         if index = @dragging
-          x, y = (x * 10).round / 10, (y * 10).round / 10 if @snap
+          if @snap
+            x = snapped(x, "x", @dx)
+            y = snapped(y, "y", @dy)
+          end
           @points[index] = {@left + x * @dx, py ? @bottom + y * @dy : 0.0}
         elsif eval
           eval.parameters.set_float(px, @left + x * @dx)
           py.try { |key| eval.parameters.set_float(key, @bottom + y * @dy) }
         end
+      end
+
+      private def snapped(value, key, span)
+        step = @space.try(&.axes[key]?).try(&.step) || span / 10
+        ((value * span / step).round * step / span).clamp(0.0, 1.0)
       end
 
       def commit(layer, state, cb)
@@ -228,6 +308,19 @@ module Garnet::Editor
         cb.apply_graph_ops.call([JSON.parse({op: "set_state", layer: layer.name, name: state.name, motion: motion}.to_json)])
       end
 
+      private def paint_mesh(canvas)
+        mesh = @space.try(&.mesh) || return
+        mesh.triangles.each do |(a, b, c)|
+          triangle = Garnet::Vector::Path.build do |pen|
+            pen.move_to(*screen(*@points[a]))
+            pen.line_to(*screen(*@points[b]))
+            pen.line_to(*screen(*@points[c]))
+            pen.close
+          end
+          canvas.stroke(triangle, MUTED, Garnet::Vector::Stroke.new(width: 1.0))
+        end
+      end
+
       def paint(canvas, w, h, params)
         @width = {w.to_f64 - 32, 1.0}.max
         @height = {h.to_f64 - 32, 1.0}.max
@@ -236,8 +329,14 @@ module Garnet::Editor
           canvas.fill(Garnet::Vector::Path.rect(16 + i * width / 10, 16, 1, height), color)
           canvas.fill(Garnet::Vector::Path.rect(16, 16 + i * height / 10, width, 1), color) if py || i == 5
         end
+        paint_mesh(canvas)
+        influences = params.try { |values| @space.try(&.evaluate(values)) }
         @points.each_with_index do |(x, y), index|
           sx, sy = screen(x, y)
+          if values = influences
+            weight = values.select(&.clip.==(@data["samples"][index]["clip"].as_s)).sum(&.weight)
+            canvas.fill(Garnet::Vector::Path.circle(sx, sy, 8 + 18 * weight), ACCENT.with_alpha(0.32_f32)) if weight > 0
+          end
           canvas.fill(Garnet::Vector::Path.circle(sx, sy, 7), index == @dragging ? ACCENT : FG)
           canvas.fill(Garnet::Vector::Path.circle(sx, sy, 4), INPUT_BG)
         end

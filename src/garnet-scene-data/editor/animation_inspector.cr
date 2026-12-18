@@ -336,7 +336,7 @@ module Garnet::Editor
       panel << drivers_card(font, clip, playhead_time, cb) if clip.tracks.any?(&.path.starts_with?('$'))
       panel << links_card(font, clip, playhead_time, cb) unless clip.links.empty?
       build_component_property_cards(panel, font, clip, playhead_time, preview, registry, cb)
-      panel << build_clip_meta_card(font, clip, cb)
+      panel << build_clip_meta_card(font, clip, playhead_time, cb)
       panel << build_clip_events_card(font, clip, playhead_time, cb) unless cue == "event"
       panel << build_clip_markers_card(font, clip, playhead_time, cb) unless cue == "marker"
     end
@@ -364,10 +364,12 @@ module Garnet::Editor
 
         target_ids = preview.target_components.keys.to_set
         target_ids << SceneData::Transform3D::TYPE
-        filtered = filter_animatable_properties(clip, registry, target_ids, query)
-        filtered.reject! { |prop| clip.links.any?(&.target.==(prop.path)) }
+        node = preview.binding_node
+        target_ids = preview.binding_types if node
+        filtered = filter_animatable_properties(clip, registry, target_ids, query, node)
+        filtered.reject! { |prop| clip.links.any?(&.target.==(prop.path(node.try { |id| "@#{id}" }))) }
         if source = cb.link_source
-          size = clip.sample(0.0)[source]?.try(&.size)
+          size = clip.sample(0.0, diagnostics: preview.diagnostics)[source]?.try(&.size)
           filtered.select! { |prop| prop.channels == size || (prop.channels == 1 && !!size) }
         end
         card << text_label(font, "No matching properties", muted: true) if filtered.empty?
@@ -381,11 +383,17 @@ module Garnet::Editor
       registry : SceneData::Registry,
       target_ids : Set(String),
       query : String,
+      node : String?,
     ) : Array(SceneData::AnimatableProperty)
       term = query.strip.downcase
       filtered = SceneData::AnimationBinding.all_animatable_properties(registry).select do |prop|
         next false unless registry.live_editable?(prop.component_id) || prop.component_id == SceneData::Transform3D::TYPE
-        next false if find_track_for_property(clip, prop.component_id, prop.field_key)
+        if node
+          next false unless target_ids.includes?(prop.component_id)
+          next false if clip.track?(prop.path("@#{node}"))
+        else
+          next false if find_track_for_property(clip, prop.component_id, prop.field_key)
+        end
         term.empty? || prop_matches_query?(prop, term)
       end
       filtered.sort_by! { |prop| {target_ids.includes?(prop.component_id) ? 0 : 1, prop.component_label, prop.field_label} }
@@ -601,7 +609,7 @@ module Garnet::Editor
       end
     end
 
-    private def build_clip_meta_card(font : Garnet::Text::FontFamily, clip : A::PropertyClip, cb : Callbacks) : Entity
+    private def build_clip_meta_card(font : Garnet::Text::FontFamily, clip : A::PropertyClip, playhead_time : Float64, cb : Callbacks) : Entity
       section_card(font, "Clip", cb) do |card|
         name_row = row(gap: 6_f32)
         name_row << text_label(font, "Name", muted: true)
@@ -633,6 +641,14 @@ module Garnet::Editor
           cb.apply_clip_ops.call([op("set_loop", {"loop" => JSON::Any.new(!clip.looping?)})])
         end
         card << dur_row
+        unless clip.sprite
+          timing = row(wrap: true)
+          timing << text_label(font, "Insert (+) or cut (−) seconds here", muted: true, size: 11_f32)
+          timing << number_box(font, 0.0, "anim-splice") do |delta|
+            cb.apply_clip_ops.call([JSON.parse({op: "splice_time", time: playhead_time, delta: delta}.to_json)]) unless delta.zero?
+          end
+          card << timing
+        end
         fps = row
         fps << text_label(font, "Frames per second", muted: true)
         fps << spacer
@@ -722,6 +738,14 @@ module Garnet::Editor
             cb.apply_clip_ops.call([JSON.parse({op: "scale_keys", keys: keys_json, factor: factor, pivot: refs.min_of(&.time)}.to_json)]) if factor > 0
           end
           card << stretch
+          timing = row(wrap: true)
+          %w[Reverse Distribute].each do |title|
+            timing << action_button(font, title, test_id: "anim-#{title.downcase}-keys") do
+              cb.apply_clip_ops.call([JSON.parse({op: "arrange_keys", keys: keys_json, mode: title.downcase}.to_json)])
+            end
+          end
+          card << timing
+          transform_key_values(card, font, keys_json, cb)
         end
         del_row = row(gap: 4_f32)
         del_row << spacer
@@ -897,6 +921,19 @@ module Garnet::Editor
       end
     end
 
+    private def transform_key_values(card, font, keys_json, cb)
+      line = row(wrap: true)
+      {"Scale values" => 1.0, "Offset" => 0.0}.each do |title, initial|
+        line << text_label(font, title, muted: true)
+        line << number_box(font, initial, "anim-value-#{title}") do |value|
+          factor = initial == 1.0 ? value : 1.0
+          offset = initial == 0.0 ? value : 0.0
+          cb.apply_clip_ops.call([JSON.parse({op: "transform_values", keys: keys_json, scale: factor, offset: offset}.to_json)])
+        end
+      end
+      card << line
+    end
+
     private def build_parameter_row(
       font : Garnet::Text::FontFamily,
       param : A::ParameterDef,
@@ -1026,7 +1063,13 @@ module Garnet::Editor
       preview : AnimationPreview,
       cb : Callbacks,
     ) : Nil
-      layer = graph.layers.find(&.name.==(layer_name)) || graph.layers.first
+      layer = graph.region?(layer_name) || graph.layers.first
+
+      if preview.debugging?
+        panel << trace_card(font, preview, cb) if preview.trace_frame
+        panel << contributions_card(font, preview, layer, cb)
+        return
+      end
 
       if node_id = selection.nodes.first?
         if sname = AnimationGraphProjection.state_name(canvas_graph, node_id)
@@ -1041,7 +1084,53 @@ module Garnet::Editor
           panel << build_transitions_card(font, graph, layer, endpoints[0], endpoints[1], cb)
         end
       end
-      panel << build_layer_card(font, graph, layer, preview, cb)
+      overview_cards(panel, font, graph, layer, preview, cb, selection, canvas_graph)
+    end
+
+    private def contributions_card(font, preview, layer, cb)
+      section_card(font, "Property mixer", cb) do |card|
+        card << text_label(font, "Current preview · μs", muted: true)
+        card << text_label(font, "Mix #{(preview.mix_ns / 1000).round(1)}   Apply #{(preview.apply_ns / 1000).round(1)}")
+        card << text_label(font, "Play to record, pause to inspect", muted: true) unless preview.trace_frame
+        preview.contributions.group_by(&.path).each do |path, entries|
+          card << text_label(font, path, color: ACCENT, size: 11_f32)
+          card << text_label(font, "Base   #{entries.first.before.map(&.round(3)).join(", ")}", muted: true)
+          entries.each do |entry|
+            card << text_label(font, "#{entry.layer}   #{entry.after.map(&.round(3)).join(", ")}   #{(100 * entry.weight).round(1)}%", size: 11_f32)
+          end
+          if !preview.playing? && entries.any?(&.layer.==(layer.name))
+            property_mask(card, font, layer, path, cb)
+          end
+        end
+      end
+    end
+
+    private def property_mask(card, font, layer, path, cb)
+      mask = layer.mask || A::BoneMask.new(layer.name, {} of String => Float32)
+      key = "property:#{path}"
+      line = row(wrap: true)
+      line << text_label(font, "Mask", muted: true)
+      {0, 25, 50, 75, 100}.each do |percent|
+        weight = percent / 100_f32
+        line << action_button(font, "#{percent}", marked: mask.weights.fetch(key, 1_f32) == weight) do
+          values = mask.weights.dup
+          if percent == 100
+            values.delete(key)
+          else
+            values[key] = weight.to_f32
+          end
+          changed = values.empty? ? nil : mask.copy_with(weights: values).to_json_any
+          cb.apply_graph_ops.call([JSON.parse({op: "set_layer_mask", layer: layer.name, mask: changed}.to_json)])
+        end
+      end
+      card << line
+    end
+
+    private def overview_cards(panel, font, graph, layer, preview, cb, selection, canvas_graph)
+      unless graph.machines.has_key?(layer.name)
+        panel << build_layer_card(font, graph, layer, preview, cb)
+        panel << variant_card(font, graph, preview, cb) if selection.nodes.empty? && selection.edges.empty?
+      end
       panel << trace_card(font, preview, cb) if !preview.playing? && preview.trace_frame
       if selection.nodes.empty? && selection.edges.empty?
         panel << route_summary(font, layer, canvas_graph, selection, cb)
@@ -1150,7 +1239,80 @@ module Garnet::Editor
         end
         card << init_row
 
-        build_state_motion_controls(card, font, graph, layer, state, cb)
+        state_machine_fields(card, font, graph, layer, state, cb)
+        build_state_motion_controls(card, font, graph, layer, state, cb) unless state.machine
+      end
+    end
+
+    private def state_machine_fields(card, font, graph, layer, state, cb)
+      patch = ->(values : Hash(String, JSON::Any)) {
+        edit = JSON.parse({op: "set_state", layer: layer.name, name: state.name}.to_json)
+        JSON::Any.new(edit.as_h.merge(values))
+      }
+      card << text_label(font, "Note", muted: true)
+      card << input_field(font, state.comment || "", width: 202_f32, test_id: "anim-note") do |value|
+        cb.apply_graph_ops.call([patch.call({"comment" => JSON::Any.new(value)})])
+      end
+      line = row(wrap: true)
+      if machine = state.machine
+        line << action_button(font, "Open #{machine}", test_id: "anim-open-machine") { cb.select_layer.call(machine) }
+        line << action_button(font, "History", marked: state.history, tooltip: "Resume the last active child on re-entry") do
+          cb.apply_graph_ops.call([patch.call({"history" => JSON::Any.new(!state.history)})])
+        end
+        line << action_button(font, "Detach", tooltip: "Use the original motion again") do
+          cb.apply_graph_ops.call([patch.call({"machine" => JSON::Any.new(nil), "history" => JSON::Any.new(false)})])
+        end
+      else
+        line << action_button(font, "Create subgraph", test_id: "anim-create-machine") do
+          name = next_unique(state.name, (graph.layers.map(&.name) + graph.machines.keys).to_set)
+          child = A::GraphLayer.new(name, state.name, [A::StateNode.new(state.name, state.motion)])
+          op = child.to_json_any.as_h
+          op["op"] = JSON::Any.new("set_machine")
+          cb.apply_graph_ops.call([JSON::Any.new(op), patch.call({"machine" => JSON::Any.new(name)})])
+          cb.select_layer.call(name)
+        end
+        graph.machines.each_key do |name|
+          next if name == layer.name
+          line << action_button(font, "Use #{name}") { cb.apply_graph_ops.call([patch.call({"machine" => JSON::Any.new(name)})]) }
+        end
+      end
+      card << line
+    end
+
+    private def variant_card(font, graph, preview, cb)
+      section_card(font, "Animation sets", cb) do |card|
+        line = row(wrap: true)
+        line << action_button(font, "Original", marked: preview.animation_set.nil?) { preview.animation_set = nil; cb.select_layer.call(graph.layers.first.name) }
+        graph.sets.each_key do |name|
+          line << action_button(font, name, marked: name == preview.animation_set) { preview.animation_set = name; cb.select_layer.call(graph.layers.first.name) }
+        end
+        card << line
+        card << text_label(font, "New set name", muted: true)
+        card << input_field(font, "", width: 182_f32, test_id: "anim-set-new") do |value|
+          name = value.strip
+          unless name.empty? || graph.sets.has_key?(name)
+            cb.apply_graph_ops.call([JSON.parse({op: "set_animation_set", name: name, overrides: {} of String => String}.to_json)])
+            preview.animation_set = name
+          end
+        end
+        if (name = preview.animation_set) && (overrides = graph.sets[name]?)
+          slots = (graph.layers + graph.machines.values).flat_map(&.states).reject(&.machine).flat_map do |state|
+            data = state.motion.to_json_any
+            data["samples"]?.try(&.as_a.map(&.["clip"].as_s)) || [data["clip"].as_s]
+          end
+          slots.uniq.each do |slot|
+            card << text_label(font, slot, muted: true)
+            card << clip_selector(font, overrides.fetch(slot, slot), "anim-slot:#{slot}", cb) do |ref|
+              values = overrides.dup
+              if ref == slot
+                values.delete(slot)
+              else
+                values[slot] = ref
+              end
+              cb.apply_graph_ops.call([JSON.parse({op: "set_animation_set", name: name, overrides: values}.to_json)])
+            end
+          end
+        end
       end
     end
 

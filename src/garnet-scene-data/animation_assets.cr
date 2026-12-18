@@ -146,7 +146,7 @@ module Garnet::SceneData
   class AnimClipDocument < SnapshotAssetDocument
     KIND       = "anim"
     OPERATIONS = %w[set_name set_duration set_loop set_frame_rate set_sprite set_link remove_link add_track set_track rename_track remove_track set_keyframe
-      remove_keyframe set_pose_key remove_keys move_keys scale_keys set_easing set_tangents paste_keys add_event
+      remove_keyframe set_pose_key remove_keys move_keys scale_keys arrange_keys transform_values splice_time set_easing set_tangents paste_keys add_event
       remove_event set_events add_marker remove_marker set_marker set_markers replace_document]
 
     private alias F = AnimationFields
@@ -242,9 +242,17 @@ module Garnet::SceneData
       obj = F.object(item)
       check_operation_revision(obj)
       op = obj["op"]?.try(&.as_s?) || raise Error.new("Operation requires op", code: "missing_property", path: "op")
-      meta_op(clip, op, obj) || track_op(clip, op, obj) || key_op(clip, op, obj) || keys_op(clip, op, obj) ||
+      timing_op(clip, op, obj) || meta_op(clip, op, obj) || track_op(clip, op, obj) || key_op(clip, op, obj) || keys_op(clip, op, obj) ||
         event_op(clip, op, obj) || marker_op(clip, op, obj) ||
         raise Error.new("Unknown anim operation #{op}", code: "invalid_value", path: "op", actual: op)
+    end
+
+    private def timing_op(clip, op, obj)
+      case op
+      when "arrange_keys"     then A::ClipEdits.arrange(clip, keys(clip, obj), F.string(obj, "mode"))
+      when "transform_values" then A::ClipEdits.transform_values(clip, keys(clip, obj), F.float(obj, "scale"), F.float(obj, "offset"))
+      when "splice_time"      then A::ClipEdits.splice(clip, F.float(obj, "time"), F.float(obj, "delta"))
+      end
     end
 
     private def meta_op(clip : A::PropertyClip, op : String, obj : Hash(String, JSON::Any)) : A::PropertyClip?
@@ -286,7 +294,10 @@ module Garnet::SceneData
         path, to = F.string(obj, "path"), F.string(obj, "to")
         track = require_track(clip, path)
         raise Error.new("Track #{to} already exists", code: "duplicate", path: "to") if path != to && clip.track?(to)
-        links = clip.links.map { |link| link.source == path ? link.copy_with(source: to) : link }
+        links = clip.links.map do |link|
+          inputs = link.inputs.transform_values { |value| value == path ? to : value }
+          link.copy_with(source: link.source == path ? to : link.source, inputs: inputs)
+        end
         clip.with(links: links, tracks: clip.tracks.map { |entry| entry.path == path ? A::PropertyTrack.new(to, track.keyframes) : entry })
       when "remove_track"
         path = F.string(obj, "path")
@@ -519,7 +530,7 @@ module Garnet::SceneData
   # | `replace_document` | `value` |
   class AnimGraphDocument < SnapshotAssetDocument
     KIND       = "animgraph"
-    OPERATIONS = %w[set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
+    OPERATIONS = %w[set_machine remove_machine set_animation_set remove_animation_set set_parameter rename_parameter remove_parameter add_layer set_layer set_layer_mask remove_layer
       set_state rename_state set_initial_state set_graph_node_position remove_state add_transition set_transition
       move_transition remove_transition replace_document]
     TRANSITION_FIELDS = %w[from to duration conditions has_exit_time exit_time easing offset interruptible sync_phase sync_marker]
@@ -592,12 +603,47 @@ module Garnet::SceneData
       return replace(obj) if op == "replace_document"
       params = list(draft, "parameters")
       layers = list(draft, "layers")
-      parameter_op(op, obj, params, layers) || layer_op(op, obj, layers) || state_op(op, obj, layers) ||
-        transition_op(op, obj, layers) ||
-        raise Error.new("Unknown animgraph operation #{op}", code: "invalid_value", path: "op", actual: op)
+      machines = list(draft, "machines")
+      regions = machines.any?(&.["name"].==(obj["layer"]?)) ? machines : layers
+      if parameter_op(op, obj, params, layers)
+        if op == "rename_parameter"
+          machines.map! { |region| rename_parameter_in(region, F.string(obj, "name"), F.string(obj, "to")) }
+        end
+      elsif !template_op(op, obj, draft, machines)
+        layer_op(op, obj, layers) || state_op(op, obj, regions) || transition_op(op, obj, regions) ||
+          raise Error.new("Unknown animgraph operation #{op}", code: "invalid_value", path: "op", actual: op)
+      end
       draft["parameters"] = JSON::Any.new(params)
       draft["layers"] = JSON::Any.new(layers)
+      draft["machines"] = JSON::Any.new(machines)
       draft
+    end
+
+    private def template_op(op, obj, draft, machines) : Bool
+      case op
+      when "set_machine"
+        machine = A::GraphLayer.from_json_any(JSON::Any.new(obj))
+        index = machines.index(&.["name"].==(machine.name))
+        if index
+          machines[index] = machine.to_json_any
+        else
+          machines << machine.to_json_any
+        end
+      when "remove_machine"
+        machines.delete_at(find(machines, F.string(obj, "name"), "machines", "unknown_machine"))
+      when "set_animation_set", "remove_animation_set"
+        sets = draft["sets"]?.try(&.as_h.dup) || {} of String => JSON::Any
+        name = F.string(obj, "name")
+        if op == "remove_animation_set"
+          sets.delete(name)
+        else
+          sets[name] = JSON::Any.new(F.object(obj["overrides"]? || JSON::Any.new(nil)))
+        end
+        draft["sets"] = JSON::Any.new(sets)
+      else
+        return false
+      end
+      true
     end
 
     private def replace(obj : Hash(String, JSON::Any)) : Hash(String, JSON::Any)
@@ -663,16 +709,12 @@ module Garnet::SceneData
       when "set_state"
         edit_layer(layers, obj) do |layer|
           states = list(layer, "states")
-          given = A::StateNode.from_json_any(JSON::Any.new(obj))
-          if index = states.index(&.["name"].==(given.name))
-            existing = A::StateNode.from_json_any(states[index])
-            given = given.copy_with(position: existing.position) unless obj.has_key?("position")
-            given = given.copy_with(events: existing.events) unless obj.has_key?("events")
-            given = given.copy_with(on_enter: existing.on_enter) unless obj.has_key?("on_enter")
-            given = given.copy_with(on_exit: existing.on_exit) unless obj.has_key?("on_exit")
-            states[index] = given.to_json_any
+          name = F.string(obj, "name")
+          if index = states.index(&.["name"].==(name))
+            merged = states[index].as_h.merge(obj)
+            states[index] = A::StateNode.from_json_any(JSON::Any.new(merged)).to_json_any
           else
-            states << given.to_json_any
+            states << A::StateNode.from_json_any(JSON::Any.new(obj)).to_json_any
           end
           layer["states"] = JSON::Any.new(states)
         end
@@ -799,6 +841,9 @@ module Garnet::SceneData
         motion = rename.call(motion, "parameter")
         motion = rename.call(motion, "parameter_x")
         motion = rename.call(motion, "parameter_y")
+        if weights = motion["weights"]?
+          motion = with_field(motion, "weights", JSON::Any.new(weights.as_a.map { |weight| weight == from ? JSON::Any.new(to) : weight }))
+        end
         with_field(state, "motion", motion)
       end)
       JSON::Any.new(fields)

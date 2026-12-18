@@ -69,6 +69,7 @@ module Garnet::Editor
     )
 
     getter active_reference : String? = nil
+    @ancestors = [] of String
     getter active_layer : String = "base"
     getter clip_sub_view : ClipSubView = ClipSubView::Dopesheet
     getter preview : AnimationPreview = AnimationPreview.new
@@ -124,6 +125,9 @@ module Garnet::Editor
     @seen_banner : UInt64?
     @seen_legend : UInt64?
     @seen_assets : UInt64?
+    @library_query = ""
+    @library_page = 0
+    private CLIPS_PER_PAGE = 80
     @seen_params : UInt64?
     @seen_inspector : UInt64?
     @seen_events : UInt64?
@@ -216,7 +220,7 @@ module Garnet::Editor
       if !editor || editor.selection.nodes.empty? || @seen_graph_rev != {@active_reference, @active_layer, document.revision}
         raise ArgumentError.new("Select a state machine node first.")
       end
-      layer = document.graph.layers.find!(&.name.==(@active_layer))
+      layer = document.graph.region?(@active_layer) || raise ArgumentError.new("Unknown controller region")
       nodes = editor.selection.nodes.map do |id|
         node = editor.graph.node?(id) || raise ArgumentError.new("Select a state machine node first.")
         state = AnimationGraphProjection.state_name(editor.graph, id)
@@ -242,7 +246,7 @@ module Garnet::Editor
       file = session.document(entry.reference)
       graph = file.document.as(D::AnimGraphDocument).graph
       layer = parts[1]? || graph.layers.first.name
-      return false unless graph.layers.any?(&.name.==(layer))
+      return false unless graph.region?(layer)
       # Canvas IDs can be reassigned when states have similar names. Look
       # up names in the live graph, including any unsaved controller edits.
       projected = AnimationGraphProjection.build(graph, layer, @graph_registry)
@@ -288,6 +292,9 @@ module Garnet::Editor
       @blend_state = nil
       @active_reference = file.reference
       @preview.reset_document
+      @track_settings.clear
+      @timeline_view.try(&.organize(query: "", focus: nil, pinned: Set(String).new))
+      @node_search = ""
       @playhead.time = 0.0
       @timeline_selection.clear
       @isolated_curve = nil
@@ -304,6 +311,8 @@ module Garnet::Editor
         @needs_curve_frame = true
         @curve_frame_wait = 2
       elsif doc = file.document.as?(D::AnimGraphDocument)
+        @ancestors.clear
+        @preview.animation_set = nil
         @active_layer = doc.graph.layers.first.name
         @needs_graph_frame = true
         @graph_frame_wait = 2
@@ -613,18 +622,24 @@ module Garnet::Editor
         settings.delete("preview_target")
       end
       raw["settings"] = JSON::Any.new(settings)
-      File.write(sidecar_path, JSON::Any.new(raw).to_pretty_json)
+      return if File.file?(sidecar_path) && JSON.parse(File.read(sidecar_path)).as_h == raw
+      File.write(sidecar_path, JSON::Any.new(raw).to_pretty_json + "\n")
     rescue IO::Error | JSON::ParseException
       nil
     end
 
     private def tick_active_preview : Nil
       if clip_doc = active_clip_doc
+        @preview.sync_bindings(context.document, clip_doc.revision, @active_reference || "") { [clip_doc.clip] }
         if recorded = @preview.tick_clip(clip_doc.clip, @playhead)
           record_pose_values(clip_doc, recorded)
         end
       elsif graph_doc = active_graph_doc
         ref = @active_reference || ""
+        library = context.workspace.animation_library
+        @preview.sync_bindings(context.document, graph_doc.revision, ref, library.revision) do
+          graph_binding_clips(graph_doc.graph, library)
+        end
         @preview.tick_graph(ref, graph_doc.revision, graph_doc.graph, context.workspace.animation_library)
         cur_state = @preview.active_state(@active_layer)
         if cur_state != @last_active_state
@@ -632,6 +647,12 @@ module Garnet::Editor
           @ui_revision &+= 1
         end
       end
+    end
+
+    private def graph_binding_clips(graph, library)
+      variants = graph.sets[@preview.animation_set || ""]? || {} of String => String
+      slots = (graph.layers + graph.machines.values).flat_map(&.states).reject(&.machine).flat_map { |state| collect_motion_clip_names(state.motion) }
+      slots.uniq!.compact_map { |name| library.clip?(variants.fetch(name, name)) }
     end
 
     private def sync_active_projections : Nil
@@ -644,7 +665,7 @@ module Garnet::Editor
         end
       elsif graph_doc = active_graph_doc
         ref = @active_reference || ""
-        unless graph_doc.graph.layers.any?(&.name.==(@active_layer))
+        unless graph_doc.graph.region?(@active_layer)
           select_layer(graph_doc.graph.layers.first.name)
         end
         key = {ref, @active_layer, graph_doc.revision}
@@ -655,9 +676,14 @@ module Garnet::Editor
       end
     end
 
+    @track_settings = {} of String => TL::Track
+
     private def sync_timeline_mirror(clip : A::PropertyClip) : Nil
       ruler, raw_tracks, items = TL::ClipProjection.contents(clip, frame_rate: clip.frame_rate)
-      tracks = friendly_timeline_tracks(raw_tracks, clip)
+      tracks = friendly_timeline_tracks(raw_tracks, clip).map do |track|
+        prior = @track_settings[track.id]? || next track
+        track.copy_with(collapsed: prior.collapsed, locked: prior.locked, muted: prior.muted, solo: prior.solo)
+      end
       if mirror = @timeline_doc
         prior_selected = @timeline_selection.ids.dup
         prior_copy = TL::Document.new(mirror.ruler, mirror.tracks, mirror.items)
@@ -695,7 +721,11 @@ module Garnet::Editor
         snap: @timeline_snap, palette: TIMELINE_PALETTE, header_width: TRACK_COL.to_f64,
         show_toolbar: false, cue_lanes: true)
       view.thumbnail = ->(item : TL::Item) {
-        item.track == "sprite" ? @preview.sprite_region(item.data["column"].as_i) : nil
+        if item.track == "sprite"
+          region = item.data["region"]?.try(&.as_a?)
+          rect = region.try { |parts| {parts[0].as_f, parts[1].as_f, parts[2].as_f, parts[3].as_f} }
+          @preview.sprite_region(item.data["column"].as_i, rect)
+        end
       }
       view.on_edit = ->(ops : Array(TL::Operation)) { handle_timeline_edit(ops); nil }
       view
@@ -712,6 +742,12 @@ module Garnet::Editor
     private def handle_timeline_edit(ops : Array(TL::Operation)) : Nil
       doc = active_clip_doc || return
       mirror = @timeline_doc || return
+      if ops.all?(TL::Operation::SetTrack)
+        mirror.apply(ops)
+        @track_settings = mirror.tracks.to_h { |track| {track.id, track} }
+        @ui_revision &+= 1
+        return
+      end
       working = TL::Document.new(mirror.ruler, mirror.tracks, mirror.items)
       working.apply(ops)
       updated_clip = TL::ClipProjection.clip(working, doc.clip)
@@ -741,7 +777,7 @@ module Garnet::Editor
         editor.node_highlight = ->(node : UG::Node) { highlight_color_for(node) }
         @graph_editor = editor
       end
-      layer = graph.layers.find(&.name.==(@active_layer)) || graph.layers.first
+      layer = graph.region?(@active_layer) || graph.layers.first
       editor.minimap = layer.states.size > 5
       editor.edge_caption = ->(edge : UG::Edge) { route_caption(projected, layer, edge) }
     end
@@ -756,8 +792,13 @@ module Garnet::Editor
     private def open_state_clip(id : String) : Nil
       canvas = @canvas_graph || return
       name = AnimationGraphProjection.state_name(canvas, id) || return
-      layer = active_graph_doc.try(&.graph.layers.find(&.name.==(@active_layer))) || return
-      clip = layer.states.find(&.name.==(name)).try(&.motion.clip) || return
+      layer = active_graph_doc.try(&.graph.region?(@active_layer)) || return
+      state = layer.states.find(&.name.==(name)) || return
+      if machine = state.machine
+        select_layer(machine)
+        return
+      end
+      clip = state.motion.clip || return
       session = context.session || return
       entry = index_clips(session.database.entries(D::AnimClipDocument::KIND))[clip]? || return
       open_asset(entry.reference)
@@ -765,8 +806,19 @@ module Garnet::Editor
 
     private def highlight_color_for(node : UG::Node) : Garnet::Color?
       sname = node.properties["state"]?.try(&.as_s?) || return
-      return ACTIVE_GRN if @preview.active_state(@active_layer) == sname
-      return FADE_AMBER if @preview.outgoing_state(@active_layer) == sname
+      root = @ancestors.first? || @active_layer
+      return ACTIVE_GRN if visible_state(root, @preview.active_state(root)) == sname
+      return FADE_AMBER if visible_state(root, @preview.outgoing_state(root)) == sname
+      nil
+    end
+
+    private def visible_state(root, path) : String?
+      graph = active_graph_doc.try(&.graph) || return
+      name = root
+      path.try(&.split('/')).try &.each do |part|
+        return part if name == @active_layer
+        name = graph.region?(name).try(&.states.find(&.name.==(part))).try(&.machine) || return
+      end
       nil
     end
 
@@ -1133,15 +1185,22 @@ module Garnet::Editor
     # beneath them, followed by Standalone Clips.
     private def refresh_assets_list : Nil
       list = @assets_list || return
-      entries = animation_asset_entries
+      session = context.session || return
       query = @asset_filter.try(&.buffer.text.strip.downcase) || ""
-      dirty_flags = entries.map { |entry| context.session.try(&.open_document?(entry.reference)).try(&.dirty?) || false }
-      key = {context.workspace.animation_library.revision, entries.map(&.reference), dirty_flags, query, @active_reference, @collapsed_controllers.to_a, @ui_revision}.hash
+      if @library_query != query
+        @library_page = 0
+        @library_query = query
+      end
+      # Scaling depends on open document count while idle, not project size.
+      edited = session.document_ids.map { |id| {id, session.open_document?(id).try(&.dirty?)} }
+      key = {session.database.object_id, session.database.revision, context.workspace.animation_library.revision,
+             edited, query, @active_reference, @collapsed_controllers.to_a, @library_page,
+             active_graph_doc.try(&.revision)}.hash
       return if key == @seen_assets
       @seen_assets = key
 
       list.children.to_a.each &.kill!
-      populate_library(list, entries, query)
+      populate_library(list, animation_asset_entries, query)
     end
 
     private def populate_library(list, entries, query) : Nil
@@ -1172,14 +1231,27 @@ module Garnet::Editor
       end
 
       standalone = clips.reject { |entry| owned_clip_refs.includes?(entry.reference) }
-      visible_standalone = standalone.select { |entry| matches_query?(entry, query) }
+      visible_standalone = AnimationMode.search_clips(standalone, query)
       unless visible_standalone.empty?
         list << UIHelp.library_heading(font, "Clips")
-        visible_standalone.each { |clip_entry| render_clip_row(list, font, clip_entry, indent: 0_f32) }
+        library_page(list, font, visible_standalone)
       end
       if shown == 0 && visible_standalone.empty?
         list << UIHelp.text_label(font, "No matching animations", muted: true)
       end
+    end
+
+    private def library_page(list, font, entries) : Nil
+      pages = (entries.size + CLIPS_PER_PAGE - 1) // CLIPS_PER_PAGE
+      @library_page = @library_page.clamp(0, pages - 1)
+      if pages > 1
+        bar = UIHelp.row
+        bar << UIHelp.action_button(font, "‹", enabled: @library_page > 0, tooltip: "Previous clip page") { @library_page -= 1 }
+        bar << UIHelp.flex_label(font, "#{@library_page + 1} / #{pages} · #{entries.size} clips")
+        bar << UIHelp.action_button(font, "›", enabled: @library_page < pages - 1, tooltip: "Next clip page") { @library_page += 1 }
+        list << bar
+      end
+      entries[@library_page * CLIPS_PER_PAGE, CLIPS_PER_PAGE].each { |entry| render_clip_row(list, font, entry, indent: 0_f32) }
     end
 
     private def render_controller_row(
@@ -1250,15 +1322,15 @@ module Garnet::Editor
       graph = read_graph_for_hierarchy(graph_entry) || return [] of Content::AssetDatabase::Entry
       seen = Set(String).new
       result = [] of Content::AssetDatabase::Entry
-      graph.layers.each do |layer|
+      names = graph.sets.values.flat_map(&.values)
+      (graph.layers + graph.machines.values).each do |layer|
         layer.states.each do |state|
-          collect_motion_clip_names(state.motion).each do |clip_key|
-            if found = clip_by_key[clip_key]?
-              if seen.add?(found.reference)
-                result << found
-              end
-            end
-          end
+          names.concat(collect_motion_clip_names(state.motion)) unless state.machine
+        end
+      end
+      names.each do |key|
+        if found = clip_by_key[key]?
+          result << found if seen.add?(found.reference)
         end
       end
       result
@@ -1289,8 +1361,19 @@ module Garnet::Editor
       nil
     end
 
+    def self.search_clips(entries, query : String)
+      term = query.downcase.strip
+      return entries if term.empty?
+      entries.select { |entry| matches_query?(entry, term) }
+    end
+
+    def self.matches_query?(entry, query : String) : Bool
+      query.empty? || entry.path.downcase.includes?(query) || entry.reference.downcase.includes?(query) ||
+        entry.labels.any?(&.downcase.includes?(query))
+    end
+
     private def matches_query?(entry : Content::AssetDatabase::Entry, query : String) : Bool
-      query.empty? || entry.path.downcase.includes?(query) || entry.reference.downcase.includes?(query)
+      AnimationMode.matches_query?(entry, query)
     end
 
     private def refresh_params_panel : Nil
@@ -1657,7 +1740,15 @@ module Garnet::Editor
 
     def select_layer(name : String) : Nil
       @blend_state = nil
-      return unless active_graph_doc.try(&.graph.layers.any?(&.name.==(name)))
+      graph = active_graph_doc.try(&.graph) || return
+      return unless graph.region?(name)
+      if !graph.machines.has_key?(name)
+        @ancestors.clear
+      elsif index = @ancestors.index(name)
+        @ancestors = @ancestors.first(index)
+      elsif @active_layer != name && graph.region?(@active_layer)
+        @ancestors << @active_layer
+      end
       @graph_editor.try(&.selection.clear) unless name == @active_layer
       @preview.audition = nil
       @active_layer = name
@@ -1671,7 +1762,7 @@ module Garnet::Editor
     private def show_blend_workspace(bar, graph) : Bool
       name = @blend_state || return false
       slot = @blend_slot || return false
-      layer = graph.layers.find(&.name.==(@active_layer)) || return false
+      layer = graph.region?(@active_layer) || return false
       state = layer.states.find(&.name.==(name)) || return false
       return false if state.motion.clip
       update_timeline_dock_title("Blend Space")
@@ -1693,11 +1784,17 @@ module Garnet::Editor
 
     private def attach_graph_subbar(subbar : Entity, graph : A::AnimationGraph) : Nil
       font = context.font
-      graph.layers.each do |layer|
-        lname = layer.name
-        subbar << UIHelp.action_button(font, lname, marked: @active_layer == lname,
-          tooltip: "Animation layer: #{lname}", test_id: "anim-layer:#{lname}") do
-          select_layer(lname)
+      if graph.machines.has_key?(@active_layer)
+        parent = @ancestors.last? || graph.layers.first.name
+        subbar << UIHelp.action_button(font, "‹ #{parent}", tooltip: @ancestors.join(" / "), test_id: "anim-up") { select_layer(parent) }
+        subbar << UIHelp.text_label(font, @active_layer)
+      else
+        graph.layers.each do |layer|
+          lname = layer.name
+          subbar << UIHelp.action_button(font, lname, marked: @active_layer == lname,
+            tooltip: "Animation layer: #{lname}", test_id: "anim-layer:#{lname}") do
+            select_layer(lname)
+          end
         end
       end
       subbar << UIHelp.spacer
@@ -1714,8 +1811,14 @@ module Garnet::Editor
         add_state_via_button(AnimationGraphProjection::NODE_BLEND2D)
       end
       subbar << UIHelp.divider
+      subbar << UIHelp.action_button(font, "Debug", marked: @preview.debugging?, test_id: "anim-debug") do
+        @preview.debugging = !@preview.debugging?
+        @seen_editor_key = nil
+        @ui_revision &+= 1
+        select_panel(:inspector)
+      end
       subbar << UIHelp.action_button(font, "Arrange", tooltip: "Lay out states by distance from Entry", test_id: "anim-arrange") do
-        if layer = graph.layers.find(&.name.==(@active_layer))
+        if layer = graph.region?(@active_layer)
           apply_graph_operations(AnimationGraphProjection.arrange(layer))
           @graph_frame_wait = 2
           @frame_reference = false
@@ -1775,6 +1878,7 @@ module Garnet::Editor
         @property_picker_query,
         @preview.playing?,
         @preview.review_index,
+        (@preview.trace_frame.try(&.time.round(1)) if @preview.debugging?),
         pose_time_bucket,
         @ui_revision,
       }.hash
@@ -1785,9 +1889,15 @@ module Garnet::Editor
       font = context.font
       cb = inspector_callbacks
 
+      populate_inspector(scroll, font, cb)
+    end
+
+    private def populate_inspector(scroll, font, cb)
       show_diagnostics(scroll, font)
       if clip_doc = active_clip_doc
         if mirror = @timeline_doc
+          track_tools(scroll, font, mirror, clip_doc.clip) unless @property_picker_open
+          binding_node_picker(scroll, font) if @property_picker_open
           UIHelp.build_clip_inspector(
             scroll, font, clip_doc.clip, @playhead.time, mirror, @timeline_selection,
             @preview, context.registry, @property_picker_open, @property_picker_query,
@@ -1848,11 +1958,14 @@ module Garnet::Editor
       graph = active_graph_doc.try(&.graph) || return [] of String
       library = context.workspace.animation_library
       messages = @preview.diagnostics.to_a
-      graph.layers.each do |layer|
+      variants = graph.sets[@preview.animation_set || ""]? || {} of String => String
+      (graph.layers + graph.machines.values).each do |layer|
         diagnose_routes(layer, messages)
         diagnose_contacts(layer, library, messages)
         layer.states.each do |state|
-          collect_motion_clip_names(state.motion).each do |name|
+          next if state.machine
+          collect_motion_clip_names(state.motion).each do |slot|
+            name = variants.fetch(slot, slot)
             messages << "#{state.name} missing clip #{name}" unless library.clip?(name)
           end
         end
@@ -1870,22 +1983,67 @@ module Garnet::Editor
       @ui_revision &+= 1
     end
 
+    private def track_tools(scroll, font, mirror, clip)
+      view = @timeline_view || return
+      return if clip.tracks.empty? || @clip_sub_view.curves?
+      line = UIHelp.row(wrap: true)
+      _, field = UIHelp.text_input(font, view.filter, grow: 1_f32, name: "Filter tracks", test_id: "anim-track-search") do |term|
+        view.organize(query: term, focus: nil)
+      end
+      line << UIHelp.text_label(font, "Tracks", muted: true)
+      line << field
+      line << UIHelp.action_button(font, "Selected", enabled: !@timeline_selection.empty?, test_id: "anim-focus-tracks") { view.focus_selection }
+      line << UIHelp.action_button(font, "Pin", enabled: !@timeline_selection.empty?, test_id: "anim-pin-tracks") do
+        view.organize(pinned: @timeline_selection.ids.compact_map { |id| mirror.item?(id).try(&.track) }.to_set)
+      end
+      line << UIHelp.action_button(font, "All", test_id: "anim-all-tracks") do
+        view.organize(query: "", focus: nil, pinned: Set(String).new)
+        @ui_revision &+= 1
+      end
+      scroll << line
+    end
+
+    @node_search = ""
+
+    private def binding_node_picker(scroll, font)
+      scroll << UIHelp.text_label(font, "Binding target", muted: true)
+      line = UIHelp.row
+      line << UIHelp.action_button(font, "Subject", marked: @preview.binding_node.nil?) { choose_target(nil) }
+      _, input = UIHelp.text_input(font, @node_search, grow: 1_f32, name: "Find scene node", test_id: "anim-node-search") do |text|
+        @node_search = text.strip.downcase
+        @ui_revision &+= 1
+      end
+      line << input
+      scroll << line
+      nodes = context.document.nodes.select { |node| "#{node.name} #{node.id}".downcase.includes?(@node_search) }
+      nodes.first(6).each do |node|
+        label = node.name ? "#{node.name} · #{node.id}" : node.id
+        scroll << UIHelp.action_button(font, label, variant: :quiet, marked: @preview.binding_node == node.id, test_id: "anim-target:#{node.id}") { choose_target(node.id) }
+      end
+      scroll << UIHelp.text_label(font, "Search to narrow #{nodes.size} nodes", muted: true) if nodes.size > 6
+    end
+
+    def choose_target(id : String?)
+      @preview.binding_types = id ? context.document.component_types(id).to_set : Set(String).new
+      @preview.binding_node = id
+      @ui_revision &+= 1
+    end
+
+    private def binding_path(prop)
+      @preview.binding_node.try { |id| prop.path("@#{id}") } || prop.path
+    end
+
     private def add_property_track(prop : D::AnimatableProperty) : Nil
       doc = active_clip_doc || return
-      @preview.ensure_target_component(prop.component_id, context.registry)
+      @preview.ensure_target_component(prop.component_id, context.registry) unless @preview.binding_node
       schema = context.registry.schema?(prop.component_id)
       field = schema.try(&.fields.find(&.key.==(prop.field_key)))
       if source = @link_source
-        size = doc.clip.sample(0.0)[source]?.try(&.size) || return
-        link = A::PropertyLink.new(source, prop.path, channel: size > 1 && prop.channels == 1 ? 0 : nil)
+        size = doc.clip.sample(0.0, diagnostics: @preview.diagnostics)[source]?.try(&.size) || return
+        link = A::PropertyLink.new(source, binding_path(prop), channel: size > 1 && prop.channels == 1 ? 0 : nil)
         apply_clip_operations([JSON::Any.new(link.to_json_any.as_h.merge({"op" => JSON::Any.new("set_link")}))])
       elsif prop.channels == 0 || prop.kind.boolean?
-        initial = @preview.target_components[prop.component_id]?.try(&.[prop.field_key]?) || field.try(&.default)
-        if initial
-          apply_clip_operations([UIHelp.held_key_op(prop.path, 0.0, initial, false)])
-        else
-          context.report(ArgumentError.new("Enter a value for #{prop.display_label} on the target to create its first key."))
-        end
+        add_held_track(prop, field)
       else
         add_numeric_track(doc, prop, field)
       end
@@ -1895,9 +2053,22 @@ module Garnet::Editor
       @ui_revision &+= 1
     end
 
+    private def add_held_track(prop, field)
+      values = @preview.binding_node.try { |id| context.document.raw_component_values(id, prop.component_id) } || @preview.target_components[prop.component_id]?
+      initial = values.try(&.[prop.field_key]?) || field.try(&.default)
+      if initial
+        apply_clip_operations([UIHelp.held_key_op(binding_path(prop), 0.0, initial, false)])
+      else
+        context.report(ArgumentError.new("Set an initial value for #{prop.display_label} on the target first."))
+      end
+    end
+
     private def add_numeric_track(doc : D::AnimClipDocument, prop : D::AnimatableProperty, field : D::Field?) : Nil
       initial = @preview.live_property_floats(prop.component_id, prop.field_key, prop.kind, field, context.registry)
-      path = prop.path
+      path = binding_path(prop)
+      if (node = @preview.binding_node) && (target = context.document.preview[node]?)
+        initial = D::AnimationBinding.base_channels(target, prop.path, context.registry, {} of Tuple(UInt64, String) => D::Registry::Values) || prop.default_values
+      end
       unless doc.clip.track?(path)
         vals = JSON::Any.new(initial.map { |val| JSON::Any.new(val.round(4)) })
         kf0 = JSON::Any.new({"time" => JSON::Any.new(0.0), "values" => vals, "easing" => JSON::Any.new("ease_in_out")})
@@ -1969,7 +2140,7 @@ module Garnet::Editor
     private def add_state_via_button(node_type : String) : Nil
       doc = active_graph_doc || return
       canvas = @canvas_graph || return
-      layer = doc.graph.layers.find(&.name.==(@active_layer)) || return
+      layer = doc.graph.region?(@active_layer) || return
       offset = layer.states.size
       pos_x = 80.0 + (offset % 3) * 230.0
       pos_y = 60.0 + (offset // 3) * 130.0

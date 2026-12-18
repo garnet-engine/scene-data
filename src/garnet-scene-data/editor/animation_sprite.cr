@@ -24,13 +24,25 @@ module Garnet::Editor
         preview.onion_skin = !preview.onion_skin?
         cb.on_param_changed.call
       end
-      line << text_label(font, "Drag handles", muted: true)
+      line << action_button(font, "1:1", marked: preview.pixel_scale?, tooltip: "One pixel per point") do
+        preview.pixel_scale = !preview.pixel_scale?
+        cb.on_param_changed.call
+      end
       card << line
+      if preview.onion_skin?
+        options = row(wrap: true)
+        options << text_label(font, "Depth", muted: true)
+        options << number_box(font, preview.onion_depth.to_f64, "anim-onion-depth") { |value| preview.onion_depth = value.clamp(1, 8).to_i }
+        options << text_label(font, "Opacity", muted: true)
+        options << number_box(font, preview.onion_opacity.to_f64, "anim-onion-opacity") { |value| preview.onion_opacity = value.clamp(0.0, 1.0).to_f32 }
+        card << options
+      end
       drag = SpriteHandles.new(pose)
       pad = U::Widgets.panel(U::Style.new(layout: L::Style.new(height: L::Length.points(148_f32), shrink: 0_f32), background: INPUT_BG, clip: true))
       pad << U::ContentPaint.new do |canvas, width, height|
-        if region = preview.sprite_region(pose.frame.column)
+        if region = preview.sprite_region(pose.frame.column, pose.frame.region)
           scale = {(width - 12) / region.width, (height - 12) / region.height}.min
+          scale = 1_f32 if preview.pixel_scale?
           w, h = region.width * scale, region.height * scale
           canvas.save do
             canvas.translate((width - w) / 2, (height - h) / 2)
@@ -146,11 +158,12 @@ module Garnet::Editor
 
     private def paint_sheet(canvas, preview, sheet, pose, w, h)
       if preview.onion_skin?
-        {-1, 1}.each do |step|
+        (-preview.onion_depth..preview.onion_depth).each do |step|
+          next if step.zero?
           index = pose.index + step
           next unless index.in?(0...sheet.frames.size)
           frame = sheet.frames[index]
-          tint = (step < 0 ? Garnet::Color.hex(0x64cbea) : ACCENT).with_alpha(0.32_f32)
+          tint = (step < 0 ? Garnet::Color.hex(0x64cbea) : ACCENT).with_alpha(preview.onion_opacity / step.abs)
           paint_cell(canvas, preview, pose.copy_with(frame: frame), pose.pivot, w, h, tint)
         end
       end
@@ -172,7 +185,7 @@ module Garnet::Editor
     end
 
     private def paint_cell(canvas, preview, pose, pivot, w, h, tint)
-      region = preview.sprite_region(pose.frame.column) || return
+      region = preview.sprite_region(pose.frame.column, pose.frame.region) || return
       canvas.save do
         canvas.translate((pivot[0] - pose.pivot[0]) * w, (pivot[1] - pose.pivot[1]) * h)
         canvas.translate(w, 0) if pose.mirror
@@ -205,6 +218,11 @@ module Garnet::Editor
         store_sheet(cb, A::SpriteSequence.grid(sheet.texture, columns, rows, 1, 1, clip.frame_rate), fit: true)
       end
       card << grid
+      card << action_button(font, "Slice transparent gutters", tooltip: "Replace frames in reading order. Undo restores the original sheet.", test_id: "anim-auto-slice") do
+        store_sheet(cb, cb.preview.slice_sheet(sheet, clip.frame_rate), fit: true)
+      rescue ex : Exception
+        cb.report.call(ex)
+      end
     end
 
     private def direction_fields(card, font, sheet, cb)
@@ -260,6 +278,12 @@ module Garnet::Editor
       pivot << number_box(font, frame.pivot[1], "anim-pivot-y") { |y| save.call(frame.copy_with(pivot: {frame.pivot[0], y})) }
       card << pivot
       shape_fields(card, font, frame, save, cb)
+      card << text_label(font, "Copy to all frames", muted: true)
+      batch = row(wrap: true)
+      %w[pivot anchors hitboxes].each do |field|
+        batch << action_button(font, field.capitalize, test_id: "anim-copy-#{field}") { store_sheet(cb, sheet.propagate(index, field)) }
+      end
+      card << batch
     end
 
     private def shape_fields(card, font, frame, save, cb)

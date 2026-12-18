@@ -369,6 +369,10 @@ describe "Animation mode" do
                              samples: [{clip: clip_rel, x: 0, y: 0}, {clip: clip_rel, x: 1, y: 1}]}}.to_json),
       ])
       ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-method:triangulated")
+      graph_doc.graph.layers.last.state("run").motion.blend2d.try(&.interpolation).should eq("triangulated")
+      graph_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
       driver.click(test_id: "anim-interpolation:synchronized")
       graph_doc.graph.layers.last.state("run").motion.blend_mode.should eq("synchronized")
       ws.frame(1280_f32, 820_f32)
@@ -380,6 +384,16 @@ describe "Animation mode" do
       driver.click(test_id: "anim-blend-pad")
       (mode.preview.evaluator || fail("No evaluator")).parameters.float("side").should be_close(0.5, 1e-5)
       graph_doc.undo.should be_true
+      graph_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      graph_editor.selection.replace(nodes: [upper_run])
+      ws.frame(1280_f32, 820_f32)
+      driver.click(test_id: "anim-create-machine")
+      ws.frame(1280_f32, 820_f32)
+      graph_doc.graph.machines.has_key?(mode.active_layer).should be_true
+      driver.click(test_id: "anim-up")
+      ws.frame(1280_f32, 820_f32)
+      mode.active_layer.should eq("upper")
       graph_doc.undo.should be_true
       ws.frame(1280_f32, 820_f32)
       graph_editor.on_activate.try(&.call(upper_run))
@@ -412,5 +426,32 @@ describe Garnet::Editor::AnimationInspector::SpriteHandles do
     handles.pick(100, 110).should be_true
     handles.move(125, 85)
     (handles.finish || fail "Missing drag result").pivot.should eq({0.25, 0.75})
+  end
+end
+
+private record SearchClip, path : String, reference : String, labels : Array(String)
+
+describe "animation scale fixtures" do
+  it "searches 10,000 labeled clips and projects a 250-state controller" do
+    entries = Array.new(10_000) do |i|
+      SearchClip.new("characters/koa/action_#{i}.anim.json", "anim.#{i}", [i.even? ? "land" : "sea"])
+    end
+    start = Time.instant
+    results = Garnet::Editor::AnimationMode.search_clips(entries, "ACTION_9999")
+    search = Time.instant - start
+    results.map(&.reference).should eq(["anim.9999"])
+    Garnet::Editor::AnimationMode.search_clips(entries, "sea").size.should eq(5000)
+    states = Array.new(250) { |i| Garnet::Animation::StateNode.new("state_#{i}", Garnet::Animation::StateMotion.clip("anim.#{i}")) }
+    routes = Array.new(249) { |i| Garnet::Animation::Transition.new(states[i].name, states[i + 1].name) }
+    layer = Garnet::Animation::GraphLayer.new("body", states.first.name, states, routes)
+    graph = Garnet::Animation::AnimationGraph.new(layers: [layer])
+    start = Time.instant
+    canvas = Garnet::Editor::AnimationGraphProjection.build(graph, "body")
+    elapsed = Time.instant - start
+    canvas.edges.size.should eq(250)
+    Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas, "state_249").should_not be_nil
+    if ENV["GARNET_ANIMATION_BENCH"]?
+      puts({search_ms: search.total_milliseconds, projection_ms: elapsed.total_milliseconds}.to_json)
+    end
   end
 end
