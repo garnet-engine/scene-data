@@ -333,6 +333,7 @@ module Garnet::Editor
         end
       end
       return unless clip
+      scroll << UIHelp.section_card(font, "Retarget motion", cb) { |card| compare_controls(card, font, cb, rig) }
       scroll << UIHelp.section_card(font, "Pose library", cb) { |card| pose_controls(card, font, rig, clip) }
       scroll << UIHelp.section_card(font, "Bake motion", cb) do |card|
         card << UIHelp.text_label(font, "Replaces joint tracks · undoable", muted: true)
@@ -509,6 +510,10 @@ module Garnet::Editor
 
     private def mapping_controls(card, font, library, rig)
       names = library.poses.values.flat_map(&.joints.keys).uniq!.sort!
+      card << UIHelp.action_button(font, "Auto match pose joints") do
+        @rig_map = RetargetProfile.match(names, rig.joints.keys)
+        @ui_revision &+= 1
+      end
       card << UIHelp.text_label(font, "Map to selected joint", muted: true)
       if names.size > 6
         line = UIHelp.row

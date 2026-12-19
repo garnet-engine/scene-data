@@ -2032,9 +2032,13 @@ updates continuously. Editable inspector values refresh on release.
 Choose **Project dependencies** in the Animation inspector. **Used by**
 includes asset database references and controllers, nested machines and
 animation sets. Click a linked clip or controller to open it. **Compare
-with clip** summarizes key time and value edits, duration, playback,
-sprites, events, markers and drivers. Open documents take precedence over
-disk sources.
+with clip** shows the current value in red and the candidate in green.
+It compares keys at their authored times, including interpolation and
+tangents, sprite frames and attachments, event payloads, markers, drivers,
+frame rate, duration and looping. Click a key to scrub to its time and
+frame it if present. **Overlay curves** draws the candidate as a ghost.
+Use **Ghost** to clear the overlay. Comparisons use open drafts first.
+Run the comparison again to refresh a snapshot after editing.
 
 **Rebind across clips** groups absolute scene IDs across the project,
 including formula inputs and sprite props. Choose the old ID, search the
@@ -2050,13 +2054,53 @@ is written by the review or Apply steps.
 Start Scenes Preview and click **Trace** beside a readable inspector
 field. Runtime shows its latest value and the last three changes. MCP
 `get_preview` includes `property_trace` with up to 64 serialized changes.
-Use **Stop tracing** to detach. Dispatch runs serially while tracing.
-Changes are sampled at native system boundaries and between animators.
-A graph entry identifies the active mix. A clip entry can also name a
-driver and its inputs. A later physics or gameplay system can override
-that result. Identical writes and transient writes that cancel inside
-one system are invisible. Deferred commands and external changes can
-appear between systems. The trace doesn't identify source code lines.
+Use **Stop tracing** to detach. Tracing keeps parallel scheduling enabled.
+The probe records changes through World and Mut writes, including values
+that are restored within one system. Click **write** to open a direct
+write site or **registration** to open the system declaration when only
+that location is available. The MCP changes carry the same file, line
+and origin when available. A graph entry identifies the active mix. A
+clip entry can name a driver and its inputs. Identical writes are omitted.
+Uninstrumented in-place edits are sampled at serial system or parallel
+group boundaries and can be missed if they cancel within that interval.
+
+### Retarget a clip
+
+Choose a source model and open **Skeleton → Retarget motion → Compare
+model**. The two previews share the playhead. Auto matching prefers exact
+names, then unambiguous normalized names, accounting for namespaces,
+punctuation and side markers like LeftHand and Hand.L. Check the mapped
+count and edit target names to handle exceptions. Leave a target blank to
+omit it. The same matching tool is available in the pose library.
+
+Adjust **Scale** for translation and **Mirror** for reflection across X.
+Mirroring keeps the joint mapping. Swap the left and right targets in
+the map when appropriate. Name the profile and press Enter, then choose
+**Save profile**. Reopen the same source model to load it. The editor
+checks stale joint names and duplicate destinations. **Bake mapped joints
+to new clip** samples bind-relative motion at the clip frame rate and
+opens an independent clip. It preserves unrelated properties and events. Save open edits before importing the new clip.
+Unlink driven rig channels first. To limit memory, the editor accepts
+up to 500,000 destination joint samples per bake.
+
+### Customize the animation workspace
+
+Open **Setup** beside Search. Name and save the current dock arrangement,
+load a saved layout, or restore the default. The current arrangement also
+participates in Workshop layout autosave. Layout presets and retarget
+profiles live in the project editor settings. Keyboard overrides live in
+the user keymap. Enter a shortcut such as `Shift+K`, with commas between
+alternatives. Clear the field to unbind or use **Reset** to restore the
+default. Conflicts leave the existing bindings unchanged.
+
+Space toggles playback, comma and period step frames, Home and End jump
+to clip boundaries, Shift+R toggles Auto-Key and Shift+K keys the pose.
+Right-click a library asset to open it or inspect dependencies. Right-click
+a different clip to compare. Right-click a key in either the dopesheet or
+curve view to frame, interpolate or remove the selection. Right-clicking
+within the current group keeps it selected. Dragging one key in time moves
+all components of its property together. A collision leaves both keys
+intact and shows a dismissible error.
 
 ### Animation authoring workflows
 
@@ -2112,5 +2156,7 @@ appear between systems. The trace doesn't identify source code lines.
 * Search includes asset labels, paths and references. Standalone clips are
   paged at 80 rows. Set GARNET_ANIMATION_BENCH=1 when running
   `crystal spec -Dpreview_mt -Dexecution_context spec/animation_mode_spec.cr`
-  to print filter and projection timings on the scale fixtures. These are
-  CPU timings for the two operations and exclude rendering.
+  to print filter and projection timings and the cost of a single-key
+  edit through the following workspace frame in a 50,000-key clip. Use
+  `--release` for performance measurements. These CPU timings exclude
+  window event delivery and GPU presentation.

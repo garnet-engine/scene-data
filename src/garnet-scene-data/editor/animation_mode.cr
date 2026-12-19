@@ -176,7 +176,7 @@ module Garnet::Editor
       @ui_revision &+= 1
       true
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
       true
     end
 
@@ -279,6 +279,7 @@ module Garnet::Editor
       components : Hash(String, D::Registry::Values),
     ) : Nil
       ensure_sandbox_attached
+      stop_comparison if @comparison
       @preview.load_target(label, model, components)
       invalidate_all
     end
@@ -292,6 +293,9 @@ module Garnet::Editor
       @graph_editor.try(&.selection.clear)
       @blend_state = nil
       @rig_mask = false
+      stop_comparison if @comparison
+      @animation_error = nil
+      @workflow = false
       reset_audit
       @preview.prop_query = nil
       @paint_draft = nil
@@ -331,7 +335,7 @@ module Garnet::Editor
       context.workspace.refresh_toolbar
       true
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
       false
     end
 
@@ -355,7 +359,7 @@ module Garnet::Editor
       @ui_revision &+= 1
       id
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
       nil
     end
 
@@ -378,7 +382,7 @@ module Garnet::Editor
       @ui_revision &+= 1
       id
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
       nil
     end
 
@@ -467,6 +471,7 @@ module Garnet::Editor
       @rig_search = ""
       @rig_error = nil
       @seen_editor_key = nil
+      stop_comparison if @comparison
       @preview.model_asset = reference
       persist_preview_target(reference)
       @ui_revision &+= 1
@@ -605,6 +610,10 @@ module Garnet::Editor
         @pending_open_ref = nil
         @pending_open_kind = nil
         open_asset(pending)
+        if @baked_ref == pending
+          self.preview_model = @baked_target
+          @baked_ref = @baked_target = nil
+        end
       end
     end
 
@@ -616,7 +625,6 @@ module Garnet::Editor
     end
 
     private def restore_saved_preview_target(entry : Content::AssetDatabase::Entry) : Nil
-      return unless @preview.model_asset.nil?
       if saved = entry.settings["preview_target"]?.try(&.as_s?).try(&.presence)
         @preview.model_asset = saved
       end
@@ -653,6 +661,7 @@ module Garnet::Editor
         if recorded = @preview.tick_clip(@rig_draft || clip_doc.clip, @playhead)
           record_pose_values(clip_doc, recorded)
         end
+        tick_comparison(@rig_draft || clip_doc.clip) if @comparison
       elsif graph_doc = active_graph_doc
         ref = @active_reference || ""
         library = context.workspace.animation_library
@@ -751,6 +760,7 @@ module Garnet::Editor
           @preview.sprite_region(item.data["column"].as_i, rect)
         end
       }
+      timeline_menu(view)
       view.on_edit = ->(ops : Array(TL::Operation)) { handle_timeline_edit(ops); nil }
       view
     end
@@ -759,6 +769,7 @@ module Garnet::Editor
       editor = TL::CurveEditor.new(mirror, context.font,
         selection: @timeline_selection, playhead: @playhead, time_axis: @timeline_axis,
         snap: @timeline_snap, palette: TIMELINE_PALETTE, show_toolbar: false)
+      timeline_menu(editor)
       editor.on_edit = ->(ops : Array(TL::Operation)) { handle_timeline_edit(ops); nil }
       editor
     end
@@ -780,7 +791,7 @@ module Garnet::Editor
       return if clip_ops.empty?
       apply_clip_operations(clip_ops)
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
     end
 
     # A horizontal drag on one key retimes the whole property, including
@@ -797,24 +808,18 @@ module Garnet::Editor
       if track.keyframe?(time)
         raise ArgumentError.new("A key already exists on #{ref.path} at #{time}s. Choose an empty time.")
       end
-      offset = time - ref.time
-      op = JSON.parse({op: "move_keys", keys: [{path: ref.path, time: ref.time}], offset: offset}.to_json)
-      doc.apply_json([op], expected_revision: doc.revision)
+      doc.retime(ref, time - ref.time)
       refresh_retimed_track(doc.clip, mirror, ref.path, item, time)
       @seen_clip_rev = {@active_reference || "", doc.revision}
-      @ui_revision &+= 1
-      context.workspace.refresh_toolbar
+      context.workspace.refresh_history_buttons
       true
     end
 
     private def refresh_retimed_track(clip, mirror, path, item, time)
       edited = clip.track?(path) || raise ArgumentError.new("Missing retimed track")
       partial = A::PropertyClip.new("channel", clip.duration, tracks: [edited])
-      _, rows, keys = TL::ClipProjection.contents(partial)
-      affected = rows.map(&.id).to_set
-      items = mirror.items
-      items.reject! { |key| affected.includes?(key.track) }
-      mirror.replace(mirror.ruler, mirror.tracks, items.concat(keys))
+      _, _, keys = TL::ClipProjection.contents(partial)
+      mirror.replace_key_lanes(keys)
       @timeline_selection.set(@timeline_selection.ids.map do |id|
         id == item.id ? keys.find! { |key| key.track == item.track && (key.time - time).abs < A::PropertyClip::TIME_EPSILON }.id : id
       end)
@@ -894,7 +899,7 @@ module Garnet::Editor
       return if graph_ops.empty?
       apply_graph_operations(graph_ops)
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
     end
 
     private def record_pose_values(doc : D::AnimClipDocument, pose : Hash(String, Array(Float64))) : Nil
@@ -920,7 +925,7 @@ module Garnet::Editor
       @ui_revision &+= 1
       context.workspace.refresh_toolbar
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
     end
 
     private def apply_graph_operations(ops : Array(JSON::Any)) : Nil
@@ -931,7 +936,7 @@ module Garnet::Editor
       @ui_revision &+= 1
       context.workspace.refresh_toolbar
     rescue error : Exception
-      context.report(error)
+      animation_error(error)
     end
 
     # --- Layout Construction --------------------------------------------------
@@ -965,6 +970,8 @@ module Garnet::Editor
       right_stack = U::DockStackState.new([:inspector, :events], :inspector)
       docks.restore(U::DockSplitState.new(left_stack, U::DockSplitState.new(center_split, right_stack, 0.72_f32), 0.19_f32))
       @docks = docks
+      @initial_layout = docks.snapshot
+      @pending_layout.try { |state| restore_layout_state(state) }
 
       docks.entity << U::Semantics.new(:navigation, "Animation mode", test_id: "animation-mode")
       docks.entity
@@ -982,6 +989,7 @@ module Garnet::Editor
       @asset_filter = filter
       filter_row << UIHelp.text_label(context.font, "Search", muted: true)
       filter_row << filter_entity
+      filter_row << UIHelp.action_button(context.font, "Setup", variant: :quiet, tooltip: "Layouts and keyboard shortcuts", test_id: "anim-setup") { toggle_workflow }
       pane << filter_row
 
       create_row = UIHelp.row(gap: 5_f32, wrap: true)
@@ -1027,7 +1035,7 @@ module Garnet::Editor
       stage_dock << status_banner
 
       stage_slot = U::Widgets.panel(U::Style.new(
-        layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32),
+        layout: L::Style.new(direction: :row, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32),
         background: Garnet::Color.hex(0x16191f),
         clip: true,
       ))
@@ -1158,16 +1166,16 @@ module Garnet::Editor
       bar.children.to_a.each &.kill!
       font = context.font
 
-      bar << UIHelp.icon_button(Icons::JUMP_START, "Jump to start", icon_size: 11_f32, test_id: "anim-jump-start") { jump_to_start }
+      bar << UIHelp.icon_button(Icons::JUMP_START, shortcut_hint("jump_start", "Jump to start"), icon_size: 11_f32, test_id: "anim-jump-start") { jump_to_start }
       if active_clip_doc
-        bar << UIHelp.icon_button(Icons::STEP_BACK, "Step back 1 frame", icon_size: 11_f32, test_id: "anim-step-back") { step_frames(-1) }
+        bar << UIHelp.icon_button(Icons::STEP_BACK, shortcut_hint("step_back", "Step back 1 frame"), icon_size: 11_f32, test_id: "anim-step-back") { step_frames(-1) }
       end
       bar << UIHelp.icon_button(@preview.playing? ? Icons::PAUSE : Icons::PLAY,
-        @preview.playing? ? "Pause playback" : "Play animation",
+        shortcut_hint("play_toggle", @preview.playing? ? "Pause playback" : "Play animation"),
         marked: @preview.playing?, icon_size: 11_f32, test_id: "anim-play") { @preview.toggle_play; @ui_revision &+= 1 }
       if active_clip_doc
-        bar << UIHelp.icon_button(Icons::STEP_FORWARD, "Step forward 1 frame", icon_size: 11_f32, test_id: "anim-step-forward") { step_frames(1) }
-        bar << UIHelp.icon_button(Icons::JUMP_END, "Jump to end", icon_size: 11_f32, test_id: "anim-jump-end") { jump_to_end }
+        bar << UIHelp.icon_button(Icons::STEP_FORWARD, shortcut_hint("step_forward", "Step forward 1 frame"), icon_size: 11_f32, test_id: "anim-step-forward") { step_frames(1) }
+        bar << UIHelp.icon_button(Icons::JUMP_END, shortcut_hint("jump_end", "Jump to end"), icon_size: 11_f32, test_id: "anim-jump-end") { jump_to_end }
 
         bar << UIHelp.divider
         bar << UIHelp.icon_button(Icons::LOOP, @preview.looping? ? "Loop playback: On" : "Loop playback: Off",
@@ -1191,14 +1199,14 @@ module Garnet::Editor
           size: 11_f32, color: UIHelp::ACCENT)
         bar << UIHelp.divider
         bar << UIHelp.icon_button(Icons::RECORD,
-          @preview.recording? ? "Auto-Key ON (click to stop)" : "Auto-Key: record viewport/property edits automatically",
+          shortcut_hint("record_toggle", @preview.recording? ? "Auto-Key ON (click to stop)" : "Auto-Key: record viewport/property edits automatically"),
           marked: @preview.recording?,
           color: @preview.recording? ? REC_RED : :muted, test_id: "anim-record") do
           @preview.recording = !@preview.recording?
           @ui_revision &+= 1
         end
         bar << UIHelp.icon_button(@preview.staged_pose? ? Icons::KEYFRAME : Icons::KEYFRAME_OUTLINE,
-          "Key current pose at #{@playhead.time.round(2)}s",
+          shortcut_hint("key_pose", "Key current pose at #{@playhead.time.round(2)}s"),
           variant: @preview.staged_pose? ? :primary : :default, marked: @preview.staged_pose?,
           test_id: "anim-key-pose") { key_current_pose }
       elsif active_graph_doc
@@ -1255,8 +1263,14 @@ module Garnet::Editor
         @library_query = query
       end
       # Scaling depends on open document count while idle, not project size.
-      edited = session.document_ids.map { |id| {id, session.open_document?(id).try(&.dirty?)} }
-      key = {session.database.object_id, session.database.revision, context.workspace.animation_library.revision,
+      edited = session.document_ids.compact_map do |id|
+        doc = session.open_document?(id).try(&.document)
+        case doc
+        when D::AnimGraphDocument then {id, doc.revision}
+        when D::AnimClipDocument  then {id, doc.clip.duration}
+        end
+      end
+      key = {session.database.object_id, session.database.revision,
              edited, query, @active_reference, @collapsed_controllers.to_a, @library_page,
              active_graph_doc.try(&.revision)}.hash
       return if key == @seen_assets
@@ -1326,8 +1340,7 @@ module Garnet::Editor
     ) : Nil
       ref = entry.reference
       collapsed = @collapsed_controllers.includes?(ref) && query.empty?
-      dirty = context.session.try(&.open_document?(ref)).try(&.dirty?) ? " *" : ""
-      name = "#{File.basename(entry.path, ".animgraph.json")}#{dirty}"
+      name = File.basename(entry.path, ".animgraph.json")
 
       row = UIHelp.row(gap: 2_f32)
       unless children.empty?
@@ -1337,8 +1350,10 @@ module Garnet::Editor
           @ui_revision &+= 1
         end
       end
-      row << UIHelp.library_item(font, Icons::STATE_MACHINE, name, ref, entry.path, @active_reference == ref,
+      item = UIHelp.library_item(font, Icons::STATE_MACHINE, name, ref, entry.path, context.session, @active_reference == ref,
         children.size.to_s, UIHelp::ACCENT) { open_asset(ref) }
+      asset_menu(item, ref, false)
+      row << item
       list << row
 
       return if collapsed
@@ -1356,15 +1371,16 @@ module Garnet::Editor
       indent : Float32,
     ) : Nil
       ref = entry.reference
-      dirty = context.session.try(&.open_document?(ref)).try(&.dirty?) ? " *" : ""
-      name = "#{File.basename(entry.path, ".anim.json")}#{dirty}"
+      name = File.basename(entry.path, ".anim.json")
       row = UIHelp.row(gap: 0_f32)
       if indent > 0
         row << U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(indent + 20_f32), shrink: 0_f32)))
       end
       duration = context.workspace.animation_library.clip?(ref).try { |clip| "#{clip.duration.round(2)}s" }
-      row << UIHelp.library_item(font, Icons::CLIP_ASSET, name, ref, entry.path, @active_reference == ref,
+      item = UIHelp.library_item(font, Icons::CLIP_ASSET, name, ref, entry.path, context.session, @active_reference == ref,
         duration, UIHelp::MUTED) { open_asset(ref) }
+      asset_menu(item, ref, true)
+      row << item
       list << row
     end
 
@@ -1417,9 +1433,7 @@ module Garnet::Editor
         doc = open_file.document
         return doc.graph if doc.is_a?(D::AnimGraphDocument)
       end
-      full = File.join(session.database.root, entry.path)
-      return unless File.file?(full)
-      A::AnimationGraph.from_json(File.read(full))
+      context.workspace.animation_library.graph?(entry.reference)
     rescue ArgumentError | JSON::ParseException | IO::Error
       nil
     end
@@ -1474,7 +1488,7 @@ module Garnet::Editor
 
     private def refresh_editor_area : Nil
       subbar = @editor_subbar || return
-      rev = active_file.try(&.document.revision) || 0_u64
+      rev = active_graph_doc.try(&.revision) || 0_u64
       snap_on = @timeline_snap.enabled?
       ripple_on = @timeline_view.try(&.ripple?) || false
       key = {@active_reference, rev, @clip_sub_view, @active_layer, snap_on, ripple_on, @property_picker_open}
@@ -1531,7 +1545,9 @@ module Garnet::Editor
       banner = @status_banner || return
       clip_doc = active_clip_doc
       time_bucket = (@playhead.time * 10.0).round.to_i64
-      mode = if clip_doc && @preview.recording?
+      mode = if @animation_error
+               :invalid
+             elsif clip_doc && @preview.recording?
                :recording
              elsif clip_doc && @preview.staged_pose?
                :staged
@@ -1550,7 +1566,14 @@ module Garnet::Editor
 
       banner << banner[U::Style].with_display(true)
       font = context.font
-      if mode == :recording
+      if mode == :invalid
+        banner << U::BoxStyle.new(fill: REC_BG, bottom: REC_BORDER)
+        banner << UIHelp.flex_label(font, @animation_error.to_s, color: REC_RED, size: 12_f32)
+        banner << UIHelp.icon_button(Icons::CLOSE_X, "Dismiss", test_id: "anim-dismiss-error") do
+          @animation_error = nil
+          @ui_revision &+= 1
+        end
+      elsif mode == :recording
         banner << U::BoxStyle.new(fill: REC_BG, bottom: REC_BORDER)
         banner << UIHelp.icon_glyph(Icons::RECORD, size: 12_f32, color: REC_RED)
         banner << UIHelp.text_label(font, "Auto-Key @ #{@playhead.time.round(2)}s", size: 11_f32, color: REC_RED)
@@ -1976,7 +1999,7 @@ module Garnet::Editor
       font = context.font
       cb = inspector_callbacks
 
-      populate_inspector(scroll, font, cb)
+      @workflow ? workflow_panel(scroll, font, cb) : populate_inspector(scroll, font, cb)
     end
 
     private def populate_inspector(scroll, font, cb)
@@ -2309,7 +2332,7 @@ module Garnet::Editor
           @ui_revision &+= 1
           nil
         },
-        report: ->(error : Exception) { context.report(error); nil },
+        report: ->(error : Exception) { animation_error(error); nil },
         on_toggle_picker: -> { toggle_property_picker; nil },
         on_revert_pose: -> { revert_staged_pose; nil },
         on_clear_events: -> { @preview.clear_events; @ui_revision &+= 1; nil },
@@ -2373,22 +2396,23 @@ module Garnet::Editor
 
     private def register_commands : Nil
       cmds = context.commands
-      cmds.register("animation.new_clip", "Animation: New Clip", category: "Animation") { create_new_clip }
-      cmds.register("animation.new_graph", "Animation: New State Machine", category: "Animation") { create_new_graph }
-      cmds.register("animation.play_toggle", "Animation: Play / Pause", category: "Animation") { @preview.toggle_play; @ui_revision &+= 1 }
-      cmds.register("animation.record_toggle", "Animation: Toggle Auto-Key", category: "Animation") { @preview.recording = !@preview.recording?; @ui_revision &+= 1 }
-      cmds.register("animation.step_forward", "Animation: Step Forward", category: "Animation") { step_frames(1) }
-      cmds.register("animation.step_back", "Animation: Step Back", category: "Animation") { step_frames(-1) }
-      cmds.register("animation.jump_start", "Animation: Jump to Start", category: "Animation") { jump_to_start }
-      cmds.register("animation.jump_end", "Animation: Jump to End", category: "Animation") { jump_to_end }
-      cmds.register("animation.next_marker", "Animation: Next Marker", category: "Animation") { jump_marker(true) }
-      cmds.register("animation.prev_marker", "Animation: Previous Marker", category: "Animation") { jump_marker(false) }
-      cmds.register("animation.key_pose", "Animation: Key Current Pose", category: "Animation") { key_current_pose }
-      cmds.register("animation.view_dopesheet", "Animation: Show Dopesheet", category: "Animation") { self.clip_sub_view = ClipSubView::Dopesheet }
-      cmds.register("animation.view_skeleton", "Animation: Show Skeleton", category: "Animation") { self.clip_sub_view = ClipSubView::Skeleton }
-      cmds.register("animation.view_curves", "Animation: Show Curve Editor", category: "Animation") { self.clip_sub_view = ClipSubView::Curves }
-      cmds.register("animation.add_property", "Animation: Add Component Property Track", category: "Animation") { toggle_property_picker }
-      cmds.register("animation.next_asset", "Animation: Next Clip / Controller", category: "Animation") { next_asset }
+      cmds.register("animation.setup", "Animation: Layouts and Shortcuts", category: "Animation", mode: "animation") { toggle_workflow }
+      cmds.register("animation.new_clip", "Animation: New Clip", category: "Animation", mode: "animation") { create_new_clip }
+      cmds.register("animation.new_graph", "Animation: New State Machine", category: "Animation", mode: "animation") { create_new_graph }
+      cmds.register("animation.play_toggle", "Animation: Play / Pause", category: "Animation", mode: "animation", keys: ["space"]) { @preview.toggle_play; @ui_revision &+= 1 }
+      cmds.register("animation.record_toggle", "Animation: Toggle Auto-Key", category: "Animation", mode: "animation", keys: ["shift+r"]) { @preview.recording = !@preview.recording?; @ui_revision &+= 1 }
+      cmds.register("animation.step_forward", "Animation: Step Forward", category: "Animation", mode: "animation", keys: ["period"]) { step_frames(1) }
+      cmds.register("animation.step_back", "Animation: Step Back", category: "Animation", mode: "animation", keys: ["comma"]) { step_frames(-1) }
+      cmds.register("animation.jump_start", "Animation: Jump to Start", category: "Animation", mode: "animation", keys: ["home"]) { jump_to_start }
+      cmds.register("animation.jump_end", "Animation: Jump to End", category: "Animation", mode: "animation", keys: ["end"]) { jump_to_end }
+      cmds.register("animation.next_marker", "Animation: Next Marker", category: "Animation", mode: "animation") { jump_marker(true) }
+      cmds.register("animation.prev_marker", "Animation: Previous Marker", category: "Animation", mode: "animation") { jump_marker(false) }
+      cmds.register("animation.key_pose", "Animation: Key Current Pose", category: "Animation", mode: "animation", keys: ["shift+k"]) { key_current_pose }
+      cmds.register("animation.view_dopesheet", "Animation: Show Dopesheet", category: "Animation", mode: "animation") { self.clip_sub_view = ClipSubView::Dopesheet }
+      cmds.register("animation.view_skeleton", "Animation: Show Skeleton", category: "Animation", mode: "animation") { self.clip_sub_view = ClipSubView::Skeleton }
+      cmds.register("animation.view_curves", "Animation: Show Curve Editor", category: "Animation", mode: "animation") { self.clip_sub_view = ClipSubView::Curves }
+      cmds.register("animation.add_property", "Animation: Add Component Property Track", category: "Animation", mode: "animation") { toggle_property_picker }
+      cmds.register("animation.next_asset", "Animation: Next Clip / Controller", category: "Animation", mode: "animation") { next_asset }
     end
   end
 end
@@ -2396,3 +2420,6 @@ end
 require "./animation_rig"
 require "./animation_rig_viewport"
 require "./animation_audit"
+
+require "./animation_retarget"
+require "./animation_workflow"

@@ -115,12 +115,14 @@ module Garnet::Editor
       line
     end
 
-    def library_item(font, icon, name, ref, path, selected, detail, tint, &action : ->) : Entity
+    def library_item(font, icon, name, ref, path, session, selected, detail, tint, &action : ->) : Entity
       item = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
         height: L::Length.points(30_f32), padding: 6_f32, grow: 1_f32, basis: 0_f32, min_width: 0_f32, gap: 7_f32), clip: true))
       style_button_entity(item, :quiet, selected, path, name, "anim-asset:#{ref}", &action)
       item << icon_glyph(icon, size: 15_f32, color: selected ? FG : tint)
-      item << flex_label(font, name)
+      title = flex_label(font, name)
+      title << U::Bind.text { session.try(&.open_document?(ref)).try(&.dirty?) ? "#{name} *" : name }
+      item << title
       item << text_label(font, detail, size: 11_f32, muted: !selected) if detail
       item
     end

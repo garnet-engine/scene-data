@@ -10,6 +10,10 @@ class Garnet::Editor::Workspace
   @materials_seen : UInt64?
   @animation_library = D::AnimationLibrary.new
   @animations_seen : UInt64?
+  # Keep disk snapshots separate from open drafts, so closing a document
+  # without saving always restores the last imported asset.
+  @disk_clips = {} of String => Garnet::Animation::PropertyClip
+  @disk_graphs = {} of String => Garnet::Animation::AnimationGraph
   @rig_database_key : UInt64?
   # The registry the library was last published from. Compared by
   # identity: an `object_id` in the key could match a new registry that
@@ -44,35 +48,42 @@ class Garnet::Editor::Workspace
     database_key = {session.database.object_id, session.database.revision}.hash
     if @rig_database_key != database_key
       @rig_database_key = database_key
+      @disk_clips.clear
+      @disk_graphs.clear
       @animation_library.rig_source(session.project.root) do |id|
         session.project.resolve_asset_file?(session.database.entry?(id).try(&.path) || id)
       end
     end
     clips = session.database.entries(D::AnimClipDocument::KIND)
     graphs = session.database.entries(D::AnimGraphDocument::KIND)
-    clip_sources = {} of String => Tuple(String, String?)
-    clips.each do |entry|
-      source = read_animation_source(session, entry) || next
-      clip_sources[entry.reference] = {source, entry.path.as(String?)}
-    end
-    graph_sources = {} of String => Tuple(String, String?)
-    graphs.each do |entry|
-      source = read_animation_source(session, entry) || next
-      graph_sources[entry.reference] = {source, entry.path.as(String?)}
-    end
-    @animation_library.publish(clip_sources, graph_sources).each do |id, message|
-      log("Animation #{id} isn't loaded: #{message}")
+    @animation_library.replace_documents do
+      clips.each do |entry|
+        doc = session.open_document?(entry.reference).try(&.document).as?(D::AnimClipDocument)
+        clip = if doc
+                 @disk_clips.delete(entry.reference)
+                 doc.clip
+               else
+                 @disk_clips[entry.reference] ||= Garnet::Animation::PropertyClip.from_json(File.read(File.join(session.database.root, entry.path)))
+               end
+        @animation_library.register_clip(entry.reference, clip, path: entry.path)
+      rescue error : Exception
+        log("Animation #{entry.reference} isn't loaded: #{error.message}")
+      end
+      graphs.each do |entry|
+        doc = session.open_document?(entry.reference).try(&.document).as?(D::AnimGraphDocument)
+        graph = if doc
+                  @disk_graphs.delete(entry.reference)
+                  doc.graph
+                else
+                  @disk_graphs[entry.reference] ||= Garnet::Animation::AnimationGraph.from_json(File.read(File.join(session.database.root, entry.path)))
+                end
+        @animation_library.register_graph(entry.reference, graph, path: entry.path)
+      rescue error : Exception
+        log("Animation #{entry.reference} isn't loaded: #{error.message}")
+      end
     end
   rescue error : IO::Error | KeyError | ArgumentError
     report(error)
-  end
-
-  private def read_animation_source(session : E::ProjectSession, entry : Content::AssetDatabase::Entry) : String?
-    if open_file = session.open_document?(entry.reference)
-      return open_file.document.to_json
-    end
-    full = File.join(session.database.root, entry.path)
-    File.file?(full) ? File.read(full) : nil
   end
 
   # Opens *node_id*'s `garnet.animator` asset (graph or clip) in Animation mode,

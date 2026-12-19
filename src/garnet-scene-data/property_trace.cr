@@ -2,7 +2,7 @@ module Garnet::SceneData
   # One watched field in the Preview world. Keep serialized snapshots so
   # an in-place mutation can't also change the previous observation.
   class PropertyTrace
-    record Change, system : String, phase : String, before : String, after : String do
+    record Change, system : String, phase : String, before : String, after : String, file : String? = nil, line : Int32? = nil, origin : String? = nil do
       include JSON::Serializable
     end
 
@@ -13,15 +13,18 @@ module Garnet::SceneData
 
     def initialize(@registry : Registry, @entity : Garnet::Entity, @node, @component, @field)
       @world = entity.world || raise ArgumentError.new("Trace requires a live entity")
-      raise ArgumentError.new("A debugger is already attached") if @world.schedule.system_probe
+      raise ArgumentError.new("A debugger is already attached") if @world.schedule.system_probe || @world.schedule.boundary_probe || @world.write_probe
       @value = read_value
       @world.add_resource(self)
-      @world.schedule.system_probe = ->boundary(String, Garnet::Schedule::Phase, Bool)
+      @world.schedule.boundary_probe = ->boundary(Garnet::Schedule::Site?, Bool)
+      @world.write_probe = World::WriteProbe.new(@entity, @registry.component_type(@component),
+        ->write(Garnet::Component, Garnet::Schedule::Site?, String?, Int32?))
     end
 
     def close
       return unless @world.resource?(PropertyTrace).same?(self)
-      @world.schedule.system_probe = nil
+      @world.schedule.boundary_probe = nil
+      @world.write_probe = nil
       @world.remove_resource(PropertyTrace)
     end
 
@@ -34,15 +37,25 @@ module Garnet::SceneData
       @registry.live_values(@entity, @component).try(&.[@field]?).try(&.to_json) || "absent"
     end
 
-    private def boundary(system : String, phase : Garnet::Schedule::Phase, before : Bool) : Nil
-      capture(before ? "Between systems" : system, phase.to_s)
+    private def boundary(site : Schedule::Site?, before : Bool) : Nil
+      name = before ? "Between systems" : site.try(&.name) || "Parallel group"
+      capture(name, site.try(&.phase.to_s) || "Parallel", read_value, before ? nil : site)
     end
 
-    private def capture(system, phase)
-      current = read_value
+    # Conflicting component writers are ordered by the scheduler. Read the
+    # supplied component rather than querying an active world on a worker.
+    private def write(value : Garnet::Component, site : Schedule::Site?, file : String?, line : Int32?) : Nil
+      return if site.try(&.name) == "garnet.animator.update"
+      pair = @registry.encode?(value) || return
+      current = pair[1][@field]?.try(&.to_json) || return
+      capture(site.try(&.name) || "Between systems", site.try(&.phase.to_s) || "External", current, site, file, line)
+    end
+
+    private def capture(system, phase, current = read_value, site = nil, file = nil, line = nil)
       return if @value == current
       @changes.shift if @changes.size == 64
-      @changes << Change.new(system, phase, @value, current)
+      origin = file ? "write" : (site ? "registration" : nil)
+      @changes << Change.new(system, phase, @value, current, file || site.try(&.file), line || site.try(&.line), origin)
       @value = current
     end
 

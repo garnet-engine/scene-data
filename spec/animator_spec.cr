@@ -369,8 +369,32 @@ describe Garnet::SceneData::PropertyTrace do
     world.frame(0.1_f32)
     trace.changes.map(&.system).should eq(["rise", "ground"])
     trace.value.to_f.should eq(1.0)
+    trace.changes.last.file.should eq(__FILE__)
+    trace.changes.last.origin.should eq("registration")
     trace.close
-    world.schedule.system_probe.should be_nil
+    world.schedule.boundary_probe.should be_nil
+    world.write_probe.should be_nil
+  ensure
+    world.try &.close
+  end
+
+  it "retains transient writes even when a system restores the original value" do
+    world = Garnet::World.new
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    actor = world.spawn(Garnet::Scene::Components::Transform3D.new)
+    world.schedule.add(:update, name: "transient") do |active, _|
+      active.set(actor, Garnet::Scene::Components::Transform3D.new(0, 2, 0))
+      active.set(actor, Garnet::Scene::Components::Transform3D.new)
+    end
+    trace = Garnet::SceneData::PropertyTrace.new(registry, actor, "hero", "garnet.transform3d", "y")
+    world.frame(0.1_f32)
+    trace.changes.map(&.after.to_f).should eq([2.0, 0.0])
+    trace.changes.map(&.system).should eq(["transient", "transient"])
+    trace.changes.map(&.origin).should eq(["write", "write"])
+    trace.changes.first.file.should eq(__FILE__)
+    trace.changes.first.line.should_not eq(trace.changes.last.line)
+    trace.close
   ensure
     world.try &.close
   end

@@ -45,38 +45,52 @@ module Garnet::Editor
       parts
     end
 
-    private def self.track_diff(path, left, right)
-      return "+ #{path}" unless left
-      return "- #{path}" unless right
-      original = left.keyframes.to_h { |key| {key.time, key.to_json_any} }
-      edited = right.keyframes.to_h { |key| {key.time, key.to_json_any} }
-      changed = (original.keys | edited.keys).select { |time| original[time]? != edited[time]? }
-      "#{path} · #{changed.size} edits at #{changed.first(3).map(&.round(3)).join(", ")}s"
+    record Change, label : String, before : String, after : String, path : String? = nil, time : Float64? = nil do
+      def to_s(io : IO) : Nil
+        io << label << " · " << before << " → " << after
+      end
+    end
+
+    # Recurse only into changed fields. Keep vector values together and
+    # identify keys by property and time, independent of track ordering.
+    private def self.fields(rows, label, left : JSON::Any?, right : JSON::Any?, path = nil, time = nil) : Nil
+      return if left == right
+      if (a = left.try(&.as_h?)) && (b = right.try(&.as_h?))
+        (a.keys | b.keys).each { |key| fields(rows, "#{label} · #{key}", a[key]?, b[key]?, path, time) }
+      elsif (old_list = left.try(&.as_a?)) && (new_list = right.try(&.as_a?)) && (old_list.first?.try(&.as_h?) || new_list.first?.try(&.as_h?))
+        {old_list.size, new_list.size}.max.times { |i| fields(rows, "#{label} #{i + 1}", old_list[i]?, new_list[i]?, path, time) }
+      else
+        rows << Change.new(label, left.try(&.to_json) || "—", right.try(&.to_json) || "—", path, time)
+      end
     end
 
     def self.differences(left : A::PropertyClip, right : A::PropertyClip)
-      rows = [] of String
-      rows << "Duration   #{left.duration}s to #{right.duration}s" unless left.duration == right.duration
-      rows << "FPS   #{left.frame_rate} to #{right.frame_rate}" unless left.frame_rate == right.frame_rate
-      rows << "Loop   #{left.looping?} to #{right.looping?}" unless left.looping? == right.looping?
+      rows = [] of Change
       before = left.tracks.to_h { |track| {track.path, track} }
       after = right.tracks.to_h { |track| {track.path, track} }
       (before.keys | after.keys).sort!.each do |path|
-        a, b = before[path]?, after[path]?
-        next if a.try(&.to_json_any) == b.try(&.to_json_any)
-        rows << track_diff(path, a, b)
+        a = before[path]?.try { |track| track.keyframes.to_h { |key| {key.time, key} } } || {} of Float64 => A::PropertyKeyframe
+        b = after[path]?.try { |track| track.keyframes.to_h { |key| {key.time, key} } } || {} of Float64 => A::PropertyKeyframe
+        (a.keys | b.keys).sort!.each do |time|
+          next if a[time]? == b[time]?
+          fields(rows, "#{path} @ #{time}s", a[time]?.try(&.to_json_any), b[time]?.try(&.to_json_any), path, time)
+        end
       end
-      rows << "Sprite sheet changed" if left.sprite.try(&.to_json) != right.sprite.try(&.to_json)
-      rows << "Events changed" if left.events != right.events
-      rows << "Markers changed" if left.markers != right.markers
-      rows << "Drivers changed" if left.links != right.links
+      rows << Change.new("Duration", left.duration.to_s, right.duration.to_s) unless left.duration == right.duration
+      rows << Change.new("FPS", left.frame_rate.to_s, right.frame_rate.to_s) unless left.frame_rate == right.frame_rate
+      rows << Change.new("Loop", left.looping?.to_s, right.looping?.to_s) unless left.looping? == right.looping?
+      fields(rows, "Sprite", left.sprite.try { |v| JSON.parse(v.to_json) }, right.sprite.try { |v| JSON.parse(v.to_json) })
+      fields(rows, "Event", JSON::Any.new(left.events.map(&.to_json_any)), JSON::Any.new(right.events.map(&.to_json_any)))
+      fields(rows, "Marker", JSON::Any.new(left.markers.map(&.to_json_any)), JSON::Any.new(right.markers.map(&.to_json_any)))
+      fields(rows, "Driver", JSON::Any.new(left.links.to_h { |link| {link.target, link.to_json_any} }), JSON::Any.new(right.links.to_h { |link| {link.target, link.to_json_any} }))
       rows
     end
   end
 
   class AnimationMode
     @audit : AnimationAudit?
-    @audit_rows = [] of String
+    @audit_rows = [] of AnimationAudit::Change
+    @candidate : String?
     @audit_from : String?
     @audit_to : String?
     @audit_parts = [] of TransactionPart
@@ -86,6 +100,7 @@ module Garnet::Editor
     private def reset_audit
       @audit = nil
       @audit_rows.clear
+      @candidate = nil
       @audit_parts.clear
       @audit_from = @audit_to = nil
       @ui_revision &+= 1
@@ -120,7 +135,7 @@ module Garnet::Editor
       owners = entries.select { |entry| entry.kind == D::AnimGraphDocument::KIND && controller_clips(entry, clips).any?(&.reference.==(id)) }
       refs = (db.dependents(id) + owners.map(&.reference)).uniq!
       card << UIHelp.text_label(font, "Used by · #{refs.size}", muted: true)
-      UIHelp.inspector_page(card, font, "owners", refs, cb, &.to_s).each { |ref| dependency_link(card, font, ref) }
+      UIHelp.inspector_page(card, font, "owners", refs, cb, &.to_s).each { |dependency| dependency_link(card, font, dependency) }
       dependencies = db.dependencies(id).map { |guid| db.entry?(guid).try(&.reference) || guid }
       if active_graph_doc
         dependencies.concat(controller_clips(db.entry(id), clips).map(&.reference))
@@ -128,19 +143,65 @@ module Garnet::Editor
         clip.sprite.try { |sheet| dependencies << sheet.texture }
         card << UIHelp.action_button(font, "Compare with clip…", test_id: "anim-compare") do
           context.pick_asset("Compare clips", kinds: [D::AnimClipDocument::KIND]) do |ref|
-            rows = AnimationAudit.differences(clip, audit.read(ref))
-            @audit_rows = ["#{ref} · #{rows.size} changes"] + rows
-            @preview.inspector_filters.delete("changes")
-            @preview.inspector_pages.delete("changes")
-            @ui_revision &+= 1
-          rescue ex : Exception
-            context.report(ex)
+            compare_asset(ref)
           end
         end
-        UIHelp.inspector_page(card, font, "changes", @audit_rows, cb, &.to_s).each { |row| card << UIHelp.text_label(font, row, size: 11_f32) }
+        comparison_rows(card, font, audit, cb)
       end
       card << UIHelp.text_label(font, "Uses · #{dependencies.uniq!.size}", muted: true)
-      UIHelp.inspector_page(card, font, "references", dependencies, cb, &.to_s).each { |ref| dependency_link(card, font, ref) }
+      UIHelp.inspector_page(card, font, "references", dependencies, cb, &.to_s).each { |dependency| dependency_link(card, font, dependency) }
+    end
+
+    private def comparison_rows(card, font, audit, cb)
+      if ref = @candidate
+        card << UIHelp.text_label(font, "#{ref} · #{@audit_rows.size} changes")
+        card << UIHelp.action_button(font, "Overlay curves", test_id: "anim-overlay") do
+          curves = @curve_editor || raise ArgumentError.new("Open a clip before comparing curves")
+          curves.capture_ghost(TL::ClipProjection.document(audit.read(ref)))
+          raise ArgumentError.new("No shared visible curves to overlay") unless curves.ghost?
+          self.clip_sub_view = ClipSubView::Curves
+          @ui_revision &+= 1
+        rescue error : Exception
+          animation_error(error)
+        end
+        UIHelp.inspector_page(card, font, "changes", @audit_rows, cb, &.to_s).each do |row|
+          if (path = row.path) && (time = row.time)
+            card << UIHelp.action_button(font, row.label, variant: :quiet, tooltip: row.to_s) do
+              self.clip_sub_view = ClipSubView::Curves
+              @playhead.time = time
+              @curve_editor.try(&.frame_selection) if select_key(path, time)
+            end
+          else
+            card << diff_text(font, row.label, UIHelp::FG)
+          end
+          card << diff_text(font, "− #{row.before}", REC_RED)
+          card << diff_text(font, "+ #{row.after}", ACTIVE_GRN)
+        end
+      end
+    end
+
+    private def diff_text(font, text, color)
+      row = UIHelp.row
+      node = UIHelp.text_label(font, text, color: color)
+      node << node[U::Style].with_layout(L::Style.new(grow: 1_f32, basis: 0_f32, min_width: 0_f32))
+      row << node
+      row
+    end
+
+    def compare_asset(ref)
+      session = context.session || return
+      clip = active_clip_doc.try(&.clip) || return
+      @preview.pause
+      @workflow = false
+      @audit = audit = @audit || AnimationAudit.new(session)
+      @audit_rows = AnimationAudit.differences(clip, audit.read(ref))
+      @candidate = ref
+      @preview.inspector_filters.delete("changes")
+      @preview.inspector_pages.delete("changes")
+      select_panel(:inspector)
+      @ui_revision &+= 1
+    rescue error : Exception
+      animation_error(error)
     end
 
     private def dependency_link(card, font, ref)
