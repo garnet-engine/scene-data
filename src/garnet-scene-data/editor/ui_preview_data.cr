@@ -19,15 +19,29 @@ module Garnet::Editor
     end
 
     @captions = [] of U::Declarative::NodeSpec
-    @kinds = {} of String => String
+    getter kinds = {} of String => String
+    getter consumers = {} of String => Set(String)
+    getter actions = {} of String => Set(String)
+    @meters = [] of Tuple(U::Declarative::NodeSpec, String)
+    @maximums = [] of Tuple(U::Declarative::NodeSpec, String)
+    @conditions = [] of Tuple(U::Declarative::NodeSpec, String, Bool)
 
     def collect(spec : U::Declarative::NodeSpec)
       collect_inputs(spec)
+      # Controls define the initial value. A consumer can occur before
+      # its source in the authored hierarchy.
+      @conditions.each do |node, key, initial|
+        register(node, key, "boolean")
+        @model.flags[key] ||= target(sample_flag(key, initial))
+      end
+      @meters.each { |node, key| add_number(node, key) }
+      @maximums.each { |node, key| add_number(node, key, node.number("divisor", 1_f32)) }
       # Resolve captions last so a label preceding its slider sees the
       # numeric source and formatter instead of creating a shadow string.
       @captions.each do |caption|
         next unless key = caption.bind
         if @model.numbers.has_key?(key) && caption.type != "rich_text"
+          register(caption, key, "number")
           next
         elsif caption.attributes["format"]? && !@kinds.has_key?(key)
           add_number(caption, key)
@@ -39,13 +53,19 @@ module Garnet::Editor
     end
 
     private def register(spec, key, kind)
+      (@consumers[key] ||= Set(String).new) << spec.id
       previous = @kinds[key] ||= kind
       @issues << {spec.id, "#{key} expects both #{previous} and #{kind}"} if previous != kind
     end
 
-    private def add_number(spec, key)
+    private def sample_flag(key, initial)
+      sample = @samples[key]? || return initial
+      sample.in?("true", "1", "on")
+    end
+
+    private def add_number(spec, key, default = spec.number("value"))
       register(spec, key, "number")
-      @model.numbers[key] ||= target(@samples[key]?.try(&.to_f32) || spec.number("value"))
+      @model.numbers[key] ||= target(@samples[key]?.try(&.to_f32) || default)
     rescue ArgumentError
       @issues << {spec.id, "Invalid sample for #{key}"}
     end
@@ -55,10 +75,15 @@ module Garnet::Editor
         ref = spec.attributes["source"].as_s
         @textures[ref] ||= texture(ref)
       end
-      %w[bind_visible bind_enabled].each do |attribute|
+      if command = spec.action
+        (@actions[command] ||= Set(String).new) << spec.id
+      end
+      if maximum = spec.attributes["bind_divisor"]?.try(&.as_s)
+        @maximums << {spec, maximum}
+      end
+      %w[bind_visible bind_enabled bind_selected].each do |attribute|
         if flag = spec.attributes[attribute]?.try(&.as_s)
-          register(spec, flag, "boolean")
-          @model.flags[flag] ||= target(!@samples[flag]?.in?("false", "0", "off"))
+          @conditions << {spec, flag, attribute != "bind_selected"}
         end
       end
       if key = spec.bind
@@ -79,11 +104,13 @@ module Garnet::Editor
     private def add(spec, key)
       sample = @samples[key]?
       case spec.type
-      when "slider", "progress"
+      when "progress"
+        @meters << {spec, key}
+      when "slider"
         add_number(spec, key)
       when "checkbox", "switch"
         register(spec, key, "boolean")
-        @model.flags[key] ||= target(sample ? sample.in?("true", "1", "on") : spec.flag?("checked"))
+        @model.flags[key] ||= target(sample_flag(key, spec.flag?("checked")))
       when "tabs", "select", "radio_group"
         register(spec, key, "choice")
         index = sample.try(&.to_i) || spec.number("selected").to_i
@@ -92,6 +119,8 @@ module Garnet::Editor
       when "list"
         register(spec, key, "list")
         @model.lists[key] ||= target(sample ? sample.split('|').map(&.strip) : spec.strings("items"))
+      when "image"
+        sample_image(spec, key, sample)
       when "text_field"
         register(spec, key, "text")
         sample_text(spec, key, sample)
@@ -100,6 +129,13 @@ module Garnet::Editor
       end
     rescue ArgumentError
       @issues << {spec.id, "Invalid sample for #{key}"}
+    end
+
+    private def sample_image(spec, key, sample)
+      register(spec, key, "texture")
+      return unless sample
+      @textures[sample] ||= texture(sample)
+      @values[key] ||= target(sample)
     end
 
     private def sample_text(spec, key, sample)

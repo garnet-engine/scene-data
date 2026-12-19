@@ -760,7 +760,12 @@ before adding assets because creation refreshes the project.
 - Component creates a local reusable definition. Insert linked instances,
   override text, reset or detach. Edit the source and use the breadcrumb
   in Widgets to return. Instance changes share the screen's history.
-- Bind controls to named values. Test uses isolated sample data. Lists
+- Bind controls to named values. Bindings shows compatible names already
+  used in the screen. Reuse a name to share a target, follow links to
+  other consumers, or override a sample without editing the asset. Preview
+  samples include boolean conditions, progress maxima and texture choices.
+  Shape and mask pickers offer rectangles, circles, diamonds and triangles.
+  Test uses isolated sample data. Lists
   and choice labels use a vertical bar between entries. Wire a button
   to an action or stack destination, then inspect its links in Screen flow.
   Click the canvas in Test, use Tab or arrows and activate with Enter or

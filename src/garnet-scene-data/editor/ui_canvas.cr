@@ -71,6 +71,7 @@ module Garnet::Editor
       cancel
       @router.close
       @root.try(&.close)
+      @preview_data = nil
       @root = nil
       @frame = nil
       @action = nil
@@ -79,6 +80,7 @@ module Garnet::Editor
     property? reduced_motion = false
     property? safe_area = false
     property? expanded_text = false
+    getter preview_data : UIPreviewData?
     getter issues = [] of Tuple(String, String)
     getter? focus_map = false
     @last_tick = Time.instant
@@ -102,7 +104,7 @@ module Garnet::Editor
         end
       end
       doc = U::Declarative::Document.from_any(tree, size_class: device.downcase)
-      preview = UIPreviewData.new(samples, context)
+      preview = @preview_data = UIPreviewData.new(samples, context)
       preview.collect(doc.root)
       @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,

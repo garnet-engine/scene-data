@@ -1,0 +1,100 @@
+module Garnet::Editor
+  class UIBuilder
+    private def geometry_picker(node, key)
+      row = H.row(wrap: true)
+      current = node[key]?.try(&.as_s) || (key == "mask" ? "none" : "rectangle")
+      shapes = %w[rectangle circle diamond triangle]
+      shapes.unshift("none") if key == "mask"
+      shapes.each do |shape|
+        row << button(shape.capitalize, "#{key}:#{shape}", shape == current) do
+          update(node, key, shape == "none" ? nil : shape)
+        end
+      end
+      panel << row
+    end
+
+    private def sample_editor(key, test)
+      case @canvas.preview_data.try(&.kinds[key]?)
+      when "boolean"
+        initial = @samples[key]?
+        row = H.row
+        {"Default" => nil, "On" => "true", "Off" => "false"}.each do |label, value|
+          row << button(label, "#{test}:#{label}", initial == value) do
+            value ? (@samples[key] = value) : @samples.delete(key)
+          end
+        end
+        panel << row
+      when "texture"
+        owner = @active_reference
+        panel << button("Sample image", test) do
+          context.pick_asset("Preview texture", kinds: ["texture"]) do |ref|
+            @samples[key] = ref if owner == @active_reference
+            nil
+          end
+        end
+        panel << button("Clear sample", "clear:#{test}") { @samples.delete(key) } if @samples[key]?
+      else
+        field("Sample", @samples[key]?, test) do |value|
+          value.empty? ? @samples.delete(key) : (@samples[key] = value)
+        end
+      end
+    end
+
+    private def kinds_for(key, kind)
+      return ["boolean"] if key.in?("bind_selected", "bind_enabled", "bind_visible")
+      return ["number"] if key == "bind_divisor"
+      case kind
+      when "slider", "progress"            then ["number"]
+      when "switch", "checkbox"            then ["boolean"]
+      when "tabs", "select", "radio_group" then ["choice"]
+      when "list"                          then ["list"]
+      when "image"                         then ["texture"]
+      when "button", "label"               then %w[text number]
+      else                                      ["text"]
+      end
+    end
+
+    private def bindings(node, kind)
+      data = @canvas.preview_data || return
+      fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
+      keys = fields.select(&.starts_with?("bind")) + %w[bind_enabled bind_visible]
+      keys.each { |key| binding_options(data, node, key, kind) }
+      if fields.includes?("action")
+        binding_choices(node, "action", data.actions.keys)
+      end
+      panel << button("Reset all samples", "reset-samples") { @samples.clear } unless @samples.empty?
+    end
+
+    private def binding_options(data, node, key, kind)
+      allowed = kinds_for(key, kind)
+      names = data.kinds.select { |_, type| allowed.includes?(type) }.keys
+      binding_choices(node, key, names)
+      return unless current = node[key]?.try(&.as_s)
+      sample_editor(current, "data:#{key}")
+      if ids = data.consumers[current]?
+        row = H.row(wrap: true)
+        ids.each do |id|
+          next if id == node["id"].as_s
+          row << button(id, "consumer:#{key}:#{id}") { select_node(id) }
+        end
+        panel << row unless row.children.empty?
+      end
+    end
+
+    private def binding_choices(node, key, names)
+      current = node[key]?.try(&.as_s)
+      title = key.tr("_", " ").capitalize
+      heading(panel, current ? "#{title} · #{current}" : title)
+      row = H.row(wrap: true)
+      row << button("Clear", "unbind:#{key}") { update(node, key, nil) } if current
+      names.sort.each do |name|
+        row << button(name, "use:#{key}:#{name}", current == name) { update(node, key, name) }
+      end
+      if row.children.empty?
+        panel << H.text_label(context.font, "No compatible sources yet", muted: true)
+      else
+        panel << row
+      end
+    end
+  end
+end
