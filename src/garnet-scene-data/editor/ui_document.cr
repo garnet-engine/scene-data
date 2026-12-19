@@ -1,0 +1,250 @@
+require "../animation_assets"
+require "./modes"
+require "garnet-ui"
+
+module Garnet::Editor
+  @[Plugin(id: "ui.documents")]
+  class UIDocuments < DocumentPlugin
+    def register(documents : SceneData::DocumentRegistry) : Nil
+      documents.register(UIDocumentType.new("ui"))
+      documents.register(UIDocumentType.new("theme"))
+    end
+  end
+
+  class UIDocumentType < SceneData::DocumentType
+    getter kind : String
+
+    def initialize(@kind : String)
+    end
+
+    def extensions : Array(String)
+      [".#{kind}.json"]
+    end
+
+    def open(registry : SceneData::Registry, source : String | JSON::Any) : SceneData::AssetDocument
+      UIDocument.new(kind, source.is_a?(String) ? JSON.parse(source) : source)
+    end
+
+    def create_blank(registry : SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : SceneData::AssetDocument
+      return open(registry, UI::ThemeAsset.new.to_json) if kind == "theme"
+      open(registry, {schema: UI::Declarative::SCHEMA, version: 1,
+                      root: {id: "screen", type: "column", style: {width: "100%", height: "100%", padding: 24, gap: 12, background: "background"}, children: [] of String}}.to_json)
+    end
+
+    def document_schema(registry : SceneData::Registry, subschema : String? = nil) : JSON::Any
+      if kind == "theme"
+        return JSON.parse({type: "object", required: ["schema"], properties: {
+          schema: {const: UI::ThemeAsset::SCHEMA}, base: {enum: %w[dark light]},
+          colors: {type: "object"}, spacing: {type: "object"}, radii: {type: "object"}, typography: {type: "object"},
+        }}.to_json)
+      end
+      node = {type: "object", required: %w[id type], properties: {
+        id: {type: "string"}, type: {enum: UI::Declarative::VALID_TYPES}, style: {type: "object"},
+        children: {type: "array", items: {"$ref" => "#/definitions/node"}},
+      }}
+      JSON.parse({type: "object", required: %w[schema root], definitions: {node: node},
+                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}}}.to_json)
+    end
+
+    def operations_schema(registry : SceneData::Registry) : JSON::Any
+      fields = {"replace_document" => %w[value]}
+      if kind == "theme"
+        fields["set_token"] = %w[group name value]
+        fields["set_base"] = %w[value]
+      else
+        fields.merge!({"add_node" => %w[parent node], "move_node" => %w[id parent], "remove_node" => %w[id],
+                       "update_node" => %w[id values], "set_style" => %w[id values], "set_theme" => %w[value]})
+      end
+      variants = fields.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
+      JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+    end
+  end
+
+  # Apply edits on a private copy. Keep extension fields on round trips and
+  # use the game's parser to reject changes before publishing a revision.
+  class UIDocument < SceneData::SnapshotAssetDocument
+    getter kind : String
+    @data : JSON::Any
+
+    def initialize(@kind : String, source : JSON::Any)
+      @data = source.clone
+      validate
+    end
+
+    def tree : JSON::Any
+      @data.clone
+    end
+
+    def validate : Nil
+      check(@data)
+    end
+
+    protected def restore(tree : JSON::Any) : Nil
+      @data = tree
+    end
+
+    def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
+      check_revision(expected_revision)
+      draft = tree
+      operations.each do |op|
+        check_operation_revision(op.as_h)
+        if op["op"].as_s == "replace_document"
+          draft = op["value"].clone
+        elsif kind == "theme"
+          edit_theme(draft, op)
+        else
+          edit_screen(draft, op)
+        end
+      end
+      return [] of JSON::Any if draft == @data
+      check(draft)
+      inverse = JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => tree})
+      record(@data)
+      @data = draft
+      [inverse]
+    rescue ex : KeyError | TypeCastError | IndexError | ArgumentError | OverflowError
+      raise SceneData::Error.new(ex.message || "Invalid UI edit", code: "invalid_value")
+    end
+
+    def self.walk(node : JSON::Any, & : JSON::Any, Int32 ->) : Nil
+      pending = [{node, 0}]
+      while item = pending.pop?
+        current, depth = item
+        yield current, depth
+        current["children"]?.try(&.as_a.reverse_each { |child| pending << {child, depth + 1} })
+      end
+    end
+
+    def self.find(root, id) : JSON::Any?
+      walk(root) { |node, _| return node if node["id"].as_s == id }
+      nil
+    end
+
+    private def check(data)
+      if version = data["version"]?
+        raise ArgumentError.new("Unsupported UI version") unless version.as_i == 1
+      end
+      if kind == "theme"
+        check_theme(data)
+        return
+      end
+      data["theme"]?.try(&.as_s)
+      check_nodes(data["root"])
+      UI::Declarative::Document.from_any(data)
+    rescue ex : KeyError | TypeCastError | ArgumentError | OverflowError
+      raise SceneData::Error.new(ex.message || "Invalid UI asset", code: "invalid_value")
+    end
+
+    private def check_nodes(root)
+      ids = Set(String).new
+      UIDocument.walk(root) do |node, depth|
+        raise ArgumentError.new("UI hierarchy exceeds the runtime limit") if depth >= 64 || ids.size >= 9999
+        id = node["id"].as_s
+        raise ArgumentError.new("Enter a unique widget ID") if id.strip.empty? || !ids.add?(id)
+        %w[text markup locale_key bind action test_id].each { |key| node[key]?.try(&.as_s) }
+        if value = node["value"]?
+          raise ArgumentError.new("Progress must be 0 to 1") unless (0.0..1.0).includes?(value.raw.as(Int64 | Float64).to_f)
+        end
+        check_style(node["style"]) if node["style"]?
+      end
+    end
+
+    private def check_theme(data)
+      data["base"]?.try(&.as_s)
+      %w[colors radii spacing typography].each do |group|
+        next unless map = data[group]?
+        map.as_h.each_value do |value|
+          next if group == "colors"
+          num = value.raw.as(Int64 | Float64).to_f32
+          raise ArgumentError.new("Invalid #{group} token") unless num.finite? && num >= 0
+        end
+      end
+      UI::ThemeAsset.from_any(data).to_theme
+    end
+
+    private def check_style(style)
+      style.as_h.each do |key, value|
+        case key
+        when "align"                                    then raise ArgumentError.new("Unknown alignment") unless value.as_s.in?("start", "end", "center", "stretch")
+        when "justify"                                  then raise ArgumentError.new("Unknown justification") unless value.as_s.in?("start", "end", "center", "space_between", "space_around", "space_evenly")
+        when "direction"                                then raise ArgumentError.new("Unknown direction") unless value.as_s.in?("column", "row", "row_reverse", "column_reverse")
+        when "enabled", "visible", "clip"               then value.as_bool
+        when "background", "foreground", "border_color" then value.as_s
+        when "width", "height", "grow", "shrink", "margin", "border", "padding", "gap", "radius", "font_size"
+          check_length(key, value)
+        end
+      end
+      parsed = UI::Declarative::StyleSpec.from_any(style)
+      theme = UI::Theme.dark
+      parsed.to_ui_style(theme)
+      parsed.to_box_style(theme)
+      parsed.resolved_foreground(theme)
+      parsed.resolved_font_size(theme)
+    end
+
+    private def check_length(key, value)
+      if value.as_s? && key.in?("padding", "gap", "radius", "font_size")
+        raise ArgumentError.new("Unknown token") unless UI::ThemeAsset::KNOWN_TOKENS.has_key?(value.as_s)
+        return
+      end
+      num = key.in?("width", "height") ? value.to_s.rchop('%').to_f32? : value.raw.as(Int64 | Float64).to_f32
+      raise ArgumentError.new("Invalid #{key}") unless num && num.finite? && (num >= 0 || key == "margin")
+    end
+
+    private def edit_theme(data, op)
+      case op["op"].as_s
+      when "set_base"
+        data.as_h["base"] = op["value"]
+      when "set_token"
+        group = op["group"].as_s
+        raise ArgumentError.new("Unknown token group") unless group.in?("colors", "radii", "spacing", "typography")
+        tokens = data.as_h[group] ||= JSON::Any.new({} of String => JSON::Any)
+        patch(tokens, op["name"].as_s, op["value"])
+      else raise ArgumentError.new("Unknown theme operation")
+      end
+    end
+
+    private def patch(target, key, value)
+      value.raw.nil? ? target.as_h.delete(key) : (target.as_h[key] = value.clone)
+    end
+
+    private def lookup(root, id)
+      UIDocument.find(root, id) || raise ArgumentError.new("Missing widget #{id}")
+    end
+
+    private def edit_screen(data, op)
+      root = data["root"]
+      case action = op["op"].as_s
+      when "set_theme"
+        op["value"].as_s unless op["value"].raw.nil?
+        patch(data, "theme", op["value"])
+      when "update_node", "set_style"
+        node = lookup(root, op["id"].as_s)
+        target = action == "set_style" ? (node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)) : node
+        op["values"].as_h.each { |key, value| patch(target, key, value) }
+      when "add_node", "move_node", "remove_node"
+        node = action == "add_node" ? op["node"].clone : detach(root, op["id"].as_s)
+        return if action == "remove_node"
+        # Looking up the destination after removal makes cycles impossible.
+        parent = lookup(root, op["parent"].as_s)
+        raise ArgumentError.new("Select a container") unless parent["type"].as_s.in?("column", "row", "panel", "scroll_view")
+        children = (parent.as_h["children"] ||= JSON::Any.new([] of JSON::Any)).as_a
+        index = op["index"]?.try(&.as_i) || children.size
+        raise ArgumentError.new("Invalid insertion index") unless (0..children.size).includes?(index)
+        children.insert(index, node)
+      else raise ArgumentError.new("Unknown UI operation")
+      end
+    end
+
+    private def detach(root, id)
+      UIDocument.walk(root) do |node, _|
+        if children = node["children"]?.try(&.as_a)
+          if index = children.index { |child| child["id"].as_s == id }
+            return children.delete_at(index)
+          end
+        end
+      end
+      raise ArgumentError.new("Cannot remove or move #{id}")
+    end
+  end
+end
