@@ -269,12 +269,12 @@ describe "Workshop UI authoring" do
       driver.click(test_id: "ui-make-component")
       mode.refresh
       driver.click(test_id: "ui-field:override:button")
-      driver.press(:a, Garnet::UI.primary_modifier)
+      driver.router.text_command(:select_all)
       driver.type("Hello")
       driver.press(:enter)
       mode.refresh
       doc.tree["components"]["button"]["root"]["text"].as_s.should eq("Button")
-      doc.tree["root"]["children"][0]["overrides"]["button"]["text"].as_s.should contain("Hello")
+      doc.tree["root"]["children"][0]["overrides"]["button"]["text"].as_s.should eq("Hello")
       driver.click(test_id: "ui-reset-overrides")
       mode.refresh
       driver.click(test_id: "ui-edit-source")
@@ -418,6 +418,85 @@ describe "Workshop UI authoring" do
       doc.apply_json(inverse)
       doc.tree["root"]["children"][0]["text"].as_s.should eq("Hello")
       expect_raises(Garnet::SceneData::Error) { doc.apply_json([JSON.parse(%({"op":"set_style","id":"t0","values":{"widht":99}}))]) }
+    end
+  end
+end
+
+describe "Component property authoring" do
+  it "exposes a source field, edits an instance and bakes resolved values on detach" do
+    design_screen do |driver, mode, doc|
+      %w[add:button section:Appearance section:Layout section:Content section:Component make-component edit-source expose expose:text].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      driver.click(test_id: "ui-field:expose-name")
+      driver.type("title")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["components"]["button"]["inputs"]["title"]["targets"][0]["field"].as_s.should eq("text")
+      driver.click(test_id: "ui-leave-source")
+      mode.refresh
+      driver.click(test_id: "ui-node:button")
+      mode.refresh
+      driver.click(test_id: "ui-field:prop:title")
+      driver.type("Resume")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["children"][0]["props"]["title"].as_s.should eq("Resume")
+      doc.tree["components"]["button"]["root"]["text"].as_s.should eq("Button")
+      driver.click(test_id: "ui-reset:prop:title")
+      mode.refresh
+      doc.tree["root"]["children"][0]["props"]?.should be_nil
+      mode.history(true)
+      mode.refresh
+      driver.click(test_id: "ui-detach")
+      mode.refresh
+      copy = doc.tree["root"]["children"][0]
+      copy["type"].as_s.should eq("button")
+      copy["text"].as_s.should eq("Resume")
+      copy["props"]?.should be_nil
+    end
+  end
+end
+
+describe "Reusable UI content" do
+  it "promotes a caption to a shared variant and can return to the base" do
+    design_screen do |driver, mode, doc|
+      %w[add:button section:Appearance section:Layout section:Content section:Component make-component].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      driver.click(test_id: "ui-field:override:button")
+      driver.router.text_command(:select_all)
+      driver.type("Options")
+      driver.press(:enter)
+      mode.refresh
+      driver.click(test_id: "ui-field:new-variant")
+      driver.type("settings")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["components"]["button"]["variants"]["settings"]["button"]["text"].as_s.should eq("Options")
+      doc.tree["root"]["children"][0]["overrides"]?.should be_nil
+      driver.click(test_id: "ui-variant-base")
+      mode.refresh
+      doc.tree["root"]["children"][0]["variant"]?.should be_nil
+      driver.click(test_id: "ui-variant:settings")
+      mode.refresh
+      doc.tree["root"]["children"][0]["variant"].as_s.should eq("settings")
+    end
+  end
+
+  it "fills and restores a named content slot without editing the component" do
+    design_screen do |driver, mode, doc|
+      %w[add:button copy node:screen group:Layout add:panel section:Appearance section:Layout section:Component make-component edit-source content-slot leave-source node:panel fill:panel].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      doc.tree["root"]["children"][1]["slots"]["panel"][0]["type"].as_s.should eq("button")
+      doc.tree["components"]["panel"]["root"]["children"].as_a.should be_empty
+      driver.click(test_id: "ui-restore:panel")
+      mode.refresh
+      doc.tree["root"]["children"][1]["slots"]?.should be_nil
     end
   end
 end

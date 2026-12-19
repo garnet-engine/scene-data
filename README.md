@@ -760,6 +760,15 @@ before adding assets because creation refreshes the project.
 - Component creates a local reusable definition. Insert linked instances,
   override text, reset or detach. Edit the source and use the breadcrumb
   in Widgets to return. Instance changes share the screen's history.
+  In a source, select a widget and choose **Expose property**. Pick a field,
+  then name an input or reuse a compatible one. A string format such as
+  `{}.hp` builds a binding path from an actor name. On the instance, edit
+  Inputs or reset a field to inherit it. Local caption overrides take
+  priority. Enter a unique name under **Save variant** to share those
+  overrides, then select the variant on another instance or return to Base.
+  Mark a row, column, panel or scroll view as a **Content slot**. Copy a
+  layer and use **Paste content** on a linked instance to replace that
+  slot's children. Restore brings back the source content.
 - Bind controls to named values. Bindings shows compatible names already
   used in the screen. Reuse a name to share a target, follow links to
   other consumers, or override a sample without editing the asset. Preview

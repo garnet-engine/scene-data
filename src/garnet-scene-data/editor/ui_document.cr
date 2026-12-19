@@ -40,10 +40,20 @@ module Garnet::Editor
       end
       node = {type: "object", required: %w[id type], properties: {
         id: {type: "string"}, type: {enum: UI::Declarative::Catalog::ENTRIES.keys + ["instance"]}, style: {type: "object", propertyNames: {anyOf: [{enum: UI::Declarative::Catalog::STYLE_KEYS}, {pattern: "^x-"}]}},
+        component: {type: "string"}, props: {type: "object"}, variant: {type: "string"}, overrides: {type: "object"},
+        slot: {type: "boolean"}, slots: {type: "object", additionalProperties: {type: "array", items: {"$ref" => "#/definitions/node"}}},
         children: {type: "array", items: {"$ref" => "#/definitions/node"}},
       }}
-      JSON.parse({type: "object", required: %w[schema root], definitions: {node: node},
-                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object"}, styles: {type: "object"}},
+      target = {type: "object", required: %w[id field], properties: {id: {type: "string"}, field: {type: "string"}, format: {type: "string"}}}
+      input = {type: "object", required: %w[type targets], properties: {
+        type: {enum: %w[string boolean number]}, default: {type: %w[string boolean number]},
+        targets: {type: "array", minItems: 1, items: target},
+      }}
+      component = {type: "object", required: ["root"], properties: {
+        root: {"$ref" => "#/definitions/node"}, inputs: {type: "object", additionalProperties: input}, variants: {type: "object"},
+      }}
+      JSON.parse({type: "object", required: %w[schema root], definitions: {node: node, component: component},
+                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
                   "x-widgets": UI::Declarative::Catalog::ENTRIES.transform_values { |item| {group: item.group, fields: item.fields, container: item.container} }}.to_json)
     end
 
@@ -123,7 +133,7 @@ module Garnet::Editor
       return false unless kind == "ui" && ops.size == 1
       op = ops.first
       return true if op["op"].as_s == "set_style"
-      op["op"].as_s == "update_node" && op["values"].as_h.each_key.none? { |key| key.in?("id", "type", "children", "component", "variant", "slots", "overrides") }
+      op["op"].as_s == "update_node" && op["values"].as_h.each_key.none? { |key| key.in?("id", "type", "children", "component", "variant", "slots", "overrides", "props") }
     end
 
     private def copy_path(node, id) : JSON::Any?
