@@ -39,11 +39,12 @@ module Garnet::Editor
         }}.to_json)
       end
       node = {type: "object", required: %w[id type], properties: {
-        id: {type: "string"}, type: {enum: UI::Declarative::VALID_TYPES}, style: {type: "object"},
+        id: {type: "string"}, type: {enum: UI::Declarative::Catalog::ENTRIES.keys + ["instance"]}, style: {type: "object", propertyNames: {anyOf: [{enum: UI::Declarative::Catalog::STYLE_KEYS}, {pattern: "^x-"}]}},
         children: {type: "array", items: {"$ref" => "#/definitions/node"}},
       }}
       JSON.parse({type: "object", required: %w[schema root], definitions: {node: node},
-                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}}}.to_json)
+                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object"}, styles: {type: "object"}},
+                  "x-widgets": UI::Declarative::Catalog::ENTRIES.transform_values { |item| {group: item.group, fields: item.fields, container: item.container} }}.to_json)
     end
 
     def operations_schema(registry : SceneData::Registry) : JSON::Any
@@ -80,11 +81,16 @@ module Garnet::Editor
     end
 
     protected def restore(tree : JSON::Any) : Nil
+      @caption_patch = nil
+      @structure_revision &+= 1
       @data = tree
     end
 
     def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
       check_revision(expected_revision)
+      if simple_edit?(operations)
+        return edit_property(operations.first)
+      end
       draft = tree
       operations.each do |op|
         check_operation_revision(op.as_h)
@@ -100,10 +106,72 @@ module Garnet::Editor
       check(draft)
       inverse = JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => tree})
       record(@data)
+      @caption_patch = nil
+      @structure_revision &+= 1
       @data = draft
       [inverse]
     rescue ex : KeyError | TypeCastError | IndexError | ArgumentError | OverflowError
       raise SceneData::Error.new(ex.message || "Invalid UI edit", code: "invalid_value")
+    end
+
+    # Changes to a leaf do not invalidate the layer tree. Path copying keeps
+    # sibling subtrees shared between immutable history revisions.
+    getter caption_patch : Tuple(String, String)?
+    getter structure_revision = 0_u64
+
+    private def simple_edit?(ops)
+      return false unless kind == "ui" && ops.size == 1
+      op = ops.first
+      return true if op["op"].as_s == "set_style"
+      op["op"].as_s == "update_node" && op["values"].as_h.each_key.none? { |key| key.in?("id", "type", "children", "component", "variant", "slots", "overrides") }
+    end
+
+    private def copy_path(node, id) : JSON::Any?
+      return JSON::Any.new(node.as_h.dup) if node["id"].as_s == id
+      children = node["children"]?.try(&.as_a) || return
+      children.each_with_index do |child, index|
+        if copy = copy_path(child, id)
+          siblings = children.dup
+          siblings[index] = copy
+          return JSON::Any.new(node.as_h.merge({"children" => JSON::Any.new(siblings)}))
+        end
+      end
+      nil
+    end
+
+    private def edit_property(op)
+      check_operation_revision(op.as_h)
+      id = op["id"].as_s
+      root = copy_path(@data["root"], id) || raise ArgumentError.new("Missing widget #{id}")
+      draft = JSON::Any.new(@data.as_h.merge({"root" => root}))
+      node = lookup(root, id)
+      if op["op"].as_s == "set_style" && (style = node["style"]?)
+        node.as_h["style"] = JSON::Any.new(style.as_h.dup)
+      end
+      edit_screen(draft, op)
+      old = lookup(@data["root"], id)
+      return [] of JSON::Any if node == old
+      if node["type"].as_s == "instance" || node["class"]? || node["sizes"]? || node["children"]?
+        check(draft)
+      else
+        check_nodes(node)
+        UI::Declarative::NodeSpec.from_any(node)
+      end
+      keys = op["op"].as_s == "set_style" ? ["style"] : op["values"].as_h.keys
+      values = keys.to_h { |key| {key, old[key]?.try(&.clone) || JSON::Any.new(nil)} }
+      inverse = JSON.parse({op: "update_node", id: id, values: values}.to_json)
+      @structure_revision &+= 1 if old["style"]?.try(&.["visible"]?) != node["style"]?.try(&.["visible"]?)
+      caption_patch(node, id, keys)
+      record(@data)
+      @data = draft
+      [inverse]
+    end
+
+    private def caption_patch(node, id, keys)
+      @caption_patch = nil
+      if keys == ["text"] && node["type"].as_s == "label" && !node["bind"]? && !node["locale_key"]?
+        @caption_patch = {id, node["text"]?.try(&.as_s) || ""}
+      end
     end
 
     def self.walk(node : JSON::Any, & : JSON::Any, Int32 ->) : Nil
@@ -142,7 +210,7 @@ module Garnet::Editor
         id = node["id"].as_s
         raise ArgumentError.new("Enter a unique widget ID") if id.strip.empty? || !ids.add?(id)
         %w[text markup locale_key bind action test_id].each { |key| node[key]?.try(&.as_s) }
-        if value = node["value"]?
+        if node["type"].as_s == "progress" && (value = node["value"]?)
           raise ArgumentError.new("Progress must be 0 to 1") unless (0.0..1.0).includes?(value.raw.as(Int64 | Float64).to_f)
         end
         check_style(node["style"]) if node["style"]?
@@ -227,7 +295,7 @@ module Garnet::Editor
         return if action == "remove_node"
         # Looking up the destination after removal makes cycles impossible.
         parent = lookup(root, op["parent"].as_s)
-        raise ArgumentError.new("Select a container") unless parent["type"].as_s.in?("column", "row", "panel", "scroll_view")
+        raise ArgumentError.new("Select a container") unless UI::Declarative::Catalog.lookup(parent["type"].as_s).container
         children = (parent.as_h["children"] ||= JSON::Any.new([] of JSON::Any)).as_a
         index = op["index"]?.try(&.as_i) || children.size
         raise ArgumentError.new("Invalid insertion index") unless (0..children.size).includes?(index)

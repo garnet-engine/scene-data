@@ -1,0 +1,232 @@
+module Garnet::Editor
+  class UIBuilder
+    @sections = Set{"Content", "Layout", "Appearance"}
+    @body : Entity?
+    @state = "normal"
+    @local_size = false
+    @tokens : String?
+
+    private def panel
+      @body || @properties
+    end
+
+    private def section(title, &)
+      open = @sections.includes?(title)
+      header = H.icon_label_button(context.font, open ? Icons::CHEVRON_DOWN : Icons::CHEVRON_RIGHT, title,
+        height: 30_f32, icon_size: 10_f32, icon_color: H::MUTED, variant: :quiet, test_id: "ui-section:#{title}") do
+        @sections.delete(title) unless @sections.add?(title)
+        @seen = nil
+      end
+      header << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32)
+      @properties << header
+      return unless open
+      body = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, padding: 5, gap: 6, shrink: 0)))
+      @properties << body
+      @body = body
+      yield
+    ensure
+      @body = nil
+    end
+
+    private def inspector(root, data)
+      node = UIDocument.find(root, @selected) || root
+      id, kind = node["id"].as_s, node["type"].as_s
+      label = @multi.size > 1 ? "#{@multi.size} layers" : kind.tr("_", " ").capitalize
+      heading(@properties, label)
+      review_issues
+      commands(root, node, id)
+      if @multi.size > 1
+        @properties << H.text_label(context.font, "Layout and style affect all selected layers", muted: true)
+      else
+        identity(node, id)
+        content(node, kind)
+      end
+      style_inspector(node, kind, id)
+      section("Interaction") { behavior(node, root) } if @multi.size <= 1
+      section("Accessibility") { semantics(node) } if @multi.size <= 1
+      section("Component") { component_editor(node, data) } if @multi.size <= 1
+      routes
+      section("Shared style") { shared_style(node, data) } if @multi.size <= 1
+      section("Theme") { theme_picker(data) }
+      section("Inspect") { inspect_layout(node, data) }
+    end
+
+    private def identity(node, id)
+      field("Widget ID", id, "id") do |value|
+        edit({op: "update_node", id: id, values: {id: value}})
+        select_node(value) unless @error
+      end
+      if @locked.includes?(id)
+        @properties << button("Unlock to edit", "unlock") { toggle_lock(id) }
+      end
+      if node["type"].as_s == "instance"
+        @properties << H.text_label(context.font, "Uses #{node["component"]}", color: H::ACCENT)
+      end
+    end
+
+    private def content(node, kind)
+      fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
+      return if fields.empty?
+      section("Content") do
+        fields.each { |key| property_editor(node, key) }
+        if binding = node["bind"]?.try(&.as_s)
+          field("Sample", @samples[binding]?, "sample") { |value| @samples[binding] = value }
+        end
+      end
+    end
+
+    private def update(node, key, value)
+      edit({op: "update_node", id: node["id"], values: {key => value}})
+    end
+
+    private def property_editor(node, key)
+      label = key.tr("_", " ").capitalize
+      case key
+      when "value", "divisor", "step", "minimum", "maximum", "row_height", "transition_ms"
+        field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_f)) }
+      when "slice", "selected"
+        field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_i)) }
+      when "checked", "multiline", "initial_focus", "modal"
+        on = node[key]?.try(&.as_bool) || false
+        panel << button(label, key, on) { update(node, key, !on) }
+      when "options", "items"
+        field(label, node[key]?.try(&.as_a.join(" | ")), key) do |value|
+          values = value.split('|').map(&.strip).reject(&.empty?)
+          update(node, key, values)
+        end
+        panel << H.text_label(context.font, "Separate entries with |", size: 11_f32, muted: true)
+      when "source"
+        ref = @active_reference
+        panel << button(node["source"].as_s, "pick-image") do
+          context.pick_asset("Replace image", kinds: ["texture"]) do |image|
+            update(node, key, image) if @active_reference == ref
+            nil
+          end
+        end
+      else attribute(node, key)
+      end
+    end
+
+    private def behavior(node, root)
+      destinations(root, node) if node["type"].as_s == "button"
+      attribute(node, "tooltip")
+      attribute(node, "bind_visible")
+      attribute(node, "bind_enabled")
+      property_editor(node, "initial_focus")
+      parent = parent_of(root, node["id"].as_s)
+      property_editor(node, "modal") if parent.try(&.["type"].as_s) == "stack"
+      heading(panel, "Focus neighbors")
+      %w[left right up down].each do |direction|
+        focus = node["focus"]? || JSON.parse("{}")
+        field(direction.capitalize, focus[direction]?, "focus:#{direction}") do |value|
+          links = focus.as_h.dup
+          value.empty? ? links.delete(direction) : (links[direction] = JSON::Any.new(value))
+          update(node, "focus", links)
+        end
+      end
+    end
+
+    private def semantics(node)
+      attribute(node, "accessible_name")
+      attribute(node, "role")
+      attribute(node, "test_id")
+      if entry = @canvas.frame.try(&.accessibility.find { |item| item.entity[Garnet::Name]?.try(&.value) == node["id"].as_s })
+        panel << H.text_label(context.font, "#{entry.role}  ·  #{entry.label || "Unnamed"}", muted: true)
+      end
+    end
+
+    private def inspect_layout(node, data)
+      id = node["id"].as_s
+      if entry = @canvas.frame.try(&.elements.find { |item| item[1] == id })
+        box = entry[3]
+        panel << H.text_label(context.font, "#{box.width.round(1)} × #{box.height.round(1)}  at  #{box.x.round(1)}, #{box.y.round(1)}")
+        panel << H.text_label(context.font, "Parent   #{parent_of(data["root"], id).try(&.["id"]) || "Device"}", muted: true)
+        explain_style(node, data)
+      else
+        panel << H.text_label(context.font, "Outside the visible layout", muted: true)
+      end
+    end
+
+    private def style_inspector(node, kind, id)
+      style = node["style"]? || JSON.parse("{}")
+      section("Layout") do
+        if container?(kind)
+          choices(style, id, "direction", %w[column row column_reverse row_reverse], kind == "row" ? "row" : "column")
+          choices(style, id, "align", %w[start center end stretch], "stretch")
+          choices(style, id, "justify", %w[start center end space_between space_around space_evenly], "start")
+        end
+        active = @local_size ? node["sizes"]?.try(&.[@device.downcase]?) || JSON.parse("{}") : style
+        panel << button(@local_size ? "Editing #{@device} overrides" : "All devices", "size-scope", @local_size) { @local_size = !@local_size; @seen = nil }
+        %w[width height padding gap margin grow shrink].each { |key| style_field(active, id, key, @local_size ? "sizes" : nil) }
+        style_switches(style, id, %w[wrap absolute clip])
+      end
+      section("Constraints") do
+        %w[min_width max_width min_height max_height basis x y].each { |key| style_field(style, id, key) }
+        %w[padding margin].each do |prop|
+          heading(panel, prop.capitalize)
+          %w[top right bottom left].each { |edge| style_field(style, id, "#{prop}_#{edge}") }
+        end
+      end
+      section("Appearance") { appearance(node, id, style) }
+      section("Edge borders") { edges(style, id) }
+    end
+
+    private def appearance(node, id, style)
+      row = H.row(wrap: true)
+      %w[normal hover pressed focus selected disabled].each do |name|
+        row << button(name.capitalize, "state:#{name}", @state == name) { @state = name; @seen = nil }
+      end
+      panel << row
+      active = @state == "normal" ? style : node["states"]?.try(&.[@state]?) || JSON.parse("{}")
+      %w[background radius border border_color opacity].each { |key| style_field(active, id, key, @state == "normal" ? nil : "states") }
+      %w[foreground font_size].each { |key| style_field(style, id, key) } if @state == "normal"
+      property_editor(node, "transition_ms")
+      style_switches(style, id, %w[visible enabled])
+    end
+
+    private def style_switches(style, id, keys)
+      row = H.row(wrap: true)
+      keys.each do |key|
+        on = style[key]?.try(&.as_bool)
+        on = key.in?("visible", "enabled") if on.nil?
+        row << button(key.capitalize, key, on) { edit({op: "set_style", id: id, values: {key => !on}}) }
+      end
+      panel << row
+    end
+
+    private def style_field(style, id, key, group = nil)
+      variant = group == "sizes" ? @device.downcase : @state
+      apply = ->(text : String) {
+        value = text.strip.presence
+        value = value.to_f? || value if value && !key.in?("background", "foreground", "border_color")
+        if group
+          patch_variant(id, group, variant, {key => JSON.parse(value.to_json)})
+        else
+          edit({op: "set_style", id: id, values: {key => value}})
+        end
+        nil
+      }
+      field(key.tr("_", " ").capitalize, style[key]?, key, &apply)
+      tokens(key, apply) if @tokens == key
+    end
+
+    private def patch_variant(id, group, variant, changes)
+      node = current.try { |file| UIDocument.find(working_tree(file.document.tree)["root"], id) } || return
+      options = node[group]?.try(&.as_h.dup) || {} of String => JSON::Any
+      patch = options[variant]?.try(&.as_h.dup) || {} of String => JSON::Any
+      changes.each { |key, value| value.raw.nil? ? patch.delete(key) : (patch[key] = value) }
+      patch.empty? ? options.delete(variant) : (options[variant] = JSON::Any.new(patch))
+      update(node, group, options)
+    end
+
+    private def tokens(key, apply)
+      palette = H.row(wrap: true)
+      %w[background surface popover foreground muted primary primary_foreground accent border input ring destructive].each do |name|
+        sample = button(name.tr("_", " "), "token:#{key}:#{name}") { @tokens = nil; apply.call(name) }
+        sample << U::BoxStyle.new(bottom: U::Border.new(3_f32, swatch(key, name) || H::FG))
+        palette << sample
+      end
+      panel << palette
+    end
+  end
+end

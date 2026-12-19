@@ -174,3 +174,210 @@ describe Garnet::Editor::UIBuilder do
     end
   end
 end
+
+private def design_screen(&)
+  builder_project do |ws, session, mode|
+    driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+    driver.click(test_id: "ui-new")
+    deadline = Time.instant + 8.seconds
+    until mode.active_reference || Time.instant > deadline
+      ws.frame(1420_f32, 980_f32)
+      sleep 10.milliseconds
+    end
+    ref = mode.active_reference || fail("Screen did not import")
+    yield driver, mode, session.document(ref).document
+  end
+end
+
+describe "Workshop UI authoring" do
+  it "uses catalog controls, types numeric settings and isolates preview samples" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-add:slider")
+      mode.refresh
+      driver.click(test_id: "ui-field:maximum")
+      driver.type("100")
+      driver.press(:enter)
+      mode.refresh
+      driver.click(test_id: "ui-field:bind")
+      driver.type("volume")
+      driver.press(:enter)
+      mode.refresh
+      driver.click(test_id: "ui-field:sample")
+      driver.type("75")
+      driver.press(:enter)
+      mode.refresh
+      widget = mode.canvas.frame.try(&.elements.find!(&.[1].==("slider"))[0]) || fail("Missing preview")
+      widget[Garnet::UI::Amount].value.should eq(75)
+      doc.tree.to_json.should_not contain("75")
+      driver.click(test_id: "ui-review")
+      mode.refresh
+      driver.click(test_id: "ui-safe")
+      mode.refresh
+      mode.canvas.safe_area?.should be_true
+      driver.click(test_id: "ui-compare")
+      mode.refresh
+      other = mode.comparison.frame || fail("Missing phone preview")
+      other.elements.find!(&.[1].==("slider"))[0][Garnet::UI::Amount].value.should eq(75)
+      driver.click(test_id: "ui-rotate")
+      mode.refresh
+      driver.click(test_id: "ui-density")
+      mode.refresh
+      (mode.canvas.frame || fail("Missing rotated preview")).elements.find!(&.[1].==("screen"))[3].width.should eq(214)
+      doc.tree.to_json.should_not contain("75")
+      driver.click(test_id: "ui-group:Content")
+      mode.refresh
+      driver.click(test_id: "ui-add:list")
+      mode.refresh
+      doc.tree["root"]["children"][1]["row_height"].as_i.should eq(28)
+    end
+  end
+
+  it "edits multiple sibling styles atomically and wraps them in a group" do
+    design_screen do |driver, mode, doc|
+      2.times do
+        driver.click(test_id: "ui-add:button")
+        mode.refresh
+      end
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.click(test_id: "ui-node:button")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      driver.click(test_id: "ui-field:width")
+      driver.type("80%")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["children"].as_a.map(&.["style"]["width"].as_s).should eq(["80%", "80%"])
+      driver.click(test_id: "ui-group-layers")
+      mode.refresh
+      doc.tree["root"]["children"][0]["children"].as_a.size.should eq(2)
+      mode.history(true)
+      mode.history(true)
+      doc.tree["root"]["children"].as_a.map(&.["style"]["width"]?).should eq([nil, nil])
+    end
+  end
+
+  it "links component instances and reverts overrides without modifying the source" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      driver.click(test_id: "ui-section:Appearance")
+      mode.refresh
+      driver.click(test_id: "ui-section:Layout")
+      mode.refresh
+      driver.click(test_id: "ui-section:Component")
+      mode.refresh
+      driver.click(test_id: "ui-make-component")
+      mode.refresh
+      driver.click(test_id: "ui-field:override:button")
+      driver.press(:a, Garnet::UI.primary_modifier)
+      driver.type("Hello")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["components"]["button"]["root"]["text"].as_s.should eq("Button")
+      doc.tree["root"]["children"][0]["overrides"]["button"]["text"].as_s.should contain("Hello")
+      driver.click(test_id: "ui-reset-overrides")
+      mode.refresh
+      driver.click(test_id: "ui-edit-source")
+      mode.refresh
+      mode.selected.should eq("button")
+      link = [mode.active_reference || fail("No screen"), "button", "button"]
+      mode.reveal_reference(link).should be_true
+      mode.refresh
+      mode.reveal_reference([link.first, "button", "missing"]).should be_false
+      driver.click(test_id: "ui-leave-source")
+      mode.refresh
+      mode.selected.should eq("screen")
+    end
+  end
+
+  it "creates a shared style, previews interaction states and detaches the resolved values" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      %w[Appearance Layout Shared].each do |name|
+        section = name == "Shared" ? "Shared style" : name
+        driver.click(test_id: "ui-section:#{section}")
+        mode.refresh
+      end
+      driver.click(test_id: "ui-make-style")
+      mode.refresh
+      doc.tree["styles"]["button"]["height"].as_i.should eq(40)
+      driver.click(test_id: "ui-detach-style")
+      mode.refresh
+      doc.tree["root"]["children"][0]["style"]["height"].as_i.should eq(40)
+      doc.apply_json([JSON.parse(%({"op":"update_node","id":"button","values":{"states":{"hover":{"radius":16}}}}))])
+      mode.refresh
+      driver.click(test_id: "ui-section:Appearance")
+      mode.refresh
+      driver.click(test_id: "ui-state:hover")
+      mode.refresh
+      frame = mode.canvas.frame || fail("No state preview")
+      frame.elements.find!(&.[1].==("button"))[0][Garnet::UI::BoxStyle].radius.should eq(16)
+      doc.tree["root"]["children"][0]["style"]["radius"].as_i.should eq(5)
+    end
+  end
+
+  it "keeps formatted numeric captions linked independent of layer order and flags conflicts" do
+    design_screen do |_driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"label","id":"readout","bind":"hp","format":"HP {}"},
+          {"type":"slider","id":"health","bind":"hp","value":67,"maximum":100},
+          {"type":"switch","id":"wrong","bind":"hp"}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      mode.canvas.issues.should contain({"wrong", "hp expects both number and boolean"})
+      frame = mode.canvas.frame || fail("Missing preview")
+      value = frame.elements.find!(&.[1].==("readout"))[0][Garnet::UI::LabelText].value
+      value.should start_with("HP 67")
+    end
+  end
+
+  it "traces screen routes and reports unreachable pages" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"stack","id":"menu","children":[
+        {"type":"panel","id":"home","children":[{"type":"button","id":"go","navigate":"prefs"}]},
+        {"type":"panel","id":"prefs"},{"type":"panel","id":"credits"}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      mode.canvas.routes.should eq([{"home", "go", "prefs"}])
+      mode.canvas.issues.should contain({"credits", "No path from home"})
+      driver.click(test_id: "ui-section:Layout")
+      mode.refresh
+      driver.click(test_id: "ui-section:Screen flow")
+      mode.refresh
+      driver.click(test_id: "ui-route:go")
+      mode.refresh
+      mode.selected.should eq("go")
+    end
+  end
+
+  it "limits mounted layer rows and retains other entities when editing a large screen" do
+    design_screen do |driver, mode, doc|
+      root = doc.tree
+      root["root"].as_h["children"] = JSON.parse(Array.new(100) { |index| {type: "label", text: "Hello", id: "t#{index}"} }.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: root}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:t0")
+      mode.refresh
+      root["root"].as_h["children"] = JSON.parse(Array.new(500) { |index| {type: "label", text: "Hello", id: "t#{index}", style: {height: 22}} }.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: root}.to_json)])
+      mode.refresh
+      driver.refresh.accessibility.count(&.test_id.try(&.starts_with?("ui-node:"))).should be < 25
+      driver.click(test_id: "ui-node:t0")
+      mode.refresh
+      sibling = mode.canvas.frame.try(&.elements.find!(&.[1].==("t1"))[0]) || fail("Missing label")
+      inverse = doc.apply_json([JSON.parse(%({"op":"update_node","id":"t0","values":{"text":"New"}}))])
+      mode.refresh
+      current = mode.canvas.frame || fail("Missing preview")
+      current.elements.find!(&.[1].==("t1"))[0].same?(sibling).should be_true
+      current.elements.find!(&.[1].==("t0"))[0][Garnet::UI::Caption].label.text.should eq("New")
+      doc.apply_json(inverse)
+      doc.tree["root"]["children"][0]["text"].as_s.should eq("Hello")
+      expect_raises(Garnet::SceneData::Error) { doc.apply_json([JSON.parse(%({"op":"set_style","id":"t0","values":{"widht":99}}))]) }
+    end
+  end
+end

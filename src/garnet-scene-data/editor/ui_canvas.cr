@@ -1,4 +1,5 @@
 require "./ui_document"
+require "./ui_preview_data"
 
 module Garnet::Editor
   # A separate UI root keeps game layout units, focus and pointer capture
@@ -33,11 +34,11 @@ module Garnet::Editor
     @size : Point?
     @press : Point?
 
-    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil))
+    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil), *, @reference : Bool = false)
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
         min_height: 0_f32, min_width: 0_f32), background: Color.hex(0x15191e), clip: true))
       @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
-      @entity << U::Semantics.new(:image, "UI canvas", test_id: "ui-canvas")
+      @entity << U::Semantics.new(:image, "UI canvas", test_id: @reference ? "ui-comparison" : "ui-canvas")
       @entity << U::Interactive.new
       @entity << U::KeyInputHost.new(self)
       input = @entity[U::Interactive].state
@@ -75,18 +76,94 @@ module Garnet::Editor
       @action = nil
     end
 
-    def mount(tree : JSON::Any?, theme : U::Theme, font : Text::FontFamily, samples : Hash(String, String))
+    property? reduced_motion = false
+    property? safe_area = false
+    property? expanded_text = false
+    getter issues = [] of Tuple(String, String)
+    getter? focus_map = false
+    @last_tick = Time.instant
+
+    def toggle_focus
+      @focus_map = !@focus_map
+    end
+
+    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String)
       close
+      @routes.clear
+      @issues.clear
       @router = U::Router.new
       return unless tree
-      values = samples.transform_values { |value| U::ComputedTarget(String).new { value }.as(U::Target(String)) }
-      ctx = U::Declarative::MountContext.new(font, theme, values: values,
-        on_action: ->(id : String) { @action = id; nil })
-      node, _scope = U::Declarative::Document.from_any(tree).instantiate(ctx)
-      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start), clip: true))
+      if expanded_text?
+        tree = tree.clone
+        UIDocument.walk(tree["root"]) do |node, _|
+          if text = node["text"]?.try(&.as_s)
+            node.as_h["text"] = JSON::Any.new("[#{text} #{"~" * (text.size // 2 + 1)}]")
+          end
+        end
+      end
+      doc = U::Declarative::Document.from_any(tree, size_class: device.downcase)
+      preview = UIPreviewData.new(samples, context)
+      preview.collect(doc.root)
+      @issues.concat(preview.issues)
+      ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
+        textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { @action = id; nil })
+      node, _scope = doc.instantiate(ctx)
+      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
       host << node
       @root = U::Root.new(host, theme)
+      @last_tick = Time.instant
       layout
+      audit(doc.root)
+    end
+
+    @static_issues = 0
+
+    def patch_caption(id, text)
+      return false if expanded_text? || testing?
+      frame = @frame || return false
+      node = frame.elements.find(&.[1].==(id)).try(&.[0]) || return false
+      label = node[U::Caption]?.try(&.label) || return false
+      node << U::Caption.new(U::Label.new(text, label.family, label.size, label.color))
+      layout
+      @issues.pop(@issues.size - @static_issues)
+      audit_bounds
+      true
+    end
+
+    private def inset
+      safe_area? ? (@width < 500 ? 28_f32 : 40_f32) : 0_f32
+    end
+
+    def advance
+      return unless testing? && (root = @root) && root.needs_frame?
+      now = Time.instant
+      root.advance(now - @last_tick)
+      @last_tick = now
+      layout
+    end
+
+    def accepts_text? : Bool
+      testing? && @router.editing_text?
+    end
+
+    def insert_text(value : String) : Bool
+      return false unless accepts_text? && @router.text_input(value)
+      layout
+      true
+    end
+
+    def paste_text(value : String) : Bool
+      insert_text(value)
+    end
+
+    def copy_selection(&write : String ->) : Bool
+      accepts_text? && @router.copy_text(&write)
+    end
+
+    def cut_selection(&write : String ->) : Bool
+      return false unless accepts_text? && @router.cut_text(&write)
+      layout
+      true
     end
 
     def device(width, height)
@@ -134,21 +211,36 @@ module Garnet::Editor
       @frame = frame
     end
 
+    private def edit_key(stroke)
+      if accepts_text? && (command = U::TextCommand.parse?(stroke.key.to_s)) && @router.text_command(command, stroke.shift?)
+        layout
+        return true
+      end
+      false
+    end
+
     def handle_key(stroke : U::KeyStroke) : Bool
       return false if stroke.release? || stroke.primary?
       return false unless testing?
+      return true if edit_key(stroke)
       case stroke.key
       when .left?           then @router.navigate(:left)
       when .right?          then @router.navigate(:right)
       when .up?             then @router.navigate(:up)
       when .down?           then @router.navigate(:down)
-      when .tab?            then return false unless @router.tab(reverse: stroke.shift?)
+      when .tab?            then return tab(stroke.shift?)
       when .enter?, .space? then @router.activate
       when .escape?         then back_or_exit
       else                       return false
       end
       layout
       true
+    end
+
+    private def tab(reverse)
+      moved = @router.tab(reverse: reverse)
+      layout
+      moved
     end
 
     private def back_or_exit
@@ -183,6 +275,7 @@ module Garnet::Editor
     end
 
     private def handle?(box, x, y)
+      return false if @reference
       right = (box.x + box.width - x).abs * @scale < 7
       bottom = (box.y + box.height - y).abs * @scale < 7
       @horizontal = right && (bottom || (box.y + box.height / 2 - y).abs * @scale < 7)
@@ -271,6 +364,10 @@ module Garnet::Editor
         canvas.draw(frame.drawing)
       end
       canvas.stroke(bounds, Color.hex(0x485260), V::Stroke.new(width: 1))
+      if safe_area?
+        canvas.stroke(V::Path.rect(x + inset * @scale, y + inset * @scale, (@width - 2 * inset) * @scale, (@height - 2 * inset) * @scale), GUIDE, V::Stroke.new(width: 1))
+      end
+      paint_focus(canvas, frame, x, y) if focus_map?
       return if testing?
       if guides?
         frame.elements.each do |entry|
@@ -282,6 +379,7 @@ module Garnet::Editor
       w, h = @size || {box.width, box.height}
       left, top = x + box.x * @scale, y + box.y * @scale
       canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
+      return if @reference
       { {1_f32, 1_f32}, {1_f32, 0.5_f32}, {0.5_f32, 1_f32} }.each do |horizontal, vertical|
         canvas.fill(V::Path.rect(left + w * @scale * horizontal - 4, top + h * @scale * vertical - 4, 8, 8), ACCENT)
       end
