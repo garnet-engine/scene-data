@@ -12,8 +12,9 @@ permissions:
 jobs:
   test:
     runs-on: macos-15
-    # Compile both preview helpers, the CLI and two separate spec binaries.
-    timeout-minutes: 35
+    # Cold builds of the preview helpers, CLI and first spec binary can
+    # take over 30 minutes before the workspace suite starts compiling.
+    timeout-minutes: 75
     env:
       LIBRARY_PATH: /opt/homebrew/lib
       LLVM_CONFIG: /opt/homebrew/opt/llvm@20/bin/llvm-config
