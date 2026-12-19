@@ -63,13 +63,14 @@ module Garnet::SceneData
   end
 
   # Undo, redo and revision guards for the animation documents, which
-  # snapshot their whole tree per edit (clips and graphs are small).
+  # use track-level history for retiming and snapshots for general edits.
   abstract class SnapshotAssetDocument < AssetDocument
     HISTORY_LIMIT = 200
 
     getter revision : UInt64 = 0_u64
-    @undo = [] of JSON::Any
-    @redo = [] of JSON::Any
+    private alias Snapshot = JSON::Any | Animation::PropertyTrack
+    @undo = [] of Snapshot
+    @redo = [] of Snapshot
 
     # Replaces the document's value with the one *tree* holds.
     protected abstract def restore(tree : JSON::Any) : Nil
@@ -103,17 +104,27 @@ module Garnet::SceneData
       end
     end
 
-    protected def record(before : JSON::Any) : Nil
+    protected def record(before : Snapshot) : Nil
       @undo << before
       @undo.shift if @undo.size > HISTORY_LIMIT
       @redo.clear
       @revision += 1
     end
 
-    private def replay(from : Array(JSON::Any), into : Array(JSON::Any)) : Bool
-      snapshot = from.pop? || return false
-      into << tree
-      restore(snapshot)
+    protected def swap_track(track : Animation::PropertyTrack) : Animation::PropertyTrack
+      raise Error.new("Track history requires a clip", code: "invalid_value")
+    end
+
+    private def replay(from : Array(Snapshot), into : Array(Snapshot)) : Bool
+      snapshot = from.last? || return false
+      if snapshot.is_a?(Animation::PropertyTrack)
+        into << swap_track(snapshot)
+      else
+        previous = tree
+        restore(snapshot)
+        into << previous
+      end
+      from.pop
       @revision += 1
       true
     end
@@ -223,6 +234,46 @@ module Garnet::SceneData
         "events"   => JSON::Any.new(@clip.events.size.to_i64),
         "markers"  => JSON::Any.new(@clip.markers.map { |marker| JSON::Any.new(marker.name) }),
       }
+    end
+
+    # Local drags don't need a serialized replace_document inverse. Keep
+    # the original immutable track and share every other channel.
+
+    def retime(ref : A::KeyRef, offset : Float64)
+      track = @clip.track?(ref.path) || raise ArgumentError.new("Missing track")
+      @clip = A::ClipEdits.move_keys(@clip, [ref], offset)
+      record(track)
+    end
+
+    protected def swap_track(track : A::PropertyTrack) : A::PropertyTrack
+      old = @clip.track?(track.path) || raise ArgumentError.new("Missing track")
+      @clip = @clip.with(tracks: @clip.tracks.map { |item| item.same?(old) ? track : item })
+      old
+    end
+
+    # Compare immutable tracks independently. Returning the last modified
+    # key to its saved time must not serialize every other key to prove
+    # the file is clean. Metadata includes mutable sprite and driver data.
+    record SavedClip, metadata : JSON::Any, tracks : Array(A::PropertyTrack)
+
+    def saved_clip : SavedClip
+      SavedClip.new(clip_metadata, @clip.tracks.dup)
+    end
+
+    def changed_from?(saved : SavedClip) : Bool
+      return true unless saved.tracks.size == @clip.tracks.size
+      @clip.tracks.each_with_index do |track, index|
+        old = saved.tracks[index]
+        next if old.same?(track)
+        return true unless old.path == track.path && old.keyframes == track.keyframes
+      end
+      saved.metadata != clip_metadata
+    end
+
+    private def clip_metadata
+      attributes = @clip.with(tracks: [] of A::PropertyTrack, links: [] of A::PropertyLink).to_json_any
+      attributes.as_h["links"] = JSON::Any.new(@clip.links.map(&.to_json_any))
+      attributes
     end
 
     def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
@@ -478,6 +529,11 @@ module Garnet::SceneData
     end
 
     def create_blank(registry : Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : AssetDocument
+      # A bake supplies a complete, validated document to the normal
+      # atomic creation and import path.
+      if source = options["source_clip"]?
+        return AnimClipDocument.new(source)
+      end
       name = options["name"]?.try(&.as_s?) || "clip"
       duration = options["duration"]?.try { |val| val.as_f? || val.as_i64?.try(&.to_f64) } || 1.0
       looping = options["loop"]?.try(&.as_bool?) != false

@@ -154,9 +154,14 @@ class Garnet::Editor::Workspace
     panel << controls
     if trace = @property_trace
       controls << button("Stop tracing", test_id: "runtime-stop-probe") { stop_property_trace }
-      panel << label("#{trace.path} = #{trace.value} · serial dispatch", size: 12_f32)
+      panel << label("#{trace.path} = #{trace.value}", size: 12_f32)
       trace.changes.last(3).each do |change|
         panel << label("#{change.phase} / #{change.system}   #{change.before} to #{change.after}", size: 11_f32)
+        if (file = change.file) && (line = change.line)
+          panel << button("#{change.origin} · #{File.basename(file)}:#{line}", variant: :quiet, test_id: "trace-source:#{line}") do
+            log("Source unavailable: #{file}") unless open_source(file, line)
+          end
+        end
       end
     end
     if (id = selection) && (target = game[id]?) && !target.dead? && (animator = target[D::Animator]?)

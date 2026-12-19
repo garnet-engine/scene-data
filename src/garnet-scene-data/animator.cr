@@ -581,6 +581,15 @@ module Garnet::SceneData
       @graphs[reference]?
     end
 
+    # Rebuild aliases without clearing project rigs. Open editor documents
+    # already contain validated, immutable clips and graphs.
+    def replace_documents(&) : Nil
+      @clips.clear
+      @graphs.clear
+      @revision &+= 1
+      yield
+    end
+
     # Replaces all clips and graphs from `{reference => {json, path?}}` maps.
     def publish(
       clip_sources : Hash(String, Tuple(String, String?)),
@@ -698,6 +707,10 @@ module Garnet::SceneData
         end
         player.evaluate_raw_pose(layers)
       end
+    end
+
+    def preview_pose(entity, library, pose : Model::Pose, diagnostics)
+      publish(entity, library, diagnostics) { |_| pose }
     end
 
     private def publish(entity, library, diagnostics, &)
@@ -1176,7 +1189,7 @@ module Garnet::SceneData
                    {% else %}
                      nil
                    {% end %}
-        trace = active_world.resource?(PropertyTrace) if active_world.schedule.system_probe
+        trace = active_world.resource?(PropertyTrace) if active_world.schedule.boundary_probe
         active_world.query(Animator) do |entity, animator|
           trace.try(&.between_animators)
           animator.step(entity, dt, library, registry, entities)

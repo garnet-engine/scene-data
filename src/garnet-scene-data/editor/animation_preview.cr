@@ -221,6 +221,9 @@ module Garnet::Editor
       @subject_doc_revision = stage.document.revision
       @framed = false
       @stage = stage
+    rescue error : Exception
+      context.close_sandbox(stage) if stage
+      raise error
     end
 
     # Closes the sandbox stage when the mode shuts down.

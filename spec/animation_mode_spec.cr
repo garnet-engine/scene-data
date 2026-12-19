@@ -147,6 +147,8 @@ describe "Animation mode" do
       Garnet::SceneData::Standard2D.register(reg)
       Garnet::SceneData::World3D.register(reg)
       reg.asset("koa", "texture")
+      reg.asset("target", "model")
+      reg.asset("arm", "model")
       reg
     end)
     ws = Garnet::Editor::Workspace.new(
@@ -154,6 +156,7 @@ describe "Animation mode" do
       anim_spec_font,
       File.join(dir, "out.scene.json"),
       project_session: session,
+      keymap_path: File.join(dir, "keymap.json"),
     )
 
     begin
@@ -177,6 +180,26 @@ describe "Animation mode" do
       sidebar = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
       asset = sidebar.refresh.accessibility.find!(&.test_id.==("anim-asset:#{clip_rel}"))
       asset.bounds.width.should be > 150_f32
+      sidebar.click(test_id: "anim-setup")
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-section:Keyboard shortcuts")).should be_true
+      ws.bind_shortcut("animation.step_forward", ["shift+f7"])
+      ws.keymap.resolve("shift+f7", "animation").try(&.id).should eq("animation.step_forward")
+      ws.keymap.resolve("shift+f7", "scenes").should be_nil
+      expect_raises(ArgumentError, /already runs/) { ws.bind_shortcut("animation.step_back", ["shift+f7"]) }
+      expect_raises(ArgumentError, /Unknown key/) { ws.bind_shortcut("animation.step_back", ["shift+bad"]) }
+      Garnet::Editor::Keymap.parse(File.read(File.join(dir, "keymap.json")))["animation.step_forward"].should eq(["shift+f7"])
+      ws.bind_shortcut("animation.step_forward", nil)
+      ws.keymap.keys("animation.step_forward").should eq(["period"])
+      state = mode.layout_state
+      mode.save_preset("Pose")
+      mode.select_panel(:events)
+      mode.layout_state.should_not eq(state)
+      mode.load_preset("Pose")
+      mode.layout_state.should eq(state)
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh
+
       sidebar.click(test_id: "anim-section:Clip")
       ws.frame(1280_f32, 820_f32)
       sidebar.refresh.accessibility.any?(&.test_id.==("anim-clip-name")).should be_false
@@ -198,9 +221,27 @@ describe "Animation mode" do
         offset = Garnet::Math::Vec3.new(0_f32, index.zero? ? 0_f32 : 1_f32, 0_f32)
         Garnet::Model::Node.new(name, index.zero? ? nil : index - 1, transform: Garnet::Math::Transform3D.new(offset))
       end
-      mode.preview.stage.try(&.registry.asset("arm", "model"))
+
       ws.animation_library.register_rig("arm", Garnet::Model::Asset.new(nodes))
       mode.preview_model = "arm"
+      target_nodes = nodes.map { |node| Garnet::Model::Node.new("mixamorig:#{node.name}", node.parent) }
+      ws.animation_library.register_rig("target", Garnet::Model::Asset.new(target_nodes))
+      count = ws.sandboxes.size
+      ws.animation_library.register_rig("unavailable", Garnet::Model::Asset.new(target_nodes))
+      mode.compare_skeleton("unavailable")
+      mode.profile.should be_nil
+      ws.sandboxes.size.should eq(count)
+      mode.compare_skeleton("target")
+      ws.frame(1280_f32, 820_f32)
+      ws.sandboxes.size.should eq(count + 1)
+      mode.profile.try(&.mapping["elbow"]).should eq("mixamorig:elbow")
+      mode.save_profile("Arm")
+      mode.stop_comparison
+      ws.sandboxes.size.should eq(count)
+      mode.load_profile("Arm")
+      ws.frame(1280_f32, 820_f32)
+      mode.comparison.try(&.rig.pose).should_not be_nil
+      mode.stop_comparison
       ws.run_command("animation.view_skeleton").should be_true
       ws.frame(1280_f32, 820_f32)
       sidebar.refresh.accessibility.find!(&.test_id.==("anim-rig-plot")).bounds.width.should be > 100_f32
@@ -321,15 +362,27 @@ describe "Animation mode" do
       retime = timeline.on_edit || fail "Missing timeline edit hook"
       key = Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 1.0)
       timeline.selection.set([key])
+      saved_track_state = clip_doc.saved_clip
       retime.call(Garnet::UI::Timeline::Edits.move(timeline.document, [key], -0.25))
       ws.frame(1280_f32, 820_f32)
       timeline.selection.ids.should eq([Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 0.75)])
       clip_doc.clip.track?("subject.position").try(&.keyframe?(0.75)).try(&.values).should eq([4.0, 2.0, 0.0])
       timeline.document.items_on("track:subject.position/0").last.time.should eq(0.75)
+      ws.animation_library.clip?(clip_file.reference).should be(clip_doc.clip)
       timeline.document.items_on(nil).first.label.should eq("apex")
+      clip_doc.changed_from?(saved_track_state).should be_true
+      clip_doc.changed_from?(clip_doc.saved_clip).should be_false
+      clip_doc.undo.should be_true
+      clip_doc.changed_from?(saved_track_state).should be_false
+      clip_doc.clip.track?("subject.position").try(&.keyframe?(1.0)).should_not be_nil
+      clip_doc.redo.should be_true
+      clip_doc.clip.track?("subject.position").try(&.keyframe?(0.75)).should_not be_nil
       revision = clip_doc.revision
       retime.call(Garnet::UI::Timeline::Edits.move(timeline.document, timeline.selection.ids, -0.75))
       clip_doc.revision.should eq(revision)
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-dismiss-error")).should be_true
+      sidebar.click(test_id: "anim-dismiss-error")
       clip_doc.undo.should be_true
       ws.frame(1280_f32, 820_f32)
 
@@ -551,6 +604,50 @@ end
 private record SearchClip, path : String, reference : String, labels : Array(String)
 
 describe "animation scale fixtures" do
+  if ENV["GARNET_ANIMATION_BENCH"]?
+    it "commits a drag in a 50,000-key workspace and verifies playback and undo" do
+      dir = make_anim_project("Scale")
+      file = File.join(dir, "assets", "animations", "scale.anim.json")
+      keys = Array.new(100) { |i| Garnet::Animation::PropertyKeyframe.new(i / 10.0, [i.to_f64]) }
+      tracks = Array.new(500) { |i| Garnet::Animation::PropertyTrack.new("$driver#{i}", keys) }
+      File.write(file, Garnet::Animation::PropertyClip.new("scale", 10.0, tracks: tracks).to_json)
+      File.write("#{file}.garnet.json", {kind: "anim", id: "scale", guid: "00000000-0000-4000-8000-000000000016"}.to_json)
+      session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(dir), ->(_project : Garnet::Editor::Project) {
+        reg = Garnet::SceneData::Registry.new
+        Garnet::SceneData::Standard3D.register(reg)
+        Garnet::SceneData::World3D.register(reg)
+        reg
+      })
+      ws = Garnet::Editor::Workspace.new(session.active.document.to_json, anim_spec_font, File.join(dir, "out.scene.json"), project_session: session)
+      ws.set_mode("animation", switch: true)
+      mode = ws.plugins.mode("animation").mode.as(Garnet::Editor::AnimationMode)
+      mode.open_asset("scale").should be_true
+      4.times { ws.frame(1280_f32, 820_f32) }
+      timeline = mode.timeline_view || fail "Missing timeline"
+      edit = timeline.on_edit || fail "Missing edit handler"
+      key = Garnet::UI::Timeline::ClipProjection.key_id("$driver0", 0, 0.5)
+      timeline.selection.set([key])
+      ws.frame(1280_f32, 820_f32)
+      timings = Array.new(11) do |i|
+        start = Time.instant
+        edit.call(Garnet::UI::Timeline::Edits.move(timeline.document, timeline.selection.ids, i.even? ? 0.05 : -0.05))
+        ws.frame(1280_f32, 820_f32)
+        elapsed = Time.instant - start
+        clip = ws.animation_library.clip?("scale") || fail "Missing live clip"
+        clip.track?("$driver0").try(&.keyframe?(i.even? ? 0.55 : 0.5)).try(&.values).should eq([5.0])
+        session.document("scale").dirty?.should eq(i.even?)
+        elapsed.total_milliseconds
+      end
+      puts({keys: 50_000, commit_and_frame_ms: timings}.to_json)
+      mode.history(true).should be_true
+      ws.frame(1280_f32, 820_f32)
+      ws.animation_library.clip?("scale").try(&.track?("$driver0")).try(&.keyframe?(0.5)).should_not be_nil
+    ensure
+      ws.try &.close
+      FileUtils.rm_rf(dir) if dir
+    end
+  end
+
   it "searches 10,000 labeled clips and projects a 250-state controller" do
     entries = Array.new(10_000) do |i|
       SearchClip.new("characters/koa/action_#{i}.anim.json", "anim.#{i}", [i.even? ? "land" : "sea"])
@@ -599,7 +696,14 @@ describe Garnet::Editor::AnimationAudit do
     audit.issues.should be_empty
     audit.targets["old"].size.should eq(2)
     session.document_ids.should be_empty
-    Garnet::Editor::AnimationAudit.differences(audit.read("clip0"), audit.read("clip1")).size.should eq(1)
+    changes = Garnet::Editor::AnimationAudit.differences(audit.read("clip0"), audit.read("clip1"))
+    changes.size.should eq(1)
+    changes.first.time.should eq(0.0)
+    changes.first.before.should eq("[0.0]")
+    changes.first.after.should eq("[1.0]")
+    altered = audit.read("clip0")
+    altered.sprite.try { |sprite| sprite.frames[0].anchors["hand"] = {0.2, 0.8} }
+    Garnet::Editor::AnimationAudit.differences(audit.read("clip0"), altered).first.label.should contain("frames 1 · anchors · hand")
     parts = audit.plan("old", "world", session.active.document)
     audit.read("clip0").track?("@old/garnet.transform3d.x").should_not be_nil
     session.transact("Retarget", parts)
@@ -611,5 +715,93 @@ describe Garnet::Editor::AnimationAudit do
     audit.read("clip0").sprite.try(&.attachments["@old"]).should eq("hand")
   ensure
     FileUtils.rm_rf(dir) if dir
+  end
+end
+
+describe Garnet::Editor::RetargetProfile do
+  it "keeps the original clip and opens an independently imported bake on the target" do
+    dir = make_anim_project("Bake")
+    file = File.join(dir, "assets", "animations", "walk.anim.json")
+    track = Garnet::Animation::PropertyTrack.new("$rig/move/root", [Garnet::Animation::PropertyKeyframe.new(0.0, [2.0, 0.0, 0.0])])
+    shared = Garnet::Animation::PropertyTrack.new("garnet.transform3d.y", [Garnet::Animation::PropertyKeyframe.new(0.0, [0.5])])
+    original = Garnet::Animation::PropertyClip.new("walk", 1.0, tracks: [track, shared]).to_json
+    File.write(file, original)
+    File.write("#{file}.garnet.json", {kind: "anim", id: "walk", guid: "00000000-0000-4000-8000-000000000014"}.to_json)
+    session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(dir), ->(_project : Garnet::Editor::Project) {
+      reg = Garnet::SceneData::Registry.new
+      Garnet::SceneData::Standard3D.register(reg)
+      Garnet::SceneData::World3D.register(reg)
+      reg.asset("source", "model")
+      reg.asset("target", "model")
+      reg
+    })
+    ws = Garnet::Editor::Workspace.new(session.active.document.to_json, anim_spec_font, File.join(dir, "out.scene.json"), project_session: session)
+    ws.set_mode("animation", switch: true)
+    ws.frame(1280_f32, 820_f32)
+    mode = ws.plugins.mode("animation").mode.as(Garnet::Editor::AnimationMode)
+    mode.open_asset("walk").should be_true
+    ws.animation_library.register_rig("source", Garnet::Model::Asset.new([Garnet::Model::Node.new("root", nil)]))
+    ws.animation_library.register_rig("target", Garnet::Model::Asset.new([Garnet::Model::Node.new("other:root", nil)]))
+    mode.preview_model = "source"
+    mode.compare_skeleton("target")
+    ws.frame(1280_f32, 820_f32)
+    mode.bake_comparison
+    wait_anim do
+      ws.frame(1280_f32, 820_f32)
+      mode.active_reference == "anim.retargeted"
+    end.should be_true
+    mode.preview.model_asset.should eq("target")
+    mode.comparison.should be_nil
+    baked = session.document("anim.retargeted").document.as(Garnet::SceneData::AnimClipDocument).clip
+    baked.track?("$rig/move/other:root").try(&.keyframes.first.values).should eq([2.0, 0.0, 0.0])
+    baked.track?(shared.path).try(&.keyframes.first.values).should eq([0.5])
+    File.read(file).should eq(original)
+    mode.open_asset("walk").should be_true
+    mode.preview.model_asset.should eq("source")
+    mode.compare_asset("anim.retargeted")
+    ws.frame(1280_f32, 820_f32)
+    driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+    driver.refresh
+    driver.click(test_id: "anim-overlay")
+    ws.frame(1280_f32, 820_f32)
+    mode.curve_editor.try(&.ghost?).should be_true
+
+    # A saved and closed draft must not fall back to an earlier disk cache.
+    candidate = session.document("anim.retargeted")
+    candidate.document.apply_json([JSON.parse({op: "set_frame_rate", frame_rate: 48}.to_json)])
+    ws.frame(1280_f32, 820_f32)
+    candidate.save
+    session.close_document("anim.retargeted")
+    ws.frame(1280_f32, 820_f32)
+    ws.animation_library.clip?("anim.retargeted").try(&.frame_rate).should eq(48.0)
+  ensure
+    ws.try &.close
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  it "handles namespaces and sides and skips ambiguous or missing joints" do
+    from = %w[Body|mixamorig:LeftHand hand.R left_foot Arm root]
+    to = %w[Hand.L RightHand RightFoot rig:arm other:Arm root]
+    Garnet::Editor::RetargetProfile.match(from, to).should eq({from.first => "Hand.L", "hand.R" => "RightHand", "root" => "root"})
+  end
+
+  it "bakes a mirrored 72-joint character and matches the preview after round trip" do
+    rigs = ["actor", "other"].map do |prefix|
+      nodes = Array.new(72) { |i| Garnet::Model::Node.new("#{prefix}:bone#{i}", i == 0 ? nil : (i - 1) // 2) }
+      Garnet::Model::RigMotion.new(Garnet::Model::Asset.new(nodes))
+    end
+    source, target = rigs
+    map = Garnet::Editor::RetargetProfile.match(source.joints.keys, target.joints.keys)
+    map.size.should eq(72)
+    profile = Garnet::Editor::RetargetProfile.new("actor", "other", map, true, 2_f32)
+    clip = Garnet::Animation::PropertyClip.new("walk", 1.0)
+    clip = source.key(clip, 0.0, "actor:bone0", "move", [0.0, 0.0, 0.0])
+    clip = source.key(clip, 1.0, "actor:bone0", "move", [2.0, 0.0, 0.0])
+    baked = Garnet::Animation::PropertyClip.from_json(profile.bake(source, target, clip).to_json)
+    [0.0, 0.5, 1.0].each do |time|
+      live = profile.transfer(source.pose(clip, time), target)
+      live.joint_position(71).x.should be_close(-4 * time, 0.001)
+      target.pose(baked, time).joint_position(71).should eq(live.joint_position(71))
+    end
   end
 end

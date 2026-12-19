@@ -525,15 +525,19 @@ module Garnet::Editor
     getter reference : String, kind : String, path : String, document : SceneData::AssetDocument
     # Patterns of the side files the kind keeps beside `#path`.
     getter side_patterns : Array(SceneData::SideFile::Pattern)
-    @saved : JSON::Any
+    @saved : JSON::Any | SceneData::AnimClipDocument::SavedClip
     @saved_sides : Hash(String, String)
     @checked_revision : UInt64? = nil
     @dirty = false
 
     protected def initialize(@reference, @kind, @path, @disk_revision : String, @document,
                              @side_patterns = [] of SceneData::SideFile::Pattern)
-      @saved = document.tree
+      @saved = snapshot(document)
       @saved_sides = side_digests
+    end
+
+    private def snapshot(doc)
+      doc.is_a?(SceneData::AnimClipDocument) ? doc.saved_clip : doc.tree
     end
 
     def asset_document : SceneData::AssetDocument
@@ -559,7 +563,9 @@ module Garnet::Editor
     def dirty? : Bool
       revision = @document.revision
       unless @checked_revision == revision
-        @dirty = @document.tree != @saved || (!@side_patterns.empty? && side_digests != @saved_sides)
+        saved = @saved
+        modified = saved.is_a?(JSON::Any) ? @document.tree != saved : @document.as(SceneData::AnimClipDocument).changed_from?(saved)
+        @dirty = modified || (!@side_patterns.empty? && side_digests != @saved_sides)
         @checked_revision = revision
       end
       @dirty
@@ -582,7 +588,7 @@ module Garnet::Editor
           raise ArgumentError.new("#{@kind} documents do not declare side file #{suffix}")
         end
       end
-      saved = @document.tree
+      saved = snapshot(@document)
       saved_sides = AssetFile.digests(sides)
       folders = Set(String).new
       sides.each do |suffix, payload|

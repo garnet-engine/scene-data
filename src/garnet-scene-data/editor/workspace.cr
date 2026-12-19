@@ -508,6 +508,7 @@ class Garnet::Editor::Workspace
       @commands.register(command_id, id, category: "Project") { @extensions.run(id, document) }
     end
     @plugins.skipped.each { |info| log("Skipped editor plugin #{info.id}: this editor has no #{info.mode} mode") }
+    @keymap_path = keymap_path
     @keymap = E::Keymap.load(@commands, keymap_path)
     @keymap.unknown.each { |id| log("Keymap binds #{id}, which this editor doesn't have") }
     install_badges
@@ -1532,6 +1533,17 @@ class Garnet::Editor::Workspace
     refresh_runtime_panel if docks.active?(:runtime)
   end
 
+  @undo_button : Entity?
+  @redo_button : Entity?
+
+  # Retiming a key only changes history availability. Keep menus and
+  # the other mode controls mounted during direct manipulation.
+  def refresh_history_buttons : Nil
+    state = visible_mode.history_state || return
+    @undo_button.try { |node| node << node[U::Style].with_enabled(state[0]) }
+    @redo_button.try { |node| node << node[U::Style].with_enabled(state[1]) }
+  end
+
   private def build_toolbar : Nil
     @toolbar.children.to_a.each &.kill!
     @toolbar_menus.each &.kill!
@@ -1544,8 +1556,8 @@ class Garnet::Editor::Workspace
     top << button("Save", test_id: "save", element: Workspace.command_element("workspace.save")) { save }
     can_undo, can_redo = (@mode_context && visible_mode.history_state) || {document.can_undo?, document.can_redo?}
     history_tools = tool_group
-    history_tools << button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo", element: Workspace.command_element("workspace.undo")) { history(true) }
-    history_tools << button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo", element: Workspace.command_element("workspace.redo")) { history(false) }
+    history_tools << (@undo_button = button("Undo", variant: :quiet, enabled: can_undo, test_id: "undo", element: Workspace.command_element("workspace.undo")) { history(true) })
+    history_tools << (@redo_button = button("Redo", variant: :quiet, enabled: can_redo, test_id: "redo", element: Workspace.command_element("workspace.redo")) { history(false) })
     top << history_tools
     top << spacer
 
@@ -3796,7 +3808,7 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def dock_json(state : U::DockState) : JSON::Any
+  def dock_json(state : U::DockState) : JSON::Any
     case state
     when U::DockStackState
       JSON::Any.new({"panels" => JSON::Any.new(state.panels.to_a.map { |id| JSON::Any.new(id.to_s) }),
@@ -3875,10 +3887,10 @@ class Garnet::Editor::Workspace
     end
   end
 
-  private def read_dock(state : JSON::Any, depth = 0) : U::DockState
+  def read_dock(state : JSON::Any, depth = 0, ids = PANELS + @plugin_views.keys) : U::DockState
     raise ArgumentError.new("Dock layout too deep") if depth > 12
     if panels = state["panels"]?
-      U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s) }, panel_id(state["active"].as_s),
+      U::DockStackState.new(panels.as_a.map { |value| panel_id(value.as_s, ids) }, panel_id(state["active"].as_s, ids),
         collapsed: state["collapsed"]?.try(&.as_bool) || false)
     else
       ratio = state["ratio"]?.try(&.as_f?).try(&.to_f32)
@@ -3888,13 +3900,13 @@ class Garnet::Editor::Workspace
                  when "second" then U::SplitPriority::Second
                  else               U::SplitPriority::None
                  end
-      U::DockSplitState.new(read_dock(state["first"], depth + 1), read_dock(state["second"], depth + 1),
+      U::DockSplitState.new(read_dock(state["first"], depth + 1, ids), read_dock(state["second"], depth + 1, ids),
         ratio, vertical: state["vertical"].as_bool, priority: priority, extent: extent)
     end
   end
 
-  private def panel_id(name : String) : Symbol
-    (PANELS + @plugin_views.keys).find { |id| id.to_s == name } || raise ArgumentError.new("Unknown panel #{name}")
+  private def panel_id(name : String, ids) : Symbol
+    ids.find { |id| id.to_s == name } || raise ArgumentError.new("Unknown panel #{name}")
   end
 end
 
