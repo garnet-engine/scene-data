@@ -11,10 +11,10 @@ module Garnet::Editor
     end
 
     private def toolbar(file)
-      DEVICES.each do |name, size|
+      DEVICES.each_key do |name|
         @tools << button(name, "device:#{name}", @device == name) do
           @device = name
-          @canvas.device(*size)
+          resize_preview
         end
       end
       @tools << H.spacer
@@ -24,17 +24,19 @@ module Garnet::Editor
       @tools << H.icon_button(Icons::FIT_SEL, "Frame selected widget", variant: :quiet, test_id: "ui-frame") { @canvas.frame_selection }
       @tools << H.divider
       @tools << button("Guides", "guides", @canvas.guides?) { @canvas.toggle_guides }
+      @tools << button("Review", "review", @review) { @review = !@review; @seen = nil }
       @tools << button(@canvas.testing? ? "Edit" : "Test", "test", @canvas.testing?, :primary, !!file) { @canvas.toggle_test }
     end
 
     private def status(file)
       font = context.font
-      dimensions = DEVICES[@device].join(" × ")
+      dimensions = preview_dimensions.join(" × ")
+      dimensions += "  ·  #{@compare}" if @compare
       @footer << H.text_label(font, dimensions, muted: true)
       hint = if @canvas.testing?
                @canvas.action.try { |id| "Action · #{id}" } || "Click the canvas to test navigation"
              elsif file
-               "Alt-drag to pan · Drag corner to resize"
+               "Alt-drag to pan · Drag handles to resize"
              else
                "Create a screen or theme to begin"
              end
@@ -66,18 +68,11 @@ module Garnet::Editor
       end
       return unless root
       heading(@library, "Widgets")
-      palette = H.row(wrap: true)
-      U::Declarative::VALID_TYPES.each do |kind|
-        source = button(kind.tr("_", " ").capitalize, "add:#{kind}", false, :default) { add(root, kind) }
-        source << draggable("ui-type", kind)
-        palette << source
-      end
-      @library << palette
-      heading(@library, "Layers")
-      hierarchy(root, 0)
+      palette(root)
+      layers(root)
     end
 
-    private def item(name, detail, key, selected, &block : ->)
+    private def item(name, detail, key, selected, &block : U::Event ->)
       entity = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center, gap: 4_f32,
         height: L::Length.points(26_f32), grow: 1_f32, padding: 4_f32, min_width: 0_f32), clip: true))
       entity << Button.new
@@ -91,7 +86,7 @@ module Garnet::Editor
       end
       entity << H.flex_label(context.font, name, size: 12_f32, color: selected ? H::ACCENT : H::FG)
       entity << H.text_label(context.font, detail, size: 10_f32, muted: true)
-      entity[U::Interactive].state.on(:click) { |event| event.defer { block.call } }
+      entity[U::Interactive].state.on(:click) { |event| event.defer { block.call(event) } }
       entity
     end
 
@@ -112,15 +107,15 @@ module Garnet::Editor
           @seen = nil
         end
       end
-      entry = item(id, type, "node:#{id}", id == @selected) { select_node(id) }
+      entry = item(id, type, "node:#{id}", id == @selected || @multi.includes?(id)) { |event| choose_layer(id, event.modifiers) }
       entry << draggable("ui-node", id) if depth > 0
-      if CONTAINERS.includes?(type)
+      if container?(type)
         entry << U::Droppable.new(%w[ui-node ui-type])
         entry[U::Interactive].state.on(:drop) do |event|
           if payload = event.payload
             event.defer do
               if payload.kind == "ui-type"
-                current.try { |file| add(file.document.tree["root"], payload.items.first, id) }
+                current.try { |file| add(working_tree(file.document.tree)["root"], payload.items.first, id) }
               else
                 edit({op: "move_node", id: payload.items.first, parent: id})
               end
@@ -130,8 +125,8 @@ module Garnet::Editor
         end
       end
       line << entry
-      @library << line
-      children.try(&.each { |child| hierarchy(child, depth + 1) }) unless @collapsed.includes?(id)
+      layer_action(id, node, line)
+      line
     end
 
     private def parent_of(root, id)
@@ -141,16 +136,29 @@ module Garnet::Editor
       nil
     end
 
+    private def add_image(destination)
+      owner = @active_reference
+      context.pick_asset("UI image", kinds: ["texture"]) do |ref|
+        if current && owner == @active_reference
+          image = JSON.parse({type: "image", id: "image", source: ref, style: {width: 96, height: 96}}.to_json)
+          add(working_tree(current.as(EditableFile).document.tree)["root"], "", destination, image)
+        end
+        nil
+      end
+    end
+
     private def add(root, kind, destination = nil, copy : JSON::Any? = nil)
+      return add_image(destination) if kind == "image" && !copy
       if destination.nil?
         chosen = UIDocument.find(root, @selected) || root
-        container = CONTAINERS.includes?(chosen["type"].as_s) ? chosen : parent_of(root, @selected)
+        container = container?(chosen["type"].as_s) ? chosen : parent_of(root, @selected)
         return note("Select a container", true) unless container
         destination = container["id"].as_s
       end
       node = copy.try(&.clone) || default_node(kind)
       used = Set(String).new
       UIDocument.walk(root) { |child, _| used << child["id"].as_s }
+      renamed = {} of String => String
       UIDocument.walk(node) do |child, _|
         base = child["id"].as_s
         id = base
@@ -160,13 +168,26 @@ module Garnet::Editor
           id = "#{base}_#{i}"
         end
         used << id
+        renamed[base] = id
         child.as_h["id"] = JSON::Any.new(id)
         child.as_h.delete("test_id") if copy
       end
+      remap_links(node, renamed)
       edit({op: "add_node", parent: destination, node: node})
       unless @error
         @collapsed.delete(destination)
         select_node(node["id"].as_s)
+      end
+    end
+
+    private def remap_links(root, renamed)
+      UIDocument.walk(root) do |child, _|
+        %w[navigate start].each do |key|
+          if (ref = child[key]?) && (target = renamed[ref.as_s]?)
+            child.as_h[key] = JSON::Any.new(target)
+          end
+        end
+        child["focus"]?.try(&.as_h.transform_values! { |ref| JSON::Any.new(renamed[ref.as_s]? || ref.as_s) })
       end
     end
 
@@ -179,7 +200,25 @@ module Garnet::Editor
       }}.to_json)
       when "progress" then JSON.parse({id: kind, type: kind, value: 0.5, style: {height: 18, width: 180}}.to_json)
       when "spacer"   then JSON.parse({id: kind, type: kind, style: {grow: 1}}.to_json)
-      else                 JSON.parse({id: kind, type: kind, style: {padding: 12, gap: 8, background: "surface"}, children: [] of String}.to_json)
+      else                 control_node(kind)
+      end
+    end
+
+    private def control_node(kind)
+      case kind
+      when "checkbox", "switch", "text_field"
+        JSON.parse({id: kind, type: kind, text: kind.tr("_", " ").capitalize, style: {height: 36, padding: 6, background: "surface"}}.to_json)
+      when "slider"
+        JSON.parse({id: kind, type: kind, value: 0.5, style: {height: 32, width: 180}}.to_json)
+      when "select", "radio_group"
+        JSON.parse({id: kind, type: kind, options: ["First", "Second"], style: {height: kind == "select" ? 32 : 64}}.to_json)
+      when "list"
+        JSON.parse({id: kind, type: kind, items: ["First", "Second", "Third"], row_height: 28, style: {height: 140}}.to_json)
+      when "tabs", "stack"
+        pages = %w[first second].map { |id| {id: id, type: "column", style: {padding: 6, gap: 4}} }
+        JSON.parse({id: kind, type: kind, options: ["First", "Second"], children: pages, style: {height: 180}}.to_json)
+      else
+        JSON.parse({id: kind, type: kind, style: {padding: 12, gap: 8, background: "surface"}, children: [] of String}.to_json)
       end
     end
 
@@ -192,11 +231,42 @@ module Garnet::Editor
         color = swatch(key, value.to_s)
         chip = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(18_f32), height: L::Length.points(18_f32))))
         chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
+        unless key.starts_with?("colors:")
+          chip << U::Interactive.new
+          chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")
+          chip[U::Interactive].state.on(:click) { |event| event.defer { @tokens = @tokens == key ? nil : key; @seen = nil } }
+        end
         line << chip
       end
-      _, editor = H.text_input(context.font, value.to_s, grow: 1_f32, name: name, test_id: "ui-field:#{key}", &apply)
+      text = value.to_s
+      input, editor = H.text_input(context.font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}") { |_| flush_field }
+      editor << U::FocusId.new("ui-field:#{key}")
+      owner = {@active_reference, @component}
+      commit = -> {
+        current_text = input.buffer.text
+        if text != current_text && owner == {@active_reference, @component}
+          @error = false
+          begin
+            apply.call(current_text)
+          rescue ex : ArgumentError | OverflowError
+            problem(ex)
+          end
+          @invalid_field = @error
+          text = current_text unless @error
+        end
+        nil
+      }
+      state = editor[U::Interactive].state
+      state.on(:focus) { |_| @pending_field = commit }
+      state.on(:blur) do |event|
+        @pending_field = nil if @pending_field == commit
+        event.defer { commit.call }
+      end
       line << editor
-      @properties << line
+      if !text.empty? && key != "id"
+        line << H.icon_button(Icons::RESET, "Reset #{name}", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") { apply.call("") }
+      end
+      panel << line
     end
 
     private def swatch(key, value)
@@ -208,71 +278,24 @@ module Garnet::Editor
       end
     end
 
-    private def inspector(root, data)
-      node = UIDocument.find(root, @selected) || root
-      id = node["id"].as_s
-      type = node["type"].as_s
-      heading(@properties, type.tr("_", " ").capitalize)
-      @properties << H.text_label(context.font, "Enter to apply · Clear to reset", muted: true, size: 11_f32)
-      commands(root, node, id)
-      field("Widget ID", id, "id") do |value|
-        edit({op: "update_node", id: id, values: {id: value}})
-        select_node(value) unless @error
-      end
-      if type.in?("label", "rich_text", "button")
-        attribute(node, type == "rich_text" ? "markup" : "text")
-        attribute(node, "locale_key")
-        attribute(node, "bind")
-        if binding = node["bind"]?.try(&.as_s)
-          field("Sample", @samples[binding]?, "sample") { |value| @samples[binding] = value }
-        end
-        attribute(node, "action") if type == "button"
-      elsif type == "progress"
-        field("Value", node["value"]?, "value") { |text| edit({op: "update_node", id: id, values: {value: text.to_f? || -1}}) }
-      end
-      attribute(node, "test_id")
-      style_inspector(node, type, id)
-      theme_picker(data)
-    end
-
-    private def style_inspector(node, type, id)
-      style = node["style"]? || JSON.parse("{}")
-      heading(@properties, "Layout")
-      if CONTAINERS.includes?(type)
-        choices(style, id, "direction", %w[column row column_reverse row_reverse], type == "row" ? "row" : "column")
-        choices(style, id, "align", %w[start center end stretch], "stretch")
-        choices(style, id, "justify", %w[start center end space_between space_around space_evenly], "start")
-      end
-      %w[width height padding gap margin grow shrink].each { |key| style_field(style, id, key) }
-      heading(@properties, "Appearance")
-      %w[background foreground radius border border_color font_size].each { |key| style_field(style, id, key) }
-      line = H.row(wrap: true)
-      %w[visible enabled clip].each do |key|
-        on = style[key]?.try(&.as_bool?) != false
-        on = false if key == "clip" && !style[key]?
-        line << button(key.capitalize, key, on, :default) { edit({op: "set_style", id: id, values: {key => !on}}) }
-      end
-      @properties << line
-    end
-
     private def theme_picker(data)
-      heading(@properties, "Screen theme")
+      heading(panel, "Screen theme")
       picker = H.row(wrap: true)
       picker << button("Default", "default-theme", !data["theme"]?) { edit({op: "set_theme", value: nil}) }
       context.assets.try(&.entries("theme").each do |entry|
         picker << button(entry.reference, "theme:#{entry.reference}", data["theme"]?.try(&.as_s) == entry.reference) { edit({op: "set_theme", value: entry.reference}) }
       end)
-      @properties << picker
+      panel << picker
     end
 
     private def choices(style, id, key, options, fallback)
-      @properties << H.text_label(context.font, key.capitalize, muted: true)
+      panel << H.text_label(context.font, key.capitalize, muted: true)
       line = H.row(wrap: true)
       options.each do |value|
         active = (style[key]?.try(&.as_s?) || fallback) == value
         line << button(value.tr("_", " ").capitalize, "#{key}:#{value}", active, :default) { edit({op: "set_style", id: id, values: {key => value}}) }
       end
-      @properties << line
+      panel << line
     end
 
     private def commands(root, node, id)
@@ -288,10 +311,16 @@ module Garnet::Editor
           end
         end
       end
+      if @multi.size > 1
+        row << button("Group", "group-layers") { group_layers(root) }
+        row << button("Delete selected", "remove-layers") { remove_layers }
+        panel << row
+        return
+      end
       row << button("Copy", "copy") { @clipboard = node.clone; note("Copied #{id}") }
       row << button("Paste", "paste", false, :default, !!@clipboard) { add(root, "", copy: @clipboard) }
       row << button("Delete", "delete", false, :danger, !!parent) { edit({op: "remove_node", id: id}) }
-      @properties << row
+      panel << row
     end
 
     private def attribute(node, key)
@@ -300,26 +329,16 @@ module Garnet::Editor
       end
     end
 
-    private def style_field(style, id, key)
-      field(key.tr("_", " ").capitalize, style[key]?, key) do |text|
-        value = text.strip.presence
-        if value && !key.in?("background", "foreground", "border_color")
-          value = value.to_f? || value
-        end
-        edit({op: "set_style", id: id, values: {key => value}})
-      end
-    end
-
     private def theme_inspector(data)
-      heading(@properties, "Base theme")
+      heading(panel, "Base theme")
       line = H.row
       %w[dark light].each do |base|
         line << button(base.capitalize, base, (data["base"]?.try(&.as_s?) || "dark") == base) { edit({op: "set_base", value: base}) }
       end
-      @properties << line
+      panel << line
       {"colors" => %w[background foreground surface muted primary primary_foreground accent border input ring destructive popover],
        "spacing" => %w[xs sm md lg xl], "radii" => %w[none sm md lg pill], "typography" => %w[xs sm md lg xl]}.each do |group, keys|
-        heading(@properties, group.capitalize)
+        heading(panel, group.capitalize)
         keys.each do |key|
           field(key.tr("_", " ").capitalize, data[group]?.try(&.[key]?), "#{group}:#{key}") do |text|
             value = text.strip.presence

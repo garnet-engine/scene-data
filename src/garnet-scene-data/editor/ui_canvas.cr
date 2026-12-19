@@ -1,4 +1,5 @@
 require "./ui_document"
+require "./ui_preview_data"
 
 module Garnet::Editor
   # A separate UI root keeps game layout units, focus and pointer capture
@@ -28,14 +29,16 @@ module Garnet::Editor
     @pan = {0_f32, 0_f32}
     @pan_start : Point?
     @resize : L::Rect?
+    @horizontal = false
+    @vertical = false
     @size : Point?
     @press : Point?
 
-    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Int32, Int32, Nil))
+    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil), *, @reference : Bool = false)
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
         min_height: 0_f32, min_width: 0_f32), background: Color.hex(0x15191e), clip: true))
       @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
-      @entity << U::Semantics.new(:image, "UI canvas", test_id: "ui-canvas")
+      @entity << U::Semantics.new(:image, "UI canvas", test_id: @reference ? "ui-comparison" : "ui-canvas")
       @entity << U::Interactive.new
       @entity << U::KeyInputHost.new(self)
       input = @entity[U::Interactive].state
@@ -73,18 +76,94 @@ module Garnet::Editor
       @action = nil
     end
 
-    def mount(tree : JSON::Any?, theme : U::Theme, font : Text::FontFamily, samples : Hash(String, String))
+    property? reduced_motion = false
+    property? safe_area = false
+    property? expanded_text = false
+    getter issues = [] of Tuple(String, String)
+    getter? focus_map = false
+    @last_tick = Time.instant
+
+    def toggle_focus
+      @focus_map = !@focus_map
+    end
+
+    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String)
       close
+      @routes.clear
+      @issues.clear
       @router = U::Router.new
       return unless tree
-      values = samples.transform_values { |value| U::ComputedTarget(String).new { value }.as(U::Target(String)) }
-      ctx = U::Declarative::MountContext.new(font, theme, values: values,
-        on_action: ->(id : String) { @action = id; nil })
-      node, _scope = U::Declarative::Document.from_any(tree).instantiate(ctx)
-      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start), clip: true))
+      if expanded_text?
+        tree = tree.clone
+        UIDocument.walk(tree["root"]) do |node, _|
+          if text = node["text"]?.try(&.as_s)
+            node.as_h["text"] = JSON::Any.new("[#{text} #{"~" * (text.size // 2 + 1)}]")
+          end
+        end
+      end
+      doc = U::Declarative::Document.from_any(tree, size_class: device.downcase)
+      preview = UIPreviewData.new(samples, context)
+      preview.collect(doc.root)
+      @issues.concat(preview.issues)
+      ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
+        textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { @action = id; nil })
+      node, _scope = doc.instantiate(ctx)
+      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
       host << node
       @root = U::Root.new(host, theme)
+      @last_tick = Time.instant
       layout
+      audit(doc.root)
+    end
+
+    @static_issues = 0
+
+    def patch_caption(id, text)
+      return false if expanded_text? || testing?
+      frame = @frame || return false
+      node = frame.elements.find(&.[1].==(id)).try(&.[0]) || return false
+      label = node[U::Caption]?.try(&.label) || return false
+      node << U::Caption.new(U::Label.new(text, label.family, label.size, label.color))
+      layout
+      @issues.pop(@issues.size - @static_issues)
+      audit_bounds
+      true
+    end
+
+    private def inset
+      safe_area? ? (@width < 500 ? 28_f32 : 40_f32) : 0_f32
+    end
+
+    def advance
+      return unless testing? && (root = @root) && root.needs_frame?
+      now = Time.instant
+      root.advance(now - @last_tick)
+      @last_tick = now
+      layout
+    end
+
+    def accepts_text? : Bool
+      testing? && @router.editing_text?
+    end
+
+    def insert_text(value : String) : Bool
+      return false unless accepts_text? && @router.text_input(value)
+      layout
+      true
+    end
+
+    def paste_text(value : String) : Bool
+      insert_text(value)
+    end
+
+    def copy_selection(&write : String ->) : Bool
+      accepts_text? && @router.copy_text(&write)
+    end
+
+    def cut_selection(&write : String ->) : Bool
+      return false unless accepts_text? && @router.cut_text(&write)
+      layout
+      true
     end
 
     def device(width, height)
@@ -132,21 +211,40 @@ module Garnet::Editor
       @frame = frame
     end
 
+    private def edit_key(stroke)
+      if accepts_text? && (command = U::TextCommand.parse?(stroke.key.to_s)) && @router.text_command(command, stroke.shift?)
+        layout
+        return true
+      end
+      false
+    end
+
     def handle_key(stroke : U::KeyStroke) : Bool
       return false if stroke.release? || stroke.primary?
       return false unless testing?
+      return true if edit_key(stroke)
       case stroke.key
       when .left?           then @router.navigate(:left)
       when .right?          then @router.navigate(:right)
       when .up?             then @router.navigate(:up)
       when .down?           then @router.navigate(:down)
-      when .tab?            then return false unless @router.tab(reverse: stroke.shift?)
+      when .tab?            then return tab(stroke.shift?)
       when .enter?, .space? then @router.activate
-      when .escape?         then toggle_test
+      when .escape?         then back_or_exit
       else                       return false
       end
       layout
       true
+    end
+
+    private def tab(reverse)
+      moved = @router.tab(reverse: reverse)
+      layout
+      moved
+    end
+
+    private def back_or_exit
+      toggle_test unless @router.escape
     end
 
     private def local(point)
@@ -164,7 +262,7 @@ module Garnet::Editor
         @router.move(x, y)
         @router.down
         layout
-      elsif (box = selection) && (x - box.x - box.width).abs * @scale < 7 && (y - box.y - box.height).abs * @scale < 7
+      elsif (box = selection) && handle?(box, x, y)
         @resize = box
         @press = {x, y}
       elsif x.in?(0_f32..@width) && y.in?(0_f32..@height)
@@ -176,6 +274,15 @@ module Garnet::Editor
       end
     end
 
+    private def handle?(box, x, y)
+      return false if @reference
+      right = (box.x + box.width - x).abs * @scale < 7
+      bottom = (box.y + box.height - y).abs * @scale < 7
+      @horizontal = right && (bottom || (box.y + box.height / 2 - y).abs * @scale < 7)
+      @vertical = bottom && (right || (box.x + box.width / 2 - x).abs * @scale < 7)
+      @horizontal || @vertical
+    end
+
     private def move(point)
       @cursor = local(point)
       if start = @pan_start
@@ -184,7 +291,10 @@ module Garnet::Editor
         @router.move(*@cursor)
         layout
       elsif (box = @resize) && (origin = @press)
-        @size = {snap(box.width + @cursor[0] - origin[0]), snap(box.height + @cursor[1] - origin[1])}
+        dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
+        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width + dx) : box.width
+        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height + dy) : box.height
+        @size = {w, h}
       end
     end
 
@@ -197,9 +307,41 @@ module Garnet::Editor
         @router.up
         layout
       elsif (size = @size) && (id = selected)
-        @commit.call(id, size[0].to_i, size[1].to_i)
+        commit_resize(id, size)
       end
       cancel
+    end
+
+    private def commit_resize(id, size)
+      frame = @frame || return
+      box = @resize || return
+      entry = frame.elements.find { |row| row[1] == id } || return
+      node = entry[0]
+      layout = node[U::Style].layout
+      changes = {} of String => JSON::Any
+      changes["width"] = length(node, layout.width, size[0], true, frame) if size[0] != box.width
+      changes["height"] = length(node, layout.height, size[1], false, frame) if size[1] != box.height
+      @commit.call(id, changes) unless changes.empty?
+    end
+
+    private def length(node, length, value, horizontal, frame)
+      return JSON::Any.new(value.to_i64) unless length.try(&.percent?)
+      # Detached preview nodes have no ECS World parent. Use the authored
+      # tree in this frame and the device viewport for its outermost node.
+      parent = frame.elements.find(&.[0].children.includes?(node)).try(&.[0])
+      span = parent ? content_span(parent, frame.box(parent), horizontal) : (horizontal ? @width : @height)
+      return JSON::Any.new("#{length.try(&.value)}%") unless span > 0
+      JSON::Any.new("#{(value * 100 / span).round(3)}%")
+    end
+
+    private def content_span(parent, bounds, horizontal)
+      style = parent[U::Style].layout
+      span = if horizontal
+               bounds.width - (style.padding_left || style.padding) - (style.padding_right || style.padding)
+             else
+               bounds.height - (style.padding_top || style.padding) - (style.padding_bottom || style.padding)
+             end
+      span - 2 * style.border
     end
 
     private def cancel
@@ -222,6 +364,10 @@ module Garnet::Editor
         canvas.draw(frame.drawing)
       end
       canvas.stroke(bounds, Color.hex(0x485260), V::Stroke.new(width: 1))
+      if safe_area?
+        canvas.stroke(V::Path.rect(x + inset * @scale, y + inset * @scale, (@width - 2 * inset) * @scale, (@height - 2 * inset) * @scale), GUIDE, V::Stroke.new(width: 1))
+      end
+      paint_focus(canvas, frame, x, y) if focus_map?
       return if testing?
       if guides?
         frame.elements.each do |entry|
@@ -233,7 +379,10 @@ module Garnet::Editor
       w, h = @size || {box.width, box.height}
       left, top = x + box.x * @scale, y + box.y * @scale
       canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
-      canvas.fill(V::Path.rect(left + w * @scale - 4, top + h * @scale - 4, 8, 8), ACCENT)
+      return if @reference
+      { {1_f32, 1_f32}, {1_f32, 0.5_f32}, {0.5_f32, 1_f32} }.each do |horizontal, vertical|
+        canvas.fill(V::Path.rect(left + w * @scale * horizontal - 4, top + h * @scale * vertical - 4, 8, 8), ACCENT)
+      end
     end
   end
 end

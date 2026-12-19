@@ -735,26 +735,48 @@ screen or theme in Assets. Enter a file stem and choose **+ Screen** or
 live under the project asset root in `ui/`. Save other dirty documents
 before adding assets because creation refreshes the project.
 
-- Click a widget in the palette or drag it onto a container in Layers.
-  Drag a layer onto another container to reparent it. Up and Down reorder
-  siblings. Copy and Paste clone a branch with new IDs.
-- Pick a widget on the canvas or in Layers. Drag its bottom-right handle
-  for a fixed size. Guides show layout bounds and snap resizing to eight
-  units. Alt-drag pans, the wheel zooms and the frame button centers the
-  selected widget. Switch between phone, tablet, desktop and HD previews.
-- Press Enter to commit an inspector field. Clear an optional field and
-  press Enter to reset it. Sizes accept points or percentages. Colors
-  accept tokens such as `primary` or `#RRGGBBAA`. Set spacing, radius and
-  typography tokens in the theme asset, then select it under Screen theme.
-- Bind a caption to a named string target. Sample values only affect the
-  preview. Give a button an action and select **Test**. Click the canvas,
-  navigate with Tab or arrows and activate with Enter or Space. The footer
-  reports the action. The preview never calls gameplay handlers.
+- Browse Layout, Content and Controls, or type a search and press Enter.
+  Click to insert or drag a widget onto a container in Layers. Filter
+  the hierarchy by name or type. Drag a layer to a new parent, reorder
+  siblings with Up and Down, or copy and paste a branch. The eye toggles
+  visibility in the saved layout. Locks are local to the editing session.
+  Shift selects a range, and Command or Ctrl toggles individual layers.
+  Edit several styles together, group siblings or delete a selection in
+  one undo step. Large hierarchies only mount the visible rows and a buffer.
+- Select on the canvas or in Layers. Drag an edge or corner handle to
+  resize. Percentage units and untouched dimensions are preserved. Guides
+  show bounds and snap resizing to eight units. Alt-drag pans, the wheel
+  zooms and Frame centers the selection.
+- Inspector fields apply on Enter, focus loss or Save. Clear optional
+  fields to reset them. Sizes accept points or percentages. Click a
+  color swatch to pick a token or enter a value such as `#RRGGBBAA`.
+  Edit individual insets and borders under Constraints and Edge borders.
+  The layout scope button switches sizing fields and resize handles
+  between the base layout and the selected device class.
+- Use Shared style to extract a layer's style, apply it to other widgets,
+  publish local overrides or detach a copy. Inspect shows layout bounds
+  and where values came from. Appearance previews interaction overrides.
+  Choose a theme under Theme. Tokens live in the separate theme asset.
+- Component creates a local reusable definition. Insert linked instances,
+  override text, reset or detach. Edit the source and use the breadcrumb
+  in Widgets to return. Instance changes share the screen's history.
+- Bind controls to named values. Test uses isolated sample data. Lists
+  and choice labels use a vertical bar between entries. Wire a button
+  to an action or stack destination, then inspect its links in Screen flow.
+  Click the canvas in Test, use Tab or arrows and activate with Enter or
+  Space. The footer reports actions without calling gameplay handlers.
+- Review cycles a second read-only device beside the working canvas with
+  Compare. Rotate and the 1× to 3× density setting apply to the primary
+  viewport. Safe area uses illustrative insets, Long text expands authored
+  captions, and Focus draws navigation links. Issues locates possible
+  overflow, small phone targets, low contrast and unreachable stack pages.
+  These checks are heuristics. Confirm results on target hardware.
 - Save, undo and redo use the current UI document. In the game, instantiate
   the same `UI::Declarative::Document` with the chosen theme, fonts, values,
   localization messages and action callback in `UI::Declarative::MountContext`.
   The preview uses the authored fallback text for localization keys.
 
+The screen schema exposes the runtime widget catalog under `x-widgets`.
 The Workshop document plugin registers `ui` and `theme` with the existing
 document tools. Screen operations are `add_node`, `move_node`, `remove_node`,
 `update_node`, `set_style` and `set_theme`. Moves use a destination parent

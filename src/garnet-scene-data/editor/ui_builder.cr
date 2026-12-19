@@ -7,9 +7,8 @@ module Garnet::Editor
     private alias U = Garnet::UI
     private alias L = Garnet::Layout
     private alias H = AnimationInspector
-    private PANELS     = [:library, :canvas, :inspector]
-    private DEVICES    = {"Desktop" => {960, 540}, "Phone" => {390, 844}, "Tablet" => {1024, 768}, "HD" => {1920, 1080}}
-    private CONTAINERS = %w[panel row column scroll_view]
+    private PANELS  = [:library, :canvas, :inspector]
+    private DEVICES = {"Desktop" => {960, 540}, "Phone" => {390, 844}, "Tablet" => {1024, 768}, "HD" => {1920, 1080}}
     getter active_reference : String?
     getter selected : String?
     @pending : String?
@@ -24,18 +23,29 @@ module Garnet::Editor
     @notice = ""
     @collapsed = Set(String).new
     @error = false
+    @pending_field : Proc(Nil)?
+    @invalid_field = false
     @library : Entity
     @properties : Entity
     @tools : Entity = H.row(wrap: true)
     @footer : Entity = H.row
     getter canvas : UICanvas
+    getter comparison : UICanvas
+    @compare : String?
+    @rotated = false
+    @density = 1
 
     def initialize
       @library = scroll
       @properties = scroll
-      @canvas = UICanvas.new(->(id : String) { select_node(id) }, ->(id : String, w : Int32, h : Int32) {
-        edit({op: "set_style", id: id, values: {width: w, height: h}})
+      @canvas = UICanvas.new(->(id : String) { select_node(id) }, ->(id : String, values : Hash(String, JSON::Any)) {
+        if @local_size
+          patch_variant(id, "sizes", @device.downcase, values)
+        else
+          edit({op: "set_style", id: id, values: values})
+        end
       })
+      @comparison = UICanvas.new(->(id : String) { select_node(id) }, ->(_id : String, _values : Hash(String, JSON::Any)) { nil }, reference: true)
     end
 
     def setup : Nil
@@ -57,7 +67,12 @@ module Garnet::Editor
       @docks.try { |existing| return existing.entity }
       center = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, gap: 6_f32, padding: 6_f32)))
       center << @tools
-      center << @canvas.entity
+      center << @review_panel
+      pair = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1, basis: 0, min_height: 0, min_width: 0, gap: 6)))
+      pair << @canvas.entity
+      @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
+      pair << @comparison.entity
+      center << pair
       center << @footer
       panels = [
         U::DockPanel.new(:library, U::Label.new("Hierarchy", context.font, 14_f32), @library),
@@ -93,7 +108,9 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      flush_field
       @canvas.close
+      @comparison.close
       @mounted = nil
     end
 
@@ -103,15 +120,23 @@ module Garnet::Editor
     end
 
     def open_asset(reference : String) : Bool
+      flush_field
       session = context.session || return false
       entry = session.database.entry?(reference) || return false
       return false unless entry.kind.in?("ui", "theme")
       file = session.document(entry.reference)
+      @component = nil
       @active_reference = file.reference
       @selected = file.document.tree["root"]?.try(&.["id"].as_s)
       @canvas.fit
+      @state = "normal"
+      @tokens = nil
       @samples.clear
       @collapsed.clear
+      @locked.clear
+      @multi.clear
+      @list = nil
+      @library_key = nil
       @canvas.toggle_test if @canvas.testing?
       @mounted = @seen = nil
       note("")
@@ -150,7 +175,15 @@ module Garnet::Editor
       context.session.try(&.open_document?(ref))
     end
 
+    private def flush_field
+      apply = @pending_field
+      @pending_field = nil
+      apply.try(&.call)
+    end
+
     def save : Bool
+      flush_field
+      return true if @invalid_field
       if file = current
         file.save
         note("Saved #{File.basename(file.path)}")
@@ -187,38 +220,80 @@ module Garnet::Editor
       parts = [file.reference]
       value = file.document.tree
       if selection
-        node = value["root"]?.try { |root| UIDocument.find(root, @selected) } || raise ArgumentError.new("Select a widget first")
+        node = working_tree(value)["root"]?.try { |root| UIDocument.find(root, @selected) } || raise ArgumentError.new("Select a widget first")
         value = node
+        @component.try { |name| parts << name }
         parts << node["id"].as_s
       end
       ModeAttachment.new(parts.last, value.to_json, source_path: file.path, target: ModeAttachment.link("ui", parts))
     end
 
     def reveal_reference(parts : Array(String)) : Bool
-      return false unless parts.size.in?(1..2)
-      if id = parts[1]?
-        session = context.session || return false
-        return false unless session.database.entry?(parts.first).try(&.kind) == "ui"
-        return false unless UIDocument.find(session.document(parts.first).document.tree["root"], id)
-      end
+      return false unless parts.size.in?(1..3)
+      component = parts[1] if parts.size == 3
+      id = parts.last if parts.size > 1
+      return false if id && !reference_exists?(parts.first, component, id)
       return false unless open_asset(parts.first)
+      open_source(component) if component
       select_node(id) if id
       true
     rescue SceneData::Error | IO::Error
       false
     end
 
+    private def reference_exists?(ref, component, id)
+      session = context.session || return false
+      return false unless session.database.entry?(ref).try(&.kind) == "ui"
+      data = session.document(ref).document.tree
+      if component
+        data = data["components"]?.try(&.[component]?) || return false
+      end
+      !!UIDocument.find(data["root"], id)
+    end
+
     private def select_node(id : String) : Nil
+      @multi.clear
       @selected = id
+      if id.includes?("/") && (file = current)
+        root = working_tree(file.document.tree)["root"]
+        @selected = id.split('/').first unless UIDocument.find(root, id)
+      end
+      @state = "normal"
+      @tokens = nil
       note("")
     end
 
     private def edit(operation) : Nil
       file = current || return
-      file.document.apply_json([JSON.parse(operation.to_json)])
+      op = JSON.parse(operation.to_json)
+      if op["op"].as_s == "set_style" && @multi.size > 1 && op["id"].as_s == @selected
+        ops = @multi.map { |id| JSON::Any.new(op.as_h.merge({"id" => JSON::Any.new(id)})) }
+        apply_edits(file, ops)
+      else
+        apply_edits(file, [op])
+      end
       note("")
     rescue error
       problem(error)
+    end
+
+    private def apply_edits(file, ops)
+      ops.each do |op|
+        %w[id parent].each do |key|
+          if (id = op[key]?.try(&.as_s)) && @locked.includes?(id)
+            raise ArgumentError.new("Unlock #{id} to edit it")
+          end
+        end
+      end
+      if @component
+        source = file.document.tree
+        doc = UIDocument.new("ui", working_tree(source))
+        doc.apply_json(ops)
+        source["components"][@component.as(String)].as_h["root"] = doc.tree["root"]
+        replace_screen(file, source)
+      else
+        file.document.apply_json(ops)
+      end
     end
 
     private def problem(error)
@@ -228,6 +303,7 @@ module Garnet::Editor
 
     private def note(message, error = false) : Nil
       @notice = message
+      @invalid_field = false unless error
       @error = error
       @seen = nil
     end
@@ -250,25 +326,31 @@ module Garnet::Editor
       session = context.session
       database = session.try(&.database)
       choose_asset(session)
+      @canvas.advance
       file = current
       doc = file.try(&.document)
-      stamp = {doc.try(&.object_id), doc.try(&.revision), database.try(&.object_id), @samples}.hash
-      key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, file.try(&.dirty?), @canvas.action}.hash
+      env = {doc.try(&.object_id), database.try(&.object_id), @samples, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      stamp = {env, doc.try(&.revision)}.hash
+      key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action}.hash
       return if key == @seen
       @seen = key
-      data = doc.try(&.tree)
+      data = doc.try { |document| working_tree(document.tree) }
       screen = data.try(&.["root"]?)
       if screen && !UIDocument.find(screen, @selected)
+        @multi.clear
         @selected = screen["id"].as_s
       end
-      @canvas.selected = @selected
-      [@library, @properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
+      @comparison.selected = @canvas.selected = @selected
+      [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp
-        preview(data)
+        preview(data) unless update_caption(doc, env)
+        @environment = env
+        @revision = doc.try(&.revision)
       end
-      library(database, screen)
+      refresh_library(database, screen, file)
       toolbar(file)
+      review_controls
       if screen && data
         inspector(screen, data)
       elsif data
@@ -284,6 +366,40 @@ module Garnet::Editor
       @footer.children.to_a.each &.kill!
       status(current)
       context.report(error)
+    end
+
+    @environment : UInt64?
+    @revision : UInt64?
+
+    private def update_caption(doc, env)
+      return false if @component || @environment != env
+      return false unless doc.is_a?(UIDocument)
+      return false unless @revision == doc.revision.to_i64 - 1
+      patch = doc.caption_patch || return false
+      return false if @compare && !@comparison.patch_caption(*patch)
+      @canvas.patch_caption(*patch)
+    end
+
+    private def refresh_library(database, screen, file)
+      structure = file.try(&.document.as?(UIDocument)).try(&.structure_revision)
+      key = {database.try(&.object_id), @active_reference, @component, structure, file.try(&.dirty?), @group, @search,
+             @layers_filter, @collapsed, @selected, @multi, @locked}.hash
+      return if @library_key == key
+      @layer_scroll = @list.try(&.[U::Scroll].position.offset) || 0_f32
+      @list = nil
+      @library.children.to_a.each(&.kill!)
+      library(database, screen)
+      @library_key = key
+    end
+
+    private def preview_interaction(data)
+      if data && !@canvas.testing? && @state != "normal" && (node = UIDocument.find(data["root"], @selected))
+        if patch = node["states"]?.try(&.[@state]?)
+          base = node["style"]?.try(&.as_h) || {} of String => JSON::Any
+          node.as_h["style"] = JSON::Any.new(base.merge(patch.as_h))
+          node.as_h.delete("states")
+        end
+      end
     end
 
     private def preview(data)
@@ -304,9 +420,17 @@ module Garnet::Editor
                                                                   ]}}.to_json)
       end
       @theme = theme
-      @canvas.mount(data, theme, context.font, @samples)
+      preview_interaction(data)
+      @canvas.mount(data, theme, context, @samples, @device)
+      if other = @compare
+        @comparison.safe_area = @canvas.safe_area?
+        @comparison.expanded_text = @canvas.expanded_text?
+        @comparison.reduced_motion = @canvas.reduced_motion?
+        @comparison.mount(data, theme, context, @samples, other)
+      end
     rescue error
-      @canvas.mount(nil, U::Theme.dark, context.font, @samples)
+      @comparison.close
+      @canvas.mount(nil, U::Theme.dark, context, @samples, @device)
       @notice = error.message || "Preview unavailable"
       @error = true
       context.report(error)
@@ -315,3 +439,11 @@ module Garnet::Editor
 end
 
 require "./ui_panels"
+
+require "./ui_library"
+require "./ui_inspector"
+require "./ui_components"
+
+require "./ui_audit"
+require "./ui_styles"
+require "./ui_routes"
