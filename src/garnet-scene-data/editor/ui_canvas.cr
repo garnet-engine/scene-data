@@ -1,0 +1,239 @@
+require "./ui_document"
+
+module Garnet::Editor
+  # A separate UI root keeps game layout units, focus and pointer capture
+  # independent of Workshop. Both picking and outlines use its actual frame.
+  class UICanvas
+    include UI::KeyInputHandler
+
+    private alias V = Garnet::Vector
+    private alias U = Garnet::UI
+    private alias L = Garnet::Layout
+    private alias Point = Tuple(Float32, Float32)
+    private ACCENT = Color.hex(0xf6b47c)
+    private GUIDE  = Color.hex(0x62cacf)
+    getter entity : Entity
+    getter? testing = false
+    getter? guides = false
+    getter frame : U::Frame?
+    getter action : String?
+    property selected : String?
+    @root : U::Root?
+    @router = U::Router.new
+    @width = 960_f32
+    @height = 540_f32
+    @scale = 1_f32
+    @zoom = 1_f32
+    @offset = {0_f32, 0_f32}
+    @pan = {0_f32, 0_f32}
+    @pan_start : Point?
+    @resize : L::Rect?
+    @size : Point?
+    @press : Point?
+
+    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Int32, Int32, Nil))
+      @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
+        min_height: 0_f32, min_width: 0_f32), background: Color.hex(0x15191e), clip: true))
+      @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
+      @entity << U::Semantics.new(:image, "UI canvas", test_id: "ui-canvas")
+      @entity << U::Interactive.new
+      @entity << U::KeyInputHost.new(self)
+      input = @entity[U::Interactive].state
+      input.on(:pointer_down, button: nil) do |event|
+        if p = event.local_position
+          if event.button.middle? || event.modifiers.alt?
+            @pan_start = {p[0] - @pan[0], p[1] - @pan[1]}
+          elsif event.button.left?
+            press(p)
+          end
+        end
+      end
+      input.on(:pointer_move, button: nil) { |event| event.local_position.try { |point| move(point) } }
+      input.on(:pointer_up, button: nil) { |event| event.defer { release } }
+      input.on(:pointer_cancel, button: nil) { |_| @router.blur; cancel }
+      @entity << U::WheelHandler.event do |wheel|
+        if testing?
+          @router.wheel(*@cursor, wheel.delta_y, wheel.delta_x)
+          layout
+        else
+          zoom(wheel.delta_y.positive? ? 1.1_f32 : 0.91_f32)
+        end
+        {wheel.delta_x, wheel.delta_y}
+      end
+    end
+
+    @cursor = {0_f32, 0_f32}
+
+    def close
+      cancel
+      @router.close
+      @root.try(&.close)
+      @root = nil
+      @frame = nil
+      @action = nil
+    end
+
+    def mount(tree : JSON::Any?, theme : U::Theme, font : Text::FontFamily, samples : Hash(String, String))
+      close
+      @router = U::Router.new
+      return unless tree
+      values = samples.transform_values { |value| U::ComputedTarget(String).new { value }.as(U::Target(String)) }
+      ctx = U::Declarative::MountContext.new(font, theme, values: values,
+        on_action: ->(id : String) { @action = id; nil })
+      node, _scope = U::Declarative::Document.from_any(tree).instantiate(ctx)
+      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start), clip: true))
+      host << node
+      @root = U::Root.new(host, theme)
+      layout
+    end
+
+    def device(width, height)
+      @width, @height = width.to_f32, height.to_f32
+      fit
+      layout
+    end
+
+    def fit
+      @zoom = 1_f32
+      @pan = {0_f32, 0_f32}
+    end
+
+    def zoom(factor)
+      @zoom = (@zoom * factor).clamp(0.25_f32, 6_f32)
+    end
+
+    @viewport = {0_f32, 0_f32}
+
+    def frame_selection
+      box = selection || return
+      width, height = @viewport
+      return if width <= 32 || height <= 32 || box.width <= 0 || box.height <= 0
+      scale = {(width - 32) / @width, (height - 32) / @height}.min
+      @zoom = ({width / box.width, height / box.height}.min * 0.78_f32 / scale).clamp(0.25_f32, 6_f32)
+      @pan = {((@width - box.width) / 2 - box.x) * scale * @zoom, ((@height - box.height) / 2 - box.y) * scale * @zoom}
+    end
+
+    def toggle_guides
+      @guides = !@guides
+    end
+
+    def toggle_test
+      cancel
+      @router.blur
+      @testing = !@testing
+      layout
+      @action = nil
+    end
+
+    private def layout
+      return unless root = @root
+      frame = root.layout(@width, @height)
+      @router.present(frame)
+      @frame = frame
+    end
+
+    def handle_key(stroke : U::KeyStroke) : Bool
+      return false if stroke.release? || stroke.primary?
+      return false unless testing?
+      case stroke.key
+      when .left?           then @router.navigate(:left)
+      when .right?          then @router.navigate(:right)
+      when .up?             then @router.navigate(:up)
+      when .down?           then @router.navigate(:down)
+      when .tab?            then return false unless @router.tab(reverse: stroke.shift?)
+      when .enter?, .space? then @router.activate
+      when .escape?         then toggle_test
+      else                       return false
+      end
+      layout
+      true
+    end
+
+    private def local(point)
+      {(point[0] - @offset[0]) / @scale, (point[1] - @offset[1]) / @scale}
+    end
+
+    private def selection
+      @frame.try(&.elements.find { |entry| entry[1] == @selected }).try(&.[3])
+    end
+
+    private def press(point)
+      return unless frame = @frame
+      x, y = @cursor = local(point)
+      if testing?
+        @router.move(x, y)
+        @router.down
+        layout
+      elsif (box = selection) && (x - box.x - box.width).abs * @scale < 7 && (y - box.y - box.height).abs * @scale < 7
+        @resize = box
+        @press = {x, y}
+      elsif x.in?(0_f32..@width) && y.in?(0_f32..@height)
+        target = frame.elements.reverse_each.find do |entry|
+          rect = entry[3]
+          x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height
+        end
+        @select.call(target[1]) if target
+      end
+    end
+
+    private def move(point)
+      @cursor = local(point)
+      if start = @pan_start
+        @pan = {point[0] - start[0], point[1] - start[1]}
+      elsif testing?
+        @router.move(*@cursor)
+        layout
+      elsif (box = @resize) && (origin = @press)
+        @size = {snap(box.width + @cursor[0] - origin[0]), snap(box.height + @cursor[1] - origin[1])}
+      end
+    end
+
+    private def snap(value)
+      (guides? ? (value / 8).round * 8 : value.round).clamp(1_f32, 16384_f32)
+    end
+
+    private def release
+      if testing? && !@pan_start
+        @router.up
+        layout
+      elsif (size = @size) && (id = selected)
+        @commit.call(id, size[0].to_i, size[1].to_i)
+      end
+      cancel
+    end
+
+    private def cancel
+      @pan_start = @size = @press = nil
+      @resize = nil
+    end
+
+    private def paint(canvas, width, height)
+      return unless (frame = @frame) && width > 32 && height > 32
+      @viewport = {width, height}
+      @scale = {(width - 32) / @width, (height - 32) / @height}.min * @zoom
+      x = (width - @width * @scale) / 2 + @pan[0]
+      y = (height - @height * @scale) / 2 + @pan[1]
+      @offset = {x, y}
+      bounds = V::Path.rect(x, y, @width * @scale, @height * @scale)
+      canvas.fill(bounds, Color.hex(0x292f37))
+      canvas.save do
+        canvas.translate(x, y)
+        canvas.scale(@scale, @scale)
+        canvas.draw(frame.drawing)
+      end
+      canvas.stroke(bounds, Color.hex(0x485260), V::Stroke.new(width: 1))
+      return if testing?
+      if guides?
+        frame.elements.each do |entry|
+          r = entry[3]
+          canvas.stroke(V::Path.rect(x + r.x * @scale, y + r.y * @scale, r.width * @scale, r.height * @scale), GUIDE, V::Stroke.new(width: 1))
+        end
+      end
+      return unless box = selection
+      w, h = @size || {box.width, box.height}
+      left, top = x + box.x * @scale, y + box.y * @scale
+      canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
+      canvas.fill(V::Path.rect(left + w * @scale - 4, top + h * @scale - 4, 8, 8), ACCENT)
+    end
+  end
+end

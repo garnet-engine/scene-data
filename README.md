@@ -727,6 +727,41 @@ while the dock shows and refreshed about once a second or on **Sample**.
 Backends that cannot measure them (OpenGL) show "GPU pass timings:
 unavailable on this backend".
 
+### UI Builder
+
+Open **UI Builder** in Workshop or choose **Open in UI Builder** on a
+screen or theme in Assets. Enter a file stem and choose **+ Screen** or
+**+ Theme**. Leaving the name empty generates a unique one. New assets
+live under the project asset root in `ui/`. Save other dirty documents
+before adding assets because creation refreshes the project.
+
+- Click a widget in the palette or drag it onto a container in Layers.
+  Drag a layer onto another container to reparent it. Up and Down reorder
+  siblings. Copy and Paste clone a branch with new IDs.
+- Pick a widget on the canvas or in Layers. Drag its bottom-right handle
+  for a fixed size. Guides show layout bounds and snap resizing to eight
+  units. Alt-drag pans, the wheel zooms and the frame button centers the
+  selected widget. Switch between phone, tablet, desktop and HD previews.
+- Press Enter to commit an inspector field. Clear an optional field and
+  press Enter to reset it. Sizes accept points or percentages. Colors
+  accept tokens such as `primary` or `#RRGGBBAA`. Set spacing, radius and
+  typography tokens in the theme asset, then select it under Screen theme.
+- Bind a caption to a named string target. Sample values only affect the
+  preview. Give a button an action and select **Test**. Click the canvas,
+  navigate with Tab or arrows and activate with Enter or Space. The footer
+  reports the action. The preview never calls gameplay handlers.
+- Save, undo and redo use the current UI document. In the game, instantiate
+  the same `UI::Declarative::Document` with the chosen theme, fonts, values,
+  localization messages and action callback in `UI::Declarative::MountContext`.
+  The preview uses the authored fallback text for localization keys.
+
+The Workshop document plugin registers `ui` and `theme` with the existing
+document tools. Screen operations are `add_node`, `move_node`, `remove_node`,
+`update_node`, `set_style` and `set_theme`. Moves use a destination parent
+and optional zero-based index after removal. Updates and styles take a
+`values` object where null clears a field. Theme edits use `set_base` and
+`set_token`. Both kinds support `replace_document` and revision guards.
+
 ### Modes, plugins and commands
 
 The editor is assembled from **modes**, the workspaces in the top bar, and
