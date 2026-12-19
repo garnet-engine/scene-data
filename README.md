@@ -738,12 +738,13 @@ before adding assets because creation refreshes the project.
 - Click a widget in the palette or drag it onto a container in Layers.
   Drag a layer onto another container to reparent it. Up and Down reorder
   siblings. Copy and Paste clone a branch with new IDs.
-- Pick a widget on the canvas or in Layers. Drag its bottom-right handle
-  for a fixed size. Guides show layout bounds and snap resizing to eight
+- Pick a widget on the canvas or in Layers. Drag the right or bottom handle
+  to change one dimension, or the corner to change both. Resizing keeps
+  percentage units. Untouched dimensions retain their original constraints. Guides show layout bounds and snap resizing to eight
   units. Alt-drag pans, the wheel zooms and the frame button centers the
   selected widget. Switch between phone, tablet, desktop and HD previews.
-- Press Enter to commit an inspector field. Clear an optional field and
-  press Enter to reset it. Sizes accept points or percentages. Colors
+- Inspector fields apply on Enter, focus loss or Save. Clear an optional
+  field to reset it. Sizes accept points or percentages. Colors
   accept tokens such as `primary` or `#RRGGBBAA`. Set spacing, radius and
   typography tokens in the theme asset, then select it under Screen theme.
 - Bind a caption to a named string target. Sample values only affect the

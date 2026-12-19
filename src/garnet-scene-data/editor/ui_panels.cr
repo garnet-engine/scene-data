@@ -34,7 +34,7 @@ module Garnet::Editor
       hint = if @canvas.testing?
                @canvas.action.try { |id| "Action · #{id}" } || "Click the canvas to test navigation"
              elsif file
-               "Alt-drag to pan · Drag corner to resize"
+               "Alt-drag to pan · Drag handles to resize"
              else
                "Create a screen or theme to begin"
              end
@@ -194,7 +194,26 @@ module Garnet::Editor
         chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
         line << chip
       end
-      _, editor = H.text_input(context.font, value.to_s, grow: 1_f32, name: name, test_id: "ui-field:#{key}", &apply)
+      text = value.to_s
+      input, editor = H.text_input(context.font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}") { |_| flush_field }
+      editor << U::FocusId.new("ui-field:#{key}")
+      owner = @active_reference
+      commit = -> {
+        current_text = input.buffer.text
+        if text != current_text && owner == @active_reference
+          @error = false
+          apply.call(current_text)
+          @invalid_field = @error
+          text = current_text unless @error
+        end
+        nil
+      }
+      state = editor[U::Interactive].state
+      state.on(:focus) { |_| @pending_field = commit }
+      state.on(:blur) do |event|
+        @pending_field = nil if @pending_field == commit
+        event.defer { commit.call }
+      end
       line << editor
       @properties << line
     end
@@ -213,7 +232,7 @@ module Garnet::Editor
       id = node["id"].as_s
       type = node["type"].as_s
       heading(@properties, type.tr("_", " ").capitalize)
-      @properties << H.text_label(context.font, "Enter to apply · Clear to reset", muted: true, size: 11_f32)
+      @properties << H.text_label(context.font, "Clear a field to restore its default", muted: true, size: 11_f32)
       commands(root, node, id)
       field("Widget ID", id, "id") do |value|
         edit({op: "update_node", id: id, values: {id: value}})

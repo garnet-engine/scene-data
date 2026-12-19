@@ -28,10 +28,12 @@ module Garnet::Editor
     @pan = {0_f32, 0_f32}
     @pan_start : Point?
     @resize : L::Rect?
+    @horizontal = false
+    @vertical = false
     @size : Point?
     @press : Point?
 
-    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Int32, Int32, Nil))
+    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil))
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
         min_height: 0_f32, min_width: 0_f32), background: Color.hex(0x15191e), clip: true))
       @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
@@ -142,11 +144,15 @@ module Garnet::Editor
       when .down?           then @router.navigate(:down)
       when .tab?            then return false unless @router.tab(reverse: stroke.shift?)
       when .enter?, .space? then @router.activate
-      when .escape?         then toggle_test
+      when .escape?         then back_or_exit
       else                       return false
       end
       layout
       true
+    end
+
+    private def back_or_exit
+      toggle_test unless @router.escape
     end
 
     private def local(point)
@@ -164,7 +170,7 @@ module Garnet::Editor
         @router.move(x, y)
         @router.down
         layout
-      elsif (box = selection) && (x - box.x - box.width).abs * @scale < 7 && (y - box.y - box.height).abs * @scale < 7
+      elsif (box = selection) && handle?(box, x, y)
         @resize = box
         @press = {x, y}
       elsif x.in?(0_f32..@width) && y.in?(0_f32..@height)
@@ -176,6 +182,14 @@ module Garnet::Editor
       end
     end
 
+    private def handle?(box, x, y)
+      right = (box.x + box.width - x).abs * @scale < 7
+      bottom = (box.y + box.height - y).abs * @scale < 7
+      @horizontal = right && (bottom || (box.y + box.height / 2 - y).abs * @scale < 7)
+      @vertical = bottom && (right || (box.x + box.width / 2 - x).abs * @scale < 7)
+      @horizontal || @vertical
+    end
+
     private def move(point)
       @cursor = local(point)
       if start = @pan_start
@@ -184,7 +198,10 @@ module Garnet::Editor
         @router.move(*@cursor)
         layout
       elsif (box = @resize) && (origin = @press)
-        @size = {snap(box.width + @cursor[0] - origin[0]), snap(box.height + @cursor[1] - origin[1])}
+        dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
+        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width + dx) : box.width
+        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height + dy) : box.height
+        @size = {w, h}
       end
     end
 
@@ -197,9 +214,41 @@ module Garnet::Editor
         @router.up
         layout
       elsif (size = @size) && (id = selected)
-        @commit.call(id, size[0].to_i, size[1].to_i)
+        commit_resize(id, size)
       end
       cancel
+    end
+
+    private def commit_resize(id, size)
+      frame = @frame || return
+      box = @resize || return
+      entry = frame.elements.find { |row| row[1] == id } || return
+      node = entry[0]
+      layout = node[U::Style].layout
+      changes = {} of String => JSON::Any
+      changes["width"] = length(node, layout.width, size[0], true, frame) if size[0] != box.width
+      changes["height"] = length(node, layout.height, size[1], false, frame) if size[1] != box.height
+      @commit.call(id, changes) unless changes.empty?
+    end
+
+    private def length(node, length, value, horizontal, frame)
+      return JSON::Any.new(value.to_i64) unless length.try(&.percent?)
+      # Detached preview nodes have no ECS World parent. Use the authored
+      # tree in this frame and the device viewport for its outermost node.
+      parent = frame.elements.find(&.[0].children.includes?(node)).try(&.[0])
+      span = parent ? content_span(parent, frame.box(parent), horizontal) : (horizontal ? @width : @height)
+      return JSON::Any.new("#{length.try(&.value)}%") unless span > 0
+      JSON::Any.new("#{(value * 100 / span).round(3)}%")
+    end
+
+    private def content_span(parent, bounds, horizontal)
+      style = parent[U::Style].layout
+      span = if horizontal
+               bounds.width - (style.padding_left || style.padding) - (style.padding_right || style.padding)
+             else
+               bounds.height - (style.padding_top || style.padding) - (style.padding_bottom || style.padding)
+             end
+      span - 2 * style.border
     end
 
     private def cancel
@@ -233,7 +282,9 @@ module Garnet::Editor
       w, h = @size || {box.width, box.height}
       left, top = x + box.x * @scale, y + box.y * @scale
       canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
-      canvas.fill(V::Path.rect(left + w * @scale - 4, top + h * @scale - 4, 8, 8), ACCENT)
+      { {1_f32, 1_f32}, {1_f32, 0.5_f32}, {0.5_f32, 1_f32} }.each do |horizontal, vertical|
+        canvas.fill(V::Path.rect(left + w * @scale * horizontal - 4, top + h * @scale * vertical - 4, 8, 8), ACCENT)
+      end
     end
   end
 end

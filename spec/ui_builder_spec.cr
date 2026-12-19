@@ -63,6 +63,50 @@ describe Garnet::Editor::UIDocument do
 end
 
 describe Garnet::Editor::UIBuilder do
+  it "saves pending inspector edits and preserves units on a single-axis resize" do
+    builder_project do |ws, session, mode|
+      driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      driver.click(test_id: "ui-new")
+      deadline = Time.instant + 8.seconds
+      until mode.active_reference || Time.instant > deadline
+        ws.frame(1280_f32, 820_f32)
+        sleep 10.milliseconds
+      end
+      ref = mode.active_reference || fail("Screen did not import")
+      assets = driver.refresh.accessibility.find!(&.test_id.==("ui-asset:#{ref}"))
+      assets.bounds.height.should be <= 32_f32
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.selected.should eq("button")
+      doc = session.document(ref).document
+      driver.click(test_id: "ui-field:bind")
+      driver.type("skill").should be_true
+      driver.click(test_id: "ui-save")
+      mode.refresh
+      saved = JSON.parse(File.read(session.document(ref).path))
+      saved["root"]["children"][0]["bind"]?.should eq("skill")
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"button","values":{"width":"50%","height":"20%"}}))])
+      ws.frame(1280_f32, 820_f32)
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      preview = mode.canvas.frame || fail("Missing canvas frame")
+      box = preview.elements.find! { |item| item[1] == "button" }[3]
+      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
+      x = canvas.x + canvas.width/2 + (box.x + box.width - 480) * scale
+      y = canvas.y + canvas.height/2 + (box.y + box.height - 270) * scale
+      driver.router.move(x, y)
+      driver.router.down
+      driver.router.move(x + 30_f32, y)
+      driver.router.up
+      mode.refresh
+      style = doc.tree["root"]["children"][0]["style"]
+      style["width"].as_s.ends_with?("%").should be_true
+      style["width"].as_s.rchop('%').to_f.should be > 50.0
+      style["height"].as_s.should eq("20%")
+      mode.history(true)
+      doc.tree["root"]["children"][0]["style"]["width"].as_s.should eq("50%")
+    end
+  end
+
   it "authors through Workshop, tests scaled clicks, undoes and reloads the game document" do
     builder_project do |ws, session, mode|
       driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)

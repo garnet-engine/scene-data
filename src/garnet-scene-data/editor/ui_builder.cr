@@ -24,6 +24,8 @@ module Garnet::Editor
     @notice = ""
     @collapsed = Set(String).new
     @error = false
+    @pending_field : Proc(Nil)?
+    @invalid_field = false
     @library : Entity
     @properties : Entity
     @tools : Entity = H.row(wrap: true)
@@ -33,8 +35,8 @@ module Garnet::Editor
     def initialize
       @library = scroll
       @properties = scroll
-      @canvas = UICanvas.new(->(id : String) { select_node(id) }, ->(id : String, w : Int32, h : Int32) {
-        edit({op: "set_style", id: id, values: {width: w, height: h}})
+      @canvas = UICanvas.new(->(id : String) { select_node(id) }, ->(id : String, values : Hash(String, JSON::Any)) {
+        edit({op: "set_style", id: id, values: values})
       })
     end
 
@@ -93,6 +95,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      flush_field
       @canvas.close
       @mounted = nil
     end
@@ -103,6 +106,7 @@ module Garnet::Editor
     end
 
     def open_asset(reference : String) : Bool
+      flush_field
       session = context.session || return false
       entry = session.database.entry?(reference) || return false
       return false unless entry.kind.in?("ui", "theme")
@@ -150,7 +154,15 @@ module Garnet::Editor
       context.session.try(&.open_document?(ref))
     end
 
+    private def flush_field
+      apply = @pending_field
+      @pending_field = nil
+      apply.try(&.call)
+    end
+
     def save : Bool
+      flush_field
+      return true if @invalid_field
       if file = current
         file.save
         note("Saved #{File.basename(file.path)}")
@@ -228,6 +240,7 @@ module Garnet::Editor
 
     private def note(message, error = false) : Nil
       @notice = message
+      @invalid_field = false unless error
       @error = error
       @seen = nil
     end
