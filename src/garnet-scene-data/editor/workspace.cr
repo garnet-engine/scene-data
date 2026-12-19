@@ -2712,6 +2712,12 @@ class Garnet::Editor::Workspace
         property.reset
       end
     end
+    if viewport.game && @registry.live_readable?(type)
+      traced = @property_trace.try(&.path) == "#{id}/#{type}.#{info.key}"
+      row << button(traced ? "Stop" : "Trace", marked: traced, variant: :quiet, test_id: "trace:#{type}.#{info.key}") do
+        traced ? stop_property_trace : trace_property(id, type, info.key)
+      end
+    end
     row << Garnet::Name.new(Workspace.field_element(id, type, info.key))
     section << holder
     extra_rows.each { |extra| section << extra }

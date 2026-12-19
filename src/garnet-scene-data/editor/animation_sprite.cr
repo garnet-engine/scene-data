@@ -14,6 +14,7 @@ module Garnet::Editor
         direction_fields(card, font, sheet, cb)
         compare_directions(card, sheet, cb.preview, time) if sheet.directions.size > 1
         onion_view(card, font, sheet, pose, cb)
+        attachment_fields(card, font, sheet, pose, cb)
         frame_fields(card, font, sheet, pose, cb)
       end
     end
@@ -198,6 +199,9 @@ module Garnet::Editor
       end
       pose.frame.anchors.each_key do |name|
         if point = pose.anchor(name)
+          if pose.attachments.has_value?(name)
+            canvas.stroke(Garnet::Vector::Path.circle(point[0]*w, point[1]*h, 6), ACCENT, Garnet::Vector::Stroke.new(width: 1.5))
+          end
           canvas.fill(Garnet::Vector::Path.circle(point[0]*w, point[1]*h, 3), ACTIVE_GRN)
         end
       end
@@ -288,6 +292,62 @@ module Garnet::Editor
       line << text_label(font, "Row", muted: true)
       line << number_box(font, dir.row.to_f64, "anim-sprite-row") { |v| save.call(dir.copy_with(row: v.clamp(0, sheet.rows - 1).to_i)) }
       line << action_button(font, "Mirror", marked: dir.mirror, test_id: "anim-mirror") { save.call(dir.copy_with(mirror: !dir.mirror)) }
+      card << line
+    end
+
+    private def prop_picker(card, font, input, cb)
+      card << action_button(font, "Choose scene prop…", variant: :quiet, test_id: "anim-pick-prop") do
+        cb.preview.prop_query = cb.preview.prop_query ? nil : ""
+        cb.on_param_changed.call
+      end
+      query = cb.preview.prop_query || return
+      card << input_field(font, query, placeholder: "Filter nodes…", width: 168_f32) do |text|
+        cb.preview.prop_query = text.strip.downcase
+        cb.on_param_changed.call
+      end
+      candidates = cb.prop_targets.call(query)
+      candidates.first(6).each do |id|
+        card << action_button(font, id, variant: :quiet, test_id: "anim-prop:#{id}") do
+          input.buffer.replace_all("@#{id}")
+        end
+      end
+      card << text_label(font, "Filter #{candidates.size} matching nodes", muted: true) if candidates.size > 6
+    end
+
+    private def attachment_fields(card, font, sheet, pose, cb)
+      return if pose.frame.anchors.empty? && sheet.attachments.empty?
+      card << text_label(font, "Attachments", color: ACCENT)
+      sheet.attachments.each do |key, name|
+        line = row
+        missing = sheet.frames.count { |frame| !frame.anchors.has_key?(name) }
+        line << flex_label(font, key)
+        line << text_label(font, name, color: ACTIVE_GRN)
+        line << text_label(font, "#{missing} gaps", color: Garnet::Color.hex(0xf57c73)) if missing > 0
+        line << icon_button(AnimationIcons::CLOSE_X, "Detach #{key}", size: 22_f32) do
+          edited = A::SpriteSequence.from_json(sheet.to_json)
+          edited.attachments.delete(key)
+          store_sheet(cb, edited)
+        end
+        card << line
+      end
+      target = cb.preview.binding_node.try { |id| "@#{id}" } || ""
+      input, field = text_input(font, target, width: 174_f32, name: "@scene ID or rig endpoint", test_id: "anim-prop") { }
+      prop_picker(card, font, input, cb)
+      card << text_label(font, "@scene ID or rig endpoint", muted: true)
+      card << field
+      line = row(wrap: true)
+      pose.frame.anchors.each_key do |name|
+        line << action_button(font, "Bind to #{name}", test_id: "anim-attach:#{name}") do
+          key = input.buffer.text.strip
+          if key.empty? || key == "@"
+            cb.report.call(ArgumentError.new("Choose a scene ID or endpoint"))
+            next
+          end
+          edited = A::SpriteSequence.from_json(sheet.to_json)
+          edited.attachments[key] = name
+          store_sheet(cb, edited)
+        end
+      end
       card << line
     end
 

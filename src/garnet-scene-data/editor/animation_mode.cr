@@ -292,6 +292,9 @@ module Garnet::Editor
       @graph_editor.try(&.selection.clear)
       @blend_state = nil
       @rig_mask = false
+      reset_audit
+      @preview.prop_query = nil
+      @paint_draft = nil
       @rig_joint = nil
       @rig_draft = nil
       @rig_search = ""
@@ -644,6 +647,7 @@ module Garnet::Editor
 
     private def tick_active_preview : Nil
       @preview.rig_library = context.workspace.animation_library
+      configure_rig_gizmo
       if clip_doc = active_clip_doc
         @preview.sync_bindings(context.document, clip_doc.revision, @active_reference || "") { [clip_doc.clip] }
         if recorded = @preview.tick_clip(@rig_draft || clip_doc.clip, @playhead)
@@ -768,6 +772,7 @@ module Garnet::Editor
         @ui_revision &+= 1
         return
       end
+      return if ops.size == 1 && retime_one_key(doc, mirror, ops.first)
       working = TL::Document.new(mirror.ruler, mirror.tracks, mirror.items)
       working.apply(ops)
       updated_clip = TL::ClipProjection.clip(working, doc.clip)
@@ -776,6 +781,43 @@ module Garnet::Editor
       apply_clip_operations(clip_ops)
     rescue error : Exception
       context.report(error)
+    end
+
+    # A horizontal drag on one key retimes the whole property, including
+    # all vector components. Reproject just that track so that neighboring
+    # automatic tangents are current without rebuilding every other curve.
+    private def retime_one_key(doc, mirror, edit) : Bool
+      return false unless edit.is_a?(TL::Operation::SetItem) && edit.changes.size == 1
+      time = edit.changes["time"]?.try(&.as_f?) || return false
+      return false unless @seen_clip_rev == {@active_reference || "", doc.revision}
+      item = mirror.item(edit.id)
+      ref = TL::ClipProjection.key_ref(item) || return false
+      track = doc.clip.track?(ref.path) || return false
+      return true if (time - ref.time).abs < A::PropertyClip::TIME_EPSILON
+      if track.keyframe?(time)
+        raise ArgumentError.new("A key already exists on #{ref.path} at #{time}s. Choose an empty time.")
+      end
+      offset = time - ref.time
+      op = JSON.parse({op: "move_keys", keys: [{path: ref.path, time: ref.time}], offset: offset}.to_json)
+      doc.apply_json([op], expected_revision: doc.revision)
+      refresh_retimed_track(doc.clip, mirror, ref.path, item, time)
+      @seen_clip_rev = {@active_reference || "", doc.revision}
+      @ui_revision &+= 1
+      context.workspace.refresh_toolbar
+      true
+    end
+
+    private def refresh_retimed_track(clip, mirror, path, item, time)
+      edited = clip.track?(path) || raise ArgumentError.new("Missing retimed track")
+      partial = A::PropertyClip.new("channel", clip.duration, tracks: [edited])
+      _, rows, keys = TL::ClipProjection.contents(partial)
+      affected = rows.map(&.id).to_set
+      items = mirror.items
+      items.reject! { |key| affected.includes?(key.track) }
+      mirror.replace(mirror.ruler, mirror.tracks, items.concat(keys))
+      @timeline_selection.set(@timeline_selection.ids.map do |id|
+        id == item.id ? keys.find! { |key| key.track == item.track && (key.time - time).abs < A::PropertyClip::TIME_EPSILON }.id : id
+      end)
     end
 
     private def sync_graph_canvas(graph : A::AnimationGraph) : Nil
@@ -1174,6 +1216,7 @@ module Garnet::Editor
       }.each do |(icon, tip, id_suffix, tool)|
         bar << UIHelp.icon_button(icon, tip, marked: @preview.gizmo.tool == tool, test_id: "anim-tool:#{id_suffix}") do
           @preview.gizmo_tool = tool
+          @rig_field = tool.rotate? ? "turn" : id_suffix if @clip_sub_view.skeleton?
           @ui_revision &+= 1
         end
       end
@@ -1816,6 +1859,7 @@ module Garnet::Editor
     end
 
     private def toggle_rig_mask
+      @paint_draft = nil
       @rig_mask = !@rig_mask
       @ui_revision &+= 1
       @seen_editor_key = nil
@@ -1894,6 +1938,9 @@ module Garnet::Editor
     @seen_route_selection = 0_u64
 
     private def refresh_inspector : Nil
+      # Keep the live stage and playhead moving. Rebuild editable fields
+      # from the settled time once the ruler releases pointer capture.
+      return if @playhead.scrubbing?
       scroll = @inspector_scroll || return
       file = active_file
       graph_sel = @graph_editor.try(&.selection.revision) || 0_u64
@@ -1933,6 +1980,8 @@ module Garnet::Editor
     end
 
     private def populate_inspector(scroll, font, cb)
+      audit_panel(scroll, font, cb)
+      return if @audit
       show_diagnostics(scroll, font)
       if clip_doc = active_clip_doc
         if @clip_sub_view.skeleton?
@@ -1972,7 +2021,7 @@ module Garnet::Editor
 
     private def repair_targets(scroll, font)
       clip = active_clip_doc.try(&.clip) || return
-      paths = clip.tracks.map(&.path) + clip.links.map(&.target)
+      paths = D::AnimationBinding.binding_paths(clip)
       groups = paths.compact_map { |path| D::AnimationBinding.resolve_track_path(path) }.group_by(&.[0])
       groups.each do |target, bindings|
         next unless target && target.starts_with?('@')
@@ -2238,6 +2287,9 @@ module Garnet::Editor
         jump_to: ->(time : Float64) { @playhead.time = time; @ui_revision &+= 1; nil },
         select_layer: ->select_layer(String),
         project_clips: -> { project_clip_references },
+        prop_targets: ->(query : String) {
+          context.document.nodes.select { |node| "#{node.name} #{node.id}".downcase.includes?(query) && context.document.component_types(node.id).includes?(D::Transform3D::TYPE) }.map(&.id)
+        },
         on_param_changed: -> { @ui_revision &+= 1; nil },
         on_key_pose: -> { key_current_pose; nil },
         on_key_property: ->(cid : String, fkey : String, vals : Array(Float64)) { key_component_property(cid, fkey, vals); nil },
@@ -2342,3 +2394,5 @@ module Garnet::Editor
 end
 
 require "./animation_rig"
+require "./animation_rig_viewport"
+require "./animation_audit"

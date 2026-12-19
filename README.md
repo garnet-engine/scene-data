@@ -1499,7 +1499,12 @@ operation (`operations.N`) and carry domain codes (`unknown_track`,
 #### Animation workspace
 
 Choose a model and open **Skeleton** next to Dopesheet and Curves. Select a
-named transform in the hierarchy or plot. Drag in Front, Side or Top view to
+named transform in the hierarchy, plot or directly on the preview model.
+The colored handles in the 3D viewport operate on the selected joint.
+Move along an axis or plane, drag a rotation ring or scale a local axis.
+Choose a constraint to drag its target instead. The line between the
+end effector and its IK goal turns red when they differ by more than
+0.01 world units. Cancel a drag to discard the draft. Drag in Front, Side or Top view to
 key the current tool at the playhead. Releasing a drag records one undo step.
 The plot shows the bind pose in grey. **Path** samples the selected trajectory.
 Matrix-only nodes are read-only. A single-transform model has no IK chain.
@@ -1509,9 +1514,13 @@ then edit **Pole** to choose the bend. Change Influence to release the hand.
 FABRIK uses a configurable chain length. A parent constraint accepts a joint
 name and a source-local offset. Remove a channel before replacing its solver.
 Open **Joint mask** on a graph to set influence on a joint or its whole branch.
+**Paint joint weights** uses a soft brush in the joint plot. Set weight
+(0–100%) and radius (pixels), then drag over joints. A stroke is one undo
+step. This edits animation layer influence, not vertex skin weights.
 
 Poses saved by name are local to the project in `.garnet/poses.json`. On
-another model, enter `source=target` pairs for names that differ and set the
+another model, select a destination joint in the preview and click a source
+row in Pose library, or enter `source=target` pairs. Set the
 translation scale before applying the pose. Importing a take and baking
 constraints replace joint tracks in the active clip. Both actions are undoable
 and leave the source model untouched.
@@ -2014,6 +2023,41 @@ Agents can use `control_animation` with `preview_node` and optional
 entity without seeking it or changing the sandbox. Frame indices count from
 the oldest retained update. Pause Preview before comparing indices.
 
+For clips with more than eight drivers or links, use the search field
+and page controls in each section. While dragging the ruler, the stage
+updates continuously. Editable inspector values refresh on release.
+
+### Finding and repairing animation dependencies
+
+Choose **Project dependencies** in the Animation inspector. **Used by**
+includes asset database references and controllers, nested machines and
+animation sets. Click a linked clip or controller to open it. **Compare
+with clip** summarizes key time and value edits, duration, playback,
+sprites, events, markers and drivers. Open documents take precedence over
+disk sources.
+
+**Rebind across clips** groups absolute scene IDs across the project,
+including formula inputs and sprite props. Choose the old ID, search the
+active scene for a replacement and review every affected clip. The editor
+validates required component types and checks document revisions before
+applying a single undoable transaction. The list spans scenes, so check
+for reused IDs. **Save repaired clips** saves all changes in those files
+together, including any earlier unsaved edits in those files. Nothing
+is written by the review or Apply steps.
+
+### Tracing a live property
+
+Start Scenes Preview and click **Trace** beside a readable inspector
+field. Runtime shows its latest value and the last three changes. MCP
+`get_preview` includes `property_trace` with up to 64 serialized changes.
+Use **Stop tracing** to detach. Dispatch runs serially while tracing.
+Changes are sampled at native system boundaries and between animators.
+A graph entry identifies the active mix. A clip entry can also name a
+driver and its inputs. A later physics or gameplay system can override
+that result. Identical writes and transient writes that cancel inside
+one system are invisible. Deferred commands and external changes can
+appear between systems. The trace doesn't identify source code lines.
+
 ### Animation authoring workflows
 
 * Open **+ Track** and choose the subject or search for an entity in the
@@ -2029,6 +2073,14 @@ the oldest retained update. Pause Preview before comparing indices.
   key times and transform values. In **Clip**, enter positive seconds to
   insert time at the playhead or negative seconds to cut, including cues and
   markers. Sprite timing is edited with the frame exposures.
+* On a sprite frame, add a named anchor. Choose **Choose scene prop**,
+  select a node and click **Bind to** beside its anchor name. A prop
+  uses `@scene-id` and follows the camera-facing sprite, even with
+  different parents. For gameplay rigs, type a plain endpoint such as
+  `rope` instead and sample it with `SpritePose#attachment`. The ring
+  shows bound points. Missing frames release the target and show a gap.
+  The animator uses the first 3D camera in the world for billboards,
+  while the sandbox uses its orbit camera.
 * For a packed texture, **Slice transparent gutters** replaces the sequence
   from the decoded image, preserving the source texture. Use undo to restore
   the old frames. Use grid slicing if frames touch. Set onion depth and opacity

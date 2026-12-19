@@ -20,6 +20,7 @@ module Garnet::Editor
     property tool : TransformTool
     property space : TransformSpace
     property snap : SnapSettings
+    property custom : Gizmo?
     # The handles drawn last, in view pixels.
     getter handles = [] of GizmoHandle
     @drag : GizmoDrag?
@@ -40,8 +41,13 @@ module Garnet::Editor
       @handles.clear
       @projection = projection
       context = context(stage, projection, canvas) || return
-      context.gizmo = TransformGizmo::ID
-      TransformGizmo.draw(context)
+      if custom = @custom
+        context.gizmo = custom.id
+        custom.draw.call(context)
+      else
+        context.gizmo = TransformGizmo::ID
+        TransformGizmo.draw(context)
+      end
       @handles.concat(context.handles)
     end
 
@@ -51,7 +57,11 @@ module Garnet::Editor
       projection = @projection || return false
       handle = handle_at(point) || return false
       context = context(stage, projection, nil) || return false
-      @drag = TransformGizmo.drag(context, handle.id, point)
+      @drag = if custom = @custom
+                custom.drag.call(context, handle.id, point)
+              else
+                TransformGizmo.drag(context, handle.id, point)
+              end
       dragging?
     end
 
