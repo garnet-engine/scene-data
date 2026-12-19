@@ -46,6 +46,7 @@ module Garnet::Editor
       section("Accessibility") { semantics(node) } if @multi.size <= 1
       section("Component") { component_editor(node, data) } if @multi.size <= 1
       routes
+      section("Bindings") { bindings(node, kind) } if @multi.size <= 1
       section("Shared style") { shared_style(node, data) } if @multi.size <= 1
       section("Theme") { theme_picker(data) }
       section("Inspect") { inspect_layout(node, data) }
@@ -70,7 +71,7 @@ module Garnet::Editor
       section("Content") do
         fields.each { |key| property_editor(node, key) }
         if binding = node["bind"]?.try(&.as_s)
-          field("Sample", @samples[binding]?, "sample") { |value| @samples[binding] = value }
+          sample_editor(binding, "sample")
         end
       end
     end
@@ -95,6 +96,8 @@ module Garnet::Editor
           update(node, key, values)
         end
         panel << H.text_label(context.font, "Separate entries with |", size: 11_f32, muted: true)
+      when "mask", "shape"
+        geometry_picker(node, key)
       when "source"
         ref = @active_reference
         panel << button(node["source"].as_s, "pick-image") do

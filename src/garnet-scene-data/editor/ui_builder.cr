@@ -447,3 +447,5 @@ require "./ui_components"
 require "./ui_audit"
 require "./ui_styles"
 require "./ui_routes"
+
+require "./ui_bindings"

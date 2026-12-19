@@ -334,6 +334,46 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "reuses compatible fields, edits boolean samples and resolves a maximum declared later" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"screen","children":[
+          {"type":"progress","id":"meter","bind":"hp","bind_divisor":"max","style":{"height":12}},
+          {"type":"slider","id":"health","bind":"hp","maximum":100,"value":45},
+          {"type":"slider","id":"capacity","bind":"max","maximum":100,"value":90},
+          {"type":"switch","id":"selector","bind":"active","checked":true},
+          {"type":"panel","id":"card","bind_selected":"active","style":{"height":16}},
+          {"type":"label","id":"readout","text":"Health","format":"HP {}"}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      frame = mode.canvas.frame || fail("Missing preview")
+      frame.elements.find!(&.[1].==("meter"))[0][Garnet::UI::Amount].value.should eq(0.5_f32)
+      frame.elements.find!(&.[1].==("card"))[0][Garnet::UI::Checked].checked?.should be_true
+      driver.click(test_id: "ui-node:readout")
+      mode.refresh
+      %w[Appearance Layout Content Bindings].each do |section|
+        driver.click(test_id: "ui-section:#{section}")
+        mode.refresh
+      end
+      driver.refresh.accessibility.any?(&.test_id.==("ui-use:bind:active")).should be_false
+      driver.click(test_id: "ui-use:bind:hp")
+      mode.refresh
+      doc.tree["root"]["children"][5]["bind"].as_s.should eq("hp")
+      driver.click(test_id: "ui-consumer:bind:health")
+      mode.refresh
+      mode.selected.should eq("health")
+      driver.click(test_id: "ui-node:card")
+      mode.refresh
+      revision = doc.revision
+      driver.click(test_id: "ui-data:bind_selected:Off")
+      mode.refresh
+      frame = mode.canvas.frame || fail("Missing sample")
+      frame.elements.find!(&.[1].==("card"))[0][Garnet::UI::Checked].checked?.should be_false
+      doc.revision.should eq(revision)
+    end
+  end
+
   it "traces screen routes and reports unreachable pages" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)
