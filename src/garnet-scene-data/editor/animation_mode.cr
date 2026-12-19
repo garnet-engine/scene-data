@@ -772,6 +772,7 @@ module Garnet::Editor
         @ui_revision &+= 1
         return
       end
+      return if ops.size == 1 && retime_one_key(doc, mirror, ops.first)
       working = TL::Document.new(mirror.ruler, mirror.tracks, mirror.items)
       working.apply(ops)
       updated_clip = TL::ClipProjection.clip(working, doc.clip)
@@ -780,6 +781,43 @@ module Garnet::Editor
       apply_clip_operations(clip_ops)
     rescue error : Exception
       context.report(error)
+    end
+
+    # A horizontal drag on one key retimes the whole property, including
+    # all vector components. Reproject just that track so that neighboring
+    # automatic tangents are current without rebuilding every other curve.
+    private def retime_one_key(doc, mirror, edit) : Bool
+      return false unless edit.is_a?(TL::Operation::SetItem) && edit.changes.size == 1
+      time = edit.changes["time"]?.try(&.as_f?) || return false
+      return false unless @seen_clip_rev == {@active_reference || "", doc.revision}
+      item = mirror.item(edit.id)
+      ref = TL::ClipProjection.key_ref(item) || return false
+      track = doc.clip.track?(ref.path) || return false
+      return true if (time - ref.time).abs < A::PropertyClip::TIME_EPSILON
+      if track.keyframe?(time)
+        raise ArgumentError.new("A key already exists on #{ref.path} at #{time}s. Choose an empty time.")
+      end
+      offset = time - ref.time
+      op = JSON.parse({op: "move_keys", keys: [{path: ref.path, time: ref.time}], offset: offset}.to_json)
+      doc.apply_json([op], expected_revision: doc.revision)
+      refresh_retimed_track(doc.clip, mirror, ref.path, item, time)
+      @seen_clip_rev = {@active_reference || "", doc.revision}
+      @ui_revision &+= 1
+      context.workspace.refresh_toolbar
+      true
+    end
+
+    private def refresh_retimed_track(clip, mirror, path, item, time)
+      edited = clip.track?(path) || raise ArgumentError.new("Missing retimed track")
+      partial = A::PropertyClip.new("channel", clip.duration, tracks: [edited])
+      _, rows, keys = TL::ClipProjection.contents(partial)
+      affected = rows.map(&.id).to_set
+      items = mirror.items
+      items.reject! { |key| affected.includes?(key.track) }
+      mirror.replace(mirror.ruler, mirror.tracks, items.concat(keys))
+      @timeline_selection.set(@timeline_selection.ids.map do |id|
+        id == item.id ? keys.find! { |key| key.track == item.track && (key.time - time).abs < A::PropertyClip::TIME_EPSILON }.id : id
+      end)
     end
 
     private def sync_graph_canvas(graph : A::AnimationGraph) : Nil

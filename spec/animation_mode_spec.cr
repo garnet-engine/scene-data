@@ -316,6 +316,23 @@ describe "Animation mode" do
       mode.step_frames(-1)
       mode.playhead.time.should eq(0.0)
 
+      # Retime one channel, preserving selection, sibling keys, and cues.
+      timeline = mode.timeline_view || fail "Missing timeline"
+      retime = timeline.on_edit || fail "Missing timeline edit hook"
+      key = Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 1.0)
+      timeline.selection.set([key])
+      retime.call(Garnet::UI::Timeline::Edits.move(timeline.document, [key], -0.25))
+      ws.frame(1280_f32, 820_f32)
+      timeline.selection.ids.should eq([Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 0.75)])
+      clip_doc.clip.track?("subject.position").try(&.keyframe?(0.75)).try(&.values).should eq([4.0, 2.0, 0.0])
+      timeline.document.items_on("track:subject.position/0").last.time.should eq(0.75)
+      timeline.document.items_on(nil).first.label.should eq("apex")
+      revision = clip_doc.revision
+      retime.call(Garnet::UI::Timeline::Edits.move(timeline.document, timeline.selection.ids, -0.75))
+      clip_doc.revision.should eq(revision)
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+
       # Scrub to 0.5s -> subject moves halfway to (2.0, 1.0, 0.0) and logs `apex` event!
       mode.playhead.time = 0.5
       ws.frame(1280_f32, 820_f32)
