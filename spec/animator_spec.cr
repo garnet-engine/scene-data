@@ -331,3 +331,47 @@ describe Garnet::SceneData::PropertyMixer do
     Garnet::SceneData::PropertyMixer.sample([layer.copy_with(blend_alpha: 0.8_f32)], clips).last["demo.sprite"].as_s.should eq("right")
   end
 end
+
+describe Garnet::SceneData::PropertyMixer do
+  it "places a prop across parents with the same mirrored offset as sprite preview" do
+    world = Garnet::World.new
+    scene = Garnet::Scene.new
+    actor = world.spawn(Garnet::Scene::Components::Transform3D.new(2, 3, 0), Garnet::Scene::Components::Flipbook3D.new(width: 2_f32, height: 2_f32))
+    parent = world.spawn(Garnet::Scene::Components::Transform3D.new(7, 4, 0))
+    prop = world.spawn(Garnet::Scene::Components::Transform3D.new)
+    world.reparent(prop, parent)
+    sheet = Garnet::Animation::SpriteSequence.grid("test", 16, 16, 16, 16, 1.0)
+    sheet.frames[0].anchors["hand"] = {0.75, 0.5}
+    sheet.attachments["@tool"] = "hand"
+    sheet.directions["left"] = Garnet::Animation::SpriteDirection.new(0, true)
+    errors = Set(String).new
+    Garnet::SceneData::PropertyMixer.place_props(actor, sheet.pose(0.0, "left"), {"tool" => prop}, errors)
+    scene.world_position_3d(prop).should eq(Garnet::Math::Vec3.new(1.5, 4, 0))
+    errors.should be_empty
+    Garnet::SceneData::PropertyMixer.place_props(actor, sheet.pose(0.0), {"tool" => actor}, errors)
+    errors.size.should eq(1)
+  ensure
+    world.try &.close
+  end
+end
+
+describe Garnet::SceneData::PropertyTrace do
+  it "attributes an animation and a later gameplay override on the same field in order" do
+    world = Garnet::World.new
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard3D.register(registry)
+    world.add_plugin(Garnet::SceneData::AnimatorPlugin.new(registry: registry))
+    actor = world.spawn(Garnet::Scene::Components::Transform3D.new, Garnet::SceneData::Animator.new(clip: "rise"))
+    track = Garnet::Animation::PropertyTrack.new("garnet.transform3d.y", [Garnet::Animation::PropertyKeyframe.new(0.0, [2.0])])
+    world.resource(Garnet::SceneData::AnimationLibrary).register_clip("rise", Garnet::Animation::PropertyClip.new("rise", 1.0, tracks: [track]))
+    world.schedule.add(:post_update, name: "ground") { |_, _| actor << Garnet::Scene::Components::Transform3D.new(0, 1, 0) }
+    trace = Garnet::SceneData::PropertyTrace.new(registry, actor, "hero", "garnet.transform3d", "y")
+    world.frame(0.1_f32)
+    trace.changes.map(&.system).should eq(["rise", "ground"])
+    trace.value.to_f.should eq(1.0)
+    trace.close
+    world.schedule.system_probe.should be_nil
+  ensure
+    world.try &.close
+  end
+end

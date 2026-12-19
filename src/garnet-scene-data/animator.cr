@@ -5,6 +5,7 @@ require "garnet-scene"
 require "./registry"
 require "./transform3d"
 require "./animation_assets"
+require "./property_trace"
 
 module Garnet::SceneData
   # Describes one animatable property discovered from a registered `Schema`
@@ -86,6 +87,17 @@ module Garnet::SceneData
         AnimatableProperty.new(Transform3D::TYPE, comp_label, "rotation", "Rotation", FieldKind::Vector3, 3, [0.0, 0.0, 0.0], nil, nil),
         AnimatableProperty.new(Transform3D::TYPE, comp_label, "scale", "Scale", FieldKind::Vector3, 3, [1.0, 1.0, 1.0], 0.01, 1000.0),
       ]
+    end
+
+    # Include dependencies that do not have their own keyed track.
+    def binding_paths(clip : Garnet::Animation::PropertyClip) : Array(String)
+      paths = clip.tracks.map(&.path)
+      clip.links.each do |link|
+        paths << link.target << link.source
+        paths.concat(link.inputs.values)
+      end
+      clip.sprite.try &.attachments.each_key { |id| paths << "#{id}/garnet.transform3d.position" if id.starts_with?('@') }
+      paths.uniq!
     end
 
     # Returns all animatable properties across every schema registered in *registry*
@@ -417,7 +429,7 @@ module Garnet::SceneData
 
     # @id is absolute within the owning scene. Legacy short names only
     # resolve when unambiguous, with exact descendant IDs taking precedence.
-    private def resolve_target(root, child, children, entities) : Garnet::Entity?
+    def resolve_target(root, child, children, entities) : Garnet::Entity?
       return root unless child
       return children[child] if children && children.has_key?(child)
       if child.starts_with?('@')
@@ -769,6 +781,60 @@ module Garnet::SceneData
       held
     end
 
+    # Resolve the same held sprite as the mixer, including transition switch
+    # points and higher layer overrides.
+    def sprite(layers, clips, direction)
+      layers.reverse_each do |layer|
+        next if layer.weight < 0.5_f32 || influence(layer, "garnet.flipbook3d.frame") < 0.5
+        group = layer.blend_alpha < layer.switch_at ? (layer.from_samples || layer.to_samples) : layer.to_samples
+        sample = group.max_by?(&.weight) || next
+        clip = clips[sample.clip]? || next
+        return clip.sprite_pose(sample.time, direction, wrap: false) if clip.sprite
+      end
+      nil
+    end
+
+    # @ targets are scene IDs. Plain names are rig endpoints supplied by
+    # gameplay (e.g. a rope mesh), sampled with SpritePose#attachment.
+    def place_props(entity, pose, entities, diagnostics, camera = nil)
+      return unless pose && pose.attachments.any? { |id, _| id.starts_with?('@') }
+      sprite = entity[Scene::Components::Flipbook3D]? || return
+      camera ||= entity.world.try(&.first?(Scene::Components::Camera3D)).try(&.first)
+      scene = Scene.new
+      frame = scene.drawable_transform_3d(entity, camera)
+      pose.attachments.each do |key, name|
+        next unless key.starts_with?('@')
+        target = AnimationBinding.resolve_target(entity, key, nil, entities)
+        if !target || target.dead? || !target[Scene::Components::Transform3D]? || ancestor?(entity, target)
+          diagnostics << "Invalid prop #{key}"
+          next
+        end
+        point = pose.attachment(key, sprite.width, sprite.height)
+        unless point
+          diagnostics << "#{key} · no #{name} on frame #{pose.index + 1}"
+          next
+        end
+        position = frame.transform_point(Math::Vec3.new(point[0].to_f32, point[1].to_f32, 0))
+        if parent = target.parent
+          inverse = scene.world_transform_3d(parent).inverse_affine_3d?
+          unless inverse
+            diagnostics << "#{key} · singular parent"
+            next
+          end
+          position = inverse.transform_point(position)
+        end
+        target.mut(Scene::Components::Transform3D).position = position
+      end
+    end
+
+    private def ancestor?(entity, target)
+      while entity
+        return true if entity.same?(target)
+        entity = entity.parent
+      end
+      false
+    end
+
     # Optional snapshots for the inspector. Do not retain any history in
     # normal gameplay. Property weights are namespaced separately from bones.
     record Contribution, layer : String, path : String, before : Array(Float64), after : Array(Float64), weight : Float64
@@ -974,6 +1040,9 @@ module Garnet::SceneData
       @state.rig.apply(entity, library, samples, @state.diagnostics)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities,
         held: PropertyMixer.held_values(clip_data, @state.time, @state.direction))
+      if clip_data.sprite.try(&.attachments.empty?) == false
+        PropertyMixer.place_props(entity, clip_data.sprite_pose(@state.time, @state.direction, wrap: false), entities, @state.diagnostics)
+      end
     end
 
     private def step_graph(
@@ -1001,6 +1070,7 @@ module Garnet::SceneData
       @state.rig.graph(entity, library, graph_data, layers, @state.diagnostics)
       samples, held = PropertyMixer.sample(layers, library.clips, @state.direction, diagnostics: @state.diagnostics, entities: entities, rest: @state.rest_channels, entity: entity, registry: registry, cache: @state.base_cache)
       AnimationBinding.apply_samples(entity, samples, registry, base_cache: @state.base_cache, diagnostics: @state.diagnostics, entities: entities, held: held)
+      PropertyMixer.place_props(entity, PropertyMixer.sprite(layers, library.clips, @state.direction), entities, @state.diagnostics)
     end
 
     private def rebuild_evaluator(graph_data : A::AnimationGraph, library : AnimationLibrary) : Nil
@@ -1106,8 +1176,11 @@ module Garnet::SceneData
                    {% else %}
                      nil
                    {% end %}
+        trace = active_world.resource?(PropertyTrace) if active_world.schedule.system_probe
         active_world.query(Animator) do |entity, animator|
+          trace.try(&.between_animators)
           animator.step(entity, dt, library, registry, entities)
+          trace.try(&.animated(animator, library))
           animator.recent_events.each do |event|
             break if entity.dead?
             registry.route_animation_cue(event, entity).try { |issue| animator.state.diagnostics << issue }

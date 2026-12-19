@@ -179,12 +179,17 @@ module Garnet::SceneData
       if from.links != to.links || from.sprite != to.sprite
         return [JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => to.to_json_any})]
       end
-      from.tracks.each do |track|
-        op.call("remove_track", {"path" => JSON::Any.new(track.path)}) unless to.track?(track.path)
+      previous = from.tracks.to_h { |track| {track.path, track} }
+      current = to.tracks.map(&.path).to_set
+      previous.each_key do |path|
+        op.call("remove_track", {"path" => JSON::Any.new(path)}) unless current.includes?(path)
       end
       to.tracks.each do |track|
-        next if from.track?(track.path).try(&.to_json_any) == track.to_json_any
-        op.call("set_track", {"path" => JSON::Any.new(track.path), "keyframes" => track.to_json_any["keyframes"]})
+        old = previous[track.path]?
+        next if track.same?(old)
+        value = track.to_json_any
+        next if old.try(&.to_json_any) == value
+        op.call("set_track", {"path" => JSON::Any.new(track.path), "keyframes" => value["keyframes"]})
       end
       unless from.events.map(&.to_json_any) == to.events.map(&.to_json_any)
         op.call("set_events", {"events" => JSON::Any.new(to.events.map(&.to_json_any))})
@@ -289,6 +294,13 @@ module Garnet::SceneData
       tracks = clip.tracks.map { |track| A::PropertyTrack.new(remap.call(track.path), track.keyframes) }
       links = clip.links.map do |link|
         link.copy_with(source: remap.call(link.source), target: remap.call(link.target), inputs: link.inputs.transform_values { |value| remap.call(value) })
+      end
+      sheet = clip.sprite
+      if sheet && sheet.attachments.has_key?("@#{from}")
+        raise Error.new("Prop already attached", code: "duplicate", path: "to") if sheet.attachments.has_key?("@#{to}")
+        sheet = A::SpriteSequence.from_json(sheet.to_json)
+        sheet.attachments["@#{to}"] = sheet.attachments.delete("@#{from}") || raise ArgumentError.new("Missing attachment")
+        return clip.with(tracks: tracks, links: links, sprite: sheet)
       end
       raise Error.new("No bindings for #{from}", code: "unknown_entity", path: "from") if tracks.map(&.path) == clip.tracks.map(&.path) && links == clip.links
       clip.with(tracks: tracks, links: links)

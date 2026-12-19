@@ -84,6 +84,9 @@ module Garnet::Editor
     property rig_library : SceneData::AnimationLibrary?
     getter rig = SceneData::RigPlayback.new
     getter model_asset : String? = nil
+    getter inspector_pages = {} of String => Int32
+    getter inspector_filters = {} of String => String
+    property prop_query : String?
     property binding_node : String?
     property binding_types = Set(String).new
     @bound_nodes = {} of String => Hash(String, SceneData::Registry::Values)
@@ -95,7 +98,7 @@ module Garnet::Editor
       key = {document.object_id, document.revision, revision, reference, library_revision, @animation_set}
       return if @bound_revision == key
       @bound_revision = key
-      paths = clips.call.flat_map { |clip| clip.tracks.map(&.path) + clip.links.map(&.target) }
+      paths = clips.call.flat_map { |clip| SceneData::AnimationBinding.binding_paths(clip) }
       nodes = {} of String => Hash(String, SceneData::Registry::Values)
       paths.each do |path|
         target, component, _ = SceneData::AnimationBinding.resolve_track_path(path) || next
@@ -103,7 +106,7 @@ module Garnet::Editor
         id = target.lchop
         next unless document.preview[id]?
         fields = nodes[id] ||= {} of String => SceneData::Registry::Values
-        [component, SceneData::Transform3D::TYPE, "garnet.model3d"].each do |type|
+        [component, SceneData::Transform3D::TYPE, "garnet.model3d", "garnet.flipbook3d", "garnet.billboard3d"].uniq.each do |type|
           next if type == SceneData::AnimatorData::TYPE
           document.raw_component_values(id, type).try { |values| fields[type] = values }
         end
@@ -178,6 +181,8 @@ module Garnet::Editor
     end
 
     def reset_document : Nil
+      @inspector_pages.clear
+      @inspector_filters.clear
       @binding_node = nil
       @binding_types.clear
       @bound_revision = nil
@@ -448,7 +453,7 @@ module Garnet::Editor
 
       recorded = detect_recorded_gizmo_pose(clip)
       @staged_pose = nil if recorded
-      apply_clip_pose(clip, playhead.time) unless @gizmo.dragging?
+      apply_clip_pose(clip, playhead.time) if @gizmo.custom || !@gizmo.dragging?
       recorded
     end
 
@@ -816,6 +821,7 @@ module Garnet::Editor
           base_cache: @base_cache,
           entities: target_entities(stage),
         )
+        SceneData::PropertyMixer.place_props(entity, clip.sprite_pose(time, direction, wrap: false), target_entities(stage), @diagnostics, stage.camera)
         @last_applied_pose = read_subject_transform
       else
         @last_applied_pose = pose_from_samples(sampled)
@@ -863,6 +869,7 @@ module Garnet::Editor
           base_cache: @base_cache,
           entities: target_entities(stage),
         )
+        SceneData::PropertyMixer.place_props(entity, SceneData::PropertyMixer.sprite(layers, clips, direction), target_entities(stage), @diagnostics, stage.camera)
         @last_applied_pose = read_subject_transform
       else
         @last_applied_pose = pose_from_samples(merged)

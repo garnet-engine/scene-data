@@ -51,7 +51,7 @@ module Garnet::Editor
     private def links_card(font, clip, time, cb) : Entity
       values = cb.preview.sampled_properties(clip, time)
       section_card(font, "Linked properties", cb) do |card|
-        clip.links.each do |link|
+        inspector_page(card, font, "links", clip.links, cb, &.target).each do |link|
           card << text_label(font, link.target, color: ACCENT)
           card << text_label(font, "From #{link.source}", size: 11_f32, muted: true)
           line = row(wrap: true)
@@ -251,9 +251,34 @@ end
 
 module Garnet::Editor
   module AnimationInspector
+    # Bound the number of live text fields and callbacks independently
+    # of the number of channels. Store the filter per open clip.
+    def inspector_page(card, font, kind, entries, cb, &)
+      size = 8
+      return entries if entries.size <= size
+      pages = cb.preview.inspector_pages
+      filters = cb.preview.inspector_filters
+      query = filters.fetch(kind, "")
+      filtered = query.empty? ? entries : entries.select { |item| (yield item).downcase.includes?(query) }
+      last = {0, (filtered.size - 1) // size}.max
+      page = pages.fetch(kind, 0).clamp(0, last)
+      card << input_field(font, query, placeholder: "Find #{kind}…", width: 168_f32, test_id: "anim-find-#{kind}") do |text|
+        filters[kind] = text.downcase.strip
+        pages[kind] = 0
+        cb.on_param_changed.call
+      end
+      line = row
+      line << action_button(font, "‹", enabled: page > 0, test_id: "anim-prev-#{kind}") { pages[kind] = page - 1; cb.on_param_changed.call }
+      line << flex_label(font, "#{page + 1} / #{last + 1} · #{filtered.size}")
+      line << action_button(font, "›", enabled: page < last, test_id: "anim-next-#{kind}") { pages[kind] = page + 1; cb.on_param_changed.call }
+      card << line
+      filtered[page * size, size]
+    end
+
     private def drivers_card(font, clip, time, cb)
       section_card(font, "Drivers", cb) do |card|
-        clip.tracks.select { |track| track.path.starts_with?('$') && !track.path.starts_with?(Model::RigMotion::PREFIX) }.each do |track|
+        drivers = clip.tracks.select { |track| track.path.starts_with?('$') && !track.path.starts_with?(Model::RigMotion::PREFIX) }
+        inspector_page(card, font, "drivers", drivers, cb, &.path).each do |track|
           line = row(wrap: true)
           line << input_field(font, track.path.lchop, width: 100_f32) do |name|
             cb.apply_clip_ops.call([JSON.parse({op: "rename_track", path: track.path, to: "$#{name.strip}"}.to_json)])

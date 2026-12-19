@@ -46,7 +46,12 @@ describe "Garnet::Editor::Workspace large array inspector fields" do
       },
     }.to_json
 
-    output = File.join(Dir.tempdir, "garnet-large-array-spec.json")
+    # Workspace uses the output directory as the file navigator root.
+    # A shared temp directory with thousands of files exhausts the UI
+    # budget before the terrain inspector can be measured.
+    root = File.tempname("garnet-large-array-spec")
+    Dir.mkdir(root)
+    output = File.join(root, "scene.json")
     editor = Garnet::Editor::Workspace.new(scene, large_array_test_font, output, registry: registry, selected: "terrain")
     begin
       editor.prepare_frame(1200_f32, 800_f32, {1_f32, 1_f32}, 16.milliseconds)
@@ -61,6 +66,7 @@ describe "Garnet::Editor::Workspace large array inspector fields" do
     ensure
       editor.close
       File.delete?(output)
+      Dir.delete(root)
     end
   end
 end

@@ -17,6 +17,11 @@ module Garnet::Editor
     @rig_library : Model::PoseLibrary?
     @rig_trail = false
     @rig_mask = false
+    @paint_weight = 0.5_f32
+    @paint_radius = 28_f32
+    @painting = false
+    @paint_draft : Hash(String, Float32)?
+    @mapping_page = 0
 
     private def curve_tools(scroll, font, cb, mirror, clip)
       refs = @timeline_selection.ids.compact_map { |id| mirror.item?(id).try { |item| TL::ClipProjection.key_ref(item) } }.uniq!
@@ -163,7 +168,7 @@ module Garnet::Editor
     end
 
     private def draw_bones(canvas, rig, pose, view, selected, rest = false)
-      weights = active_graph_doc.try(&.graph.region?(@active_layer)).try(&.mask).try(&.weights)
+      weights = @paint_draft || active_graph_doc.try(&.graph.region?(@active_layer)).try(&.mask).try(&.weights)
       rig.joints.each do |name, i|
         pos = project_joint(pose.joint_position(i), view)
         color = weights ? ACTIVE_GRN.with_alpha(0.18_f32 + 0.82_f32 * weights.fetch(name, 0_f32)) : UIHelp::FG
@@ -237,6 +242,10 @@ module Garnet::Editor
       input.on(:pointer_down) do |event|
         point = event.local_position || next
         @preview.pause
+        if @rig_mask && @painting
+          brush(rig, view.call, point)
+          next
+        end
         pose = rig_pose(rig, active_clip_doc.try(&.clip))
         name = rig.joints.keys.min_by do |key|
           x, y = project_joint(pose.joint_position(rig.joints[key]), view.call)
@@ -247,14 +256,31 @@ module Garnet::Editor
         @rig_joint = name if (point[0] - x) ** 2 + (point[1] - y) ** 2 < 144
         @ui_revision &+= 1
       end
+      bind_plot_motion(input, rig, &view)
+    end
+
+    private def bind_plot_motion(input, rig, &view : -> Tuple(Float64, Float64, Float64))
       input.on(:pointer_move) do |event|
         next unless input.pressed? && (point = event.local_position)
+        if @rig_mask && @painting
+          brush(rig, view.call, point)
+          next
+        end
         clip = active_clip_doc.try(&.clip) || next
         name = selected_joint(rig) || next
         ox, oy, scale = view.call
         rig_change { @rig_draft = drag_rig(rig, clip, name, (point[0] - ox) / scale, (oy - point[1]) / scale) }
       end
+      finish_plot_input(input)
+    end
+
+    private def finish_plot_input(input)
+      input.on(:pointer_cancel) { |_| @paint_draft = nil; @rig_draft = nil }
       input.on(:pointer_up) do |event|
+        if weights = @paint_draft
+          @paint_draft = nil
+          event.defer { commit_mask(weights) }
+        end
         if draft = @rig_draft
           @rig_draft = nil
           event.defer { replace_clip(draft) }
@@ -265,7 +291,7 @@ module Garnet::Editor
     private def drag_rig(rig, clip, name, x, y)
       i = rig.joints[name]
       pose = rig.pose(clip, @playhead.time)
-      point = unproject(x, y, pose.joint_position(i))
+      point = unproject(x, y, handle_center(rig, clip, pose, name))
       value = case @rig_field
               when "scale"
                 x0, y0 = plane_point(pose.joint_position(i))
@@ -438,10 +464,74 @@ module Garnet::Editor
             weights = layer.mask.try(&.weights.dup) || rig.joints.keys.to_h { |key| {key, 1_f32} }
             nodes = rig.rest.branch_mask(rig.joints[selected])
             rig.joints.each { |key, i| weights[key] = weight if key == selected || (branch && nodes.has_key?(i)) }
-            mask = A::BoneMask.new(layer.mask.try(&.name) || layer.name, weights)
-            apply_graph_operations([JSON.parse({op: "set_layer_mask", layer: layer.name, mask: mask.to_json_any}.to_json)])
+            commit_mask(weights)
           end
         end
+        card << line
+      end
+      card << UIHelp.action_button(font, "Paint joint weights", marked: @painting, test_id: "anim-mask-brush") do
+        @painting = !@painting
+        @ui_revision &+= 1
+      end
+      if @painting
+        card << UIHelp.text_label(font, "Drag over joints · soft edge", muted: true)
+        line = UIHelp.row(wrap: true)
+        line << UIHelp.text_label(font, "Weight %")
+        line << UIHelp.input_field(font, (@paint_weight * 100).round(1).to_s, width: 52_f32, test_id: "anim-mask-weight") do |text|
+          rig_change { @paint_weight = (text.to_f32 / 100).clamp(0_f32, 1_f32) }
+        end
+        line << UIHelp.text_label(font, "Radius")
+        line << UIHelp.input_field(font, @paint_radius.to_s, width: 52_f32) do |text|
+          rig_change { @paint_radius = text.to_f32.clamp(3_f32, 250_f32) }
+        end
+        card << line
+      end
+    end
+
+    private def commit_mask(weights)
+      layer = active_graph_doc.try(&.graph.region?(@active_layer)) || return
+      mask = A::BoneMask.new(layer.mask.try(&.name) || layer.name, weights)
+      apply_graph_operations([JSON.parse({op: "set_layer_mask", layer: layer.name, mask: mask.to_json_any}.to_json)])
+    end
+
+    private def brush(rig, view, point)
+      layer = active_graph_doc.try(&.graph.region?(@active_layer)) || return
+      pose = rig_pose(rig, nil)
+      rig.joints.each do |name, index|
+        x, y = project_joint(pose.joint_position(index), view)
+        strength = (1 - ::Math.hypot(x - point[0], y - point[1]) / @paint_radius).to_f32
+        next unless strength > 0
+        weights = @paint_draft ||= layer.mask.try(&.weights.dup) || rig.joints.keys.to_h { |key| {key, 1_f32} }
+        old = weights.fetch(name, 0_f32)
+        weights[name] = old + (@paint_weight - old) * strength
+      end
+    end
+
+    private def mapping_controls(card, font, library, rig)
+      names = library.poses.values.flat_map(&.joints.keys).uniq!.sort!
+      card << UIHelp.text_label(font, "Map to selected joint", muted: true)
+      if names.size > 6
+        line = UIHelp.row
+        last = (names.size - 1) // 6
+        @mapping_page = @mapping_page.clamp(0, last)
+        line << UIHelp.action_button(font, "‹", enabled: @mapping_page > 0) { @mapping_page -= 1; @ui_revision &+= 1 }
+        line << UIHelp.flex_label(font, "Sources #{@mapping_page + 1} / #{last + 1}")
+        line << UIHelp.action_button(font, "›", enabled: @mapping_page < last) { @mapping_page += 1; @ui_revision &+= 1 }
+        card << line
+      else
+        @mapping_page = 0
+      end
+      names[@mapping_page * 6..].first(6).each do |source|
+        target = @rig_map.fetch(source, source)
+        line = UIHelp.row
+        text = rig.joints.has_key?(target) ? target : "Unmapped"
+        line << UIHelp.action_button(font, "#{source}  /  #{text}", variant: :quiet, test_id: "anim-map:#{source}") do
+          if selected = selected_joint(rig)
+            @rig_map[source] = selected
+            @ui_revision &+= 1
+          end
+        end
+        line << UIHelp.icon_button(AnimationIcons::CLOSE_X, "Reset #{source}", size: 22_f32) { @rig_map.delete(source); @ui_revision &+= 1 } if @rig_map.has_key?(source)
         card << line
       end
     end
@@ -465,6 +555,7 @@ module Garnet::Editor
       line << UIHelp.text_label(font, "Scale")
       line << UIHelp.input_field(font, @rig_distance.to_s, width: 48_f32) { |text| rig_change { @rig_distance = text.to_f32 } }
       card << line
+      mapping_controls(card, font, library, rig)
       card << UIHelp.text_label(font, "Retarget · source=target", muted: true)
       card << UIHelp.input_field(font, @rig_map.map { |a, b| "#{a}=#{b}" }.join(", "), width: 168_f32, placeholder: "Source=Target, …") do |text|
         rig_change do

@@ -10,6 +10,7 @@ class Garnet::Editor::Workspace
   # How often the Runtime dock refreshes system timings while Preview runs.
   RUNTIME_REFRESH = 500.milliseconds
 
+  @property_trace : D::PropertyTrace?
   @preview_synced : Tuple(D::Instance, UInt64)?
   @preview_stale_revision : UInt64?
   @runtime_seen : Tuple(UInt64, D::Instance?)?
@@ -36,6 +37,7 @@ class Garnet::Editor::Workspace
 
   # Forgets Preview sync state when Preview starts or stops.
   protected def reset_preview_sync : Nil
+    stop_property_trace
     @preview_synced = nil
     @preview_stale_revision = nil
     @inspector_dirty = true
@@ -108,7 +110,8 @@ class Garnet::Editor::Workspace
       game.node_id?(entity).try { |node| entry["node"] = JSON::Any.new(node) }
       JSON::Any.new(entry)
     end
-    JSON::Any.new({"running" => JSON::Any.new(true), "paused" => JSON::Any.new(viewport.paused?),
+    watched = @property_trace.try { |trace| {path: trace.path, value: trace.value, changes: trace.changes} }
+    JSON::Any.new({"property_trace" => JSON.parse(watched.to_json), "running" => JSON::Any.new(true), "paused" => JSON::Any.new(viewport.paused?),
                    "systems" => JSON::Any.new(systems), "entities" => JSON::Any.new(entities)})
   end
 
@@ -149,6 +152,13 @@ class Garnet::Editor::Workspace
     controls << button("Step", enabled: viewport.paused?, test_id: "runtime-step") { viewport.step }
     controls << button("Keep Values", variant: :quiet, enabled: !selection.nil?, test_id: "runtime-keep") { keep_runtime_values }
     panel << controls
+    if trace = @property_trace
+      controls << button("Stop tracing", test_id: "runtime-stop-probe") { stop_property_trace }
+      panel << label("#{trace.path} = #{trace.value} · serial dispatch", size: 12_f32)
+      trace.changes.last(3).each do |change|
+        panel << label("#{change.phase} / #{change.system}   #{change.before} to #{change.after}", size: 11_f32)
+      end
+    end
     if (id = selection) && (target = game[id]?) && !target.dead? && (animator = target[D::Animator]?)
       runtime_animation(panel, controls, id, animator)
     end
@@ -156,6 +166,19 @@ class Garnet::Editor::Workspace
     columns << build_runtime_systems_column(schedule)
     columns << build_runtime_entities_column(game)
     panel << columns
+  end
+
+  def stop_property_trace : Nil
+    @property_trace.try(&.close)
+    @property_trace = nil
+    @runtime_seen = nil
+    @inspector_dirty = true
+  end
+
+  def trace_property(id : String, type : String, key : String) : Nil
+    entity = viewport.game.try(&.[id]?) || raise ArgumentError.new("Start Preview to trace a property")
+    stop_property_trace
+    @property_trace = D::PropertyTrace.new(@registry, entity, id, type, key)
   end
 
   def inspect_animator(id : String, capacity : Int32? = nil, index : Int32? = nil) : JSON::Any

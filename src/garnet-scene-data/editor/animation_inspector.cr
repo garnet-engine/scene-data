@@ -37,6 +37,7 @@ module Garnet::Editor
       getter apply_graph_ops : Proc(Array(JSON::Any), Nil)
       getter jump_to : Proc(Float64, Nil)
       getter select_layer : Proc(String, Nil)
+      getter prop_targets : Proc(String, Array(String))
       getter project_clips : Proc(Array(String))
       getter on_param_changed : Proc(Nil)
       getter on_key_pose : Proc(Nil)
@@ -79,6 +80,7 @@ module Garnet::Editor
         @on_toggle_picker : Proc(Nil),
         @on_revert_pose : Proc(Nil),
         @on_clear_events : Proc(Nil),
+        @prop_targets : Proc(String, Array(String)) = ->(_query : String) { [] of String },
       )
       end
     end

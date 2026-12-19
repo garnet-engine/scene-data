@@ -1,4 +1,5 @@
 require "spec"
+require "../src/garnet-scene-data/world_3d"
 require "garnet-ui/testing"
 require "file_utils"
 require "garnet-text-harfbuzz"
@@ -203,6 +204,20 @@ describe "Animation mode" do
       ws.run_command("animation.view_skeleton").should be_true
       ws.frame(1280_f32, 820_f32)
       sidebar.refresh.accessibility.find!(&.test_id.==("anim-rig-plot")).bounds.width.should be > 100_f32
+      stage = mode.preview.stage || fail "No 3D stage"
+      gizmo = mode.preview.gizmo
+      handle = gizmo.handles.find { |item| item.gizmo == "joint" && item.id == "x" } || fail "No joint axis"
+      gizmo.press(stage, handle.point).should be_true
+      gizmo.move({handle.point[0] + 18_f32, handle.point[1]})
+      gizmo.cancel
+      clip_doc.clip.tracks.should be_empty
+      gizmo.press(stage, handle.point).should be_true
+      gizmo.move({handle.point[0] + 18_f32, handle.point[1]})
+      gizmo.release
+      clip_doc.clip.tracks.size.should eq(1)
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh
       sidebar.click(test_id: "anim-joint-key")
       ws.frame(1280_f32, 820_f32)
       clip_doc.clip.track?("$rig/move/shoulder").should_not be_nil
@@ -221,11 +236,36 @@ describe "Animation mode" do
       clip_doc.clip.tracks.first.path.should start_with("$rig/move/")
       clip_doc.undo.should be_true
       clip_doc.clip.tracks.should be_empty
+      sidebar.refresh
+      sidebar.click(test_id: "anim-joint:hand")
+      ws.frame(1280_f32, 820_f32)
+      {"turn" => "z", "two_bone" => "x"}.each do |field, axis|
+        sidebar.refresh
+        sidebar.click(test_id: "anim-tool:#{field}")
+        ws.frame(1280_f32, 820_f32)
+        handle = gizmo.handles.find { |item| item.id == axis } || fail "Missing #{field} axis"
+        gizmo.press(stage, handle.point).should be_true
+        gizmo.move({handle.point[0] + 20_f32, handle.point[1] + 15_f32})
+        gizmo.release
+        clip_doc.clip.track?("$rig/#{field}/hand").should_not be_nil
+        clip_doc.undo.should be_true
+        ws.frame(1280_f32, 820_f32)
+      end
       mode.preview_model = nil
       ws.run_command("animation.view_dopesheet").should be_true
       ws.frame(1280_f32, 820_f32)
       sheet = Garnet::Animation::SpriteSequence.grid("koa", 64, 32, 16, 16, 8.0)
+      sheet.frames[0].anchors["hand"] = {0.25, 0.5}
       clip_doc.apply_json([JSON.parse({op: "set_sprite", sprite: sheet}.to_json)])
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh
+      mode.choose_target("world")
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh
+      sidebar.click(test_id: "anim-attach:hand")
+      clip_doc.clip.sprite.try(&.attachments["@world"]).should eq("hand")
+      clip_doc.undo.should be_true
+      mode.choose_target(nil)
       ws.frame(1280_f32, 820_f32)
       sidebar.refresh
       sidebar.click(test_id: "anim-mirror")
@@ -235,6 +275,16 @@ describe "Animation mode" do
       clip_doc.undo.should be_true
       ws.frame(1280_f32, 820_f32)
       clip_doc.clip.sprite.should be_nil
+      clip_doc.apply_json(Array.new(10) do |index|
+        JSON.parse({op: "add_track", path: "$driver#{index}", keyframes: [{time: 0.0, values: [0.0]}]}.to_json)
+      end)
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-driver:$driver9:0")).should be_false
+      sidebar.click(test_id: "anim-next-drivers")
+      ws.frame(1280_f32, 820_f32)
+      sidebar.refresh.accessibility.any?(&.test_id.==("anim-driver:$driver9:0")).should be_true
+      clip_doc.undo.should be_true
+      ws.frame(1280_f32, 820_f32)
       sidebar.refresh
       sidebar.click(test_id: "anim-add-driver")
       ws.frame(1280_f32, 820_f32)
@@ -338,6 +388,27 @@ describe "Animation mode" do
       graph_editor.selection.clear
       ws.frame(1280_f32, 820_f32)
       driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      mode.preview_model = "arm"
+      ws.frame(1280_f32, 820_f32)
+      driver.refresh
+      driver.click(test_id: "anim-mask")
+      ws.frame(1280_f32, 820_f32)
+      driver.refresh
+      driver.click(test_id: "anim-mask-brush")
+      ws.frame(1280_f32, 820_f32)
+      bounds = driver.refresh.accessibility.find!(&.test_id.==("anim-rig-plot")).bounds
+      driver.router.move(bounds.x + bounds.width / 2 + 7_f32, bounds.y + bounds.height / 2)
+      driver.router.down
+      driver.router.up
+      ws.frame(1280_f32, 820_f32)
+      weight = graph_doc.graph.layers.first.mask.try(&.weights["elbow"]) || fail "No painted weight"
+      weight.should be_close(0.625_f32, 0.02_f32)
+      graph_doc.undo.should be_true
+      driver.refresh
+      driver.click(test_id: "anim-close-mask")
+      mode.preview_model = nil
+      ws.frame(1280_f32, 820_f32)
+      driver.refresh
       driver.click(test_id: "anim-layer-weight")
       graph_doc.graph.layers.first.weight.should be_close(0.5_f32, 0.01_f32)
       graph_doc.undo.should be_true
@@ -484,5 +555,44 @@ describe "animation scale fixtures" do
     if ENV["GARNET_ANIMATION_BENCH"]?
       puts({search_ms: search.total_milliseconds, projection_ms: elapsed.total_milliseconds}.to_json)
     end
+  end
+end
+
+describe Garnet::Editor::AnimationAudit do
+  it "preflights exact targets across unopened clips and undoes the whole repair" do
+    dir = make_anim_project("Audit")
+    scene = File.join(dir, "assets", "scenes", "main.scene.json")
+    File.write(scene, %({"version":1,"root":{"id":"world","components":[{"type":"garnet.transform3d","version":1,"values":{}}]}}))
+    2.times do |i|
+      file = File.join(dir, "assets", "animations", "clip#{i}.anim.json")
+      sheet = Garnet::Animation::SpriteSequence.grid("koa", 16, 16, 16, 16, 1.0)
+      sheet.frames[0].anchors["hand"] = {0.2, 0.3}
+      sheet.attachments["@old"] = "hand"
+      track = Garnet::Animation::PropertyTrack.new("@old/garnet.transform3d.x", [Garnet::Animation::PropertyKeyframe.new(0.0, [i.to_f64])])
+      File.write(file, Garnet::Animation::PropertyClip.new("clip#{i}", 1.0, tracks: [track], sprite: sheet).to_json)
+      File.write("#{file}.garnet.json", {kind: "anim", id: "clip#{i}", guid: "00000000-0000-4000-8000-00000000001#{i}"}.to_json)
+    end
+    session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(dir), ->(_project : Garnet::Editor::Project) {
+      registry = Garnet::SceneData::Registry.new
+      Garnet::SceneData::Standard3D.register(registry)
+      registry.asset("koa", "texture")
+      registry
+    })
+    audit = Garnet::Editor::AnimationAudit.new(session)
+    audit.issues.should be_empty
+    audit.targets["old"].size.should eq(2)
+    session.document_ids.should be_empty
+    Garnet::Editor::AnimationAudit.differences(audit.read("clip0"), audit.read("clip1")).size.should eq(1)
+    parts = audit.plan("old", "world", session.active.document)
+    audit.read("clip0").track?("@old/garnet.transform3d.x").should_not be_nil
+    session.transact("Retarget", parts)
+    audit.read("clip1").track?("@world/garnet.transform3d.x").should_not be_nil
+    audit.read("clip0").sprite.try(&.attachments["@world"]).should eq("hand")
+    expect_raises(Garnet::SceneData::Error) { session.transact("Stale", parts) }
+    session.transactions.undo
+    audit.read("clip1").track?("@old/garnet.transform3d.x").should_not be_nil
+    audit.read("clip0").sprite.try(&.attachments["@old"]).should eq("hand")
+  ensure
+    FileUtils.rm_rf(dir) if dir
   end
 end
