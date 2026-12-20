@@ -40,6 +40,7 @@ module Garnet::Editor
       end
       node = {type: "object", required: %w[id type], properties: {
         id: {type: "string"}, type: {enum: UI::Declarative::Catalog::ENTRIES.keys + ["instance"]}, style: {type: "object", propertyNames: {anyOf: [{enum: UI::Declarative::Catalog::STYLE_KEYS}, {pattern: "^x-"}]}},
+        action: {type: "string"}, arguments: {type: "object"},
         component: {type: "string"}, props: {type: "object"}, variant: {type: "string"}, overrides: {type: "object"},
         slot: {type: "boolean"}, slots: {type: "object", additionalProperties: {type: "array", items: {"$ref" => "#/definitions/node"}}},
         children: {type: "array", items: {"$ref" => "#/definitions/node"}},
@@ -53,7 +54,10 @@ module Garnet::Editor
         root: {"$ref" => "#/definitions/node"}, inputs: {type: "object", additionalProperties: input}, variants: {type: "object"},
       }}
       models = UI::Declarative::ModelSchema.all.to_h do |model|
-        {model.name, {fields: model.fields, commands: model.commands, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
+        definitions = model.definitions.transform_values do |command|
+          {destination: command.destination, arguments: command.arguments.to_h { |field| {field.key, field.schema} }}
+        end
+        {model.name, {fields: model.fields, commands: model.commands, definitions: definitions, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
       end
       widgets = UI::Declarative::Catalog::ENTRIES.transform_values do |item|
         {group: item.group, fields: item.fields, container: item.container,
@@ -103,7 +107,7 @@ module Garnet::Editor
       return unless kind == "ui"
       document = UI::Declarative::Document.from_any(@data)
       validate_navigation(document.root)
-      document.validate_bindings! if @data["model"]?
+      document.validate_bindings!
     rescue error : ArgumentError
       raise SceneData::Error.new(error.message || "Invalid UI document", code: "invalid_value")
     end
@@ -130,9 +134,9 @@ module Garnet::Editor
 
     def metadata : Hash(String, JSON::Any)
       result = super
-      if kind == "ui" && @data["model"]?
+      if kind == "ui"
         issues = UI::Declarative::Document.from_any(@data).binding_issues
-        result["binding_issues"] = JSON.parse(issues.map { |id, message| {id: id, message: message} }.to_json)
+        result["binding_issues"] = JSON.parse(issues.map { |id, message| {id: id, message: message} }.to_json) if @data["model"]? || !issues.empty?
       end
       result
     end
@@ -214,7 +218,7 @@ module Garnet::Editor
         check_nodes(node)
         UI::Declarative::NodeSpec.from_any(node)
       end
-      keys = op["op"].as_s == "set_style" ? ["style"] : op["values"].as_h.keys
+      keys = changed_keys(op, old, node)
       values = keys.to_h { |key| {key, old[key]?.try(&.clone) || JSON::Any.new(nil)} }
       inverse = JSON.parse({op: "update_node", id: id, values: values}.to_json)
       @structure_revision &+= 1 if old["style"]?.try(&.["visible"]?) != node["style"]?.try(&.["visible"]?)
@@ -222,6 +226,12 @@ module Garnet::Editor
       record(@data)
       @data = draft
       [inverse]
+    end
+
+    private def changed_keys(op, old, node)
+      keys = op["op"].as_s == "set_style" ? ["style"] : op["values"].as_h.keys
+      keys << "arguments" if old["arguments"]? != node["arguments"]? && !keys.includes?("arguments")
+      keys
     end
 
     private LAYOUT_KEYS = %w[width height min_width max_width min_height max_height basis
@@ -409,7 +419,11 @@ module Garnet::Editor
     private def update_widget(root, action, op)
       node = lookup(root, op["id"].as_s)
       target = action == "set_style" ? (node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)) : node
-      op["values"].as_h.each { |key, value| patch(target, key, value) }
+      changes = op["values"].as_h
+      if action == "update_node" && changes.has_key?("action") && changes["action"] != node["action"]? && !changes.has_key?("arguments")
+        node.as_h.delete("arguments")
+      end
+      changes.each { |key, value| patch(target, key, value) }
       if action == "update_node" && (name = op["values"]["id"]?)
         relink(root, Set{op["id"].as_s}, name)
       end

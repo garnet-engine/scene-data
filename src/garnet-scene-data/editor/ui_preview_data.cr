@@ -69,6 +69,40 @@ module Garnet::Editor
       end
     end
 
+    # The preview owns its model. Use the normal dispatcher with local
+    # trace receivers and never reach into the game's handler registry.
+    def preview_document(root, ctx)
+      if schema = @schema
+        # A named screen still needs targets for authored fallback captions
+        # when no scenario is selected. Resolve them after locale expansion.
+        @captions.each do |caption|
+          if (key = caption.bind) && schema.fields[key]? == "text"
+            @values[key] ||= target(key, ctx.resolve_text(caption))
+          end
+        end
+        @model.commands.concat(schema.commands)
+        schema.definitions.values.map(&.destination).uniq!.each do |destination|
+          @model.handle(destination) do |event|
+            item = event.item_id.try { |id| " [#{id}]" }
+            ctx.on_action.try(&.call("#{event.action} → #{event.destination}#{item} #{event.arguments.to_json}"))
+          end
+        end
+      end
+      doc = U::Declarative::Document.new(root, model_name: @schema.try(&.name))
+      return doc if doc.binding_issues(ctx).empty?
+
+      # Invalid drafts must stay selectable. Do not let a broken typed
+      # command fall through to an apparently successful string action.
+      tree = JSON::Any.new(root.attributes).clone
+      UIDocument.walk(tree) do |node, _|
+        action = node["action"]?.try(&.as_s?)
+        if node.as_h.delete("arguments") || (action && @schema.try(&.definitions.has_key?(action)))
+          node.as_h.delete("action")
+        end
+      end
+      U::Declarative::Document.new(U::Declarative::NodeSpec.from_any(tree))
+    end
+
     private def register(spec, key, kind)
       (@consumers[key] ||= Set(String).new) << spec.id
       return if @schema
@@ -223,6 +257,7 @@ module Garnet::Editor
 
     private def sample_image(spec, key, sample)
       register(spec, key, "texture")
+      sample ||= spec.attributes["source"].as_s if @schema
       return unless sample
       @textures[sample] ||= texture(sample)
       @values[key] ||= target(key, sample)

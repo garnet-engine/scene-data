@@ -825,6 +825,14 @@ before adding assets because creation refreshes the project.
   Agents can discover project fields, commands and scenario names in
   `get_document_schema` under `x-models`, change the model with `set_model`
   (null restores inference) and read `binding_issues` in document metadata.
+- Pick an action under **Bindings**. A typed command shows its handler and
+  argument editors. Reset a single value to its project default or reset
+  all arguments. Switching actions clears the old arguments in the same
+  undo step. **Test → Trace** shows the action, destination, optional item
+  ID and resolved arguments. Preview uses local handlers, including for
+  world panels. It cannot purchase items or modify the running game.
+  Agents can read each model's `definitions` in `x-models` for the destination
+  and argument schemas, then set `action` and `arguments` in one `update_node`.
 - For a structured inventory, choose a project model with a collection.
   Add **Content → Collection**, select its source in Content and set
   Columns, Row height and Sort by. Edit the child layers as a repeating
