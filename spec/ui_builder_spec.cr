@@ -668,3 +668,59 @@ describe "Project UI contracts" do
     end
   end
 end
+
+describe "UI Builder collections" do
+  it "keeps the row binding context while editing a reusable tile" do
+    item = Garnet::UI::Declarative::Item.new("lamp", {"name" => "Lantern"})
+    schema = Garnet::UI::Declarative::CollectionSchema.new({"name" => "text"}, [item])
+    Garnet::UI::Declarative::ModelSchema.register("review.linked", {} of String => String, collections: {"cargo" => schema})
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"review.linked","components":{"part":{"root":{"id":"tile","type":"label","bind":"item.name"}}},
+         "root":{"type":"collection","id":"screen","bind":"cargo","children":[{"type":"instance","id":"cell","component":"part"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[node:cell section:Appearance section:Layout section:Component edit-source].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      mode.canvas.preview_data.try(&.item_fields["tile"]["item.name"]).should eq("text")
+      mode.canvas.frame.try(&.find(label: "Lantern", role: :text).size).should eq(1)
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "creates a grid, exposes record fields only within the template and previews stress and empty states" do
+    row = Garnet::UI::Declarative::Item.new("rope", {"name" => "Rope", "quantity" => "12"})
+    bag = Garnet::UI::Declarative::CollectionSchema.new({"name" => "text", "quantity" => "number"}, [row])
+    Garnet::UI::Declarative::ModelSchema.register("review.inventory", {} of String => String, collections: {"cargo" => bag})
+    design_screen do |driver, mode, doc|
+      doc.apply_json([JSON.parse({op: "set_model", value: "review.inventory"}.to_json)])
+      mode.refresh
+      %w[group:Content add:collection].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      doc.tree["root"]["children"][0]["bind"].as_s.should eq("cargo")
+      driver.click(test_id: "ui-field:columns")
+      driver.router.text_command(:select_all)
+      driver.type("2")
+      driver.press(:enter)
+      mode.refresh
+      data = doc.tree
+      data["root"]["children"][0]["columns"].as_i.should eq(2)
+      driver.click(test_id: "ui-collection:cargo:1,000")
+      mode.refresh
+      preview = mode.canvas.preview_data || fail("missing model")
+      preview.model.collections["cargo"].items.size.should eq(1000)
+      preview.item_fields["item_title"]["item.quantity"].should eq("number")
+      preview.item_fields.has_key?("screen").should be_false
+      driver.click(test_id: "ui-collection:cargo:Empty")
+      mode.refresh
+      mode.canvas.frame.try(&.find(label: "No items").size).should eq(1)
+      doc.tree.should eq(data)
+      doc.validate
+    end
+  end
+end

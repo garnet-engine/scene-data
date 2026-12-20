@@ -23,6 +23,7 @@ module Garnet::Editor
     @captions = [] of U::Declarative::NodeSpec
     getter kinds = {} of String => String
     getter consumers = {} of String => Set(String)
+    getter item_fields = {} of String => Hash(String, String)
     getter actions = {} of String => Set(String)
     @meters = [] of Tuple(U::Declarative::NodeSpec, String)
     @maximums = [] of Tuple(U::Declarative::NodeSpec, String)
@@ -76,7 +77,16 @@ module Garnet::Editor
       @issues << {spec.id, "Invalid sample for #{key}"}
     end
 
-    private def collect_inputs(spec : U::Declarative::NodeSpec)
+    private def collect_inputs(spec : U::Declarative::NodeSpec, fields : Hash(String, String)? = nil)
+      @item_fields[spec.id] = fields if fields
+      if spec.type == "collection"
+        fields = sample_collection(spec)
+      end
+      collect_widget(spec)
+      spec.children.each { |child| collect_inputs(child, fields) }
+    end
+
+    private def collect_widget(spec)
       if spec.type == "image"
         ref = spec.attributes["source"].as_s
         @textures[ref] ||= texture(ref)
@@ -84,18 +94,73 @@ module Garnet::Editor
       if command = spec.action
         (@actions[command] ||= Set(String).new) << spec.id
       end
+      collect_conditions(spec)
+      if key = spec.bind
+        add(spec, key) unless spec.type == "collection" || item_field?(spec, key)
+      end
+    end
+
+    private def item_field?(spec, key)
+      @item_fields.has_key?(spec.id) && key.starts_with?("item.")
+    end
+
+    private def collect_conditions(spec)
       if maximum = spec.attributes["bind_divisor"]?.try(&.as_s)
-        @maximums << {spec, maximum}
+        @maximums << {spec, maximum} unless item_field?(spec, maximum)
       end
       %w[bind_visible bind_enabled bind_selected].each do |attribute|
         if flag = spec.attributes[attribute]?.try(&.as_s)
-          @conditions << {spec, flag, attribute != "bind_selected"}
+          @conditions << {spec, flag, attribute != "bind_selected"} unless item_field?(spec, flag)
         end
       end
-      if key = spec.bind
-        add(spec, key)
+    end
+
+    private def sample_collection(spec)
+      key = spec.bind || ""
+      register(spec, key, "collection") unless key.empty?
+      if filter = spec.attributes["bind_filter"]?.try(&.as_s)
+        register(spec, filter, "text")
+        @values[filter] ||= target(@samples[filter]? || "")
       end
-      spec.children.each { |child| collect_inputs(child) }
+      definition = @schema.try(&.collections[key]?) || example_collection
+      @model.collections[key] ||= preview_collection(definition, @samples[key]?)
+      definition.bindings
+    end
+
+    private def example_collection
+      rows = %w[Pearl Compass Lantern].map { |name| U::Declarative::Item.new(name.downcase, {"name" => name}) }
+      U::Declarative::CollectionSchema.new({"name" => "text"}, rows)
+    end
+
+    private def preview_collection(definition, state)
+      rows = definition.samples
+      if state == "1000" && !rows.empty?
+        rows = Array.new(1000) do |i|
+          row = rows[i % rows.size]
+          values = row.values.dup
+          values["name"] = "#{values["name"]} #{i + 1}" if definition.fields["name"]? == "text"
+          U::Declarative::Item.new("sample-#{i}", values, row.height)
+        end
+      end
+      rows = [] of U::Declarative::Item if state == "empty"
+      source = definition.create(rows)
+      source.state = :loading if state == "loading"
+      source.state = :error if state == "error"
+      prepare_items(source)
+      source
+    end
+
+    private def prepare_items(source)
+      source.items.each do |item|
+        source.schema.fields.each do |key, kind|
+          value = item.values[key]
+          if kind == "texture"
+            @textures[value] ||= texture(value)
+          elsif kind == "text" && @expanded
+            item.values[key] = Localization.pseudo(value)
+          end
+        end
+      end
     end
 
     private def texture(ref)

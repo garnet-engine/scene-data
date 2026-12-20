@@ -91,9 +91,13 @@ module Garnet::Editor
       fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
       return if fields.empty?
       section("Content") do
-        fields.each { |key| property_editor(node, key) }
+        if kind == "collection"
+          collection_content(node)
+        else
+          fields.each { |key| property_editor(node, key) }
+        end
         if binding = node["bind"]?.try(&.as_s)
-          sample_editor(binding, "sample")
+          sample_editor(binding, "sample") unless binding.starts_with?("item.")
         end
       end
     end
@@ -107,9 +111,9 @@ module Garnet::Editor
       case key
       when "value", "divisor", "step", "minimum", "maximum", "row_height", "transition_ms"
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_f)) }
-      when "slice", "selected"
+      when "slice", "selected", "columns"
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_i)) }
-      when "checked", "multiline", "initial_focus", "modal"
+      when "checked", "multiline", "draggable", "descending", "initial_focus", "modal"
         on = node[key]?.try(&.as_bool) || false
         panel << button(label, key, on) { update(node, key, !on) }
       when "options", "items"

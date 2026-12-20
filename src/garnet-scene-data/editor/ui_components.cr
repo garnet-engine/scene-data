@@ -13,9 +13,36 @@ module Garnet::Editor
       end
     end
 
+    @template_list : JSON::Any?
+
+    # Render a linked template in its collection while editing the original
+    # component. The synthetic parent never participates in edits or history.
+    private def template_list
+      data = current.try(&.document.tree) || return
+      root = working_tree(data)["root"]
+      parent = parent_of(root, @selected)
+      while parent
+        if parent["type"].as_s == "collection"
+          fields = parent.as_h.select("type", "bind", "columns", "row_height", "sort_by", "descending")
+          fields["id"] = JSON::Any.new("__preview_items")
+          fields["style"] = JSON.parse(%({"height":"100%","width":"100%"}))
+          return JSON::Any.new(fields)
+        end
+        parent = parent_of(root, parent["id"].as_s)
+      end
+      @template_list if @component
+    end
+
+    private def template_preview(data)
+      return data unless @component && (list = @template_list) && data
+      root = JSON::Any.new(list.as_h.merge({"children" => JSON::Any.new([data["root"]])}))
+      JSON::Any.new(data.as_h.merge({"root" => root}))
+    end
+
     private def open_source(name)
       flush_field
       @exposing = nil
+      @template_list = name ? template_list : nil
       @component = name
       @selected = nil
       @multi.clear

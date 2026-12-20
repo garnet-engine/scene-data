@@ -55,6 +55,7 @@ module Garnet::Editor
           context.switch_mode("ui") if open_asset(ref)
         end
       end
+      context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
       context.commands.register("ui.theme", "New UI theme", category: "UI Builder", mode: "ui") { create("theme") }
@@ -119,6 +120,14 @@ module Garnet::Editor
     def activated : Nil
       @seen = nil
       refresh
+    end
+
+    private def next_screen : Nil
+      database = context.session.try(&.database) || return
+      screens = database.entries("ui").map(&.reference).sort!
+      return if screens.empty?
+      index = screens.index(@active_reference) || -1
+      open_asset(screens[(index + 1) % screens.size])
     end
 
     def open_asset(reference : String) : Bool
@@ -379,6 +388,7 @@ module Garnet::Editor
       return false unless doc.is_a?(UIDocument)
       return false unless @revision == doc.revision.to_i64 - 1
       patch = doc.preview_patch || return false
+      return false if @canvas.preview_data.try(&.item_fields.has_key?(patch[0]))
       return false if @compare && !@comparison.patch_widget(patch[0], patch[1], @theme)
       @canvas.patch_widget(patch[0], patch[1], @theme)
     end
@@ -424,6 +434,7 @@ module Garnet::Editor
       end
       @theme = theme
       preview_interaction(data)
+      data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
       @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device)
       if other = @compare

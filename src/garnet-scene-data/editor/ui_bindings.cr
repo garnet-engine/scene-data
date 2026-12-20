@@ -13,8 +13,32 @@ module Garnet::Editor
       panel << row
     end
 
+    private def collection_content(node)
+      data = @canvas.preview_data || return
+      key = node["bind"]?.try(&.as_s)
+      binding_choices(node, "bind", data.kinds.select { |_, type| type == "collection" }.keys)
+      %w[columns row_height draggable].each { |field| property_editor(node, field) }
+      if source = data.model.collections[key || ""]?
+        binding_choices(node, "sort_by", source.schema.fields.keys)
+        property_editor(node, "descending")
+      end
+      %w[empty_text loading_text error_text].each { |field| property_editor(node, field) }
+    end
+
+    private def collection_samples(key)
+      row = H.row(wrap: true)
+      {"Sample" => nil, "1,000" => "1000", "Empty" => "empty", "Loading" => "loading", "Error" => "error"}.each do |name, value|
+        row << button(name, "collection:#{key}:#{name}", @samples[key]? == value) do
+          value ? (@samples[key] = value) : @samples.delete(key)
+        end
+      end
+      panel << row
+    end
+
     private def sample_editor(key, test)
       case @canvas.preview_data.try(&.kinds[key]?)
+      when "collection"
+        collection_samples(key) if test == "sample"
       when "boolean"
         initial = @samples[key]?
         row = H.row
@@ -76,6 +100,7 @@ module Garnet::Editor
       filter_bindings if data.schema || !@binding_filter.empty? || data.kinds.size > 10
       fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
       keys = fields.select(&.starts_with?("bind")) + %w[bind_enabled bind_visible]
+      keys << "drop_collection" if fields.includes?("drop_collection")
       keys.each { |key| binding_options(data, node, key, kind) }
       if fields.includes?("action")
         binding_choices(node, "action", data.schema.try(&.commands) || data.actions.keys)
@@ -85,10 +110,14 @@ module Garnet::Editor
 
     private def binding_options(data, node, key, kind)
       allowed = U::Declarative::ModelSchema.kinds_for(kind, key)
-      names = data.kinds.select { |_, type| allowed.includes?(type) }.keys
+      sources = data.kinds
+      if fields = data.item_fields[node["id"].as_s]?
+        sources = sources.merge(fields)
+      end
+      names = sources.select { |_, type| allowed.includes?(type) }.keys
       binding_choices(node, key, names)
       return unless current = node[key]?.try(&.as_s)
-      sample_editor(current, "data:#{key}")
+      sample_editor(current, "data:#{key}") unless current.starts_with?("item.")
       if ids = data.consumers[current]?
         row = H.row(wrap: true)
         ids.each do |id|
