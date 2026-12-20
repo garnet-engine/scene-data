@@ -5,6 +5,7 @@ require "./standard_2d"
 require "./world_3d"
 require "./animator"
 require "./ui_actions"
+require "./world_ui"
 require "./editor/project"
 require "./runtime_catalog"
 

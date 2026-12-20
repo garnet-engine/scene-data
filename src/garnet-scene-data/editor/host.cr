@@ -1190,10 +1190,17 @@ rescue
           view_mode = editor_mode ? editor.viewport.debug_view : G::DebugView3D::Lit
           job_rect = Garnet::Math::Rect.new(0_f32, 0_f32, tw.to_f32, th.to_f32)
 
-          if sr = sync_renderer
+          # A cached texture may still show an earlier camera or screen.
+          # Submit interactive surfaces with their owning editor frame.
+          if !sync_renderer && editor.viewport.collecting_panels?
+            scene_helper.draw_3d(canvas, instance.root, camera, rt, rect, clear_col) do |owner, draw|
+              editor.viewport.record_panel_draw(owner, draw)
+            end
+          elsif sr = sync_renderer
             sync_frame : G::Frame3D? = nil
             drawing = G::Drawing.record do |rec|
               sync_frame = scene_helper.draw_3d(rec, instance.root, camera, rt, job_rect, clear_col, debug_view: view_mode) do |entity, draw|
+                editor.viewport.record_panel_draw(entity, draw) unless editor_mode
                 if nid = instance.node_id?(entity)
                   draws_out << {nid, draw}
                 end

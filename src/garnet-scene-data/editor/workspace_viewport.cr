@@ -3,6 +3,7 @@ require "./viewport"
 require "./gizmos"
 require "./gizmos_2d"
 require "../triggers"
+require "./world_panels"
 
 # The workspace's node selection: the ids selected and the current one
 # (the inspector's subject). `#revision` increments whenever either changes,
@@ -67,8 +68,18 @@ class Garnet::Editor::WorkshopViewport
     end
   end
 
+  alias PanelDraws = Array(Tuple(Garnet::Entity, G::Draw3D))
+  record PanelView, projection : G::ViewportProjection, draws : PanelDraws
+
+  @scene_panels = E::WorldPanels.new
+  getter game_panels = E::WorldPanels.new
+  @panel_input = U::WorldUI3D::PointerRouter.new
+  @panel_pressed = false
+  @painted_panels : PanelView?
+  @collecting : PanelDraws?
+
   record Presentation, frame : U::Frame, scene : SceneView?, bounds : L::Rect?, window_to_scene : M?,
-    hud : U::Frame?, game : D::Instance?, game_view : GameView?
+    hud : U::Frame?, game : D::Instance?, game_view : GameView?, panels : PanelView? = nil
 
   @painted_scene : SceneView?
   @painted_hud : U::Frame?
@@ -89,10 +100,11 @@ class Garnet::Editor::WorkshopViewport
     @painted_scene = nil
     @painted_hud = nil
     @painted_game = nil
+    @painted_panels = nil
     frame = yield
     bounds = scene_panel[U::Bounds].rect
     inverse = @scene.world_transform(scene_panel).inverse_affine_2d? if bounds
-    Presentation.new(frame, @painted_scene, bounds, inverse, @painted_hud, game, @painted_game)
+    Presentation.new(frame, @painted_scene, bounds, inverse, @painted_hud, game, @painted_game, @painted_panels)
   end
 
   def present(view : Presentation) : Nil
@@ -289,12 +301,18 @@ class Garnet::Editor::WorkshopViewport
     sync
   end
 
+  def sync_world_panels(context : E::Context) : Nil
+    @mounted.try { |instance| @scene_panels.sync(context, instance) }
+    game.try { |instance| @game_panels.sync(context, instance) }
+  end
+
   def sync : Nil
     current = @document.preview
     if current.root.dead?
       current = @document.rebuild_preview
     end
     return if @mounted.same?(current)
+    @scene_panels.close
     sync_highlight(nil)
     cancel
     @view.try &.close
@@ -325,6 +343,7 @@ class Garnet::Editor::WorkshopViewport
       world = playing.root.world.not_nil!
       world.schedule.advance(dt)
       @play_view.try &.advance(delta)
+      @game_panels.advance(delta)
       if world.exiting?
         @on_world_exit.try &.call
       end
@@ -353,6 +372,7 @@ class Garnet::Editor::WorkshopViewport
   def stop : Nil
     @on_stop_world.try &.call
     blur_game_input
+    @game_panels.close
     @play_input.try &.close
     @play_view.try &.close
     @game.try(&.root.kill!)
@@ -415,6 +435,8 @@ class Garnet::Editor::WorkshopViewport
   # pausing, stopping, leaving the Game dock, or losing window focus).
   def blur_game_input : Nil
     @game_input_focused = false
+    @panel_input.blur
+    @panel_pressed = false
     @play_input.try &.blur
     if devices = game_input_devices
       @pressed_game_buttons.each do |btn|
@@ -561,6 +583,7 @@ class Garnet::Editor::WorkshopViewport
     sync_highlight(nil)
     cancel
     stop
+    @scene_panels.close
     @view.try &.close
   end
 
@@ -662,13 +685,44 @@ class Garnet::Editor::WorkshopViewport
     virtual_game_pointer_local(point[0], point[1])
   end
 
+  private def panel_view(pos : Point) : PanelView?
+    view = @presented || return
+    return unless view.game.same?(game) && view.panels
+    return if @play_input.try(&.modal?) || view.hud.try(&.blocks_world_pointer?(*pos))
+    view.panels
+  end
+
+  private def panel_button(pos : Point?, press : Bool) : Bool
+    if press
+      return false unless pos && (view = panel_view(pos))
+      return false unless @panel_input.down(view.projection, view.draws, *pos)
+      @panel_pressed = true
+    elsif @panel_pressed
+      @panel_pressed = false
+      if pos && (view = panel_view(pos))
+        @panel_input.up(view.projection, view.draws, *pos)
+      else
+        @panel_input.blur
+      end
+    else
+      return false
+    end
+    true
+  end
+
   private def forward_game_pointer_move(event : U::Event) : Nil
     return if paused? || @game.nil?
     if pos = virtual_game_pointer(event)
+      if view = panel_view(pos)
+        @panel_input.move(view.projection, view.draws, *pos)
+      else
+        @panel_input.blur
+      end
       @game_pointer_inside = true
       @play_input.try &.move(pos[0], pos[1], event.pointer)
       game_input_devices.try &.mouse_move(pos[0], pos[1], event.pointer)
     else
+      @panel_input.blur
       @play_input.try &.move(-1_f32, -1_f32, event.pointer)
       if @game_pointer_inside
         @game_pointer_inside = false
@@ -680,6 +734,10 @@ class Garnet::Editor::WorkshopViewport
   private def forward_game_pointer_button(event : U::Event, transition : Garnet::Input::Transition) : Nil
     return if paused? || @game.nil?
     pos = virtual_game_pointer(event)
+    if event.button.left? && panel_button(pos, transition.press?)
+      event.prevent_default
+      return
+    end
     if transition.press?
       return unless pos
       event.prevent_default if event.button.right?
@@ -705,6 +763,7 @@ class Garnet::Editor::WorkshopViewport
   end
 
   private def leave_game_pointer : Nil
+    @panel_input.blur
     @play_input.try &.move(-1_f32, -1_f32)
     if @game_pointer_inside
       @game_pointer_inside = false
@@ -713,6 +772,8 @@ class Garnet::Editor::WorkshopViewport
   end
 
   private def cancel_game_pointer : Nil
+    @panel_input.blur
+    @panel_pressed = false
     @play_input.try &.blur
     if devices = game_input_devices
       @pressed_game_buttons.each do |btn|
@@ -1343,7 +1404,7 @@ class Garnet::Editor::WorkshopViewport
   # `scene_renderer` to extract the next 3D game frame without re-running
   # full UI layout. Returns `true` when extraction ran.
   def extract_game_only : Bool
-    return false if paused? || !@play_view.nil?
+    return false if paused? || !@play_view.nil? || !@game_panels.empty?
     return false unless (instance = game) && (custom = @scene_renderer)
     bounds = @game_panel[U::Bounds]?.try(&.rect) || return false
     w, h = bounds.width, bounds.height
@@ -1375,6 +1436,36 @@ class Garnet::Editor::WorkshopViewport
     end
   end
 
+  # Retain the exact draw/owner pairs for the submitted frame, including
+  # runtime-generated meshes that do not have scene node IDs.
+  def collecting_panels? : Bool
+    !@collecting.nil?
+  end
+
+  def record_panel_draw(owner : Garnet::Entity, draw : G::Draw3D) : Nil
+    @collecting.try { |draws| draws << {owner, draw} }
+  end
+
+  private def draw_game_camera(canvas, instance, camera, size, preview)
+    unless @game_panels.empty?
+      @game_panels.layout unless paused?
+      @collecting = PanelDraws.new
+    end
+    frame = if custom = @scene_renderer
+              custom.call(canvas, instance, camera, size, preview.rect, nil, [] of Tuple(String, G::Draw3D), false)
+            else
+              @scene.draw_3d(canvas, instance.root, camera, size, preview.rect, CLEAR) do |owner, draw|
+                record_panel_draw(owner, draw)
+              end
+            end
+    if draws = @collecting
+      rect = Garnet::Math::Rect.new(0_f32, 0_f32, preview.width, preview.height)
+      @painted_panels = PanelView.new(G::ViewportProjection.new(rect, frame), draws)
+    end
+  ensure
+    @collecting = nil
+  end
+
   private def draw_game(canvas : G::Recorder, w : Float32, h : Float32) : Nil
     return unless w > 1 && h > 1 && (instance = game)
     preview = GameView.fit(w, h, game_resolution)
@@ -1387,11 +1478,7 @@ class Garnet::Editor::WorkshopViewport
              else
                target_for(preview.width, preview.height)
              end
-      if custom = @scene_renderer
-        custom.call(canvas, instance, camera, size, preview.rect, nil, [] of Tuple(String, G::Draw3D), false)
-      else
-        @scene.draw_3d(canvas, instance.root, camera, size, preview.rect, CLEAR)
-      end
+      draw_game_camera(canvas, instance, camera, size, preview)
     end
     @painted_game = preview
     canvas.save do

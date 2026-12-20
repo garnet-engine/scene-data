@@ -803,6 +803,28 @@ before adding assets because creation refreshes the project.
   requires at least one example record. Changes stay in the editor. In
   Test, navigate through the grid with the arrows or activate a tile.
   **Next UI screen** cycles through the project's screens.
+- In a project using the standard 3D components, select one scene node,
+  open a screen in UI Builder and run **Place screen on selected scene node**
+  from the command palette. This adds **World UI** or changes its screen
+  while preserving placement settings. Undo in Scenes to reverse it.
+  You can also add **Rendering → World UI** in the scene inspector.
+  Position the panel with Transform 3D. Its front faces local +Z.
+  Pixel Width and Pixel Height control resolution and aspect ratio.
+  World Width sets its physical size before parent scaling.
+  For a nameplate, add **Billboard 3D** and disable **Interactive**.
+- In Game Preview, click an interactive sign to see its action in the
+  console. HUD controls and nearer meshes take priority. Leaving the
+  sign cancels the press. Scene and Game have separate sample bindings
+  and follow unsaved screen and theme edits. Preview uses the desktop
+  layout and keeps game commands isolated.
+- In player code, require `garnet-scene-data/world_ui` (included by
+  `garnet-scene-data/runtime`). Register `Garnet::UI::WorldUI3D` once
+  per world. Read the entity's `Standard3D::WorldPanel`, load its
+  `screen` reference and attach `placement.mount(document, context)`
+  to the entity. Supply game bindings and actions in the mount context.
+  Advance and lay out each panel before extraction. Feed the camera
+  projection and extracted owner/draw pairs to `WorldUI3D::PointerRouter`.
+  Close the panel on unload and the registration on world teardown.
 - Select a widget and open **Motion** (or run **Toggle widget animation**).
   Start with Fade, Rise, Slide or Pop. Scrub the ruler in **Keys** and use
   **Add key** to key a property at that time. A new track starts with two

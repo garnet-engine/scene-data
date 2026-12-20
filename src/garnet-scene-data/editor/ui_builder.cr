@@ -58,6 +58,8 @@ module Garnet::Editor
       context.commands.register("ui.trace", "Trace preview input", category: "UI Builder", mode: "ui", enabled: -> { current.try(&.document).as?(UIDocument).try(&.kind) == "ui" }) { toggle_trace }
       context.commands.register("ui.flow", "Toggle screen flow", category: "UI Builder", mode: "ui") { toggle_flow }
       context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
+      context.commands.register("ui.place_world_panel", "Place screen on selected scene node", category: "UI Builder", mode: "ui",
+        enabled: -> { world_panel_available? }) { place_world_panel }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
       context.commands.register("ui.reload_locales", "Reload UI languages", category: "UI Builder", mode: "ui") { reload_locales }
       context.commands.register("ui.compare_directions", "Compare writing directions", category: "UI Builder", mode: "ui") { compare_directions }
@@ -129,6 +131,30 @@ module Garnet::Editor
     def activated : Nil
       @seen = nil
       refresh
+    end
+
+    private def world_panel_available? : Bool
+      context.workbench? && !!context.registry.schema?("garnet.world_ui3d") &&
+        context.selection.size == 1 && current.try(&.document).as?(UIDocument).try(&.kind) == "ui"
+    end
+
+    private def place_world_panel : Nil
+      flush_field
+      return if @invalid_field || !world_panel_available?
+      node = context.selection.first
+      type = "garnet.world_ui3d"
+      screen = JSON::Any.new(@active_reference || return)
+      doc = context.document
+      operation = if doc.component_types(node).includes?(type)
+                    SceneData::Operation.set(node, type, "screen", screen)
+                  else
+                    SceneData::Operation.add_component(node, type, {"screen" => screen})
+                  end
+      doc.apply(operation)
+      context.switch_mode("scenes")
+      context.log("Placed #{@active_reference} on #{node}")
+    rescue error
+      problem(error)
     end
 
     private def next_screen : Nil
