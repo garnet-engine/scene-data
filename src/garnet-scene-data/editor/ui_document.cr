@@ -52,8 +52,12 @@ module Garnet::Editor
       component = {type: "object", required: ["root"], properties: {
         root: {"$ref" => "#/definitions/node"}, inputs: {type: "object", additionalProperties: input}, variants: {type: "object"},
       }}
+      models = UI::Declarative::ModelSchema.all.to_h do |model|
+        {model.name, {fields: model.fields, commands: model.commands, scenarios: model.scenarios.keys}}
+      end
       JSON.parse({type: "object", required: %w[schema root], definitions: {node: node, component: component},
-                  properties: {schema: {const: UI::Declarative::SCHEMA}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
+                  properties: {schema: {const: UI::Declarative::SCHEMA}, model: {type: "string"}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
+                  "x-models": models,
                   "x-widgets": UI::Declarative::Catalog::ENTRIES.transform_values { |item| {group: item.group, fields: item.fields, container: item.container} }}.to_json)
     end
 
@@ -64,7 +68,7 @@ module Garnet::Editor
         fields["set_base"] = %w[value]
       else
         fields.merge!({"add_node" => %w[parent node], "move_node" => %w[id parent], "remove_node" => %w[id],
-                       "update_node" => %w[id values], "set_style" => %w[id values], "set_theme" => %w[value]})
+                       "update_node" => %w[id values], "set_style" => %w[id values], "set_theme" => %w[value], "set_model" => %w[value]})
       end
       variants = fields.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
       JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
@@ -79,19 +83,36 @@ module Garnet::Editor
 
     def initialize(@kind : String, source : JSON::Any)
       @data = source.clone
-      validate
+      check(@data)
     end
 
     def tree : JSON::Any
       @data.clone
     end
 
+    def model_name
+      @data["model"]?.try(&.as_s?) if kind == "ui"
+    end
+
     def validate : Nil
       check(@data)
+      return unless kind == "ui" && @data["model"]?
+      UI::Declarative::Document.from_any(@data).validate_bindings!
+    rescue error : ArgumentError
+      raise SceneData::Error.new(error.message || "Invalid UI binding", code: "invalid_value")
+    end
+
+    def metadata : Hash(String, JSON::Any)
+      result = super
+      if kind == "ui" && @data["model"]?
+        issues = UI::Declarative::Document.from_any(@data).binding_issues
+        result["binding_issues"] = JSON.parse(issues.map { |id, message| {id: id, message: message} }.to_json)
+      end
+      result
     end
 
     protected def restore(tree : JSON::Any) : Nil
-      @caption_patch = nil
+      @preview_patch = nil
       @structure_revision &+= 1
       @data = tree
     end
@@ -116,7 +137,7 @@ module Garnet::Editor
       check(draft)
       inverse = JSON::Any.new({"op" => JSON::Any.new("replace_document"), "value" => tree})
       record(@data)
-      @caption_patch = nil
+      @preview_patch = nil
       @structure_revision &+= 1
       @data = draft
       [inverse]
@@ -126,7 +147,7 @@ module Garnet::Editor
 
     # Changes to a leaf do not invalidate the layer tree. Path copying keeps
     # sibling subtrees shared between immutable history revisions.
-    getter caption_patch : Tuple(String, String)?
+    getter preview_patch : Tuple(String, String | UI::Declarative::StyleSpec)?
     getter structure_revision = 0_u64
 
     private def simple_edit?(ops)
@@ -171,16 +192,23 @@ module Garnet::Editor
       values = keys.to_h { |key| {key, old[key]?.try(&.clone) || JSON::Any.new(nil)} }
       inverse = JSON.parse({op: "update_node", id: id, values: values}.to_json)
       @structure_revision &+= 1 if old["style"]?.try(&.["visible"]?) != node["style"]?.try(&.["visible"]?)
-      caption_patch(node, id, keys)
+      remember_patch(node, id, op, keys)
       record(@data)
       @data = draft
       [inverse]
     end
 
-    private def caption_patch(node, id, keys)
-      @caption_patch = nil
+    private LAYOUT_KEYS = %w[width height min_width max_width min_height max_height basis
+      padding padding_left padding_right padding_top padding_bottom gap grow shrink
+      margin margin_left margin_right margin_top margin_bottom x y absolute wrap align justify]
+
+    private def remember_patch(node, id, op, keys)
+      @preview_patch = nil
       if keys == ["text"] && node["type"].as_s == "label" && !node["bind"]? && !node["locale_key"]?
-        @caption_patch = {id, node["text"]?.try(&.as_s) || ""}
+        @preview_patch = {id, node["text"]?.try(&.as_s) || ""}
+      elsif op["op"].as_s == "set_style" && node["type"].as_s.in?("column", "row", "panel", "label", "spacer", "progress", "button") &&
+            !node["class"]? && !node["sizes"]? && !node["modal"]? && op["values"].as_h.each_key.all? { |key| LAYOUT_KEYS.includes?(key) }
+        @preview_patch = {id, UI::Declarative::StyleSpec.from_any(node["style"]?.try(&.clone))}
       end
     end
 
@@ -293,9 +321,9 @@ module Garnet::Editor
     private def edit_screen(data, op)
       root = data["root"]
       case action = op["op"].as_s
-      when "set_theme"
+      when "set_model", "set_theme"
         op["value"].as_s unless op["value"].raw.nil?
-        patch(data, "theme", op["value"])
+        patch(data, action.lchop("set_"), op["value"])
       when "update_node", "set_style"
         node = lookup(root, op["id"].as_s)
         target = action == "set_style" ? (node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)) : node

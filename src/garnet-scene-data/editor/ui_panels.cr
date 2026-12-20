@@ -41,6 +41,9 @@ module Garnet::Editor
                "Create a screen or theme to begin"
              end
       @footer << H.flex_label(font, (@canvas.action ? hint : @notice.presence || hint), color: @error ? Color.hex(0xf57c73) : H::MUTED, size: 11_f32)
+      if !@review && issue_count > 0
+        @footer << button("Issues (#{issue_count})", "show-issues") { show_issues }
+      end
       @footer << button(file.try(&.dirty?) ? "Save *" : "Save", "save", false, :default, !!file) { save }
     end
 
@@ -222,22 +225,12 @@ module Garnet::Editor
       end
     end
 
-    private def field(name, value, key, &apply : String ->)
+    private def field(name, value, key, unit : Entity? = nil, mixed = false, &apply : String ->)
       line = H.row
       label = U::Widgets.label(U::Label.new(name, context.font, 12_f32, H::MUTED),
         U::Style.new(layout: L::Style.new(width: L::Length.points(92_f32)), clip: true))
       line << label
-      if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color")
-        color = swatch(key, value.to_s)
-        chip = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(18_f32), height: L::Length.points(18_f32))))
-        chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
-        unless key.starts_with?("colors:")
-          chip << U::Interactive.new
-          chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")
-          chip[U::Interactive].state.on(:click) { |event| event.defer { @tokens = @tokens == key ? nil : key; @seen = nil } }
-        end
-        line << chip
-      end
+      field_swatch(line, key, value)
       text = value.to_s
       input, editor = H.text_input(context.font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}") { |_| flush_field }
       editor << U::FocusId.new("ui-field:#{key}")
@@ -263,10 +256,26 @@ module Garnet::Editor
         event.defer { commit.call }
       end
       line << editor
-      if !text.empty? && key != "id"
+      line << unit if unit
+      line << H.text_label(context.font, "Mixed", muted: true) if mixed
+      if (!text.empty? || mixed) && key != "id"
         line << H.icon_button(Icons::RESET, "Reset #{name}", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") { apply.call("") }
       end
       panel << line
+    end
+
+    private def field_swatch(line, key, value)
+      if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color")
+        color = swatch(key, value.to_s)
+        chip = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(18_f32), height: L::Length.points(18_f32))))
+        chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
+        unless key.starts_with?("colors:")
+          chip << U::Interactive.new
+          chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")
+          chip[U::Interactive].state.on(:click) { |event| event.defer { @tokens = @tokens == key ? nil : key; @seen = nil } }
+        end
+        line << chip
+      end
     end
 
     private def swatch(key, value)
@@ -292,7 +301,7 @@ module Garnet::Editor
       panel << H.text_label(context.font, key.capitalize, muted: true)
       line = H.row(wrap: true)
       options.each do |value|
-        active = (style[key]?.try(&.as_s?) || fallback) == value
+        active = !@mixed.includes?(key) && (style[key]?.try(&.as_s?) || fallback) == value
         line << button(value.tr("_", " ").capitalize, "#{key}:#{value}", active, :default) { edit({op: "set_style", id: id, values: {key => value}}) }
       end
       panel << line

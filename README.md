@@ -748,7 +748,11 @@ before adding assets because creation refreshes the project.
   show bounds and snap resizing to eight units. Alt-drag pans, the wheel
   zooms and Frame centers the selection.
 - Inspector fields apply on Enter, focus loss or Save. Clear optional
-  fields to reset them. Sizes accept points or percentages. Click a
+  fields to reset them. Width and height show Auto, pt or %. Click Auto
+  to capture the current size, then click the unit to convert between
+  points and percentages using the parent's content area. Reset restores
+  automatic or inherited sizing. Multi-selection marks differing local
+  values as Mixed. Enter a common value or reset all in one step. Click a
   color swatch to pick a token or enter a value such as `#RRGGBBAA`.
   Edit individual insets and borders under Constraints and Edge borders.
   The layout scope button switches sizing fields and resize handles
@@ -769,10 +773,22 @@ before adding assets because creation refreshes the project.
   Mark a row, column, panel or scroll view as a **Content slot**. Copy a
   layer and use **Paste content** on a linked instance to replace that
   slot's children. Restore brings back the source content.
-- Bind controls to named values. Bindings shows compatible names already
-  used in the screen. Reuse a name to share a target, follow links to
-  other consumers, or override a sample without editing the asset. Preview
-  samples include boolean conditions, progress maxima and texture choices.
+- Under **Bindings**, choose a registered project model or leave the
+  screen on **Inferred** to discover names from its widgets. Type a
+  filter and press Enter to narrow the field and command choices. Reuse
+  compatible fields, follow links to other consumers or override a sample.
+  Named models also offer unused fields. **Review UI issues** opens errors
+  by widget. Invalid bindings remain editable and block saving until fixed.
+  Agents can discover project fields, commands and scenario names in
+  `get_document_schema` under `x-models`, change the model with `set_model`
+  (null restores inference) and read `binding_issues` in document metadata.
+- In **Review**, cycle **Sample data** through the project's named scenarios.
+  Compare starts linked to the primary sample, including manual edits.
+  Cycle the second view's **Linked** button to compare a different scenario.
+  Switching the primary scenario clears manual samples. **Long text**
+  applies after resolving components, slots, overrides and sample strings.
+  Issues include both devices. Page through the findings and select one
+  to frame its layer on the corresponding canvas.
   Shape and mask pickers offer rectangles, circles, diamonds and triangles.
   Test uses isolated sample data. Lists
   and choice labels use a vertical bar between entries. Wire a button

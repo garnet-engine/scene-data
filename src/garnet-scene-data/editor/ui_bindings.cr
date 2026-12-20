@@ -40,33 +40,51 @@ module Garnet::Editor
       end
     end
 
-    private def kinds_for(key, kind)
-      return ["boolean"] if key.in?("bind_selected", "bind_enabled", "bind_visible")
-      return ["number"] if key == "bind_divisor"
-      case kind
-      when "slider", "progress"            then ["number"]
-      when "switch", "checkbox"            then ["boolean"]
-      when "tabs", "select", "radio_group" then ["choice"]
-      when "list"                          then ["list"]
-      when "image"                         then ["texture"]
-      when "button", "label"               then %w[text number]
-      else                                      ["text"]
+    private def choose_model(data)
+      return if @component
+      current = data["model"]?.try(&.as_s)
+      choices = U::Declarative::ModelSchema.names
+      return if !current && choices.empty?
+      row = H.row(wrap: true)
+      row << button("Inferred", "model-infer", !current) { select_model(nil) }
+      choices.each do |name|
+        row << button(name, "model:#{name}", current == name) { select_model(name) }
       end
+      panel << row
+    end
+
+    @binding_filter = ""
+
+    private def filter_bindings
+      line = H.row
+      line << H.text_label(context.font, "Filter", muted: true)
+      _, search = H.text_input(context.font, @binding_filter, grow: 1_f32, name: "Filter fields and commands", test_id: "ui-filter-bindings") do |query|
+        @binding_filter = query.strip.downcase
+        @seen = nil
+      end
+      line << search
+      line << H.icon_button(Icons::CLOSE_X, "Clear filter", size: 20_f32, variant: :quiet) { @binding_filter = ""; @seen = nil }
+      panel << line
+    end
+
+    private def select_model(name)
+      edit({op: "set_model", value: name})
     end
 
     private def bindings(node, kind)
       data = @canvas.preview_data || return
+      filter_bindings if data.schema || !@binding_filter.empty? || data.kinds.size > 10
       fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
       keys = fields.select(&.starts_with?("bind")) + %w[bind_enabled bind_visible]
       keys.each { |key| binding_options(data, node, key, kind) }
       if fields.includes?("action")
-        binding_choices(node, "action", data.actions.keys)
+        binding_choices(node, "action", data.schema.try(&.commands) || data.actions.keys)
       end
       panel << button("Reset all samples", "reset-samples") { @samples.clear } unless @samples.empty?
     end
 
     private def binding_options(data, node, key, kind)
-      allowed = kinds_for(key, kind)
+      allowed = U::Declarative::ModelSchema.kinds_for(kind, key)
       names = data.kinds.select { |_, type| allowed.includes?(type) }.keys
       binding_choices(node, key, names)
       return unless current = node[key]?.try(&.as_s)
@@ -88,10 +106,11 @@ module Garnet::Editor
       row = H.row(wrap: true)
       row << button("Clear", "unbind:#{key}") { update(node, key, nil) } if current
       names.sort.each do |name|
+        next unless @binding_filter.empty? || name.downcase.includes?(@binding_filter)
         row << button(name, "use:#{key}:#{name}", current == name) { update(node, key, name) }
       end
       if row.children.empty?
-        panel << H.text_label(context.font, "No compatible sources yet", muted: true)
+        panel << H.text_label(context.font, @binding_filter.empty? ? "No compatible sources yet" : "No matches", muted: true)
       else
         panel << row
       end

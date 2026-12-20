@@ -95,16 +95,14 @@ module Garnet::Editor
       @issues.clear
       @router = U::Router.new
       return unless tree
-      if expanded_text?
-        tree = tree.clone
-        UIDocument.walk(tree["root"]) do |node, _|
-          if text = node["text"]?.try(&.as_s)
-            node.as_h["text"] = JSON::Any.new("[#{text} #{"~" * (text.size // 2 + 1)}]")
-          end
-        end
-      end
       doc = U::Declarative::Document.from_any(tree, size_class: device.downcase)
-      preview = @preview_data = UIPreviewData.new(samples, context)
+      schema = U::Declarative::ModelSchema.find(doc.model_name)
+      @issues.concat(doc.binding_issues)
+      # Keep invalid drafts inspectable. Only this isolated preview uses
+      # synthetic targets, and the full contract is enforced on save.
+      root = expanded_text? ? expanded_root(doc.root) : doc.root
+      doc = U::Declarative::Document.new(root)
+      preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
       preview.collect(doc.root)
       @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
@@ -118,14 +116,37 @@ module Garnet::Editor
       audit(doc.root)
     end
 
+    # Templates have already resolved variants, slots and input substitutions.
+    # Only the derived tree changes. IDs, binding keys and rich tags stay intact.
+    private def expanded_root(spec)
+      tree = JSON::Any.new(spec.attributes).clone
+      UIDocument.walk(tree) do |node, _|
+        %w[text markup tooltip].each do |prop|
+          if text = node[prop]?.try(&.as_s)
+            node.as_h[prop] = JSON::Any.new(Localization.pseudo(text))
+          end
+        end
+        %w[options items].each do |prop|
+          node[prop]?.try(&.as_a.map! { |text| JSON::Any.new(Localization.pseudo(text.as_s)) })
+        end
+      end
+      U::Declarative::NodeSpec.from_any(tree)
+    end
+
     @static_issues = 0
 
-    def patch_caption(id, text)
+    def patch_widget(id, patch, theme)
       return false if expanded_text? || testing?
       frame = @frame || return false
       node = frame.elements.find(&.[1].==(id)).try(&.[0]) || return false
-      label = node[U::Caption]?.try(&.label) || return false
-      node << U::Caption.new(U::Label.new(text, label.family, label.size, label.color))
+      if patch.is_a?(String)
+        label = node[U::Caption]?.try(&.label) || return false
+        node << U::Caption.new(U::Label.new(patch, label.family, label.size, label.color))
+      else
+        style = node[U::Style]
+        updated = patch.to_ui_style(theme, style.layout.direction)
+        node << style.with_layout(updated.layout)
+      end
       layout
       @issues.pop(@issues.size - @static_issues)
       audit_bounds
@@ -326,14 +347,30 @@ module Garnet::Editor
       @commit.call(id, changes) unless changes.empty?
     end
 
+    # Convert from the actual laid-out dimension, including flex and constraints.
+    def converted_size(id, key, percent)
+      frame = @frame || return
+      entry = frame.elements.find { |row| row[1] == id } || return
+      horizontal = key == "width"
+      bounds = frame.box(entry[0])
+      value = horizontal ? bounds.width : bounds.height
+      return value.round(3).to_s unless percent
+      span = parent_span(entry[0], horizontal, frame)
+      "#{(value * 100 / span).round(3)}%" if span > 0
+    end
+
     private def length(node, length, value, horizontal, frame)
       return JSON::Any.new(value.to_i64) unless length.try(&.percent?)
+      span = parent_span(node, horizontal, frame)
+      return JSON::Any.new("#{length.try(&.value)}%") unless span > 0
+      JSON::Any.new("#{(value * 100 / span).round(3)}%")
+    end
+
+    private def parent_span(node, horizontal, frame)
       # Detached preview nodes have no ECS World parent. Use the authored
       # tree in this frame and the device viewport for its outermost node.
       parent = frame.elements.find(&.[0].children.includes?(node)).try(&.[0])
-      span = parent ? content_span(parent, frame.box(parent), horizontal) : (horizontal ? @width : @height)
-      return JSON::Any.new("#{length.try(&.value)}%") unless span > 0
-      JSON::Any.new("#{(value * 100 / span).round(3)}%")
+      parent ? content_span(parent, frame.box(parent), horizontal) : (horizontal ? @width : @height) - inset * 2
     end
 
     private def content_span(parent, bounds, horizontal)
