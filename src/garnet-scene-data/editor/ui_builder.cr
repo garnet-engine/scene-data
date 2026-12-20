@@ -39,14 +39,15 @@ module Garnet::Editor
     def initialize
       @library = scroll
       @properties = scroll
-      @canvas = UICanvas.new(->(id : String) { select_node(id) }, ->(id : String, values : Hash(String, JSON::Any)) {
+      pick = ->(id : String, modifiers : Garnet::Input::Modifiers) { select_node(id, modifiers) }
+      @canvas = UICanvas.new(pick, ->(id : String, values : Hash(String, JSON::Any)) {
         if @local_size
           patch_variant(id, "sizes", @device.downcase, values)
         else
           edit({op: "set_style", id: id, values: values})
         end
       })
-      @comparison = UICanvas.new(->(id : String) { select_node(id) }, ->(_id : String, _values : Hash(String, JSON::Any)) { nil }, reference: true)
+      @comparison = UICanvas.new(pick, ->(_id : String, _values : Hash(String, JSON::Any)) { nil }, reference: true)
     end
 
     def setup : Nil
@@ -305,16 +306,12 @@ module Garnet::Editor
       !!UIDocument.find(data["root"], id)
     end
 
-    private def select_node(id : String) : Nil
-      @multi.clear
-      @selected = id
+    private def select_node(id : String, modifiers = Garnet::Input::Modifiers::None) : Nil
       if id.includes?("/") && (file = current)
         root = working_tree(file.document.tree)["root"]
-        @selected = id.split('/').first unless UIDocument.find(root, id)
+        id = id.split('/').first unless UIDocument.find(root, id)
       end
-      @state = "normal"
-      @tokens = nil
-      note("")
+      choose_layer(id, modifiers)
     end
 
     private def edit(operation) : Nil
@@ -408,6 +405,7 @@ module Garnet::Editor
         @seen = inspector_key(stamp, file)
       end
       @comparison.selected = @canvas.selected = @selected
+      @comparison.selected_layers = @canvas.selected_layers = @multi.dup
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp
@@ -525,6 +523,7 @@ require "./ui_panels"
 
 require "./ui_library"
 require "./ui_numeric_drag"
+require "./ui_arrange"
 require "./ui_inspector"
 require "./ui_components"
 

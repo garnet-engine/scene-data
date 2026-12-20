@@ -38,20 +38,26 @@ module Garnet::Editor
       @tools << button(@canvas.testing? ? "Edit" : "Test", "test", @canvas.testing?, :primary, !!file) { @canvas.toggle_test }
     end
 
+    private def status_hint(file)
+      if @flow_open
+        "Drag to connect · Double-click to edit"
+      elsif @canvas.testing?
+        @canvas.action.try { |id| "Action · #{id}" } || "Click the canvas to test navigation"
+      elsif @multi.size > 1
+        "#{@multi.size} selected · Shift for range · Ctrl or Cmd to toggle"
+      elsif file
+        "Alt-drag to pan · Drag handles to resize"
+      else
+        "Create a screen or theme to begin"
+      end
+    end
+
     private def status(file)
       font = context.font
       dimensions = preview_dimensions.join(" × ")
       dimensions += "  ·  #{comparison_name}" if @compare
       @footer << H.text_label(font, dimensions, muted: true)
-      hint = if @flow_open
-               "Drag to connect · Double-click to edit"
-             elsif @canvas.testing?
-               @canvas.action.try { |id| "Action · #{id}" } || "Click the canvas to test navigation"
-             elsif file
-               "Alt-drag to pan · Drag handles to resize"
-             else
-               "Create a screen or theme to begin"
-             end
+      hint = status_hint(file)
       @footer << H.flex_label(font, (@canvas.action ? hint : @notice.presence || hint), color: @error ? Color.hex(0xf57c73) : H::MUTED, size: 11_f32)
       if !@review && issue_count > 0
         @footer << button("Issues (#{issue_count})", "show-issues") { show_issues }

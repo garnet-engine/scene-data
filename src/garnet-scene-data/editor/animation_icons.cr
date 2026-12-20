@@ -104,6 +104,32 @@ module Garnet::Editor
 
     # --- Gizmo & Stage --------------------------------------------------------
 
+    # Horizontal operations followed by their vertical counterparts.
+    ARRANGE = Array.new(8) do |index|
+      axis = index % 4
+      stroke(1.35) do |pen|
+        line = ->(x1 : Int32, y1 : Int32, x2 : Int32, y2 : Int32) {
+          if index < 4
+            pen.move_to(x1, y1)
+            pen.line_to(x2, y2)
+          else
+            pen.move_to(y1, x1)
+            pen.line_to(y2, x2)
+          end
+        }
+        if axis == 3
+          {2, 8, 14}.each { |pos| line.call(pos, 3, pos, 13) }
+          line.call(4, 8, 6, 8)
+          line.call(10, 8, 12, 8)
+        else
+          pos = 2 + axis * 6
+          line.call(pos, 1, pos, 15)
+          line.call(2 + axis, 5, 12 + axis, 5)
+          line.call(2 + axis * 3, 11, 8 + axis * 3, 11)
+        end
+      end
+    end
+
     RESIZE_HORIZONTAL = stroke(1.5) do |pen|
       pen.move_to(2, 8)
       pen.line_to(14, 8)
