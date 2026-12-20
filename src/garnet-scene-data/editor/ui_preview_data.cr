@@ -8,7 +8,9 @@ module Garnet::Editor
     getter textures = {} of String => Graphics::TextureRegion
     getter issues = [] of Tuple(String, String)
 
-    def initialize(@samples : Hash(String, String), @context : Context)
+    getter schema : U::Declarative::ModelSchema?
+
+    def initialize(@samples : Hash(String, String), @context : Context, @schema : U::Declarative::ModelSchema? = nil, @expanded = false)
     end
 
     private def target(initial : T) : U::Target(T) forall T
@@ -27,6 +29,7 @@ module Garnet::Editor
     @conditions = [] of Tuple(U::Declarative::NodeSpec, String, Bool)
 
     def collect(spec : U::Declarative::NodeSpec)
+      @schema.try { |contract| @kinds.merge!(contract.fields) }
       collect_inputs(spec)
       # Controls define the initial value. A consumer can occur before
       # its source in the authored hierarchy.
@@ -43,7 +46,7 @@ module Garnet::Editor
         if @model.numbers.has_key?(key) && caption.type != "rich_text"
           register(caption, key, "number")
           next
-        elsif caption.attributes["format"]? && !@kinds.has_key?(key)
+        elsif @schema.try(&.fields[key]?) == "number" || (caption.attributes["format"]? && !@kinds.has_key?(key))
           add_number(caption, key)
         else
           register(caption, key, "text")
@@ -54,6 +57,7 @@ module Garnet::Editor
 
     private def register(spec, key, kind)
       (@consumers[key] ||= Set(String).new) << spec.id
+      return if @schema
       previous = @kinds[key] ||= kind
       @issues << {spec.id, "#{key} expects both #{previous} and #{kind}"} if previous != kind
     end
@@ -65,7 +69,9 @@ module Garnet::Editor
 
     private def add_number(spec, key, default = spec.number("value"))
       register(spec, key, "number")
-      @model.numbers[key] ||= target(@samples[key]?.try(&.to_f32) || default)
+      value = @samples[key]?.try(&.to_f32) || default
+      raise ArgumentError.new("Invalid number") unless value.finite?
+      @model.numbers[key] ||= target(value)
     rescue ArgumentError
       @issues << {spec.id, "Invalid sample for #{key}"}
     end
@@ -117,8 +123,7 @@ module Garnet::Editor
         raise ArgumentError.new("Invalid choice") unless index.in?(0...spec.strings("options").size)
         @model.choices[key] ||= choice(index)
       when "list"
-        register(spec, key, "list")
-        @model.lists[key] ||= target(sample ? sample.split('|').map(&.strip) : spec.strings("items"))
+        sample_list(spec, key, sample)
       when "image"
         sample_image(spec, key, sample)
       when "text_field"
@@ -131,6 +136,13 @@ module Garnet::Editor
       @issues << {spec.id, "Invalid sample for #{key}"}
     end
 
+    private def sample_list(spec, key, sample)
+      register(spec, key, "list")
+      items = sample ? sample.split('|').map!(&.strip) : spec.strings("items")
+      items.map! { |text| Localization.pseudo(text) } if sample && @expanded
+      @model.lists[key] ||= target(items)
+    end
+
     private def sample_image(spec, key, sample)
       register(spec, key, "texture")
       return unless sample
@@ -139,6 +151,7 @@ module Garnet::Editor
     end
 
     private def sample_text(spec, key, sample)
+      sample = Localization.pseudo(sample) if sample && @expanded
       @values[key] ||= target(sample || spec.text || spec.markup || "") if sample || spec.type == "text_field"
     end
 

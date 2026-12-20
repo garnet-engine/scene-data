@@ -28,7 +28,24 @@ module Garnet::Editor
       @body = nil
     end
 
+    @mixed = Set(String).new
+
+    private def selection_styles(root)
+      @mixed.clear
+      return unless @multi.size > 1
+      styles = [] of Hash(String, JSON::Any)
+      UIDocument.walk(root) do |item, _|
+        if @multi.includes?(item["id"].as_s)
+          styles << (item["style"]?.try(&.as_h) || {} of String => JSON::Any)
+        end
+      end
+      styles.each do |style|
+        style.each_key { |key| @mixed << key if styles.any? { |other| other[key]? != style[key]? } }
+      end
+    end
+
     private def inspector(root, data)
+      selection_styles(root)
       node = UIDocument.find(root, @selected) || root
       id, kind = node["id"].as_s, node["type"].as_s
       label = @multi.size > 1 ? "#{@multi.size} layers" : kind.tr("_", " ").capitalize
@@ -46,7 +63,12 @@ module Garnet::Editor
       section("Accessibility") { semantics(node) } if @multi.size <= 1
       section("Component") { component_editor(node, data) } if @multi.size <= 1
       routes
-      section("Bindings") { bindings(node, kind) } if @multi.size <= 1
+      if @multi.size <= 1
+        section("Bindings") do
+          choose_model(data)
+          bindings(node, kind)
+        end
+      end
       section("Shared style") { shared_style(node, data) } if @multi.size <= 1
       section("Theme") { theme_picker(data) }
       section("Inspect") { inspect_layout(node, data) }
@@ -158,9 +180,7 @@ module Garnet::Editor
           choices(style, id, "align", %w[start center end stretch], "stretch")
           choices(style, id, "justify", %w[start center end space_between space_around space_evenly], "start")
         end
-        active = @local_size ? node["sizes"]?.try(&.[@device.downcase]?) || JSON.parse("{}") : style
-        panel << button(@local_size ? "Editing #{@device} overrides" : "All devices", "size-scope", @local_size) { @local_size = !@local_size; @seen = nil }
-        %w[width height padding gap margin grow shrink].each { |key| style_field(active, id, key, @local_size ? "sizes" : nil) }
+        sized_fields(node, style, id)
         style_switches(style, id, %w[wrap absolute clip])
       end
       section("Constraints") do
@@ -174,7 +194,21 @@ module Garnet::Editor
       section("Edge borders") { edges(style, id) }
     end
 
+    private def sized_fields(node, style, id)
+      local = @local_size && @multi.size <= 1
+      active = local ? node["sizes"]?.try(&.[@device.downcase]?) || JSON.parse("{}") : style
+      if @multi.size <= 1
+        panel << button(local ? "Editing #{@device} overrides" : "All devices", "size-scope", local) { @local_size = !@local_size; @seen = nil }
+      end
+      %w[width height padding gap margin grow shrink].each { |key| style_field(active, id, key, local ? "sizes" : nil) }
+    end
+
     private def appearance(node, id, style)
+      if @multi.size > 1
+        %w[background radius border border_color opacity foreground font_size].each { |key| style_field(style, id, key) }
+        style_switches(style, id, %w[visible enabled])
+        return
+      end
       row = H.row(wrap: true)
       %w[normal hover pressed focus selected disabled].each do |name|
         row << button(name.capitalize, "state:#{name}", @state == name) { @state = name; @seen = nil }
@@ -192,7 +226,7 @@ module Garnet::Editor
       keys.each do |key|
         on = style[key]?.try(&.as_bool)
         on = key.in?("visible", "enabled") if on.nil?
-        row << button(key.capitalize, key, on) { edit({op: "set_style", id: id, values: {key => !on}}) }
+        row << button(@mixed.includes?(key) ? "#{key.capitalize} · Mixed" : key.capitalize, key, on && !@mixed.includes?(key)) { edit({op: "set_style", id: id, values: {key => !on}}) }
       end
       panel << row
     end
@@ -209,8 +243,24 @@ module Garnet::Editor
         end
         nil
       }
-      field(key.tr("_", " ").capitalize, style[key]?, key, &apply)
+      style_input(key, style[key]?, id, apply)
       tokens(key, apply) if @tokens == key
+    end
+
+    private def style_input(key, value, id, apply)
+      mixed = @mixed.includes?(key)
+      unit = if @multi.size <= 1 && key.in?("width", "height")
+               percent = value.to_s.ends_with?("%")
+               label = value ? (percent ? "%" : "pt") : "Auto"
+               button(label, "unit:#{key}") do
+                 if converted = @canvas.converted_size(id, key, !percent && !!value)
+                   apply.call(converted)
+                 else
+                   note("Frame the widget before changing units", true)
+                 end
+               end
+             end
+      field(key.tr("_", " ").capitalize, mixed ? nil : value, key, unit, mixed, &apply)
     end
 
     private def patch_variant(id, group, variant, changes)

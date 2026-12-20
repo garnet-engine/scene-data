@@ -580,6 +580,7 @@ module Garnet::Editor
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
         raise IO::Error.new("#{path} changed on disk since it was opened")
       end
+      @document.validate
       value = @document.to_json
       revision = Content.sha256(value)
       sides = @document.side_files

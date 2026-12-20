@@ -232,6 +232,36 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "converts actual layout sizes using the padded parent and shows mixed style values" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","style":{"width":400,"padding":20},"children":[
+          {"type":"label","id":"a","text":"A","style":{"width":"50%"}},
+          {"type":"label","id":"b","text":"B","style":{"width":42}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:a")
+      mode.refresh
+      driver.click(test_id: "ui-unit:width")
+      mode.refresh
+      doc.tree["root"]["children"][0]["style"]["width"].as_f.should eq(180)
+      driver.click(test_id: "ui-unit:width")
+      mode.refresh
+      doc.tree["root"]["children"][0]["style"]["width"].as_s.should eq("50.0%")
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.click(test_id: "ui-node:b")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      driver.refresh.accessibility.any?(&.label.==("Mixed")).should be_true
+      driver.click(test_id: "ui-reset:width")
+      mode.refresh
+      doc.tree["root"]["children"].as_a.map(&.["style"]["width"]?).should eq([nil, nil])
+      mode.history(true)
+      doc.tree["root"]["children"][1]["style"]["width"].as_i.should eq(42)
+    end
+  end
+
   it "edits multiple sibling styles atomically and wraps them in a group" do
     design_screen do |driver, mode, doc|
       2.times do
@@ -415,6 +445,11 @@ describe "Workshop UI authoring" do
       current = mode.canvas.frame || fail("Missing preview")
       current.elements.find!(&.[1].==("t1"))[0].same?(sibling).should be_true
       current.elements.find!(&.[1].==("t0"))[0][Garnet::UI::Caption].label.text.should eq("New")
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"t0","values":{"padding":4,"height":36}}))])
+      mode.refresh
+      resized = mode.canvas.frame || fail("Missing preview after layout edit")
+      resized.elements.find!(&.[1].==("t1"))[0].same?(sibling).should be_true
+      resized.elements.find!(&.[1].==("t0"))[0][Garnet::UI::Style].layout.padding.should eq(4)
       doc.apply_json(inverse)
       doc.tree["root"]["children"][0]["text"].as_s.should eq("Hello")
       expect_raises(Garnet::SceneData::Error) { doc.apply_json([JSON.parse(%({"op":"set_style","id":"t0","values":{"widht":99}}))]) }
@@ -497,6 +532,139 @@ describe "Reusable UI content" do
       driver.click(test_id: "ui-restore:panel")
       mode.refresh
       doc.tree["root"]["children"][1]["slots"]?.should be_nil
+    end
+  end
+end
+
+describe "Resolved preview content" do
+  it "expands nested captions and sample text without changing source or binding keys" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{"member":{"root":{"id":"base","type":"column","children":[
+          {"id":"title","type":"label","text":"Member"},{"id":"name","type":"label","bind":"member.name","text":"Hero"}]}}},
+         "root":{"id":"screen","type":"column","children":[
+          {"type":"instance","id":"card","component":"member","overrides":{"title":{"text":"Nerea"}}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-review")
+      mode.refresh
+      driver.click(test_id: "ui-expand")
+      mode.refresh
+      frame = mode.canvas.frame || fail("preview missing")
+      frame.elements.find!(&.[1].==("card/title"))[0][Garnet::UI::Caption].label.text.should eq(Garnet::Localization.pseudo("Nerea"))
+      frame.elements.find!(&.[1].==("card/name"))[0][Garnet::UI::Caption].label.text.should eq(Garnet::Localization.pseudo("Hero"))
+      mode.canvas.preview_data.try(&.kinds["member.name"]?).should eq("text")
+      doc.tree.should eq(data)
+    end
+  end
+end
+
+describe "Project UI contracts" do
+  it "filters the model and lets designers pick a previously unused compatible field" do
+    fields = (1..25).to_h { |i| {"item.#{i}", "text"} }
+    fields["item.25.selected"] = "boolean"
+    Garnet::UI::Declarative::ModelSchema.register("review.items", fields)
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"review.items","root":{"id":"screen","type":"label","text":"Name"}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[Appearance Layout Content Bindings].each do |section|
+        driver.click(test_id: "ui-section:#{section}")
+        mode.refresh
+      end
+      driver.click(test_id: "ui-filter-bindings")
+      driver.type("ITEM.25")
+      driver.press(:enter)
+      mode.refresh
+      names = driver.refresh.accessibility.map(&.test_id)
+      names.should_not contain("ui-use:bind:item.1")
+      names.should_not contain("ui-use:bind:item.25.selected")
+      driver.click(test_id: "ui-use:bind:item.25")
+      mode.refresh
+      doc.tree["root"]["bind"].as_s.should eq("item.25")
+      doc.validate
+    end
+  end
+
+  it "keeps invalid bindings inspectable, reports them to agents and prevents a bad save" do
+    Garnet::UI::Declarative::ModelSchema.register("review.battle", {"nerea.hp" => "number", "bram.hp" => "number"}, ["Strike"])
+    design_screen do |_, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"review.battle","root":{"id":"screen","type":"column","children":[
+          {"type":"progress","id":"hp","bind":"nerea.hpp","style":{"height":24,"width":180}},
+          {"type":"button","id":"attack","action":"Stirke","text":"Go"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      mode.canvas.frame.should_not be_nil
+      mode.canvas.issues.any? { |id, message| id == "hp" && message.includes?("nerea.hpp") }.should be_true
+      mode.canvas.preview_data.try(&.kinds["nerea.hpp"]?).should be_nil
+      mode.canvas.preview_data.try(&.kinds["bram.hp"]?).should eq("number")
+      doc.metadata["binding_issues"].as_a.size.should eq(2)
+      expect_raises(Garnet::SceneData::Error, /nerea.hpp/) { doc.validate }
+      session = mode.context.session || fail("Missing session")
+      file = session.document(mode.active_reference || fail("Missing document"))
+      mode.save
+      file.dirty?.should be_true
+      doc.apply_json([JSON.parse(%({"op":"update_node","id":"hp","values":{"bind":"nerea.hp"}})),
+                      JSON.parse(%({"op":"update_node","id":"attack","values":{"action":"Strike"}}))])
+      doc.validate
+      mode.save
+      file.dirty?.should be_false
+    end
+  end
+
+  it "lets a designer find binding errors beyond the first fifty results" do
+    Garnet::UI::Declarative::ModelSchema.register("review.pages", {"ready" => "boolean"})
+    design_screen do |driver, mode, doc|
+      children = Array.new(55) { |i| {type: "panel", id: "slot#{i}", bind_visible: "missing#{i}", style: {height: 6}} }
+      data = {schema: "garnet-ui-v1", model: "review.pages", root: {type: "column", id: "screen", children: children}}
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[show-issues issues-next issues-next].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      driver.refresh.accessibility.any?(&.test_id.try(&.starts_with?("ui-issue:Desktop:slot54:"))).should be_true
+    end
+  end
+
+  it "surfaces phone-only issues and selects the offending layer from a comparison" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","children":[
+          {"id":"tiny","type":"button","text":"OK","style":{"width":40,"height":36}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[review compare issues].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      mode.canvas.issues.should be_empty
+      driver.click(test_id: "ui-issue:Phone:tiny:Touch target under 44 units")
+      mode.refresh
+      mode.selected.should eq("tiny")
+    end
+  end
+
+  it "compares two model scenarios without changing the source, including expanded samples" do
+    Garnet::UI::Declarative::ModelSchema.register("review.names", {"name" => "text"},
+      scenarios: {"Party" => {"name" => "Nerea"}, "Solo" => {"name" => "Koa"}})
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"review.names","root":{"type":"label","id":"screen","text":"Name","bind":"name"}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[review compare scenario scenario compare-scenario expand].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      first = mode.canvas.frame || fail("No main preview")
+      second = mode.comparison.frame || fail("No second preview")
+      first.elements.find!(&.[1].==("screen"))[0][Garnet::UI::Caption].label.text.should eq(Garnet::Localization.pseudo("Koa"))
+      second.elements.find!(&.[1].==("screen"))[0][Garnet::UI::Caption].label.text.should eq(Garnet::Localization.pseudo("Nerea"))
+      doc.tree.should eq(data)
     end
   end
 end

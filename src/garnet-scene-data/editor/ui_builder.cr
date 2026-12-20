@@ -18,6 +18,7 @@ module Garnet::Editor
     @mounted : UInt64?
     @theme = U::Theme.dark
     @device = "Desktop"
+    @sample_model : String?
     @samples = {} of String => String
     @clipboard : JSON::Any?
     @notice = ""
@@ -54,6 +55,7 @@ module Garnet::Editor
           context.switch_mode("ui") if open_asset(ref)
         end
       end
+      context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
       context.commands.register("ui.theme", "New UI theme", category: "UI Builder", mode: "ui") { create("theme") }
     end
@@ -131,7 +133,7 @@ module Garnet::Editor
       @canvas.fit
       @state = "normal"
       @tokens = nil
-      @samples.clear
+      reset_scenarios
       @collapsed.clear
       @locked.clear
       @multi.clear
@@ -329,7 +331,8 @@ module Garnet::Editor
       @canvas.advance
       file = current
       doc = file.try(&.document)
-      env = {doc.try(&.object_id), database.try(&.object_id), @samples, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      synchronize_model(doc.as?(UIDocument).try(&.model_name))
+      env = {doc.try(&.object_id), database.try(&.object_id), @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
       stamp = {env, doc.try(&.revision)}.hash
       key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action}.hash
       return if key == @seen
@@ -344,7 +347,7 @@ module Garnet::Editor
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp
-        preview(data) unless update_caption(doc, env)
+        preview(data) unless update_widget(doc, env)
         @environment = env
         @revision = doc.try(&.revision)
       end
@@ -371,13 +374,13 @@ module Garnet::Editor
     @environment : UInt64?
     @revision : UInt64?
 
-    private def update_caption(doc, env)
+    private def update_widget(doc, env)
       return false if @component || @environment != env
       return false unless doc.is_a?(UIDocument)
       return false unless @revision == doc.revision.to_i64 - 1
-      patch = doc.caption_patch || return false
-      return false if @compare && !@comparison.patch_caption(*patch)
-      @canvas.patch_caption(*patch)
+      patch = doc.preview_patch || return false
+      return false if @compare && !@comparison.patch_widget(patch[0], patch[1], @theme)
+      @canvas.patch_widget(patch[0], patch[1], @theme)
     end
 
     private def refresh_library(database, screen, file)
@@ -421,12 +424,14 @@ module Garnet::Editor
       end
       @theme = theme
       preview_interaction(data)
-      @canvas.mount(data, theme, context, @samples, @device)
+      schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
+      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device)
       if other = @compare
         @comparison.safe_area = @canvas.safe_area?
         @comparison.expanded_text = @canvas.expanded_text?
         @comparison.reduced_motion = @canvas.reduced_motion?
-        @comparison.mount(data, theme, context, @samples, other)
+        samples = @compare_scenario ? scenario_data(schema, @compare_scenario) : scenario_data(schema, @scenario).merge(@samples)
+        @comparison.mount(data, theme, context, samples, other)
       end
     rescue error
       @comparison.close

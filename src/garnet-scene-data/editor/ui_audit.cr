@@ -101,6 +101,47 @@ module Garnet::Editor
       @compare.try { |device| @comparison.device(*DEVICES[device]) }
     end
 
+    @scenario : String?
+    @compare_scenario : String?
+
+    private def show_issues : Nil
+      @review = true
+      @issue_page = 0
+      @sections << "Issues"
+      @seen = nil
+    end
+
+    private def synchronize_model(name)
+      return if @sample_model == name
+      @sample_model = name
+      reset_scenarios
+    end
+
+    private def reset_scenarios
+      @binding_filter = ""
+      @scenario = @compare_scenario = nil
+      @samples.clear
+    end
+
+    private def scenario_data(schema, name)
+      (name && schema.try(&.scenarios[name]?)) || {} of String => String
+    end
+
+    private def scenario_controls
+      schema = @canvas.preview_data.try(&.schema) || return
+      names = schema.scenarios.keys
+      return if names.empty?
+      @review_panel << button(@scenario || "Sample data", "scenario", !!@scenario) do
+        @scenario = names[(names.index(@scenario) || -1) + 1]?
+        @samples.clear
+      end
+      if other = @compare
+        @review_panel << button("#{other} · #{@compare_scenario || "Linked"}", "compare-scenario", !!@compare_scenario) do
+          @compare_scenario = names[(names.index(@compare_scenario) || -1) + 1]?
+        end
+      end
+    end
+
     private def review_controls
       @review_panel.children.to_a.each(&.kill!)
       return unless @review
@@ -111,23 +152,55 @@ module Garnet::Editor
       @review_panel << button("Long text", "expand", @canvas.expanded_text?) { @canvas.expanded_text = !@canvas.expanded_text? }
       @review_panel << button("Focus", "focus-map", @canvas.focus_map?) { @canvas.toggle_focus }
       @review_panel << button("Reduce motion", "motion", @canvas.reduced_motion?) { @canvas.reduced_motion = !@canvas.reduced_motion? }
-      @review_panel << button("Issues (#{@canvas.issues.size})", "issues", @sections.includes?("Issues")) do
+      scenario_controls
+      @review_panel << button("Issues (#{issue_count})", "issues", @sections.includes?("Issues")) do
         @sections.delete("Issues") unless @sections.add?("Issues")
         @seen = nil
       end
     end
 
+    private ISSUE_PAGE_SIZE = 20
+    @issue_page = 0
+
+    private def issue_count
+      @canvas.issues.size + (@compare ? @comparison.issues.size : 0)
+    end
+
+    private def issue_pages
+      count = (issue_count + ISSUE_PAGE_SIZE - 1) // ISSUE_PAGE_SIZE
+      @issue_page = @issue_page.clamp(0, {0, count - 1}.max)
+      return if count <= 1
+      line = H.row
+      line << button("Previous", "issues-prev", enabled: @issue_page > 0) { @issue_page -= 1; @seen = nil }
+      line << H.text_label(context.font, "#{@issue_page + 1} / #{count}", muted: true)
+      line << button("Next", "issues-next", enabled: @issue_page + 1 < count) { @issue_page += 1; @seen = nil }
+      panel << line
+    end
+
     private def review_issues
       return unless @review
       section("Issues") do
-        panel << H.text_label(context.font, "No issues detected", muted: true) if @canvas.issues.empty?
-        @canvas.issues.first(50).each do |id, message|
-          panel << button("#{id} · #{message}", "issue:#{id}:#{message}") do
-            select_node(id)
-            @canvas.selected = @selected
-            @canvas.frame_selection
+        panel << H.text_label(context.font, "No issues detected", muted: true) if issue_count.zero?
+        issue_pages
+        first = @issue_page * ISSUE_PAGE_SIZE
+        last = {first + ISSUE_PAGE_SIZE, issue_count}.min
+        (first...last).each do |index|
+          if index < @canvas.issues.size
+            review_issue(@canvas, @device, index)
+          else
+            review_issue(@comparison, @compare.to_s, index - @canvas.issues.size)
           end
         end
+      end
+    end
+
+    private def review_issue(canvas, device, index)
+      id, message = canvas.issues[index]
+      prefix = @compare ? "#{device} · " : ""
+      panel << button("#{prefix}#{id} · #{message}", "issue:#{device}:#{id}:#{message}") do
+        select_node(id)
+        canvas.selected = @selected
+        canvas.frame_selection
       end
     end
   end
