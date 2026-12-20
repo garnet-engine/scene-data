@@ -811,6 +811,7 @@ class Garnet::Editor::Workspace
   end
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
+    @ui_capture = nil if @ui_capture.try(&.ready?)
     frame_origin = Time.instant
     profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
     @ui_world.schedule.profiling = profiling_preview
@@ -1128,7 +1129,7 @@ class Garnet::Editor::Workspace
   end
 
   def jobs_pending? : Bool
-    !@build.nil? || (@project_session.try(&.refreshing?) || false) || code_tools_active? || job_runner.active?
+    !!@ui_capture || !@build.nil? || (@project_session.try(&.refreshing?) || false) || code_tools_active? || job_runner.active?
   end
 
   # Returns a snapshot of the current console for headless or native test drivers.

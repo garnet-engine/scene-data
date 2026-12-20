@@ -30,6 +30,10 @@ module Garnet::Editor::Profiler
 
     def self.write(path : String, image : Garnet::Graphics::Image) : Nil
       Dir.mkdir_p(File.dirname(path))
+      File.open(path, "wb") { |io| write(io, image) }
+    end
+
+    def self.write(io : IO, image : Garnet::Graphics::Image) : Nil
       w = image.width.clamp(1, UInt16::MAX.to_i).to_u16
       h = image.height.clamp(1, UInt16::MAX.to_i).to_u16
       flags = 0_u8
@@ -47,19 +51,17 @@ module Garnet::Editor::Profiler
 
       bytes = image.bytes
       tight_row = w.to_i * 4
-      File.open(path, "wb") do |io|
-        io.write(header.to_slice)
-        if image.row_stride == tight_row
-          io.write(bytes[0, tight_row * h.to_i])
-        else
-          h.to_i.times do |y|
-            io.write(bytes[y * image.row_stride, tight_row])
-          end
+      io.write(header.to_slice)
+      if image.row_stride == tight_row
+        io.write(bytes[0, tight_row * h.to_i])
+      else
+        h.to_i.times do |y|
+          io.write(bytes[y * image.row_stride, tight_row])
         end
       end
     end
 
-    def self.read_image(path : String) : Garnet::Graphics::Image?
+    def self.read_image(path : String, *, dimensions : Tuple(Int32, Int32)? = nil) : Garnet::Graphics::Image?
       return unless File.file?(path)
       File.open(path, "rb") do |io|
         header = StaticArray(UInt8, HEADER_SIZE).new(0_u8)
@@ -68,11 +70,12 @@ module Garnet::Editor::Profiler
         w = IO::ByteFormat::LittleEndian.decode(UInt16, header.to_slice[4, 2]).to_i32
         h = IO::ByteFormat::LittleEndian.decode(UInt16, header.to_slice[6, 2]).to_i32
         return if w <= 0 || h <= 0
+        return if dimensions && dimensions != {w, h}
         flags = header[8]
         color_space = (flags & FLAG_LINEAR) != 0 ? Garnet::Graphics::ColorSpace::Linear : Garnet::Graphics::ColorSpace::SRGB
         alpha_mode = (flags & FLAG_PREMULTIPLIED) != 0 ? Garnet::Graphics::AlphaMode::Premultiplied : Garnet::Graphics::AlphaMode::Straight
         expected = w.to_i64 * h * 4
-        return if expected <= 0 || expected > Int32::MAX
+        return if expected > Int32::MAX
         pixels = Bytes.new(expected.to_i32)
         io.read_fully(pixels)
         Garnet::Graphics::Image.new(w, h, pixels, color_space: color_space, alpha_mode: alpha_mode)

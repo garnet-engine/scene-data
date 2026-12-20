@@ -156,13 +156,15 @@ module Garnet::Editor
 
     private def show_baseline(root, canvas, snapshot)
       path = snapshot.path(root)
+      heading(panel, "Rendered pixels")
+      pixel_controls(canvas, path)
+      heading(panel, "Widget properties")
       if path != @baseline_path
         @baseline_path = path
         @baseline_confirmation = nil
         @baseline_page = 0
       end
       unless File.exists?(path)
-        panel << H.text_label(context.font, "No baseline for this preview", muted: true)
         panel << button("Save baseline", "baseline-save", false, :default) { save_baseline(snapshot, path, nil) }
         return
       end

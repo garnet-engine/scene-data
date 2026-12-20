@@ -230,7 +230,8 @@ module Garnet::Editor
       record FramePacket, drawing : G::Drawing, width : Int32, height : Int32,
         scene_job : ViewportJob?, game_job : ViewportJob?, seq : UInt64 = 0_u64,
         snapshot_path : String? = nil,
-        game_rect : Tuple(Int32, Int32, Int32, Int32)? = nil
+        game_rect : Tuple(Int32, Int32, Int32, Int32)? = nil,
+        ui_capture : UIPixelCapture? = nil
 
       @queue_mutex = Thread::Mutex.new
       @cond = Thread::ConditionVariable.new
@@ -305,13 +306,14 @@ module Garnet::Editor
       def submit(drawing : G::Drawing, width : Int32, height : Int32,
                  scene_job : ViewportJob? = nil, game_job : ViewportJob? = nil,
                  snapshot_path : String? = nil,
-                 game_rect : Tuple(Int32, Int32, Int32, Int32)? = nil) : Nil
+                 game_rect : Tuple(Int32, Int32, Int32, Int32)? = nil,
+                 ui_capture : UIPixelCapture? = nil) : Nil
         @queue_mutex.synchronize do
           @submitted_seq &+= 1
           merged_scene = scene_job || @pending.try(&.scene_job)
           merged_game = game_job || @pending.try(&.game_job)
           @pending = FramePacket.new(drawing, width, height, merged_scene, merged_game, @submitted_seq,
-            snapshot_path: snapshot_path, game_rect: game_rect)
+            snapshot_path: snapshot_path, game_rect: game_rect, ui_capture: ui_capture || @pending.try(&.ui_capture))
           @cond.signal
         end
       end
@@ -440,6 +442,10 @@ module Garnet::Editor
             @window.wake_events if !pkt.game_job.nil? || !pkt.scene_job.nil?
 
             reallocated = false
+            if capture_job = pkt.ui_capture
+              with_gpu_lock { capture_job.render(r) }
+              @window.wake_events
+            end
             profiling_frame = r.begin_profile_frame
             profile_ended = false
             begin
@@ -1410,6 +1416,7 @@ rescue
               target_image : G::Texture? = nil
               sr.with_frame_targets do
                 p = editor.prepare_frame(lw.to_f32, lh.to_f32, scale, delta)
+                editor.take_ui_capture.try(&.render(sr))
                 pres = p
                 d = G::Drawing.record do |canvas|
                   canvas.scale(*scale)
@@ -1461,7 +1468,7 @@ rescue
                   end
               snap_path = editor.take_preview_snapshot_path
               grect = snap_path ? editor.game_panel_pixel_rect(scale) : nil
-              render_thread.not_nil!.submit(d, fb_w, fb_h, pending_scene_job, pending_game_job, snap_path, grect)
+              render_thread.not_nil!.submit(d, fb_w, fb_h, pending_scene_job, pending_game_job, snap_path, grect, editor.take_ui_capture)
             end
 
             p_val = pres.not_nil!

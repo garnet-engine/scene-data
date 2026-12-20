@@ -17,6 +17,7 @@ module Garnet::Editor
     getter? testing = false
     getter? guides = false
     getter frame : U::Frame?
+    property pixel_overlay : Graphics::Texture?
     getter action : String?
     property selected : String?
     property selected_layers = Set(String).new
@@ -69,6 +70,7 @@ module Garnet::Editor
     @cursor = {0_f32, 0_f32}
 
     def close
+      @pixel_overlay = nil
       cancel
       @trace = nil
       @page_paths.clear
@@ -275,6 +277,7 @@ module Garnet::Editor
 
     private def layout
       return unless root = @root
+      @pixel_overlay = nil
       profile = @trace.try(&.pending_profile)
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
@@ -460,6 +463,9 @@ module Garnet::Editor
         canvas.translate(x, y)
         canvas.scale(@scale, @scale)
         canvas.draw(frame.drawing)
+        if overlay = @pixel_overlay
+          canvas.draw_image(Graphics::TextureRegion.new(overlay), @width, @height)
+        end
       end
       canvas.stroke(bounds, Color.hex(0x485260), V::Stroke.new(width: 1))
       if safe_area?
