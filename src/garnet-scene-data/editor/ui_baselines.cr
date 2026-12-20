@@ -101,7 +101,7 @@ module Garnet::Editor
   end
 
   class UIBuilder
-    @baseline_other = false
+    @baseline_index = 0
     @baseline_page = 0
     @baseline_path : String?
     @baseline_confirmation : Tuple(String, String, UInt64)?
@@ -120,29 +120,32 @@ module Garnet::Editor
       return if @canvas.testing? || @motion_open || @flow_open || !@sections.includes?("Baselines")
       project = context.session.try(&.project) || return
       section("Baselines") do
-        @baseline_other = false unless @compare
-        if other = comparison_name
-          tabs = H.row
-          tabs << button(@device, "baseline-primary", !@baseline_other) { @baseline_other = false; @seen = nil }
-          tabs << button(other, "baseline-other", @baseline_other) { @baseline_other = true; @seen = nil }
+        views = preview_views
+        @baseline_index = 0 unless views[@baseline_index]?
+        if views.size > 1
+          tabs = H.row(wrap: true)
+          views.each_with_index do |(name, _), index|
+            key = @device_grid ? "device:#{name}" : (index == 0 ? "primary" : "other")
+            tabs << button(name, "baseline-#{key}", index == @baseline_index) { @baseline_index = index; @seen = nil }
+          end
           panel << tabs
         end
-        canvas = @baseline_other ? @comparison : @canvas
+        name, canvas = views[@baseline_index]
         frame = canvas.frame || next
-        profile = review_profile(canvas)
+        profile = review_profile(canvas, name)
         summary = "#{profile["device"]} · #{profile["size"]} · #{profile["locale"].presence || "Source"} · #{profile["direction"]}"
         panel << H.flex_label(context.font, summary, size: 12_f32, color: H::MUTED)
         show_baseline(project.root, canvas, UIReviewBaseline.new(profile, frame))
       end
     end
 
-    private def review_profile(canvas)
-      other = @baseline_other
+    private def review_profile(canvas, name)
+      other = !@device_grid && canvas == @comparison
       profile = canvas.baseline_profile
       profile["version"] = "1"
       profile["screen"] = @active_reference.to_s
       profile["component"] = @component.to_s
-      profile["device"] = (other ? comparison_device : @device).to_s
+      profile["device"] = other ? comparison_device.to_s : name
       locale = other ? @compare_locale || @locale : @locale
       profile["locale"] = locale.to_s
       profile["fallback"] = @catalogs.fallback.to_s if locale

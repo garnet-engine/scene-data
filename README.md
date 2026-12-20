@@ -957,6 +957,18 @@ before adding assets because creation refreshes the project.
   **Rotate** turns the primary device clockwise. **DPI** changes its density
   from 1× to 3×. Choose **Match primary size** in the comparison language
   menu to use the same dimensions, density, orientation and safe area.
+- Choose **Review → All devices** for a two-by-two grid of Desktop, Phone,
+  Tablet and HD. Select a widget in any pane. Click a device name above a
+  preview to make it the editable primary in the upper left. Rotation,
+  density and Test input apply to that pane. The other three use their
+  native sizes. Each pane applies its own size overrides and safe insets.
+  **Fit** resets all four cameras.
+- The grid shares the primary language, direction, sample data, text
+  settings, guides and focus paths. Use **Issues** to jump to a widget
+  on the affected device or choose a device in **Baselines** to check
+  its properties or rendered pixels. Toggle **All devices** off to resume
+  the previous comparison, including independent language and scenario
+  settings. Closing Review also releases the extra grid previews.
 - In Edit mode, open **Review → Baselines**. Choose the primary or comparison
   preview and **Save baseline**. Change a layout, reload a translation or
   edit a theme and compare **Saved** and **Current** in the Inspector.

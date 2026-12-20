@@ -196,12 +196,12 @@ module Garnet::Editor
 
     private def clear_pixel_review
       @pixel_review = nil
-      @canvas.pixel_overlay = @comparison.pixel_overlay = nil
+      @canvases.each(&.pixel_overlay=(nil))
     end
 
     private def sync_pixel_review
       review = @pixel_review || return
-      active = @baseline_other ? @comparison : @canvas
+      active = preview_views[@baseline_index]?.try(&.last) || @canvas
       if !@review || !@sections.includes?("Baselines") || @canvas.testing? || @motion_open || @flow_open ||
          !review.frame.same?(active.frame)
         clear_pixel_review

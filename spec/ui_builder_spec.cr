@@ -71,6 +71,102 @@ private def review_baseline_files(project, expected)
 end
 
 describe Garnet::Editor::UIBuilder do
+  it "reviews four independent sizes in the device grid and restores the prior comparison" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","children":[
+          {"id":"start","type":"button","text":"Play","style":{"width":180,"height":56},
+           "sizes":{"phone":{"width":100},"tablet":{"width":210},"hd":{"width":280}}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review compare all-devices].each { |key| click.call(key) }
+      views = mode.preview_views
+      views.map(&.first).should eq(%w[Desktop Phone Tablet HD])
+      views.map { |_, canvas| (canvas.frame || fail("Missing preview")).width }.should eq([960, 390, 1024, 1920])
+      bounds = views.map do |name, _|
+        driver.refresh.accessibility.find!(&.test_id.==("ui-grid:#{name}")).bounds
+      end
+      bounds[0].x.should be < bounds[1].x
+      bounds[0].y.should be < bounds[2].y
+      bounds[3].x.should eq(bounds[1].x)
+      bounds[3].y.should eq(bounds[2].y)
+      button = ->(canvas : Garnet::Editor::UICanvas) { (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("start"))[3] }
+      views.map { |_, canvas| button.call(canvas).width }.should eq([180, 100, 210, 280])
+      click.call("safe")
+      views.map { |_, canvas| canvas.safe_bounds.y }.should eq([24, 47, 24, 54])
+      click.call("grid:Tablet")
+      (mode.canvas.frame || fail("Missing primary")).width.should eq(1024)
+      mode.preview_views.map(&.first).sort!.should eq(%w[Desktop HD Phone Tablet])
+      doc.revision.should eq(revision)
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"start","values":{"height":64}}))])
+      mode.refresh
+      mode.preview_views.each { |_, canvas| button.call(canvas).height.should eq(64) }
+      click.call("all-devices")
+      mode.preview_views.map(&.first).should eq(%w[Tablet Phone])
+      views.last[1].frame.should be_nil
+      (mode.comparison.frame || fail("Missing comparison")).width.should eq(390)
+    end
+  end
+
+  it "synchronizes device grid guides without losing a matched RTL comparison" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"bar","type":"row","style":{"width":"100%"},"children":[
+          {"id":"first","type":"panel","style":{"width":60,"height":24}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      mode.context.commands.run("ui.compare_directions", "ui")
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      x = ->(canvas : Garnet::Editor::UICanvas) {
+        (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("first"))[3].x
+      }
+      x.call(mode.comparison).should eq(900)
+      %w[all-devices rotate density guides focus-map].each { |key| click.call(key) }
+      mode.preview_views.map { |_, canvas| canvas.frame.try(&.width) }.should eq([270, 390, 1024, 1920])
+      mode.preview_views.each do |_, canvas|
+        x.call(canvas).should eq(0)
+        canvas.guides?.should be_true
+        canvas.focus_map?.should be_true
+      end
+      click.call("all-devices")
+      x.call(mode.comparison).should eq(210)
+      mode.comparison.guides?.should be_false
+      mode.comparison.focus_map?.should be_false
+      mode.canvas.guides?.should be_true
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "routes device grid issues and saved baselines to the chosen preview" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      root = JSON.parse(%({"id":"screen","type":"column","children":[{"id":"tiny","type":"button","text":"OK","style":{"width":40,"height":36}}]}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review all-devices issues].each { |key| click.call(key) }
+      click.call("issue:Phone:tiny:Touch target under 44 units")
+      mode.selected.should eq("tiny")
+      %w[baselines baseline-save baseline-device:Tablet baseline-save baseline-device:HD baseline-save].each { |key| click.call(key) }
+      files = review_baseline_files(project, 3)
+      files.map { |path| JSON.parse(File.read(path))["profile"]["device"].as_s }.sort!.should eq(%w[Desktop HD Tablet])
+      click.call("pixel-save")
+      job = mode.context.workspace.take_ui_capture || fail("Missing HD capture")
+      {job.width, job.height}.should eq({1920, 1080})
+      click.call("review")
+      mode.preview_views.size.should eq(1)
+      job.finish("Stale capture")
+      %w[review all-devices].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-pixel-error").should be_empty
+      driver.refresh.find(test_id: "ui-pixel-save").size.should eq(1)
+    end
+  end
+
   it "captures pixel baselines on demand and links changed pixels to visible widgets" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)

@@ -97,8 +97,7 @@ module Garnet::Editor
     private def show_motion
       @motion_revision = @motion_cursor.revision
       id = @motion_end > 0 ? @selected : nil
-      @canvas.pose(id, @motion_cursor.time, @motion_muted)
-      @comparison.pose(id, @motion_cursor.time, @motion_muted) if @compare
+      preview_views.each { |_, canvas| canvas.pose(id, @motion_cursor.time, @motion_muted) }
     end
 
     private def motion_panel(screen)

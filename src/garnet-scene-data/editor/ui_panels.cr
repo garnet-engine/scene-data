@@ -11,19 +11,19 @@ module Garnet::Editor
     end
 
     private def toolbar(file, screen, revision)
+      refresh_grid
       @flow_open = false unless screen
       @canvas_pair.try { |pair| pair << pair[U::Style].with_display(!@flow_open) }
       @flow_panel << @flow_panel[U::Style].with_display(@flow_open)
       return flow_tools(screen, revision) if @flow_open && screen
       DEVICES.each_key do |name|
         @tools << button(name, "device:#{name}", @device == name) do
-          @device = name
-          resize_preview
+          choose_device(name)
         end
       end
       @tools << H.spacer
       @tools << H.icon_button(Icons::ZOOM_OUT, "Zoom out", variant: :quiet, test_id: "ui-zoom-out") { @canvas.zoom(0.8_f32) }
-      @tools << button("Fit", "fit") { @canvas.fit }
+      @tools << button("Fit", "fit") { preview_views.each { |_, canvas| canvas.fit } }
       @tools << H.icon_button(Icons::ZOOM_IN, "Zoom in", variant: :quiet, test_id: "ui-zoom-in") { @canvas.zoom(1.25_f32) }
       @tools << H.icon_button(Icons::FIT_SEL, "Frame selected widget", variant: :quiet, test_id: "ui-frame") { @canvas.frame_selection }
       @tools << H.divider
@@ -34,7 +34,11 @@ module Garnet::Editor
         @tools << button("Flow", "flow", enabled: !!screen) { toggle_flow }
         @tools << button("Motion", "motion", @motion_open, enabled: !!file) { toggle_motion }
       end
-      @tools << button("Review", "review", @review) { @review = !@review; @seen = nil }
+      @tools << button("Review", "review", @review) do
+        @review = !@review
+        device_grid(false) unless @review
+        @seen = nil
+      end
       @tools << button(@canvas.testing? ? "Edit" : "Test", "test", @canvas.testing?, :primary, !!file) { @canvas.toggle_test }
     end
 
@@ -55,7 +59,7 @@ module Garnet::Editor
     private def status(file)
       font = context.font
       dimensions = preview_dimensions.join(" × ")
-      dimensions += "  ·  #{comparison_name}" if @compare
+      dimensions += "  ·  #{comparison_name}" if comparison_name
       @footer << H.text_label(font, dimensions, muted: true)
       hint = status_hint(file)
       @footer << H.flex_label(font, (@canvas.action ? hint : @notice.presence || hint), color: @error ? Color.hex(0xf57c73) : H::MUTED, size: 11_f32)

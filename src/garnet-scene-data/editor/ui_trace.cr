@@ -262,8 +262,7 @@ module Garnet::Editor
     @frame_trace = false
 
     private def reveal_selection
-      @canvas.reveal_page(@selected)
-      @comparison.reveal_page(@selected)
+      preview_views.each { |_, canvas| canvas.reveal_page(@selected) }
       if @frame_trace
         @canvas.frame_selection
         @frame_trace = false
