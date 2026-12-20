@@ -24,7 +24,7 @@ module Garnet::Editor
     @notice = ""
     @collapsed = Set(String).new
     @error = false
-    @pending_field : Proc(Nil)?
+    @field_commits = {} of U::Interaction => Proc(Nil)
     @invalid_field = false
     @library : Entity
     @properties : Entity
@@ -234,9 +234,12 @@ module Garnet::Editor
     end
 
     private def flush_field
-      apply = @pending_field
-      @pending_field = nil
-      apply.try(&.call)
+      # The router can restore a rebuilt field by FocusId without emitting
+      # another focus event. Use the live interaction for Enter and Save.
+      @field_commits.each do |state, commit|
+        return commit.call if state.focused?
+      end
+      nil
     end
 
     def save : Bool
@@ -414,6 +417,7 @@ module Garnet::Editor
         @seen = inspector_key(stamp, file)
       end
       sync_preview_selection
+      @field_commits.clear
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp

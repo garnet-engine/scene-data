@@ -217,6 +217,11 @@ module Garnet::Editor
     end
 
     private def default_node(kind)
+      if definition = Catalog::ENTRIES[kind]?
+        unless definition.properties.empty?
+          return JSON.parse({id: kind, type: kind, style: {width: 120, height: 96}}.to_json)
+        end
+      end
       case kind
       when "label"     then JSON.parse({id: kind, type: kind, text: "Label", style: {font_size: 18}}.to_json)
       when "rich_text" then JSON.parse({id: kind, type: kind, markup: "Rich text"}.to_json)
@@ -260,7 +265,7 @@ module Garnet::Editor
       label
     end
 
-    private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, &apply : String ->)
+    private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, *, reset : Entity? = nil, &apply : String ->)
       line = H.row
       label = field_label(name, drag)
       line << label
@@ -285,18 +290,19 @@ module Garnet::Editor
         nil
       }
       state = editor[U::Interactive].state
-      state.on(:focus) { |_| @pending_field = commit }
-      state.on(:blur) do |event|
-        @pending_field = nil if @pending_field == commit
-        event.defer { commit.call }
-      end
+      @field_commits[state] = commit
+      state.on(:blur) { |event| event.defer { commit.call } }
       line << editor
       line << unit if unit
       line << H.text_label(context.font, "Mixed", muted: true) if mixed
-      if (!text.empty? || mixed) && key != "id"
-        line << H.icon_button(Icons::RESET, "Reset #{name}", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") { apply.call("") }
-      end
+      reset ||= field_reset(name, key, text, mixed, apply)
+      line << reset if reset
       panel << line
+    end
+
+    private def field_reset(name, key, text, mixed, apply)
+      return if key == "id" || (text.empty? && !mixed)
+      H.icon_button(Icons::RESET, "Reset #{name}", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") { apply.call("") }
     end
 
     private def color_chip(color, size = 18_f32)

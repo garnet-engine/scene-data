@@ -98,19 +98,59 @@ module Garnet::Editor
     end
 
     private def content(node, kind)
-      fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
+      definition = Catalog::ENTRIES[kind]? || return
+      fields = definition.fields
       return if fields.empty?
       section("Content") do
         if kind == "collection"
           collection_content(node)
         else
-          fields.each { |key| property_editor(node, key) }
+          fields.each do |key|
+            if property = definition.properties.find(&.key.==(key))
+              project_property(node, property)
+            else
+              property_editor(node, key)
+            end
+          end
         end
         if binding = node["bind"]?.try(&.as_s)
           sample_editor(binding, "sample") unless binding.starts_with?("item.")
         end
       end
       locale_picker(node) if fields.includes?("locale_key")
+    end
+
+    private def project_property(node, property)
+      key = property.key
+      value = node[key]? || property.default
+      control = "property:#{key}"
+      reset = H.icon_button(Icons::RESET, "Reset #{property.label} to #{property.default}", variant: :quiet,
+        size: 18_f32, enabled: node.as_h.has_key?(key), test_id: "ui-reset:#{control}") { update(node, key, nil) }
+      if property.kind.boolean? || property.kind.choice?
+        line = H.row
+        line << field_label(property.label, nil)
+        line << project_options(node, property, value, control)
+        line << H.spacer if property.kind.boolean?
+        line << reset
+        panel << line
+      else
+        field(property.label, value, control, reset: reset) do |text|
+          update(node, key, property.parse(text))
+        end
+      end
+    end
+
+    private def project_options(node, property, value, control)
+      if property.kind.boolean?
+        on = value.as_bool
+        return button(on ? "On" : "Off", control, on, :default) { update(node, property.key, !on) }
+      end
+      row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1, basis: 0, min_width: 0, gap: 4, wrap: true)))
+      property.choices.each do |option|
+        active = value.as_s == option
+        row << button(option, "#{control}:#{option}", active, :default) { update(node, property.key, option) }
+      end
+      row
     end
 
     private def update(node, key, value)
