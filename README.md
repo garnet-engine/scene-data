@@ -961,6 +961,17 @@ before adding assets because creation refreshes the project.
   Listener timings exclude deferred callbacks. Trace adds overhead and
   excludes GPU presentation. Text writes show only “Changed”. Close the
   trace or remount the screen to discard its history.
+- In **Trace → Bindings**, select a sample with a field name in the
+  history. If the selected sample has no writes, **Previous write**
+  pauses the trace at the nearest earlier sample with a write. For each
+  changed field, the inspector ranks up to eight bound layers by their
+  combined Sync and Paint time in that sample. For repeated instances of
+  one template layer it shows the slowest measured instance. Use **Show**
+  to select the source. **Events** retains links to the full consumer list.
+  A widget may read several fields, so the same timing can appear under
+  multiple fields. These timings measure work on the widget during the
+  sample. A binding can take effect on a later layout, and other work on
+  the widget can contribute to the measurement.
 - Choose **Test → Trace → Record** to start a playthrough from the screen's
   entry page with fresh sample data. Click controls or use keyboard
   activation. **Save** stores up to 64 activations in a project-local JSON

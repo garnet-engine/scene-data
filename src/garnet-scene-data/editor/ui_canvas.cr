@@ -283,7 +283,7 @@ module Garnet::Editor
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame)) if duration
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data)) if duration
       @frame = frame
     end
 
