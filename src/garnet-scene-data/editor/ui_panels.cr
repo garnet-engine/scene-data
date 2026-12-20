@@ -295,11 +295,15 @@ module Garnet::Editor
       panel << line
     end
 
+    private def color_chip(color, size = 18_f32)
+      chip = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(size), height: L::Length.points(size), shrink: 0_f32)))
+      chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
+      chip
+    end
+
     private def field_swatch(line, key, value)
       if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color")
-        color = swatch(key, value.to_s)
-        chip = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(18_f32), height: L::Length.points(18_f32))))
-        chip << U::BoxStyle.new(fill: color, radius: 4_f32, border: H::CARD_EDGE)
+        chip = color_chip(swatch(key, value.to_s))
         unless key.starts_with?("colors:")
           chip << U::Interactive.new
           chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")

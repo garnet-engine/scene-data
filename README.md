@@ -782,9 +782,17 @@ before adding assets because creation refreshes the project.
   to each starting value, clamped at the property's limits. Enter a value
   directly to replace a token or set mixed units to a common value.
 - Use Shared style to extract a layer's style, apply it to other widgets,
-  publish local overrides or detach a copy. Inspect shows layout bounds
-  and where values came from. Appearance previews interaction overrides.
-  Choose a theme under Theme. Tokens live in the separate theme asset.
+  publish local overrides or detach a copy. Choose a theme under Theme.
+  Tokens live in the separate theme asset.
+- Open **Inspect** on one layer to see bounds and **Style sources**.
+  Filter by property, source, token or resolved value and press Enter.
+  Expand a property to see the winning rule and what it overrides.
+  Reset one local, device or interaction value without clearing its
+  neighbors. Shared styles and component defaults are read-only here.
+- In **Appearance**, preview an interaction such as Hover or Pressed on
+  both canvases. Each preview applies that paint over its device settings
+  without resizing the widget. **Test** returns control to real input and
+  Inspect shows the base styles until you return to Edit.
 - Component creates a local reusable definition. Insert linked instances,
   override text, reset or detach. Edit the source and use the breadcrumb
   in Widgets to return. Instance changes share the screen's history.

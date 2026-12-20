@@ -86,6 +86,8 @@ module Garnet::Editor
     property device_insets : U::ContentInsets = U::ContentInsets::ZERO
     property? expanded_text = false
     property text_percent = 100
+    property forced_state : String?
+    PAINT_STATES = %w[normal hover pressed focus selected disabled]
     getter preview_data : UIPreviewData?
     getter issues = [] of Tuple(String, String)
     getter? focus_map = false
@@ -107,7 +109,7 @@ module Garnet::Editor
       # Keep invalid drafts inspectable. Only this isolated preview uses
       # synthetic targets, and the full contract is enforced on save.
       catalogs.try(&.errors.each { |message| @issues << {doc.root.id, message} })
-      root = expanded_text? || locale || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
+      root = expanded_text? || locale || @forced_state || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
       doc = U::Declarative::Document.new(root)
       preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
       preview.collect(doc.root)
@@ -136,6 +138,9 @@ module Garnet::Editor
     private def preview_root(spec, catalogs, locale, theme)
       tree = JSON::Any.new(spec.attributes).clone
       UIDocument.walk(tree) do |node, _|
+        if (state = @forced_state) && node["id"].as_s == @selected
+          force_state(node, state)
+        end
         catalogs.try(&.translate(node, locale, @issues)) if locale
         if @text_percent != 100
           style = node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)
@@ -153,6 +158,16 @@ module Garnet::Editor
         end
       end
       U::Declarative::NodeSpec.from_any(tree)
+    end
+
+    # The runtime paints the state on top of the resolved device style. Route
+    # every interaction to the chosen paint, even for a checked or disabled
+    # widget. Merging paint into layout would also change border geometry.
+    private def force_state(node, state)
+      states = node.as_h.delete("states") || return
+      patch = states[state]? || return
+      node.as_h["states"] = JSON::Any.new(PAINT_STATES.to_h { |name| {name, patch} })
+      node.as_h.delete("transition_ms")
     end
 
     @static_issues = 0
