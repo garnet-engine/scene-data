@@ -65,6 +65,7 @@ module Garnet::Editor
         arrange_controls(root, id)
       else
         identity(node, id)
+        section("Inspect") { inspect_layout(node, data) }
         content(node, kind)
       end
       motion_settings(node) if @motion_open && @multi.size <= 1 && node["motion"]?
@@ -81,7 +82,6 @@ module Garnet::Editor
       end
       section("Shared style") { shared_style(node, data) } if @multi.size <= 1
       section("Theme") { theme_picker(data) }
-      section("Inspect") { inspect_layout(node, data) }
     end
 
     private def identity(node, id)
@@ -185,10 +185,10 @@ module Garnet::Editor
         edges = geometry.insets
         panel << H.text_label(context.font, "Writing direction   #{geometry.writing_direction}", muted: true)
         panel << H.text_label(context.font, "Insets   Left #{edges.left.round(1)}   Right #{edges.right.round(1)}", muted: true)
-        explain_style(node, data)
       else
         panel << H.text_label(context.font, "Outside the visible layout", muted: true)
       end
+      explain_style(node, data, entry.try(&.[0]))
     end
 
     private def style_inspector(node, kind, id)
@@ -267,7 +267,7 @@ module Garnet::Editor
         return
       end
       row = H.row(wrap: true)
-      %w[normal hover pressed focus selected disabled].each do |name|
+      UICanvas::PAINT_STATES.each do |name|
         row << button(name.capitalize, "state:#{name}", @state == name) { @state = name; @seen = nil }
       end
       panel << row

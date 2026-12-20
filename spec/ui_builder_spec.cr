@@ -608,6 +608,114 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "forces state paint after device styles on both previews and keeps the original inspector values" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","styles":{"control":{"background":"primary","radius":"md"}},
+         "root":{"type":"button","id":"play","text":"Play","class":"control",
+           "style":{"width":180,"height":50,"radius":8,"border":1},
+           "sizes":{"desktop":{"radius":12,"background":"surface"},"phone":{"radius":16}},
+           "states":{"hover":{"radius":24,"background":"accent","border":4},"pressed":{"radius":3},
+             "focus":{"radius":7},"selected":{"radius":11},"disabled":{"radius":0}}}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      views = [mode.canvas, mode.comparison]
+      paint = ->(canvas : Garnet::Editor::UICanvas) {
+        (canvas.frame || fail("Missing state preview")).elements.find!(&.[1].==("play"))[0][Garnet::UI::BoxStyle]
+      }
+      %w[review compare section:Layout state:hover].each { |key| click.call(key) }
+      views.each do |view|
+        paint.call(view).radius.should eq(24)
+        paint.call(view).fill.should eq(Garnet::UI::Theme.dark.color(:accent))
+        entry = (view.frame || fail("Missing preview")).elements.find!(&.[1].==("play"))
+        entry[0][Garnet::UI::Style].layout.border.should eq(1)
+      end
+      driver.refresh.find(test_id: "ui-reset:radius").size.should eq(1)
+      {"focus" => 7, "selected" => 11, "disabled" => 0, "pressed" => 3}.each do |state, radius|
+        click.call("state:#{state}")
+        views.map { |view| paint.call(view).radius }.should eq([radius, radius])
+      end
+      click.call("test")
+      views.map { |view| paint.call(view).radius }.should eq([12, 16])
+      click.call("test")
+      views.map { |view| paint.call(view).radius }.should eq([3, 3])
+      click.call("state:normal")
+      views.map { |view| paint.call(view).radius }.should eq([12, 16])
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "traces competing rules and resets only the requested property in each scope" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","styles":{"pill":{"background":"primary","padding":"sm","radius":"md"}},
+         "root":{"type":"button","id":"play","text":"Play","class":"pill",
+           "style":{"width":180,"height":50,"radius":10},
+           "sizes":{"desktop":{"radius":12,"padding":5},"phone":{"radius":16}},
+           "states":{"hover":{"radius":20,"background":"accent"},"pressed":{"radius":4}}}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      source = ->(key : String) { driver.refresh.accessibility.find!(&.test_id.==("ui-source:#{key}")).label || fail("Missing label") }
+      %w[section:Layout state:hover section:Inspect source:radius].each { |key| click.call(key) }
+      source.call("radius").should eq("Radius · 20 · Hover")
+      source.call("background").should eq("Background · accent · #34445a · Hover")
+      driver.refresh.find(test_id: "ui-source-reset:class:radius").should be_empty
+      revision = doc.revision
+      click.call("source-reset:states:radius")
+      source.call("radius").should eq("Radius · 12 · Desktop")
+      doc.tree["root"]["states"]["hover"].as_h.keys.should eq(["background"])
+      doc.tree["root"]["states"]["pressed"]["radius"].as_i.should eq(4)
+      click.call("source-reset:style:radius")
+      source.call("radius").should eq("Radius · 12 · Desktop")
+      click.call("source-reset:sizes:radius")
+      source.call("radius").should eq("Radius · md · 8 · Style · pill")
+      doc.tree["root"]["sizes"]["desktop"].as_h.keys.should eq(["padding"])
+      doc.tree["root"]["sizes"]["phone"]["radius"].as_i.should eq(16)
+      doc.tree["root"]["style"]["width"].as_i.should eq(180)
+      doc.tree["styles"].should eq(data["styles"])
+      doc.revision.should eq(revision + 3)
+      3.times { mode.history(true); mode.refresh }
+      doc.tree.should eq(data)
+      source.call("radius").should eq("Radius · 20 · Hover")
+      ["ACCENT", "#34445a", "background"].each do |term|
+        click.call("style-filter")
+        driver.type(term)
+        driver.press(:enter)
+        mode.refresh
+        driver.refresh.find(test_id: "ui-source:radius").should be_empty
+        source.call("background").should contain("accent")
+        click.call("clear-style-filter")
+      end
+      source.call("radius").should contain("Hover")
+      click.call("lock:play")
+      driver.refresh.accessibility.find!(&.test_id.==("ui-source-reset:states:radius")).enabled.should be_false
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "shows component defaults behind a local instance property without editing the definition" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{"badge":{"root":{"type":"button","id":"base","text":"Go",
+          "style":{"radius":"lg","height":48},"states":{"hover":{"radius":18}}}}},
+         "root":{"type":"instance","component":"badge","id":"play","style":{"radius":5}}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[section:Inspect source:radius source-reset:style:radius].each { |key| click.call(key) }
+      driver.refresh.accessibility.find!(&.test_id.==("ui-source:radius")).label.should eq("Radius · lg · 12 · Component · badge")
+      doc.tree["components"].should eq(data["components"])
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+    end
+  end
+
   it "creates a shared style, previews interaction states and detaches the resolved values" do
     design_screen do |driver, mode, doc|
       driver.click(test_id: "ui-add:button")

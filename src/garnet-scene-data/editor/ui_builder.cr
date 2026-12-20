@@ -466,14 +466,8 @@ module Garnet::Editor
       @library_key = key
     end
 
-    private def preview_interaction(data)
-      if data && !@canvas.testing? && @state != "normal" && (node = UIDocument.find(data["root"], @selected))
-        if patch = node["states"]?.try(&.[@state]?)
-          base = node["style"]?.try(&.as_h) || {} of String => JSON::Any
-          node.as_h["style"] = JSON::Any.new(base.merge(patch.as_h))
-          node.as_h.delete("states")
-        end
-      end
+    private def forced_paint_state
+      @state unless @canvas.testing? || @state == "normal"
     end
 
     private def preview(data)
@@ -494,7 +488,7 @@ module Garnet::Editor
                                                                   ]}}.to_json)
       end
       @theme = theme
-      preview_interaction(data)
+      @comparison.forced_state = @canvas.forced_state = forced_paint_state
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
       @canvas.device_insets = preview_insets(@device, true)
