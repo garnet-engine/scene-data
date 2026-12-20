@@ -114,7 +114,6 @@ module Garnet::Editor
       root = expanded_text? || locale || @forced_state || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
       preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
       preview.collect(root)
-      @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
         locale: locale, writing_direction: direction,
         textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { preview_command(id) })
@@ -122,6 +121,7 @@ module Garnet::Editor
       # in sync with the document even after incremental style updates.
       @writing_direction = ctx.writing_direction || L::WritingDirection::LTR
       doc = preview.preview_document(root, ctx)
+      @issues.concat(preview.issues)
       node, _scope = doc.instantiate(ctx)
       index_pages(node) unless testing?
       edges = safe_insets
