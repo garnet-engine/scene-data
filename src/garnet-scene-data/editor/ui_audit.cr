@@ -35,9 +35,11 @@ module Garnet::Editor
     end
 
     private def check_bounds(id, box)
+      safe = safe_bounds
       if box.width < 1 || box.height < 1
         @issues << {id, "Empty layout"}
-      elsif box.x < inset - 0.5 || box.y < inset - 0.5 || box.x + box.width > @width - inset + 0.5 || box.y + box.height > @height - inset + 0.5
+      elsif box.x < safe.x - 0.5 || box.y < safe.y - 0.5 ||
+            box.x + box.width > safe.x + safe.width + 0.5 || box.y + box.height > safe.y + safe.height + 0.5
         @issues << {id, "Outside safe bounds"}
       end
     end
@@ -221,6 +223,13 @@ module Garnet::Editor
       @review_panel << button("Rotate", "rotate", @rotated) { @rotated = !@rotated; resize_preview }
       @review_panel << button("#{@density}× DPI", "density", @density > 1) { @density = @density % 3 + 1; resize_preview }
       @review_panel << button("Safe area", "safe", @canvas.safe_area?) { @canvas.safe_area = !@canvas.safe_area? }
+      if @canvas.safe_area?
+        @review_panel << button("Insets", "insets", @editing_insets) { @editing_insets = !@editing_insets; @seen = nil }
+      end
+      @review_panel << button("Text #{@canvas.text_percent}%", "text-size", @canvas.text_percent != 100) do
+        sizes = {100, 125, 150, 200}
+        @canvas.text_percent = sizes[(sizes.index(@canvas.text_percent) || 0) + 1]? || 100
+      end
       @review_panel << button("Long text", "expand", @canvas.expanded_text?) { @canvas.expanded_text = !@canvas.expanded_text? }
       @review_panel << button("Focus", "focus-map", @canvas.focus_map?) { @canvas.toggle_focus }
       @review_panel << button("Reduce motion", "motion", @canvas.reduced_motion?) { @canvas.reduced_motion = !@canvas.reduced_motion? }

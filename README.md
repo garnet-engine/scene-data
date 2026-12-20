@@ -910,10 +910,20 @@ before adding assets because creation refreshes the project.
   `navigate` fields and share document undo with layout edits. Renaming
   or deleting widgets updates navigation and focus links. Save checks
   resolved destinations, entry pages and incompatible dialog links.
-- Review cycles a second read-only device beside the working canvas with
-  Compare. Rotate and the 1× to 3× density setting apply to the primary
-  viewport. Safe area uses illustrative insets, Long text expands authored
-  captions, and Focus draws navigation links. Issues locates possible
+- In **Review**, use **Compare** to cycle through a second read-only device.
+  **Rotate** turns the primary device clockwise. **DPI** changes its density
+  from 1× to 3×. Choose **Match primary size** in the comparison language
+  menu to use the same dimensions, density, orientation and safe area.
+- Enable **Safe area** and open **Insets** to replace the example values
+  with measured left, top, right and bottom distances in physical pixels
+  for the displayed orientation. **Apply** or Enter updates all four edges.
+  Leave at least one layout unit at 3× density. **Reset** restores the
+  selected device's defaults. Custom edges follow rotation and stay on
+  their physical sides when text direction changes. They are saved per
+  device in your workspace layout and leave the screen asset untouched.
+- **Text** cycles through 100%, 125%, 150% and 200% of resolved font sizes
+  on both previews, independently of density. **Long text** expands authored
+  captions. **Focus** draws navigation links. **Issues** locates possible
   overflow, small phone targets, low contrast and unreachable stack pages.
   These checks are heuristics. Confirm results on target hardware.
 - Save, undo and redo use the current UI document. In the game, instantiate

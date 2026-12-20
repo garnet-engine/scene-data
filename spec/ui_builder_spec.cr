@@ -222,7 +222,7 @@ describe "Workshop UI authoring" do
       mode.refresh
       driver.click(test_id: "ui-density")
       mode.refresh
-      (mode.canvas.frame || fail("Missing rotated preview")).elements.find!(&.[1].==("screen"))[3].width.should eq(214)
+      (mode.canvas.frame || fail("Missing rotated preview")).elements.find!(&.[1].==("screen"))[3].width.should eq(246)
       doc.tree.to_json.should_not contain("75")
       driver.click(test_id: "ui-group:Content")
       mode.refresh
@@ -1125,6 +1125,112 @@ describe Garnet::Editor::UILocales do
 end
 
 describe "Workshop writing direction" do
+  it "scales theme tokens, explicit and default text independently of viewport density" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","children":[
+          {"id":"title","type":"label","text":"Settings","style":{"font_size":"lg"}},
+          {"id":"hint","type":"rich_text","markup":"Select","style":{"font_size":12}},
+          {"id":"next","type":"button","text":"Continue"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review compare density text-size text-size].each { |key| click.call(key) }
+      [mode.canvas, mode.comparison].each do |canvas|
+        frame = canvas.frame || fail("No preview")
+        frame.elements.find!(&.[1].==("title"))[0][Garnet::UI::Caption].label.size.should eq(30)
+        frame.elements.find!(&.[1].==("hint"))[0][Garnet::UI::RichCaption].label.size.should eq(18)
+        frame.elements.find!(&.[1].==("next"))[0][Garnet::UI::Caption].label.size.should eq(24)
+      end
+      mode.canvas.safe_bounds.width.should eq(480)
+      mode.comparison.safe_bounds.width.should eq(390)
+      %w[text-size text-size].each { |key| click.call(key) }
+      (mode.canvas.frame || fail("No preview")).elements.find!(&.[1].==("title"))[0][Garnet::UI::Caption].label.size.should eq(20)
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "keeps physical insets per device and rotates them with the matched preview" do
+    design_screen do |driver, mode, doc|
+      original = doc.tree.clone
+      signature = mode.layout_signature
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      set = ->(side : String, value : String) {
+        driver.click(test_id: "ui-inset:#{side}")
+        driver.router.text_command(:select_all).should be_true
+        driver.type(value).should be_true
+      }
+      %w[review safe insets compare].each { |key| click.call(key) }
+      set.call("left", "10")
+      set.call("right", "26")
+      set.call("top", "41")
+      set.call("bottom", "13")
+      click.call("insets-apply")
+      mode.layout_signature.should_not eq(signature)
+      saved = mode.layout_state || fail("No workspace state")
+      mode.canvas.safe_bounds.should eq(Garnet::Layout::Rect.new(10_f32, 41_f32, 924_f32, 486_f32))
+      mode.comparison.safe_bounds.should eq(Garnet::Layout::Rect.new(0_f32, 47_f32, 390_f32, 763_f32))
+      %w[rotate density].each { |key| click.call(key) }
+      expected = Garnet::Layout::Rect.new(6.5_f32, 5_f32, 243_f32, 462_f32)
+      mode.canvas.safe_bounds.should eq(expected)
+      mode.canvas.converted_size("screen", "width", true).should eq("100.0%")
+      mode.canvas.converted_size("screen", "height", true).should eq("100.0%")
+      (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("screen"))[3].should eq(expected)
+      mode.canvas.issues.should_not contain({"screen", "Outside safe bounds"})
+      mode.context.commands.run("ui.compare_directions", "ui")
+      mode.refresh
+      mode.comparison.safe_bounds.should eq(expected)
+      (mode.comparison.frame || fail("Missing comparison")).elements.find!(&.[1].==("screen"))[3].should eq(expected)
+      set.call("left", "17")
+      driver.press(:enter)
+      mode.refresh
+      mode.comparison.safe_bounds.x.should eq(8.5)
+      click.call("rotate")
+      mode.canvas.device_insets.bottom.should eq(8.5)
+      click.call("insets-reset")
+      mode.canvas.safe_bounds.x.should eq(20)
+      mode.restore_layout_state(saved)
+      mode.refresh
+      mode.canvas.safe_bounds.x.should eq(5)
+      click.call("safe")
+      mode.canvas.safe_bounds.should eq(Garnet::Layout::Rect.new(0_f32, 0_f32, 480_f32, 270_f32))
+      doc.tree.should eq(original)
+    end
+  end
+
+  it "rejects malformed and oversized edge pairs without clipping the preview" do
+    design_screen do |driver, mode, doc|
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[device:Phone review safe insets].each { |key| click.call(key) }
+      original = mode.canvas.safe_bounds
+      %w[-1 390 999999999999 x].each do |value|
+        driver.click(test_id: "ui-inset:left")
+        driver.router.text_command(:select_all)
+        driver.type(value)
+        click.call("insets-apply")
+        mode.canvas.safe_bounds.should eq(original)
+      end
+      driver.click(test_id: "ui-inset:left")
+      driver.router.text_command(:select_all)
+      driver.type("387")
+      %w[insets-apply density density].each { |key| click.call(key) }
+      mode.canvas.safe_bounds.width.should eq(1)
+      click.call("density")
+      saved = mode.layout_state || fail("No workspace state")
+      saved.as_h["device_insets"] = JSON.parse(%({"Phone":[20,0,370,0],"Desktop":[42,7,14,2],"Tablet":[1],"HD":[null,1,2,3]}))
+      mode.restore_layout_state(saved)
+      mode.refresh
+      mode.canvas.safe_bounds.should eq(original)
+      click.call("device:Desktop")
+      mode.canvas.safe_bounds.x.should eq(42)
+      data = JSON.parse(%({"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","style":{"width":905,"height":20}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      mode.canvas.issues.should contain({"screen", "Outside safe bounds"})
+    end
+  end
+
   it "mirrors only the selected language, including fallback and safe areas, without editing the document" do
     design_screen do |driver, mode, doc|
       project = mode.context.session.try(&.project) || fail("Missing project")
@@ -1148,14 +1254,14 @@ describe "Workshop writing direction" do
         (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==(id))[3].x
       }
       x.call(mode.canvas, "start").should eq(55)
-      x.call(mode.comparison, "screen").should eq(62)
-      x.call(mode.comparison, "start").should eq(277)
-      x.call(mode.comparison, "tick").should eq(62)
+      x.call(mode.comparison, "screen").should eq(90)
+      x.call(mode.comparison, "start").should eq(305)
+      x.call(mode.comparison, "tick").should eq(90)
       mode.comparison.issues.should contain({"start", "ar · Fallback for start"})
       %w[compare-locale compare-locale:direction:ltr].each { |key| click.call(key) }
-      x.call(mode.comparison, "start").should eq(43)
+      x.call(mode.comparison, "start").should eq(15)
       %w[compare-locale compare-locale:direction:auto].each { |key| click.call(key) }
-      x.call(mode.comparison, "start").should eq(277)
+      x.call(mode.comparison, "start").should eq(305)
       doc.tree.should eq(data)
     end
   end
