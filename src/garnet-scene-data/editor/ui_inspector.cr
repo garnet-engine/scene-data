@@ -109,6 +109,7 @@ module Garnet::Editor
           sample_editor(binding, "sample") unless binding.starts_with?("item.")
         end
       end
+      locale_picker(node) if fields.includes?("locale_key")
     end
 
     private def update(node, key, value)

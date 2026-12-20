@@ -28,7 +28,9 @@ module Garnet::Editor
         if (role = node[U::Semantics]?) && role.role.image? && role.label.to_s.blank?
           @issues << {id, "Missing image description"}
         end
-        audit_caption(node, id, box) if node[U::Caption]?
+        if label = node[U::Caption]?.try(&.label) || node[U::RichCaption]?.try(&.label)
+          audit_caption(node, id, box, label)
+        end
       end
     end
 
@@ -40,11 +42,13 @@ module Garnet::Editor
       end
     end
 
-    private def audit_caption(node, id, box)
-      label = node[U::Caption].label
+    private def audit_caption(node, id, box, label)
       style = node[U::Style]
       spacing = style.layout.padding + style.layout.border
-      if label.paragraph({box.width - spacing * 2, 1_f32}.max).height > box.height - spacing * 2 + 1
+      width = {box.width - spacing * 2, 1_f32}.max
+      paragraph = label.paragraph(width)
+      audit_glyphs(paragraph, id)
+      if paragraph.width > width + 1 || paragraph.height > box.height - spacing * 2 + 1
         @issues << {id, "Text may overflow"}
       end
       if (fill = style.background) && fill.alpha == 1 && label.color.alpha == 1
@@ -52,6 +56,27 @@ module Garnet::Editor
         ratio = (high + 0.05)/(low + 0.05)
         @issues << {id, "Low text contrast · #{ratio.round(2)} to 1"} if ratio < (label.size >= 24 ? 3 : 4.5)
       end
+    end
+
+    # Inspect the actual shaped runs after font fallback. Inline icons
+    # have no glyph run. Report each missing cluster only once per widget.
+    private def audit_glyphs(paragraph, id)
+      missing = Set(String).new
+      lines = paragraph.lines
+      lines.each do |line|
+        line.runs.each do |positioned|
+          next unless run = positioned.run
+          run.glyphs.each do |glyph|
+            next unless glyph.id.zero?
+            cluster = run.text.byte_slice(glyph.byte_start, glyph.byte_end - glyph.byte_start)
+            next if cluster.blank?
+            missing << cluster.chars.map { |char| "U+#{char.ord.to_s(16).upcase.rjust(4, '0')}" }.join(" ")
+          end
+        end
+      end
+      return if missing.empty?
+      suffix = missing.size > 3 ? " (+#{missing.size - 3})" : ""
+      @issues << {id, "Missing glyphs · #{missing.first(3).join(", ")}#{suffix}"}
     end
 
     private def luminance(color)
@@ -143,6 +168,7 @@ module Garnet::Editor
     end
 
     private def review_controls
+      close_locale_menu
       @review_panel.children.to_a.each(&.kill!)
       return unless @review
       @review_panel << button(@compare || "Compare", "compare", !!@compare) { compare_device }
@@ -153,6 +179,7 @@ module Garnet::Editor
       @review_panel << button("Focus", "focus-map", @canvas.focus_map?) { @canvas.toggle_focus }
       @review_panel << button("Reduce motion", "motion", @canvas.reduced_motion?) { @canvas.reduced_motion = !@canvas.reduced_motion? }
       scenario_controls
+      locale_controls
       @review_panel << button("Issues (#{issue_count})", "issues", @sections.includes?("Issues")) do
         @sections.delete("Issues") unless @sections.add?("Issues")
         @seen = nil
