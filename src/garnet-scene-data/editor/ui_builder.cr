@@ -55,6 +55,7 @@ module Garnet::Editor
           context.switch_mode("ui") if open_asset(ref)
         end
       end
+      context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
@@ -76,6 +77,7 @@ module Garnet::Editor
       @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
       pair << @comparison.entity
       center << pair
+      center << @motion_panel
       center << @footer
       panels = [
         U::DockPanel.new(:library, U::Label.new("Hierarchy", context.font, 14_f32), @library),
@@ -338,6 +340,7 @@ module Garnet::Editor
       database = session.try(&.database)
       choose_asset(session)
       @canvas.advance
+      advance_motion
       file = current
       doc = file.try(&.document)
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
@@ -363,6 +366,7 @@ module Garnet::Editor
       refresh_library(database, screen, file)
       toolbar(file)
       review_controls
+      @motion_inspector = @motion_inspected = nil
       if screen && data
         inspector(screen, data)
       elsif data
@@ -370,6 +374,7 @@ module Garnet::Editor
       else
         @properties << H.flex_label(context.font, "Select a widget", color: H::MUTED)
       end
+      motion_panel(screen)
       status(file)
       context.workspace.refresh_toolbar
     rescue error
@@ -465,3 +470,5 @@ require "./ui_styles"
 require "./ui_routes"
 
 require "./ui_bindings"
+
+require "./ui_motion"

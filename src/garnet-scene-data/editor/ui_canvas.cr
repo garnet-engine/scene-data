@@ -113,6 +113,7 @@ module Garnet::Editor
       @root = U::Root.new(host, theme)
       @last_tick = Time.instant
       layout
+      pose(nil, 0.0) unless testing?
       audit(doc.root)
     end
 
@@ -158,10 +159,11 @@ module Garnet::Editor
     end
 
     def advance
-      return unless testing? && (root = @root) && root.needs_frame?
       now = Time.instant
-      root.advance(now - @last_tick)
+      delta = now - @last_tick
       @last_tick = now
+      return unless testing? && (root = @root) && root.needs_frame?
+      root.advance(delta)
       layout
     end
 

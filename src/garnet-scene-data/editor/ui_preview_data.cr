@@ -108,9 +108,9 @@ module Garnet::Editor
       if maximum = spec.attributes["bind_divisor"]?.try(&.as_s)
         @maximums << {spec, maximum} unless item_field?(spec, maximum)
       end
-      %w[bind_visible bind_enabled bind_selected].each do |attribute|
+      %w[bind_visible bind_enabled bind_selected bind_motion].each do |attribute|
         if flag = spec.attributes[attribute]?.try(&.as_s)
-          @conditions << {spec, flag, attribute != "bind_selected"} unless item_field?(spec, flag)
+          @conditions << {spec, flag, !attribute.in?("bind_selected", "bind_motion")} unless item_field?(spec, flag)
         end
       end
     end
