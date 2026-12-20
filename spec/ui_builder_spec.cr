@@ -1948,6 +1948,8 @@ describe Garnet::Editor::UITrace do
       trace.paused?.should be_true
       controls = driver.refresh.accessibility
       controls.find!(&.test_id.==("ui-trace-sample:#{write.sequence}")).label.to_s.should contain("hp")
+      controls.map(&.label).should contain("Fill · hp / max")
+      controls.map(&.label).should contain("Text · hp")
       ids = controls.compact_map(&.test_id).select(&.starts_with?("ui-trace-binding:"))
       ids.sort.should eq(%w[ui-trace-binding:hp:caption ui-trace-binding:hp:health ui-trace-binding:hp:input])
       caption = controls.find! { |item| item.label.try(&.starts_with?("hp ")) }.bounds
