@@ -296,6 +296,13 @@ module Garnet::Editor
       details << H.spacer
       details << H.text_label(context.font, item.picture.to_s, size: 11_f32, muted: true)
       group << details
+      item.bindings.try &.each do |timing|
+        row = H.row(gap: 6_f32)
+        row << H.flex_label(context.font, timing.label, size: 11_f32)
+        row << H.text_label(context.font, timing.changed ? "Updated" : "Unchanged", size: 11_f32, muted: !timing.changed)
+        row << H.text_label(context.font, "#{timing.duration.total_microseconds.round(1)} µs", size: 11_f32, muted: true)
+        group << row
+      end
       @properties << group
     end
 

@@ -957,7 +957,12 @@ before adding assets because creation refreshes the project.
   for each widget, excluding its children. **Paint** includes the picture
   cache lookup and any drawing commands recorded for that widget. **Solve**
   covers shared layout and measurement once for the tree. The totals include
-  anonymous widgets. **Show** selects the source when it still exists.
+  anonymous widgets. Both **Widget costs** and **Bindings** show each
+  binding's time within **Sync**. For example, a health bar can show
+  separate rows for its fill and warning color. **Updated** means that
+  binding reported an update during the sample. **Unchanged** can still
+  include time spent reading the field. **Show** selects the source when
+  it still exists.
   Listener timings exclude deferred callbacks. Trace adds overhead and
   excludes GPU presentation. Text writes show only “Changed”. Close the
   trace or remount the screen to discard its history.
