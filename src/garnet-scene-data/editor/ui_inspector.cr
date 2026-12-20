@@ -180,6 +180,10 @@ module Garnet::Editor
         box = entry[3]
         panel << H.text_label(context.font, "#{box.width.round(1)} × #{box.height.round(1)}  at  #{box.x.round(1)}, #{box.y.round(1)}")
         panel << H.text_label(context.font, "Parent   #{parent_of(data["root"], id).try(&.["id"]) || "Device"}", muted: true)
+        geometry = entry[0][U::Box]
+        edges = geometry.insets
+        panel << H.text_label(context.font, "Writing direction   #{geometry.writing_direction}", muted: true)
+        panel << H.text_label(context.font, "Insets   Left #{edges.left.round(1)}   Right #{edges.right.round(1)}", muted: true)
         explain_style(node, data)
       else
         panel << H.text_label(context.font, "Outside the visible layout", muted: true)
@@ -194,6 +198,7 @@ module Garnet::Editor
           choices(style, id, "align", %w[start center end stretch], "stretch")
           choices(style, id, "justify", %w[start center end space_between space_around space_evenly], "start")
         end
+        writing_direction_controls(style, id)
         sized_fields(node, style, id)
         style_switches(style, id, %w[wrap absolute clip])
       end
@@ -201,11 +206,29 @@ module Garnet::Editor
         %w[min_width max_width min_height max_height basis x y].each { |key| style_field(style, id, key) }
         %w[padding margin].each do |prop|
           heading(panel, prop.capitalize)
-          %w[top right bottom left].each { |edge| style_field(style, id, "#{prop}_#{edge}") }
+          %w[start end top right bottom left].each { |edge| style_field(style, id, "#{prop}_#{edge}") }
         end
       end
       section("Appearance") { appearance(node, id, style) }
       section("Edge borders") { edges(style, id) }
+    end
+
+    private def writing_direction_controls(style, id)
+      line = H.row(wrap: true)
+      line << H.text_label(context.font, "Writing", muted: true)
+      current = style["writing_direction"]?.try(&.as_s) || "inherit"
+      %w[inherit ltr rtl].each do |value|
+        active = !@mixed.includes?("writing_direction") && current == value
+        line << button(value == "inherit" ? "Inherit" : value.upcase, "writing_direction:#{value}", active, :default) do
+          edit({op: "set_style", id: id, values: {writing_direction: value}})
+        end
+      end
+      if style["writing_direction"]? || @mixed.includes?("writing_direction")
+        line << H.icon_button(Icons::RESET, "Reset writing direction", variant: :quiet, size: 18_f32, test_id: "ui-reset:writing_direction") do
+          edit({op: "set_style", id: id, values: {writing_direction: nil}})
+        end
+      end
+      panel << line
     end
 
     private def sized_fields(node, style, id)

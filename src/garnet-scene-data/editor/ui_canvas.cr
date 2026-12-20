@@ -79,6 +79,7 @@ module Garnet::Editor
       @action = nil
     end
 
+    @writing_direction = L::WritingDirection::LTR
     property? reduced_motion = false
     property? safe_area = false
     property? expanded_text = false
@@ -91,7 +92,7 @@ module Garnet::Editor
       @focus_map = !@focus_map
     end
 
-    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String, catalogs : UILocales? = nil, locale : String? = nil)
+    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String, catalogs : UILocales? = nil, locale : String? = nil, direction : L::WritingDirection? = nil)
       close
       @routes.clear
       @issues.clear
@@ -109,7 +110,11 @@ module Garnet::Editor
       preview.collect(doc.root)
       @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
+        locale: locale, writing_direction: direction,
         textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { preview_command(id) })
+      # The host controls the leading edge of a fixed-width screen. Keep it
+      # in sync with the document even after incremental style updates.
+      @writing_direction = ctx.writing_direction || L::WritingDirection::LTR
       node, _scope = doc.instantiate(ctx)
       index_pages(node) unless testing?
       host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
@@ -239,7 +244,7 @@ module Garnet::Editor
     private def layout
       return unless root = @root
       start = Time.instant if @trace
-      frame = root.layout(@width, @height)
+      frame = root.layout(@width, @height, writing_direction: @writing_direction)
       duration = Time.instant - start if start
       @router.present(frame)
       @trace.try(&.record(duration, root.layout_stats, @router.focused_id)) if duration
@@ -386,13 +391,8 @@ module Garnet::Editor
     end
 
     private def content_span(parent, bounds, horizontal)
-      style = parent[U::Style].layout
-      span = if horizontal
-               bounds.width - (style.padding_left || style.padding) - (style.padding_right || style.padding)
-             else
-               bounds.height - (style.padding_top || style.padding) - (style.padding_bottom || style.padding)
-             end
-      span - 2 * style.border
+      insets = parent[U::Box].insets
+      horizontal ? bounds.width - insets.horizontal : bounds.height - insets.vertical
     end
 
     private def cancel

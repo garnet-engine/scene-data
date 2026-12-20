@@ -68,6 +68,9 @@ module Garnet::Editor
     @catalog_database : UInt64?
     @locale : String?
     @compare_locale : String?
+    @locale_direction : L::WritingDirection?
+    @compare_direction : L::WritingDirection?
+    @match_preview = false
     @key_search = ""
     @key_page = 0
 
@@ -86,7 +89,7 @@ module Garnet::Editor
     end
 
     private def locale_settings
-      {@catalogs.object_id, @catalogs.fallback, @locale, @compare_locale}
+      {@catalogs.object_id, @catalogs.fallback, @locale, @compare_locale, @locale_direction, @compare_direction, @match_preview}
     end
 
     @locale_menu : Entity?
@@ -97,33 +100,60 @@ module Garnet::Editor
     end
 
     private def locale_controls
-      return if @catalogs.tags.empty? && @catalogs.errors.empty?
+      language_menu("Language", "locale", @locale, "Source", @locale_direction) { |tag| @locale = tag }
+      if other = comparison_name
+        language_menu(other, "compare-locale", @compare_locale, "Same language", @compare_direction) { |tag| @compare_locale = tag }
+      end
       unless @catalogs.tags.empty?
-        language_menu("Language", "locale", @locale, "Source") { |tag| @locale = tag }
-        if other = @compare
-          language_menu(other, "compare-locale", @compare_locale, "Same language") { |tag| @compare_locale = tag }
-        end
         language_menu("Fallback", "fallback", @catalogs.fallback) { |tag| @catalogs.use_fallback(tag) if tag }
       end
-      @review_panel << button("Reload languages", "reload-locales") { reload_locales }
+      @review_panel << button("Reload languages", "reload-locales") { reload_locales } unless @catalogs.tags.empty? && @catalogs.errors.empty?
     end
 
-    private def language_menu(title, key, current, default = nil, &choose : String? ->)
+    private def direction_options(popup, key, current)
+      row = H.row
+      {"auto" => nil, "ltr" => L::WritingDirection::LTR, "rtl" => L::WritingDirection::RTL}.each do |name, direction|
+        row << button(direction.try(&.to_s) || "Auto", "#{key}:direction:#{name}", current == direction, :default) do
+          popup << U::Shown.new(false)
+          if key == "compare-locale"
+            @compare_direction = direction
+          else
+            @locale_direction = direction
+          end
+        end
+      end
+      popup << row
+      return unless key == "compare-locale" && (device = @compare)
+      popup << button("Match primary size", "#{key}:match", @match_preview) do
+        popup << U::Shown.new(false)
+        @match_preview = !@match_preview
+        @comparison.device(*(@match_preview ? preview_dimensions : DEVICES[device]))
+      end
+    end
+
+    private def language_menu(title, key, current, default = nil, direction = nil, &choose : String? ->)
       anchor = nil.as(Entity?)
-      trigger = anchor = H.icon_label_button(context.font, Icons::CHEVRON_DOWN, "#{title} · #{current || default}",
-        variant: :quiet, icon_size: 10_f32, marked: !!current && !!default, test_id: "ui-#{key}") do
+      caption = "#{title} · #{current || default}"
+      caption += " · #{direction}" if direction
+      trigger = anchor = H.icon_label_button(context.font, Icons::CHEVRON_DOWN, caption,
+        variant: :quiet, icon_size: 10_f32, marked: !!default && (!!current || !!direction), test_id: "ui-#{key}") do
         close_locale_menu
-        count = @catalogs.tags.size + (default ? 1 : 0)
-        popup = @locale_menu = U::Widgets.popover(view, anchor.as(Entity), 168_f32, {count, 8}.min * 26_f32 + 8_f32, modal: true)
+        count = @catalogs.tags.empty? ? 0 : @catalogs.tags.size + (default ? 1 : 0)
+        options = key == "compare-locale" ? 2 : (default ? 1 : 0)
+        height = ({count, 8}.min + options) * 26_f32 + 10_f32
+        popup = @locale_menu = U::Widgets.popover(view, anchor.as(Entity), 178_f32, height, modal: true)
         popup << U::BoxStyle.new(fill: H::CARD_BG, radius: 4_f32)
-        list = U::Widgets.scroll_view(L::Style.new(grow: 1, basis: 0, min_height: 0, padding: 4))
-        if default
-          list << button(default, "#{key}:default", current.nil?) { popup << U::Shown.new(false); choose.call(nil) }
+        direction_options(popup, key, direction) if default
+        if count > 0
+          list = U::Widgets.scroll_view(L::Style.new(grow: 1, basis: 0, min_height: 0, padding: 4))
+          if default
+            list << button(default, "#{key}:default", current.nil?) { popup << U::Shown.new(false); choose.call(nil) }
+          end
+          @catalogs.tags.each do |tag|
+            list << button(tag, "#{key}:#{tag}", current == tag) { popup << U::Shown.new(false); choose.call(tag) }
+          end
+          popup << list
         end
-        @catalogs.tags.each do |tag|
-          list << button(tag, "#{key}:#{tag}", current == tag) { popup << U::Shown.new(false); choose.call(tag) }
-        end
-        popup << list
         popup << U::Shown.new(true)
       end
       @review_panel << trigger

@@ -60,6 +60,7 @@ module Garnet::Editor
       context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
       context.commands.register("ui.reload_locales", "Reload UI languages", category: "UI Builder", mode: "ui") { reload_locales }
+      context.commands.register("ui.compare_directions", "Compare writing directions", category: "UI Builder", mode: "ui") { compare_directions }
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
       context.commands.register("ui.theme", "New UI theme", category: "UI Builder", mode: "ui") { create("theme") }
@@ -452,13 +453,13 @@ module Garnet::Editor
       preview_interaction(data)
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
-      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device, @catalogs, @locale)
-      if other = @compare
+      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device, @catalogs, @locale, @locale_direction)
+      if other = comparison_device
         @comparison.safe_area = @canvas.safe_area?
         @comparison.expanded_text = @canvas.expanded_text?
         @comparison.reduced_motion = @canvas.reduced_motion?
         samples = @compare_scenario ? scenario_data(schema, @compare_scenario) : scenario_data(schema, @scenario).merge(@samples)
-        @comparison.mount(data, theme, context, samples, other, @catalogs, @compare_locale || @locale)
+        @comparison.mount(data, theme, context, samples, other, @catalogs, @compare_locale || @locale, @compare_direction)
       end
     rescue error
       @comparison.close

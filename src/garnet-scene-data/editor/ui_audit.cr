@@ -44,11 +44,11 @@ module Garnet::Editor
 
     private def audit_caption(node, id, box, label)
       style = node[U::Style]
-      spacing = style.layout.padding + style.layout.border
-      width = {box.width - spacing * 2, 1_f32}.max
+      insets = node[U::Box].insets
+      width = {box.width - insets.horizontal, 1_f32}.max
       paragraph = label.paragraph(width)
       audit_glyphs(paragraph, id)
-      if paragraph.width > width + 1 || paragraph.height > box.height - spacing * 2 + 1
+      if paragraph.width > width + 1 || paragraph.height > box.height - insets.vertical + 1
         @issues << {id, "Text may overflow"}
       end
       if (fill = style.background) && fill.alpha == 1 && label.color.alpha == 1
@@ -116,9 +116,30 @@ module Garnet::Editor
 
     private def resize_preview
       @canvas.device(*preview_dimensions)
+      @comparison.device(*preview_dimensions) if @compare && @match_preview
+    end
+
+    private def comparison_device
+      @match_preview ? @device : @compare
+    end
+
+    private def compare_directions : Nil
+      @review = true
+      compare_device unless @compare
+      @match_preview = true
+      @comparison.device(*preview_dimensions)
+      @compare_locale = @compare_scenario = nil
+      primary = @locale_direction || @locale.try { |tag| U.writing_direction(tag) } || L::WritingDirection::LTR
+      @compare_direction = primary.rtl? ? L::WritingDirection::LTR : L::WritingDirection::RTL
+      @seen = nil
+    end
+
+    private def comparison_name
+      @match_preview ? "Matched" : @compare
     end
 
     private def compare_device
+      @match_preview = false
       choices = DEVICES.keys.reject(@device)
       @compare = @compare.try { |device| choices[(choices.index(device) || -1) + 1]? } || (@compare ? nil : choices.first)
       @comparison.close
@@ -160,7 +181,7 @@ module Garnet::Editor
         @scenario = names[(names.index(@scenario) || -1) + 1]?
         @samples.clear
       end
-      if other = @compare
+      if other = comparison_name
         @review_panel << button("#{other} · #{@compare_scenario || "Linked"}", "compare-scenario", !!@compare_scenario) do
           @compare_scenario = names[(names.index(@compare_scenario) || -1) + 1]?
         end
@@ -171,7 +192,7 @@ module Garnet::Editor
       close_locale_menu
       @review_panel.children.to_a.each(&.kill!)
       return unless @review
-      @review_panel << button(@compare || "Compare", "compare", !!@compare) { compare_device }
+      @review_panel << button(comparison_name || "Compare", "compare", !!@compare) { compare_device }
       @review_panel << button("Rotate", "rotate", @rotated) { @rotated = !@rotated; resize_preview }
       @review_panel << button("#{@density}× DPI", "density", @density > 1) { @density = @density % 3 + 1; resize_preview }
       @review_panel << button("Safe area", "safe", @canvas.safe_area?) { @canvas.safe_area = !@canvas.safe_area? }
@@ -215,7 +236,7 @@ module Garnet::Editor
           if index < @canvas.issues.size
             review_issue(@canvas, @device, index)
           else
-            review_issue(@comparison, @compare.to_s, index - @canvas.issues.size)
+            review_issue(@comparison, comparison_name.to_s, index - @canvas.issues.size)
           end
         end
       end

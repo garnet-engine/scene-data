@@ -836,6 +836,21 @@ before adding assets because creation refreshes the project.
   When formatting fails (including a missing message argument), the affected
   widget keeps its source text. Glyph diagnostics use Workshop's preview
   fonts. Verify final fonts and layout on the target device.
+- Run **Compare writing directions** (`ui.compare_directions`) to see
+  the current screen beside its opposite layout using the same language,
+  sample data and viewport. This also works before adding catalogs.
+  In **Review**, each language menu offers **Auto**, **LTR** and **RTL**.
+  Auto uses the selected locale even if a caption uses a fallback message.
+  Source defaults to left-to-right. **Match primary size** in the second
+  language menu follows the primary device, rotation, DPI and size class.
+  Preview choices leave the saved document untouched.
+- To save an exception such as a left-to-right playback timeline, select
+  the widget and choose **Layout → Writing**. **Inherit** follows the
+  parent. Reset removes the local override so shared styles apply again.
+  Under **Constraints**, start and end padding and margins follow writing
+  direction and take precedence over the corresponding physical edges.
+  **Inspect** shows the resolved direction and horizontal insets.
+  Text uses its own bidirectional shaping. Artwork stays unchanged.
 - **Test → Trace** opens a live inspector for the current screen. The
   command **Trace preview input** also starts Test from Edit. The latest
   64 samples group events, actions and sample writes by preview layout.
