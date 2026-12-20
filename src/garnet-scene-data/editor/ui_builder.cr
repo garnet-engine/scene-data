@@ -55,6 +55,7 @@ module Garnet::Editor
           context.switch_mode("ui") if open_asset(ref)
         end
       end
+      context.commands.register("ui.trace", "Trace preview input", category: "UI Builder", mode: "ui", enabled: -> { current.try(&.document).as?(UIDocument).try(&.kind) == "ui" }) { toggle_trace }
       context.commands.register("ui.flow", "Toggle screen flow", category: "UI Builder", mode: "ui") { toggle_flow }
       context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
@@ -352,7 +353,7 @@ module Garnet::Editor
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
       env = {doc.try(&.object_id), database.try(&.object_id), @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
       stamp = {env, doc.try(&.revision)}.hash
-      key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action}.hash
+      key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
       return if key == @seen
       @seen = key
       data = doc.try { |document| working_tree(document.tree) }
@@ -369,8 +370,7 @@ module Garnet::Editor
         @environment = env
         @revision = doc.try(&.revision)
       end
-      @canvas.reveal_page(@selected)
-      @comparison.reveal_page(@selected)
+      reveal_selection
       refresh_library(database, screen, file)
       toolbar(file, screen, {doc.try(&.object_id), doc.try(&.revision), @component})
       review_controls
@@ -477,6 +477,7 @@ require "./ui_audit"
 require "./ui_styles"
 require "./ui_routes"
 require "./ui_flow"
+require "./ui_trace"
 
 require "./ui_bindings"
 

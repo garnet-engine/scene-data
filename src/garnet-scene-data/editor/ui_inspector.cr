@@ -45,6 +45,14 @@ module Garnet::Editor
     end
 
     private def inspector(root, data)
+      if trace = @canvas.trace
+        trace_inspector(trace, root, data)
+      else
+        widget_inspector(root, data)
+      end
+    end
+
+    private def widget_inspector(root, data)
       selection_styles(root)
       node = UIDocument.find(root, @selected) || root
       id, kind = node["id"].as_s, node["type"].as_s

@@ -917,3 +917,81 @@ describe Garnet::Editor::UIFlow do
     expect_raises(Garnet::SceneData::Error, /Unknown destination/) { doc.validate }
   end
 end
+
+describe Garnet::Editor::UITrace do
+  it "records real pointer dispatch with the corresponding action and opens its source without editing" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","style":{"width":320,"height":220},"children":[
+          {"type":"button","id":"apply","text":"Apply","action":"save","style":{"width":160,"height":48}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      mode.canvas.trace.should be_nil
+      driver.click(test_id: "ui-trace")
+      mode.refresh
+      trace = mode.canvas.trace || fail("Expected input trace")
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      preview = mode.canvas.frame || fail("Missing frame")
+      box = preview.elements.find!(&.[1].==("apply"))[3]
+      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
+      driver.pointer_click(canvas.x + canvas.width/2 + (box.x + box.width/2 - 480) * scale,
+        canvas.y + canvas.height/2 + (box.y + box.height/2 - 270) * scale)
+      mode.refresh
+      sample = trace.samples.find!(&.actions.includes?("save"))
+      sample.stats.total_nodes.should be > 0
+      event = sample.events.find!(&.kind.click?)
+      event.path.compact_map(&.name).should eq(["menu", "apply"])
+      event.handlers.any?(&.phase.target?).should be_true
+      driver.click(test_id: "ui-trace-sample:#{sample.sequence}")
+      mode.refresh
+      trace.paused?.should be_true
+      driver.click(test_id: "ui-trace-node:#{event.sequence}:#{event.path.size - 1}")
+      mode.refresh
+      mode.canvas.trace.should be_nil
+      mode.canvas.testing?.should be_false
+      mode.selected.should eq("apply")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "shows sample writes without retaining typed text and freezes or clears recorded data" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"settings","children":[
+          {"type":"checkbox","id":"effects","text":"Sound","bind":"sound","initial_focus":true,"style":{"height":36}},
+          {"type":"text_field","id":"name","bind":"player","style":{"height":36}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      mode.context.commands.run("ui.trace", "ui").should be_true
+      mode.refresh
+      mode.canvas.testing?.should be_true
+      trace = mode.canvas.trace || fail("Missing trace")
+      preview = mode.canvas.preview_data || fail("Missing model")
+      preview.values["player"].write("private input")
+      preview.model.flags["sound"].write(true)
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      mode.refresh
+      sample = trace.samples.last
+      sample.changes["sound"].should eq("false → true")
+      sample.changes["player"].should eq("Changed")
+      driver.click(test_id: "ui-trace-pause")
+      mode.refresh
+      count = trace.samples.size
+      preview.model.flags["sound"].write(false)
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      trace.samples.size.should eq(count)
+      driver.click(test_id: "ui-trace-clear")
+      mode.refresh
+      trace.samples.should be_empty
+      driver.click(test_id: "ui-trace-close")
+      mode.refresh
+      mode.canvas.testing?.should be_true
+      mode.canvas.trace.should be_nil
+    end
+  end
+end

@@ -821,6 +821,16 @@ before adding assets because creation refreshes the project.
   to an action or stack destination, then inspect its links in Screen flow.
   Click the canvas in Test, use Tab or arrows and activate with Enter or
   Space. The footer reports actions without calling gameplay handlers.
+- **Test → Trace** opens a live inspector for the current screen. The
+  command **Trace preview input** also starts Test from Edit. The latest
+  64 samples group events, actions and sample writes by preview layout.
+  Choose a sample to pause and inspect the hit path, target coordinates,
+  focus, handler phases and timings. Widget links return to Edit and frame
+  the source. For a component, the link selects its owning instance.
+  Layout time covers the whole preview root, including drawing construction.
+  Listener timings exclude deferred callbacks. Trace adds overhead and
+  excludes GPU presentation. Text writes show only “Changed”. Close the
+  trace or remount the screen to discard its history.
 - **Flow** (`ui.flow`) shows the selected screen’s navigation stacks. If
   there is no stack, select a container and choose **+ Menu** to insert
   a working example with settings and a dialog. Choose a stack in the
