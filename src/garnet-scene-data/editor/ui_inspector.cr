@@ -126,9 +126,10 @@ module Garnet::Editor
       end
     end
 
-    private def typed_field(property, override, control, &apply : JSON::Any? -> Nil)
-      value = override || property.default
-      reset = H.icon_button(Icons::RESET, "Reset #{property.label} to #{property.default}", variant: :quiet,
+    private def typed_field(property, override, control, baseline = property.default, &apply : JSON::Any? -> Nil)
+      value = override || baseline
+      target = baseline.to_s.presence || "empty"
+      reset = H.icon_button(Icons::RESET, "Reset #{property.label} to #{target}", variant: :quiet,
         size: 18_f32, enabled: !!override, test_id: "ui-reset:#{control}") { apply.call(nil) }
       if property.kind.boolean? || property.kind.choice?
         line = H.row

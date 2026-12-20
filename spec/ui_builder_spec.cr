@@ -2384,6 +2384,43 @@ describe "UI command inspector" do
 end
 
 describe "Workshop staged settings" do
+  it "shows the selected scenario in Bindings and restores it when an override is reset" do
+    form = Garnet::UI::Declarative::FormDefinition.new([
+      Garnet::UI::Declarative::WidgetProperty.text("player", "Koa"),
+    ])
+    Garnet::UI::Declarative::ModelSchema.register("studio.profiles", {} of String => String,
+      form: form, scenarios: {"Missing name" => {"player" => ""}, "Guest" => {"player" => "Nerea"}})
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"studio.profiles","root":{"id":"name","type":"text_field","bind":"player","style":{"width":220,"height":40}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[section:Appearance section:Layout section:Content section:Bindings review scenario].each { |key| click.call(key) }
+      check = ->(expected : String, overridden : Bool) {
+        preview = mode.canvas.preview_data || fail("Missing preview")
+        preview.values["player"].read.should eq(expected)
+        controls = driver.refresh.accessibility
+        controls.find!(&.test_id.==("ui-field:data:bind")).value.should eq(expected)
+        controls.find!(&.test_id.==("ui-reset:data:bind")).enabled.should eq(overridden)
+      }
+      check.call("", false)
+      click.call("scenario")
+      check.call("Nerea", false)
+      driver.click(test_id: "ui-field:data:bind")
+      driver.router.text_command(:select_all)
+      driver.type("Mara")
+      driver.press(:enter)
+      mode.refresh
+      check.call("Mara", true)
+      click.call("reset:data:bind")
+      check.call("Nerea", false)
+      click.call("scenario")
+      check.call("Koa", false)
+      doc.revision.should eq(revision)
+    end
+  end
+
   it "traces Apply and Cancel on a private draft and resets it on leaving Test" do
     form = Garnet::UI::Declarative::FormDefinition.new([
       Garnet::UI::Declarative::WidgetProperty.boolean("audio", true),

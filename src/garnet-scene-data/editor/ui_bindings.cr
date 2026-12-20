@@ -36,10 +36,11 @@ module Garnet::Editor
     end
 
     private def sample_editor(key, test)
-      if form = @canvas.preview_data.try(&.schema.try(&.form))
+      schema = @canvas.preview_data.try(&.schema)
+      if form = schema.try(&.form)
         return if U::Declarative::FormDefinition::STATUS.has_key?(key)
         if field = form.fields.find(&.key.==(key))
-          form_sample(form, field, test)
+          form_sample(form, field, test, scenario_data(schema, @scenario)[key]?)
           return
         end
       end
@@ -71,10 +72,11 @@ module Garnet::Editor
       end
     end
 
-    private def form_sample(form, field, test)
+    private def form_sample(form, field, test, scenario)
       key = field.key
       sample = @samples[key]?.try { |text| form.sample(key, text) }
-      typed_field(field, sample, test) do |value|
+      baseline = scenario.try { |text| form.sample(key, text) } || field.default
+      typed_field(field, sample, test, baseline) do |value|
         if value
           @samples[key] = field.kind.choice? ? field.choices.index!(value.as_s).to_s : value.to_s
         else

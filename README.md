@@ -835,8 +835,11 @@ before adding assets because creation refreshes the project.
   and argument schemas, then set `action` and `arguments` in one `update_node`.
 - For settings, register a model with a `FormDefinition` as in the UI
   shard's `examples/settings_form.cr`. Open `examples/settings.ui.json`
-  in a project with that registration. Use **Bindings** to edit typed
-  samples or choose a scenario. Bind the Apply button's enabled state to
+  in a project with that registration. Under **Review**, cycle **Sample
+  data** to select a scenario. **Bindings** shows the scenario's form
+  values. Edit a sample to override it, then use Reset to return to the
+  scenario value. Fields omitted by the scenario use the model default.
+  Bind the Apply button's enabled state to
   `form.can_apply` and a label to `form.error`. The form status fields are
   read-only. Agents can inspect field defaults, ranges and options under
   each model's `form` in `x-models`.
