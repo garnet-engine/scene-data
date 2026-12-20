@@ -2315,10 +2315,10 @@ describe "UI command inspector" do
       Garnet::UI::Declarative::WidgetProperty.choice("currency", "gold", %w[gold silver]),
       Garnet::UI::Declarative::WidgetProperty.boolean("gift", false),
     ])
-    Garnet::UI::Declarative::ModelSchema.register("review.shop", {} of String => String, ["Leave"], definitions: {"Buy" => buy})
+    Garnet::UI::Declarative::ModelSchema.register("review.shop", {"caption" => "text"}, ["Leave"], definitions: {"Buy" => buy})
     design_screen do |driver, mode, doc|
       click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
-      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"review.shop","root":{"id":"checkout","type":"button","text":"Buy","style":{"width":180,"height":54}}}))
+      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"review.shop","root":{"id":"checkout","type":"button","text":"Buy","bind":"caption","style":{"width":180,"height":54}}}))
       doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
       mode.refresh
       %w[section:Appearance section:Layout section:Content section:Bindings use:action:Buy].each { |id| click.call(id) }
