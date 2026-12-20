@@ -3,11 +3,28 @@ module Garnet::Editor
   # preview layout. The layout cost belongs to the root, never to a listener.
   class UITrace
     private alias U = Garnet::UI
+    # Bound the cost of keeping history when a screen contains thousands
+    # of nodes. Totals include every widget, including anonymous wrappers.
+    record Costs, sync : Time::Span, solve : Time::Span, paint : Time::Span,
+      recorded : Int32, cached : Int32, widgets : Array(U::LayoutTrace::Entry) do
+      LIMIT = 8
+
+      def self.capture(profile : U::LayoutTrace)
+        entries = profile.entries
+        recorded = entries.count(&.picture.recorded?)
+        cached = entries.count(&.picture.cached?)
+        entries.select! { |item| item.node.name || item.node.test_id }
+        entries.sort_by! { |item| -item.total.total_nanoseconds }
+        new(profile.sync, profile.solve, profile.paint, recorded, cached, entries.first(LIMIT))
+      end
+    end
+
     record Sample, sequence : UInt64, events : Array(U::DispatchTrace::Entry),
       actions : Array(String), changes : Hash(String, String), focus : String?,
-      duration : Time::Span, stats : Layout::TreeStats
+      duration : Time::Span, stats : Layout::TreeStats, costs : Costs
 
     LIMIT = 64
+    @profile = U::LayoutTrace.new
     getter dispatch = U::DispatchTrace.new(LIMIT)
     getter samples = Deque(Sample).new
     getter revision = 0_u64
@@ -42,14 +59,18 @@ module Garnet::Editor
       @changes[key] = value
     end
 
+    def pending_profile : U::LayoutTrace?
+      return if paused? || (@last == @dispatch.revision && @changes.empty? && @actions.empty?)
+      @profile
+    end
+
     def record(duration, stats, focus)
-      return if paused?
-      return if @last == @dispatch.revision && @changes.empty? && @actions.empty?
+      profile = pending_profile || return
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
       @samples.shift if @samples.size == LIMIT
-      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats)
+      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile))
       @actions = [] of String
       @changes = {} of String => String
     end
@@ -74,6 +95,7 @@ module Garnet::Editor
   class UIBuilder
     @trace_sample : UInt64?
     @trace_page = 0
+    @trace_costs = false
     TRACE_ROWS = 6
 
     private def toggle_trace
@@ -83,6 +105,7 @@ module Garnet::Editor
         refresh
       end
       @canvas.toggle_trace
+      @trace_costs = false
       @trace_sample = nil
       @trace_page = 0
       @seen = nil
@@ -106,17 +129,33 @@ module Garnet::Editor
       trace_history(trace)
       sample = trace.samples.find { |entry| entry.sequence == @trace_sample } || trace.samples.last
       trace_summary(sample)
-      sample.events.each { |event| trace_event(event, root) }
+      tabs = H.row
+      tabs << trace_tab("Events", "trace-events", false)
+      tabs << trace_tab("Widget costs", "trace-costs", true)
+      @properties << tabs
+      if @trace_costs
+        trace_widget_costs(sample.costs, root)
+      else
+        sample.events.each { |event| trace_event(event, root) }
+      end
       if node = UIDocument.find(root, @selected)
         section("Inspect") { inspect_layout(node, data) }
       end
+    end
+
+    private def trace_tab(title, key, costs)
+      active = @trace_costs == costs
+      tab = button(title, key, active) { @trace_costs = costs; @seen = nil }
+      tab << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32) if active
+      tab
     end
 
     private def trace_history(trace)
       newest = trace.samples.size - 1 - @trace_page * TRACE_ROWS
       line = H.row
       line << button("‹", "trace-newer", enabled: @trace_page > 0) { @trace_page -= 1; @seen = nil }
-      line << H.flex_label(context.font, "#{trace.samples.size} samples", color: H::MUTED)
+      count = trace.samples.size
+      line << H.flex_label(context.font, count == 1 ? "1 sample" : "#{count} samples", color: H::MUTED)
       line << button("›", "trace-older", enabled: newest >= TRACE_ROWS) { @trace_page += 1; trace.pause unless trace.paused?; @seen = nil }
       @properties << line
       TRACE_ROWS.times do |index|
@@ -145,6 +184,37 @@ module Garnet::Editor
         @canvas.preview_data.try(&.consumers[key]?).try(&.each do |id|
           @properties << button("Show #{id}", "trace-binding:#{key}:#{id}") { reveal_trace(id) }
         end)
+      end
+    end
+
+    private def trace_widget_costs(costs, root)
+      heading(@properties, "CPU time  ·  µs")
+      totals = H.row(gap: 13_f32, wrap: true)
+      {"Sync" => costs.sync, "Solve" => costs.solve, "Paint" => costs.paint}.each do |label, duration|
+        totals << H.text_label(context.font, "#{label}  #{duration.total_microseconds.round(1)}")
+      end
+      @properties << totals
+      @properties << H.text_label(context.font, "#{costs.recorded} recorded  ·  #{costs.cached} cached", muted: true)
+      return if costs.widgets.empty?
+      heading(@properties, "Most expensive widgets")
+      costs.widgets.each_with_index do |item, index|
+        name = item.node.name || item.node.test_id || next
+        id = UIDocument.find(root, name) ? name : name.split('/').first
+        group = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, shrink: 0, padding: 6, gap: 2), clip: true))
+        group << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32)
+        line = H.row(gap: 8_f32)
+        line << H.flex_label(context.font, name, size: 12_f32)
+        line << H.text_label(context.font, "#{item.total.total_microseconds.round(1)} µs", color: H::ACCENT)
+        line << H.action_button(context.font, "Show", variant: :quiet, enabled: !!UIDocument.find(root, id),
+          tooltip: "Select #{name}", test_id: "ui-trace-widget:#{index}") { reveal_trace(id) }
+        group << line
+        details = H.row(gap: 10_f32, wrap: true)
+        details << H.text_label(context.font, "Sync  #{item.sync.total_microseconds.round(1)}", size: 11_f32, muted: true)
+        details << H.text_label(context.font, "Paint  #{item.paint.total_microseconds.round(1)}", size: 11_f32, muted: true)
+        details << H.spacer
+        details << H.text_label(context.font, item.picture.to_s, size: 11_f32, muted: true)
+        group << details
+        @properties << group
       end
     end
 
