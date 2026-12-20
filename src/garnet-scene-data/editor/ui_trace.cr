@@ -42,6 +42,8 @@ module Garnet::Editor
     end
 
     def clear
+      @failure = @failed_id = nil
+      @passed = false
       @dispatch.clear
       @last = @dispatch.revision
       @actions.clear
@@ -64,7 +66,7 @@ module Garnet::Editor
       @profile
     end
 
-    def record(duration, stats, focus)
+    def record(duration, stats, focus, frame)
       profile = pending_profile || return
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
@@ -73,6 +75,9 @@ module Garnet::Editor
       @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile))
       @actions = [] of String
       @changes = {} of String => String
+      if reason = @recording.try(&.capture(@samples.last, frame))
+        stop_playthrough(reason)
+      end
     end
   end
 
@@ -105,6 +110,7 @@ module Garnet::Editor
         refresh
       end
       @canvas.toggle_trace
+      load_playthrough if @canvas.trace
       @trace_costs = false
       @trace_sample = nil
       @trace_page = 0
@@ -113,6 +119,7 @@ module Garnet::Editor
 
     private def trace_inspector(trace, root, data)
       heading(@properties, "Input trace")
+      return if playthrough_controls(trace, root)
       controls = H.row(wrap: true)
       controls << button(trace.paused? ? "Resume" : "Pause", "trace-pause", trace.paused?) do
         trace.pause

@@ -921,6 +921,25 @@ before adding assets because creation refreshes the project.
   Listener timings exclude deferred callbacks. Trace adds overhead and
   excludes GPU presentation. Text writes show only “Changed”. Close the
   trace or remount the screen to discard its history.
+- Choose **Test → Trace → Record** to start a playthrough from the screen's
+  entry page with fresh sample data. Click controls or use keyboard
+  activation. **Save** stores up to 64 activations in a project-local JSON
+  file under `.garnet/ui-playthroughs/`. Each screen or component has one
+  recording. **Replace** updates it and **Discard** keeps the previous one.
+  Save before changing the preview settings, which remount the screen.
+- Choose another device or language and reopen **Trace → Replay**. Each
+  step looks up the visible control by test ID, falling back to the widget
+  ID only when the recording had no test ID. A stable, unique test ID lets
+  you rename a widget without changing its recording. Replay stops on a
+  missing, ambiguous or disabled target, a changed action sequence, a
+  different binding write or a navigation mismatch. Use **Show** to frame
+  the source when available. Inspect the paused trace for the last step.
+  Replay uses preview bindings and never calls the game's action handlers.
+- Playthroughs test control activation. Check pointer hit areas, scrolling,
+  drags, focus traversal and animation timing separately. Text editing
+  stops recording so private field contents stay out of the file. Use a
+  Back button for recorded navigation. Compare the layout separately in
+  **Review → Baselines**.
 - **Flow** (`ui.flow`) shows the selected screen’s navigation stacks. If
   there is no stack, select a container and choose **+ Menu** to insert
   a working example with settings and a dialog. Choose a stack in the

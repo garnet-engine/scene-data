@@ -1429,7 +1429,161 @@ describe Garnet::Editor::UIFlow do
   end
 end
 
+private def click_preview_widget(driver, mode, id)
+  canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+  frame = mode.canvas.frame || fail("Missing frame")
+  box = frame.elements.find!(&.[1].==(id))[3]
+  scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+  driver.pointer_click(canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale,
+    canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale)
+  mode.refresh
+end
+
 describe Garnet::Editor::UITrace do
+  it "replays a saved playthrough across layout, language and widget ID changes with fresh state" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      Dir.mkdir_p(File.join(project.root, "locales"))
+      File.write(File.join(project.root, "locales", "fr.json"), %({"apply":"Appliquer"}))
+      root = JSON.parse(<<-JSON)
+        {"type":"stack","id":"menu","style":{"width":300,"height":240},"children":[
+          {"type":"column","id":"home","children":[
+            {"type":"button","id":"go","text":"Settings","navigate":"prefs","style":{"width":150,"height":48}}]},
+          {"type":"column","id":"prefs","children":[
+            {"type":"checkbox","id":"sound","text":"Audio","bind":"audio","style":{"width":150,"height":48}},
+            {"type":"button","id":"apply","test_id":"save-prefs","text":"Apply","locale_key":"apply","action":"save",
+              "style":{"width":150,"height":48},"sizes":{"phone":{"width":230}}}]}]}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      mode.context.commands.run("ui.reload_locales", "ui")
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-trace-record").size.should eq(1)
+      click.call("trace-record")
+      %w[go sound apply].each { |id| click_preview_widget(driver, mode, id) }
+      click.call("trace-save")
+      mode.canvas.action.should eq("save")
+      dir = File.join(project.root, ".garnet", "ui-playthroughs")
+      Dir.children(dir).size.should eq(1)
+      click.call("test")
+      root["children"][1]["children"][1].as_h["id"] = JSON::Any.new("confirm")
+      replace.call
+      revision = doc.revision
+      %w[device:Phone review locale locale:fr test trace].each { |key| click.call(key) }
+      2.times do
+        click.call("trace-replay")
+        4.times { mode.refresh }
+        driver.refresh.find(test_id: "ui-replay-pass").size.should eq(1)
+        trace = mode.canvas.trace || fail("Missing replay")
+        trace.samples.flat_map(&.actions).should eq(["save"])
+        trace.samples.any?(&.changes.has_key?("audio")).should be_true
+        frame = mode.canvas.frame || fail("Missing frame")
+        entry = frame.elements.find!(&.[1].==("confirm"))
+        entry[0][Garnet::UI::Caption].label.text.should eq("Appliquer")
+        entry[3].width.should eq(230)
+      end
+      doc.revision.should eq(revision)
+      click.call("test")
+      root["children"][0]["children"][0].as_h.delete("navigate")
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      failure = driver.refresh.accessibility.find!(&.test_id.==("ui-replay-failure")).label.to_s
+      failure.should contain("prefs")
+      failure.should contain("home")
+      mode.canvas.action.should be_nil
+    end
+  end
+
+  it "stops a playthrough on action drift and reveals the failing widget without dispatching later steps" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"button","id":"apply","text":"Apply","action":"save","initial_focus":true,"style":{"width":120,"height":48}},
+          {"type":"button","id":"exit","text":"Exit","action":"exit","style":{"width":120,"height":48}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-trace-record").size.should eq(1)
+      click.call("trace-record")
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:enter))
+      mode.refresh
+      click_preview_widget(driver, mode, "exit")
+      click.call("trace-save")
+      click.call("test")
+      doc.apply_json([JSON.parse(%({"op":"update_node","id":"apply","values":{"action":"reset"}}))])
+      mode.refresh
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      3.times { mode.refresh }
+      error = driver.refresh.accessibility.find!(&.test_id.==("ui-replay-failure")).label.to_s
+      error.should contain("save")
+      error.should contain("reset")
+      mode.canvas.action.should eq("reset")
+      click.call("replay-show")
+      mode.selected.should eq("apply")
+      mode.canvas.testing?.should be_false
+    end
+  end
+
+  it "rejects a playthrough containing free text without writing field contents" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      root = JSON.parse(%({"type":"text_field","id":"name","bind":"player","style":{"width":240,"height":44}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-trace-record").size.should eq(1)
+      click.call("trace-record")
+      click_preview_widget(driver, mode, "name")
+      mode.canvas.insert_text("private input").should be_true
+      mode.refresh
+      driver.refresh.find(test_id: "ui-replay-failure").size.should eq(1)
+      driver.refresh.accessibility.any?(&.label.to_s.includes?("private input")).should be_false
+      driver.refresh.find(test_id: "ui-trace-save").should be_empty
+      Dir.exists?(File.join(project.root, ".garnet", "ui-playthroughs")).should be_false
+    end
+  end
+
+  it "blocks unavailable playthrough targets and preserves a recording changed by another editor" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      root = JSON.parse(%({"type":"button","id":"play","text":"Play","action":"start","style":{"width":150,"height":48}}))
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      click_preview_widget(driver, mode, "play")
+      click.call("trace-save")
+      dir = File.join(project.root, ".garnet", "ui-playthroughs")
+      path = File.join(dir, Dir.children(dir).first)
+      click.call("trace-record")
+      click_preview_widget(driver, mode, "play")
+      changed = File.read(path) + "\n"
+      File.write(path, changed)
+      click.call("trace-save")
+      File.read(path).should eq(changed)
+      click.call("trace-discard")
+      click.call("test")
+      root["style"].as_h["enabled"] = JSON::Any.new(false)
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-replay-failure").size.should eq(1)
+      mode.canvas.action.should be_nil
+      click.call("test")
+      root.as_h["id"] = JSON::Any.new("replacement")
+      root["style"].as_h["enabled"] = JSON::Any.new(true)
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      driver.refresh.accessibility.find!(&.test_id.==("ui-replay-failure")).label.to_s.should contain("Missing target")
+      driver.refresh.find(test_id: "ui-replay-show").should be_empty
+      mode.canvas.action.should be_nil
+    end
+  end
+
   it "records real pointer dispatch with the corresponding action and opens its source without editing" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)
@@ -1445,13 +1599,7 @@ describe Garnet::Editor::UITrace do
       driver.click(test_id: "ui-trace")
       mode.refresh
       trace = mode.canvas.trace || fail("Expected input trace")
-      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
-      preview = mode.canvas.frame || fail("Missing frame")
-      box = preview.elements.find!(&.[1].==("apply"))[3]
-      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
-      driver.pointer_click(canvas.x + canvas.width/2 + (box.x + box.width/2 - 480) * scale,
-        canvas.y + canvas.height/2 + (box.y + box.height/2 - 270) * scale)
-      mode.refresh
+      click_preview_widget(driver, mode, "apply")
       sample = trace.samples.find!(&.actions.includes?("save"))
       sample.stats.total_nodes.should be > 0
       event = sample.events.find!(&.kind.click?)
