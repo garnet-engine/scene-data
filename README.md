@@ -782,6 +782,19 @@ before adding assets because creation refreshes the project.
   Agents can discover project fields, commands and scenario names in
   `get_document_schema` under `x-models`, change the model with `set_model`
   (null restores inference) and read `binding_issues` in document metadata.
+- For a structured inventory, choose a project model with a collection.
+  Add **Content → Collection**, select its source in Content and set
+  Columns, Row height and Sort by. Edit the child layers as a repeating
+  template. The Bindings picker offers `item.` fields inside the template.
+  You can turn the template into a component and edit it with the same
+  sample records. Bind a text field and the collection's Bind filter to
+  the same text source. For equipment, enable Draggable and choose that
+  collection under Drop collection on a button with a command.
+- Switch the collection sample between Sample, 1,000, Empty, Loading and
+  Error. The stress preview repeats project samples with new keys and
+  requires at least one example record. Changes stay in the editor. In
+  Test, navigate through the grid with the arrows or activate a tile.
+  **Next UI screen** cycles through the project's screens.
 - In **Review**, cycle **Sample data** through the project's named scenarios.
   Compare starts linked to the primary sample, including manual edits.
   Cycle the second view's **Linked** button to compare a different scenario.

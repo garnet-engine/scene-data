@@ -53,7 +53,7 @@ module Garnet::Editor
         root: {"$ref" => "#/definitions/node"}, inputs: {type: "object", additionalProperties: input}, variants: {type: "object"},
       }}
       models = UI::Declarative::ModelSchema.all.to_h do |model|
-        {model.name, {fields: model.fields, commands: model.commands, scenarios: model.scenarios.keys}}
+        {model.name, {fields: model.fields, commands: model.commands, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
       end
       JSON.parse({type: "object", required: %w[schema root], definitions: {node: node, component: component},
                   properties: {schema: {const: UI::Declarative::SCHEMA}, model: {type: "string"}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},

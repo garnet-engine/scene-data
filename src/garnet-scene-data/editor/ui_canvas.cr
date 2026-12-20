@@ -121,7 +121,7 @@ module Garnet::Editor
     private def expanded_root(spec)
       tree = JSON::Any.new(spec.attributes).clone
       UIDocument.walk(tree) do |node, _|
-        %w[text markup tooltip].each do |prop|
+        %w[text markup tooltip empty_text loading_text error_text].each do |prop|
           if text = node[prop]?.try(&.as_s)
             node.as_h[prop] = JSON::Any.new(Localization.pseudo(text))
           end
