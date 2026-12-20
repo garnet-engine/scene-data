@@ -62,6 +62,14 @@ describe Garnet::Editor::UIDocument do
   end
 end
 
+private def review_baseline_files(project, expected)
+  # A native Windows path is not a portable glob pattern.
+  dir = File.join(project.root, ".garnet", "ui-baselines")
+  files = Dir.children(dir).select(&.ends_with?(".json"))
+  files.size.should eq(expected)
+  files.map { |name| File.join(dir, name) }
+end
+
 describe Garnet::Editor::UIBuilder do
   it "compares saved review baselines independently by device and language and frames a changed instance" do
     design_screen do |driver, mode, doc|
@@ -83,8 +91,7 @@ describe Garnet::Editor::UIBuilder do
       click.call("review")
       driver.refresh.find(test_id: "ui-baselines").size.should eq(1)
       %w[compare baselines baseline-save baseline-other baseline-save compare-locale compare-locale:fr baseline-save].each { |key| click.call(key) }
-      files = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json"))
-      files.size.should eq(3)
+      review_baseline_files(project, 3)
       File.write(catalog, %({"start":"Démarrer"}))
       click.call("reload-locales")
       change = "baseline-change:card/play"
@@ -145,7 +152,7 @@ describe Garnet::Editor::UIBuilder do
       driver.refresh.find(test_id: "ui-baseline-match").size.should eq(1)
       click.call("test")
       driver.refresh.find(test_id: "ui-baseline-match").should be_empty
-      file = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json")).first
+      file = review_baseline_files(project, 1).first
       File.write(file, "{broken")
       click.call("test")
       driver.refresh.find(test_id: "ui-baseline-error").size.should eq(1)
@@ -159,7 +166,7 @@ describe Garnet::Editor::UIBuilder do
       project = mode.context.session.try(&.project) || fail("Missing project")
       click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
       %w[review baselines baseline-save].each { |key| click.call(key) }
-      file = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json")).first
+      file = review_baseline_files(project, 1).first
       click.call("add:button")
       click.call("baseline-update")
       external = File.read(file) + "\n"
