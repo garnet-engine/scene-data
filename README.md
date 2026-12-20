@@ -747,6 +747,14 @@ before adding assets because creation refreshes the project.
   resize. Percentage units and untouched dimensions are preserved. Guides
   show bounds and snap resizing to eight units. Alt-drag pans, the wheel
   zooms and Frame centers the selection.
+- Open **Typography** on a label, rich caption or control to set alignment,
+  reading direction, wrapping, minimum line height and a line limit.
+  The family picker appears when the project registers font sets through
+  `Garnet::UI::Declarative::FontLibrary` in shared startup code.
+  Set **Max lines** to show an ellipsis when text exceeds the limit.
+  **Guides** draws the selected caption's baselines. Review distinguishes
+  shortened text from overflow and reports missing glyphs. Clear the
+  limit to inspect the complete caption at the current device width.
 - Inspector fields apply on Enter, focus loss or Save. Clear optional
   fields to reset them. Width and height show Auto, pt or %. Click Auto
   to capture the current size, then click the unit to convert between

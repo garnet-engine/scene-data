@@ -202,6 +202,9 @@ module Garnet::Editor
         sized_fields(node, style, id)
         style_switches(style, id, %w[wrap absolute clip])
       end
+      if kind.in?("label", "rich_text", "button", "select", "tabs", "radio_group", "checkbox", "switch")
+        section("Typography") { typography(style, id) }
+      end
       section("Constraints") do
         %w[min_width max_width min_height max_height basis x y].each { |key| style_field(style, id, key) }
         %w[padding margin].each do |prop|
@@ -213,19 +216,35 @@ module Garnet::Editor
       section("Edge borders") { edges(style, id) }
     end
 
+    private def typography(style, id)
+      names = U::Declarative::FontLibrary.names
+      unless names.empty?
+        text_options(style, id, "font_family", "Family", names.to_h { |name| {name, name} }, "")
+      end
+      text_options(style, id, "text_align", "Align", {"start" => "Start", "center" => "Center", "end" => "End"}, "start")
+      text_options(style, id, "text_direction", "Reading", {"auto" => "Auto", "ltr" => "LTR", "rtl" => "RTL"}, "auto")
+      text_options(style, id, "text_wrap", "Wrap", {"word" => "Words", "break_word" => "Break long words"}, "word")
+      %w[line_height max_lines].each { |key| style_field(style, id, key) }
+      panel << H.text_label(context.font, "Limit lines to show an ellipsis.", muted: true)
+    end
+
     private def writing_direction_controls(style, id)
+      text_options(style, id, "writing_direction", "Writing", {"inherit" => "Inherit", "ltr" => "LTR", "rtl" => "RTL"}, "inherit")
+    end
+
+    private def text_options(style, id, key, title, options, fallback)
       line = H.row(wrap: true)
-      line << H.text_label(context.font, "Writing", muted: true)
-      current = style["writing_direction"]?.try(&.as_s) || "inherit"
-      %w[inherit ltr rtl].each do |value|
-        active = !@mixed.includes?("writing_direction") && current == value
-        line << button(value == "inherit" ? "Inherit" : value.upcase, "writing_direction:#{value}", active, :default) do
-          edit({op: "set_style", id: id, values: {writing_direction: value}})
+      line << H.text_label(context.font, title, muted: true)
+      current = style[key]?.try(&.as_s) || fallback
+      options.each do |value, name|
+        active = !@mixed.includes?(key) && current == value
+        line << button(name, "#{key}:#{value}", active, :default) do
+          edit({op: "set_style", id: id, values: {key => value}})
         end
       end
-      if style["writing_direction"]? || @mixed.includes?("writing_direction")
-        line << H.icon_button(Icons::RESET, "Reset writing direction", variant: :quiet, size: 18_f32, test_id: "ui-reset:writing_direction") do
-          edit({op: "set_style", id: id, values: {writing_direction: nil}})
+      if style[key]? || @mixed.includes?(key)
+        line << H.icon_button(Icons::RESET, "Reset #{key.tr("_", " ")}", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") do
+          edit({op: "set_style", id: id, values: {key => nil}})
         end
       end
       panel << line
