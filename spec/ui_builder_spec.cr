@@ -71,6 +71,112 @@ private def review_baseline_files(project, expected)
 end
 
 describe Garnet::Editor::UIBuilder do
+  it "captures pixel baselines on demand and links changed pixels to visible widgets" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","style":{"width":300,"height":180},"children":[
+          {"type":"button","id":"play","text":"Start","style":{"width":150,"height":48}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      revision = doc.revision
+      workspace = mode.context.workspace
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review baselines].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-pixel-save").size.should eq(1)
+      workspace.take_ui_capture.should be_nil
+      click.call("pixel-save")
+      capture = workspace.take_ui_capture || fail("Missing capture")
+      capture.drawing.same?((mode.canvas.frame || fail("Missing preview")).drawing).should be_true
+      workspace.take_ui_capture.should be_nil
+      width, height = capture.width, capture.height
+      {width, height}.should eq({960, 540})
+      stride = width * 4 + 4
+      pixels = Bytes.new(stride * height)
+      capture.finish(Garnet::Graphics::Image.new(width, height, pixels, row_stride: stride))
+      mode.refresh
+      click.call("pixel-compare")
+      pixels[width * 4] = 255_u8 # row padding
+      pixels[4 * 14 + stride * 13] = 200_u8
+      pixels[4 * 15 + stride * 14 + 3] = 1_u8
+      request = workspace.take_ui_capture || fail("Missing comparison")
+      request.finish(Garnet::Graphics::Image.new(width, height, pixels, row_stride: stride))
+      mode.refresh
+      result = -> { driver.refresh.accessibility.find!(&.test_id.==("ui-pixel-result")).label.to_s }
+      result.call.should contain("2 pixels")
+      mode.canvas.pixel_overlay.should_not be_nil
+      click.call("pixel-overlay")
+      mode.canvas.pixel_overlay.should be_nil
+      click.call("pixel-tolerance")
+      result.call.should contain("1 pixel")
+      workspace.take_ui_capture.should be_nil
+      click.call("pixel-widget:play")
+      mode.selected.should eq("play")
+      click.call("pixel-update")
+      click.call("pixel-confirm")
+      click.call("pixel-compare")
+      request = workspace.take_ui_capture || fail("Missing updated comparison")
+      request.finish(Garnet::Graphics::Image.new(width, height, pixels, row_stride: stride))
+      mode.refresh
+      result.call.should contain("Match")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "preserves an externally edited pixel baseline and reports corrupt data" do
+    design_screen do |driver, mode, _|
+      workspace = mode.context.workspace
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      capture = ->(value : UInt8) {
+        job = workspace.take_ui_capture || fail("Missing request")
+        pixels = Bytes.new(job.width * job.height * 4)
+        pixels[0] = value
+        job.finish(Garnet::Graphics::Image.new(job.width, job.height, pixels))
+        mode.refresh
+      }
+      %w[review baselines pixel-save].each { |key| click.call(key) }
+      capture.call(0_u8)
+      click.call("pixel-compare")
+      capture.call(1_u8)
+      click.call("pixel-update")
+      dir = File.join(project.root, ".garnet", "ui-baselines")
+      path = File.join(dir, Dir.children(dir).find!(&.ends_with?(".grtf")))
+      File.write(path, "external edit")
+      click.call("pixel-confirm")
+      error = -> { driver.refresh.accessibility.find!(&.test_id.==("ui-pixel-error")).label.to_s }
+      error.call.should contain("changed on disk")
+      mode.canvas.pixel_overlay.should be_nil
+      click.call("pixel-compare")
+      capture.call(2_u8)
+      error.call.should contain("Invalid pixel baseline")
+      driver.refresh.find(test_id: "ui-pixel-update").should be_empty
+      File.read(path).should eq("external edit")
+    end
+  end
+
+  it "discards late pixel baselines when the preview changes and surfaces capture failures" do
+    design_screen do |driver, mode, _|
+      workspace = mode.context.workspace
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review baselines pixel-save].each { |key| click.call(key) }
+      capture = workspace.take_ui_capture || fail("Missing request")
+      click.call("device:Phone")
+      capture.finish(Garnet::Graphics::Image.new(960, 540, Bytes.new(960 * 540 * 4)))
+      mode.refresh
+      Dir.exists?(File.join(project.root, ".garnet", "ui-baselines")).should be_false
+      click.call("pixel-save")
+      second = workspace.take_ui_capture || fail("Missing phone request")
+      {second.width, second.height}.should eq({390, 844})
+      second.finish("Readback failed")
+      mode.refresh
+      driver.refresh.accessibility.find!(&.test_id.==("ui-pixel-error")).label.to_s.should contain("Readback failed")
+      driver.refresh.find(test_id: "ui-pixel-save").size.should eq(1)
+      mode.canvas.pixel_overlay.should be_nil
+    end
+  end
+
   it "compares saved review baselines independently by device and language and frames a changed instance" do
     design_screen do |driver, mode, doc|
       project = mode.context.session.try(&.project) || fail("Missing project")

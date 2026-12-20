@@ -127,6 +127,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      clear_pixel_review
       @style_drag = nil
       close_locale_menu
       flush_field
@@ -382,6 +383,7 @@ module Garnet::Editor
     end
 
     def refresh : Nil
+      sync_pixel_review
       session = context.session
       database = session.try(&.database)
       choose_asset(session)
@@ -427,8 +429,10 @@ module Garnet::Editor
       if screen && data
         inspector(screen, data)
       elsif data
+        clear_pixel_review
         theme_inspector(data)
       else
+        clear_pixel_review
         @properties << H.flex_label(context.font, "Select a widget", color: H::MUTED)
       end
       motion_panel(screen)
@@ -528,6 +532,7 @@ require "./ui_components"
 
 require "./ui_audit"
 require "./ui_baselines"
+require "./ui_pixels"
 require "./ui_locales"
 require "./ui_styles"
 require "./ui_routes"

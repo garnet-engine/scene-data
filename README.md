@@ -964,14 +964,27 @@ before adding assets because creation refreshes the project.
   row shows the full widget ID and selects the owning instance. Removed
   widgets have no jump target. **Update baseline** asks before replacing
   the saved result and checks for external changes.
-- Baselines are local JSON files under `.garnet/ui-baselines/`. Each
+- Widget baselines are local JSON files under `.garnet/ui-baselines/`. Each
   screen, component, device, language, direction, page and named scenario
   uses its own reference. Safe bounds, text settings and forced interaction
   states also distinguish previews. Manual sample changes are compared
   against the current scenario. Saving a baseline leaves asset history
   untouched. The comparison covers visible named widgets, their clipped
   bounds, captions, solid colors, radius, opacity, enabled state and
-  accessibility metadata. Check artwork and rendering effects separately.
+  accessibility metadata.
+- To check artwork, fonts and effects, choose **Save pixels** under
+  **Rendered pixels**. This saves a separate RGBA image (`.grtf`) for
+  the same preview profile. **Compare pixels** renders the preview again
+  at its layout dimensions, excluding editor zoom, selection, guides and
+  highlights. Both actions read back the image on demand. Compare on the
+  same renderer with the same fonts for repeatable results.
+- **Tolerance** cycles through 0, 2, 8 and 16. A pixel counts once if
+  any red, green, blue or alpha channel differs by more than that value
+  on a 0–255 scale. Toggle **Highlight** to see the original artwork.
+  **Most changed bounds** links to up to five widgets. Each changed pixel
+  goes to the frontmost named widget containing its center, so check
+  overlapping layers when identifying the cause. **Update pixels** asks
+  for confirmation and refuses to replace a file changed since comparison.
 - Enable **Safe area** and open **Insets** to replace the example values
   with measured left, top, right and bottom distances in physical pixels
   for the displayed orientation. **Apply** or Enter updates all four edges.
