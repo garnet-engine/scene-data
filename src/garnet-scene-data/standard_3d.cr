@@ -41,6 +41,34 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.world_ui3d", version: 1, label: "World UI", category: "Rendering",
+      description: "Place a UI screen in the scene. Add Billboard 3D to face the camera.")]
+    struct WorldPanel < Garnet::Component
+      include Authored
+
+      @[Property(asset: "ui", label: "Screen")]
+      getter screen : String?
+
+      @[Property(min: 16, max: 4096, label: "Pixel Width")]
+      getter pixel_width : Int32 = 512
+
+      @[Property(min: 16, max: 4096, label: "Pixel Height")]
+      getter pixel_height : Int32 = 256
+
+      @[Property(min: 0.01, max: 1000.0, label: "World Width")]
+      getter world_width : Float32 = 2_f32
+
+      @[Property(label: "Interactive")]
+      getter? interactive : Bool = true
+
+      @[Property(label: "Double Sided")]
+      getter? double_sided : Bool = false
+
+      def initialize(@screen = nil, @pixel_width = 512, @pixel_height = 256, @world_width = 2_f32,
+                     @interactive = true, @double_sided = false)
+      end
+    end
+
     @[Component(id: "garnet.camera3d", version: 1, label: "Camera 3D", category: "Camera",
       description: "3D perspective or orthographic camera projection")]
     struct Camera3D
@@ -606,6 +634,7 @@ module Garnet::SceneData
       Transform3D.register(registry)
       Triggers.register(registry)
       registry.register(Visibility, S::Visibility, live: true) { |v| S::Visibility.new(v.visible?) }
+      registry.register(WorldPanel, live: true)
       registry.register(Billboard3D, S::Billboard3D, live: true) { |b| S::Billboard3D.new(b.upright?) }
       registry.register(Camera3D, S::Camera3D, live: true) { |c| c.component }
       registry.register(ScreenCamera3D, S::ScreenCamera3D, live: true) { |c| c.component }

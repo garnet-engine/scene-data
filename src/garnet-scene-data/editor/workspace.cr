@@ -806,6 +806,7 @@ class Garnet::Editor::Workspace
     diagnostics.measure(:scene_sync) do
       viewport.sync
       sync_preview
+      @mode_context.try { |context| viewport.sync_world_panels(context) }
     end
   end
 
