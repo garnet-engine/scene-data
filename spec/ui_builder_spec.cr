@@ -1917,6 +1917,78 @@ describe Garnet::Editor::UITrace do
     end
   end
 
+  it "links the measured consumers of a changed binding to the authored layer" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"hud","children":[
+          {"type":"slider","id":"input","bind":"hp","value":70,"maximum":100,"style":{"height":32}},
+          {"type":"progress","id":"health","bind":"hp","bind_divisor":"max","style":{"height":16}},
+          {"type":"label","id":"caption","bind":"hp","format":"HP {:.0f}"},
+          {"type":"label","id":"other","text":"Unrelated"}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      mode.context.commands.run("ui.trace", "ui").should be_true
+      mode.refresh
+      preview = mode.canvas.preview_data || fail("Missing model")
+      preview.model.numbers["hp"].write(15_f32)
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      mode.refresh
+      trace = mode.canvas.trace || fail("Expected trace")
+      write = trace.samples.last
+      trace.command("Continue")
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      mode.refresh
+      trace.samples.last.changes.should be_empty
+      driver.click(test_id: "ui-trace-bindings")
+      mode.refresh
+      driver.click(test_id: "ui-trace-previous-write")
+      mode.refresh
+      trace.paused?.should be_true
+      controls = driver.refresh.accessibility
+      controls.find!(&.test_id.==("ui-trace-sample:#{write.sequence}")).label.to_s.should contain("hp")
+      ids = controls.compact_map(&.test_id).select(&.starts_with?("ui-trace-binding:"))
+      ids.sort.should eq(%w[ui-trace-binding:hp:caption ui-trace-binding:hp:health ui-trace-binding:hp:input])
+      caption = controls.find! { |item| item.label.try(&.starts_with?("hp ")) }.bounds
+      first = controls.select(&.test_id.try(&.starts_with?("ui-trace-binding:"))).min_of(&.bounds.y)
+      (first - caption.y).should be < 64
+      driver.click(test_id: "ui-trace-binding:hp:health")
+      mode.refresh
+      mode.selected.should eq("health")
+      mode.canvas.trace.should be_nil
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "ranks each changed field independently of the eight global timings" do
+    design_screen do |_, mode, doc|
+      meters = Array.new(12) do |index|
+        {type: "progress", id: "bar_#{index}", bind: "hp", bind_divisor: "max_#{index}", style: {height: 12}}
+      end
+      root = {type: "column", id: "meters", children: meters}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      mode.context.commands.run("ui.trace", "ui").should be_true
+      mode.refresh
+      trace = mode.canvas.trace || fail("Expected trace")
+      preview = mode.canvas.preview_data || fail("Missing model")
+      preview.model.numbers["hp"].write(40_f32)
+      meters.each_index { |i| preview.model.numbers["max_#{i}"].write(100_f32) }
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      mode.refresh
+      costs = trace.samples.last.costs
+      health = costs.bindings["hp"]
+      health.count.should eq(12)
+      health.widgets.size.should eq(8)
+      health.widgets.map(&.total).should eq(health.widgets.map(&.total).sort!.reverse!)
+      costs.widgets.size.should eq(8)
+      meters.each_index do |i|
+        costs.bindings["max_#{i}"].widgets.map(&.node.name).should eq(["bar_#{i}"])
+      end
+    end
+  end
+
   it "shows sample writes without retaining typed text and freezes or clears recorded data" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)
@@ -1938,6 +2010,8 @@ describe Garnet::Editor::UITrace do
       sample = trace.samples.last
       sample.changes["sound"].should eq("false → true")
       sample.changes["player"].should eq("Changed")
+      sample.costs.bindings["player"].widgets.map(&.node.name).should eq(["name"])
+      sample.costs.bindings.to_s.should_not contain("private input")
       driver.click(test_id: "ui-trace-pause")
       mode.refresh
       count = trace.samples.size

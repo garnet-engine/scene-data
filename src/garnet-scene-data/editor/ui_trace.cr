@@ -3,19 +3,41 @@ module Garnet::Editor
   # preview layout. The layout cost belongs to the root, never to a listener.
   class UITrace
     private alias U = Garnet::UI
+    record BindingCosts, count : Int32, widgets : Array(U::LayoutTrace::Entry)
+
     # Bound the cost of keeping history when a screen contains thousands
     # of nodes. Totals include every widget, including anonymous wrappers.
     record Costs, sync : Time::Span, solve : Time::Span, paint : Time::Span,
-      recorded : Int32, cached : Int32, widgets : Array(U::LayoutTrace::Entry) do
+      recorded : Int32, cached : Int32, widgets : Array(U::LayoutTrace::Entry),
+      bindings : Hash(String, BindingCosts) do
       LIMIT = 8
 
-      def self.capture(profile : U::LayoutTrace)
+      def self.capture(profile : U::LayoutTrace, changes, preview)
         entries = profile.entries
         recorded = entries.count(&.picture.recorded?)
         cached = entries.count(&.picture.cached?)
         entries.select! { |item| item.node.name || item.node.test_id }
         entries.sort_by! { |item| -item.total.total_nanoseconds }
-        new(profile.sync, profile.solve, profile.paint, recorded, cached, entries.first(LIMIT))
+        bindings = {} of String => BindingCosts
+        changes.each_key do |key|
+          next unless ids = preview.try(&.consumers[key]?)
+          bindings[key] = consumers(entries, ids)
+        end
+        new(profile.sync, profile.solve, profile.paint, recorded, cached, entries.first(LIMIT), bindings)
+      end
+
+      # Rank before truncating the global list. Recycled templates share a
+      # source ID, so keep the slowest mounted instance of each source.
+      private def self.consumers(entries, ids)
+        seen = Set(String).new
+        widgets = [] of U::LayoutTrace::Entry
+        entries.each do |item|
+          next unless id = item.node.name
+          next unless ids.includes?(id) && seen.add?(id)
+          widgets << item if widgets.size < LIMIT
+          break if seen.size == ids.size
+        end
+        BindingCosts.new(seen.size, widgets)
       end
     end
 
@@ -66,13 +88,13 @@ module Garnet::Editor
       @profile
     end
 
-    def record(duration, stats, focus, frame)
+    def record(duration, stats, focus, frame, preview)
       profile = pending_profile || return
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
       @samples.shift if @samples.size == LIMIT
-      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile))
+      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview))
       @actions = [] of String
       @changes = {} of String => String
       if reason = @recording.try(&.capture(@samples.last, frame))
@@ -100,7 +122,7 @@ module Garnet::Editor
   class UIBuilder
     @trace_sample : UInt64?
     @trace_page = 0
-    @trace_costs = false
+    @trace_tab = :events
     TRACE_ROWS = 6
 
     private def toggle_trace
@@ -111,7 +133,7 @@ module Garnet::Editor
       end
       @canvas.toggle_trace
       load_playthrough if @canvas.trace
-      @trace_costs = false
+      @trace_tab = :events
       @trace_sample = nil
       @trace_page = 0
       @seen = nil
@@ -136,13 +158,18 @@ module Garnet::Editor
       trace_history(trace)
       sample = trace.samples.find { |entry| entry.sequence == @trace_sample } || trace.samples.last
       trace_summary(sample)
-      tabs = H.row
-      tabs << trace_tab("Events", "trace-events", false)
-      tabs << trace_tab("Widget costs", "trace-costs", true)
+      tabs = H.row(wrap: true)
+      tabs << trace_tab("Events", :events)
+      tabs << trace_tab("Bindings", :bindings)
+      tabs << trace_tab("Widget costs", :costs)
       @properties << tabs
-      if @trace_costs
+      case @trace_tab
+      when :costs
         trace_widget_costs(sample.costs, root)
+      when :bindings
+        trace_binding_costs(trace, sample, root)
       else
+        trace_changes(sample)
         sample.events.each { |event| trace_event(event, root) }
       end
       if node = UIDocument.find(root, @selected)
@@ -150,9 +177,9 @@ module Garnet::Editor
       end
     end
 
-    private def trace_tab(title, key, costs)
-      active = @trace_costs == costs
-      tab = button(title, key, active) { @trace_costs = costs; @seen = nil }
+    private def trace_tab(title, key)
+      active = @trace_tab == key
+      tab = button(title, "trace-#{key}", active) { @trace_tab = key; @seen = nil }
       tab << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32) if active
       tab
     end
@@ -168,16 +195,27 @@ module Garnet::Editor
       TRACE_ROWS.times do |index|
         break if index > newest
         sample = trace.samples[newest - index]
-        event = sample.events.find(&.kind.click?) || sample.events.last?
-        label = event.try(&.kind.to_s) || "Change"
-        target = event.try(&.path.last.name) || event.try(&.path.last.test_id) || sample.changes.keys.first? || sample.actions.first?
-        @properties << button("##{sample.sequence}  #{label}  ·  #{target}", "trace-sample:#{sample.sequence}",
-          sample.sequence == (@trace_sample || trace.samples.last.sequence)) do
-          trace.pause unless trace.paused?
-          @trace_sample = sample.sequence
-          @seen = nil
-        end
+        active = sample.sequence == (@trace_sample || trace.samples.last.sequence)
+        row = button(trace_title(sample), "trace-sample:#{sample.sequence}", active) { select_trace_sample(trace, sample.sequence) }
+        row << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32) if active
+        @properties << row
       end
+    end
+
+    private def trace_title(sample)
+      event = sample.events.find(&.kind.click?) || sample.events.last?
+      target = event.try(&.path.last.name) || event.try(&.path.last.test_id) || sample.actions.first?
+      field = sample.changes.keys.first?
+      label = event.try(&.kind.to_s) || "Change"
+      "##{sample.sequence}  " + [field, label, target].compact.join("  ·  ")
+    end
+
+    private def select_trace_sample(trace, sequence)
+      index = trace.samples.index { |entry| entry.sequence == sequence } || return
+      trace.pause unless trace.paused?
+      @trace_sample = sequence
+      @trace_page = (trace.samples.size - 1 - index) // TRACE_ROWS
+      @seen = nil
     end
 
     private def trace_summary(sample)
@@ -186,11 +224,43 @@ module Garnet::Editor
       @properties << H.text_label(context.font, "#{stats.total_nodes} nodes  ·  #{stats.nodes_updated} updated  ·  #{stats.nodes_reused} reused", muted: true, size: 12_f32)
       @properties << H.text_label(context.font, "Focus   #{sample.focus || "None"}", muted: true)
       sample.actions.each { |name| @properties << H.text_label(context.font, "Action   #{name}", color: H::ACCENT) }
+    end
+
+    private def trace_changes(sample)
       sample.changes.each do |key, value|
         @properties << H.text_label(context.font, "#{key}   #{value}", color: H::ACTIVE_GRN)
         @canvas.preview_data.try(&.consumers[key]?).try(&.each do |id|
           @properties << button("Show #{id}", "trace-binding:#{key}:#{id}") { reveal_trace(id) }
         end)
+      end
+    end
+
+    private def trace_binding_costs(trace, sample, root)
+      if sample.changes.empty?
+        @properties << H.text_label(context.font, "No binding writes in this sample.", muted: true)
+        if previous = trace.samples.reverse_each.find { |entry| entry.sequence < sample.sequence && !entry.changes.empty? }
+          @properties << button("Previous write  ·  #{trace_title(previous)}", "trace-previous-write") do
+            select_trace_sample(trace, previous.sequence)
+          end
+        end
+        return
+      end
+      heading(@properties, "Bound widgets  ·  CPU time in µs")
+      sample.changes.each do |key, value|
+        line = H.row
+        line << H.flex_label(context.font, "#{key}   #{value}", color: H::ACTIVE_GRN)
+        @properties << line
+        group = sample.costs.bindings[key]?
+        unless group && group.count > 0
+          @properties << H.text_label(context.font, "No measured widgets.", muted: true)
+          next
+        end
+        if group.count > group.widgets.size
+          @properties << H.text_label(context.font, "Showing #{group.widgets.size} of #{group.count} widgets", muted: true)
+        end
+        group.widgets.each do |item|
+          trace_cost_row(item, root, "ui-trace-binding:#{key}:#{item.node.name}")
+        end
       end
     end
 
@@ -205,24 +275,28 @@ module Garnet::Editor
       return if costs.widgets.empty?
       heading(@properties, "Most expensive widgets")
       costs.widgets.each_with_index do |item, index|
-        name = item.node.name || item.node.test_id || next
-        id = UIDocument.find(root, name) ? name : name.split('/').first
-        group = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, shrink: 0, padding: 6, gap: 2), clip: true))
-        group << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32)
-        line = H.row(gap: 8_f32)
-        line << H.flex_label(context.font, name, size: 12_f32)
-        line << H.text_label(context.font, "#{item.total.total_microseconds.round(1)} µs", color: H::ACCENT)
-        line << H.action_button(context.font, "Show", variant: :quiet, enabled: !!UIDocument.find(root, id),
-          tooltip: "Select #{name}", test_id: "ui-trace-widget:#{index}") { reveal_trace(id) }
-        group << line
-        details = H.row(gap: 10_f32, wrap: true)
-        details << H.text_label(context.font, "Sync  #{item.sync.total_microseconds.round(1)}", size: 11_f32, muted: true)
-        details << H.text_label(context.font, "Paint  #{item.paint.total_microseconds.round(1)}", size: 11_f32, muted: true)
-        details << H.spacer
-        details << H.text_label(context.font, item.picture.to_s, size: 11_f32, muted: true)
-        group << details
-        @properties << group
+        trace_cost_row(item, root, "ui-trace-widget:#{index}")
       end
+    end
+
+    private def trace_cost_row(item, root, test_id)
+      name = item.node.name || item.node.test_id || return
+      id = UIDocument.find(root, name) ? name : name.split('/').first
+      group = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, shrink: 0, padding: 6, gap: 2), clip: true))
+      group << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32)
+      line = H.row(gap: 8_f32)
+      line << H.flex_label(context.font, name, size: 12_f32)
+      line << H.text_label(context.font, "#{item.total.total_microseconds.round(1)} µs", color: H::ACCENT)
+      line << H.action_button(context.font, "Show", variant: :quiet, enabled: !!UIDocument.find(root, id),
+        tooltip: "Select #{name}", test_id: test_id) { reveal_trace(id) }
+      group << line
+      details = H.row(gap: 10_f32, wrap: true)
+      details << H.text_label(context.font, "Sync  #{item.sync.total_microseconds.round(1)}", size: 11_f32, muted: true)
+      details << H.text_label(context.font, "Paint  #{item.paint.total_microseconds.round(1)}", size: 11_f32, muted: true)
+      details << H.spacer
+      details << H.text_label(context.font, item.picture.to_s, size: 11_f32, muted: true)
+      group << details
+      @properties << group
     end
 
     private def trace_event(event, root)
