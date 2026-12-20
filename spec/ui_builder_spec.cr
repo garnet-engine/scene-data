@@ -790,3 +790,130 @@ describe Garnet::Editor::WidgetTimeline do
     end
   end
 end
+
+describe Garnet::Editor::UIFlow do
+  it "routes a pointer wire, follows hidden pages, and starts Test at the authored entry" do
+    design_screen do |driver, mode, _|
+      driver.click(test_id: "ui-flow")
+      mode.refresh
+      driver.click(test_id: "ui-flow-menu")
+      mode.refresh
+      graph = mode.flow_editor || fail("Missing graph")
+      mode.canvas.routes.should contain({"home", "open_settings", "settings"})
+      driver.refresh
+      mode.refresh
+      driver.click(test_id: "ui-flow-fit")
+      driver.refresh
+      nodes = driver.refresh.accessibility
+      from = nodes.find!(&.test_id.==("graph-port:p0:b0")).bounds
+      to = nodes.find!(&.test_id.==("graph-port:p2:in")).bounds
+      driver.router.move(from.x + from.width/2, from.y + from.height/2)
+      driver.router.down
+      driver.router.move(to.x + to.width/2, to.y + to.height/2)
+      driver.router.up
+      mode.refresh
+      mode.canvas.routes.should contain({"home", "open_settings", "dialog"})
+      mode.history(true)
+      mode.refresh
+      mode.canvas.routes.should contain({"home", "open_settings", "settings"})
+      (graph.on_activate || fail("Missing callback")).call("p1")
+      mode.refresh
+      mode.selected.should eq("settings")
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should contain("sound")
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      mode.canvas.testing?.should be_true
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should contain("open_settings")
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should_not contain("sound")
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:enter))
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should contain("sound")
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:escape))
+      mode.canvas.testing?.should be_true
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should contain("open_settings")
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      (mode.canvas.frame || fail("Missing frame")).elements.map(&.[1]).should contain("sound")
+    end
+  end
+
+  it "keeps page geometry, entry changes and disconnects undoable in the UI document" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-flow")
+      mode.refresh
+      driver.click(test_id: "ui-flow-menu")
+      mode.refresh
+      graph = mode.flow_editor || fail("Missing graph")
+      graph.emit([Garnet::UIGraph::MoveNodes.new(["p0", "p1"], 32.0, 25.0)] of Garnet::UIGraph::Operation)
+      mode.refresh
+      graph.graph.node("p0").x.should eq(32)
+      graph.graph.node("p1").x.should eq(332)
+      driver.click(test_id: "ui-flow-arrange")
+      mode.refresh
+      graph.graph.node("p0").x.should eq(0)
+      graph.selection.replace(["p1"])
+      mode.refresh
+      driver.click(test_id: "ui-flow-start")
+      mode.refresh
+      (Garnet::Editor::UIDocument.find(doc.tree["root"], "menu") || fail("Missing menu"))["start"].should eq("settings")
+      graph.emit([Garnet::UIGraph::Disconnect.new(from: Garnet::UIGraph::PortRef.new("p0", "b0"))] of Garnet::UIGraph::Operation)
+      mode.refresh
+      mode.canvas.routes.should_not contain({"home", "open_settings", "settings"})
+      driver.click(test_id: "ui-flow-dialog")
+      mode.refresh
+      graph.graph.node?("p3").should_not be_nil
+      before = doc.revision
+      graph.emit([Garnet::UIGraph::Connect.new(Garnet::UIGraph::PortRef.new("p2", "b0"), Garnet::UIGraph::PortRef.new("p3", "in"))] of Garnet::UIGraph::Operation)
+      doc.revision.should eq(before)
+    end
+  end
+end
+
+describe Garnet::Editor::UIDocument do
+  it "repairs routes and focus on rename or delete and validates scoped destinations on save" do
+    doc = Garnet::Editor::UIDocument.new("ui", JSON.parse(<<-JSON))
+      {"schema":"garnet-ui-v1","root":{"type":"stack","id":"menu","start":"prefs","children":[
+        {"type":"column","id":"home","children":[{"type":"button","id":"go","navigate":"prefs","focus":{"down":"prefs"}}]},
+        {"type":"column","id":"prefs","children":[{"type":"button","id":"close","navigate":"back"}]},
+        {"type":"column","id":"prompt","modal":true}]}}
+      JSON
+    doc.apply_json([JSON.parse({op: "update_node", id: "prefs", values: {id: "settings"}}.to_json)])
+    doc.validate
+    root = doc.tree["root"]
+    root["start"].should eq("settings")
+    root["children"][0]["children"][0]["navigate"].should eq("settings")
+    root["children"][0]["children"][0]["focus"]["down"].should eq("settings")
+    doc.apply_json([JSON.parse({op: "remove_node", id: "settings"}.to_json)])
+    doc.validate
+    doc.tree["root"]["start"].should eq("home")
+    doc.tree["root"]["children"][0]["children"][0]["navigate"]?.should be_nil
+    doc.undo
+    doc.tree["root"].should eq(root)
+    doc.apply_json([JSON.parse({op: "update_node", id: "go", values: {navigate: "missing"}}.to_json)])
+    expect_raises(Garnet::SceneData::Error, /Unknown destination/) { doc.validate }
+    doc.undo
+    doc.apply_json([JSON.parse({op: "update_node", id: "menu", values: {start: "prompt"}}.to_json)])
+    expect_raises(Garnet::SceneData::Error, /non-modal/) { doc.validate }
+  end
+end
+
+describe Garnet::Editor::UIFlow do
+  it "scopes ports to the nearest stack even with punctuation in page names" do
+    root = JSON.parse(<<-JSON)
+      {"type":"stack","id":"outer","children":[
+        {"type":"column","id":"main menu","children":[
+          {"type":"button","id":"outside","navigate":"other.page"},
+          {"type":"stack","id":"inner","children":[
+            {"type":"column","id":"list","children":[{"type":"button","id":"inside","navigate":"detail"}]},
+            {"type":"column","id":"detail"}]}]},
+        {"type":"column","id":"other.page"}]}
+      JSON
+    flow = Garnet::Editor::UIFlow.new(root)
+    flow.sources.values.should eq(["outside"])
+    flow.graph.edges.first.to.node.should eq("p1")
+    Garnet::Editor::UIFlow.new(root["children"][0]["children"][1]).sources.values.should eq(["inside"])
+    doc = Garnet::Editor::UIDocument.new("ui", JSON.parse({schema: "garnet-ui-v1", root: root}.to_json))
+    doc.validate
+    doc.apply_json([JSON.parse({op: "update_node", id: "inside", values: {navigate: "other.page"}}.to_json)])
+    expect_raises(Garnet::SceneData::Error, /Unknown destination/) { doc.validate }
+  end
+end

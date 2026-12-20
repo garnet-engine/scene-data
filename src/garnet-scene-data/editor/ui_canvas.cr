@@ -69,6 +69,7 @@ module Garnet::Editor
 
     def close
       cancel
+      @page_paths.clear
       @router.close
       @root.try(&.close)
       @preview_data = nil
@@ -108,6 +109,7 @@ module Garnet::Editor
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
         textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { @action = id; nil })
       node, _scope = doc.instantiate(ctx)
+      index_pages(node) unless testing?
       host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
       host << node
       @root = U::Root.new(host, theme)
