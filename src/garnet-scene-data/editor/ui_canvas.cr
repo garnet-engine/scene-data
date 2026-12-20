@@ -214,6 +214,7 @@ module Garnet::Editor
 
     def insert_text(value : String) : Bool
       return false unless accepts_text? && @router.text_input(value)
+      stop_recording_text
       layout
       true
     end
@@ -228,6 +229,7 @@ module Garnet::Editor
 
     def cut_selection(&write : String ->) : Bool
       return false unless accepts_text? && @router.cut_text(&write)
+      stop_recording_text
       layout
       true
     end
@@ -278,12 +280,13 @@ module Garnet::Editor
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id)) if duration
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame)) if duration
       @frame = frame
     end
 
     private def edit_key(stroke)
       if accepts_text? && (command = U::TextCommand.parse?(stroke.key.to_s)) && @router.text_command(command, stroke.shift?)
+        stop_recording_text
         layout
         return true
       end
@@ -315,6 +318,7 @@ module Garnet::Editor
     end
 
     private def back_or_exit
+      @trace.try(&.stop_playthrough("Use a Back button while recording")) if @trace.try(&.recording)
       toggle_test unless @router.escape
     end
 

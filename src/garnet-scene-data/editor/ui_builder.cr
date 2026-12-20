@@ -377,6 +377,10 @@ module Garnet::Editor
       {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
     end
 
+    private def preview_environment(doc, database)
+      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+    end
+
     def refresh : Nil
       session = context.session
       database = session.try(&.database)
@@ -388,8 +392,9 @@ module Garnet::Editor
       file = current
       doc = file.try(&.document)
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
-      env = {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      env = preview_environment(doc, database)
       stamp = {env, doc.try(&.revision)}.hash
+      @canvas.replay_step if @mounted == stamp
       key = inspector_key(stamp, file)
       if key == @seen
         preview_drag(doc)
@@ -528,6 +533,7 @@ require "./ui_styles"
 require "./ui_routes"
 require "./ui_flow"
 require "./ui_trace"
+require "./ui_playthrough"
 
 require "./ui_bindings"
 
