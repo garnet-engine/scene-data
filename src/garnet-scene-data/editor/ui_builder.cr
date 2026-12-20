@@ -126,6 +126,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      @style_drag = nil
       close_locale_menu
       flush_field
       @canvas.close
@@ -375,6 +376,10 @@ module Garnet::Editor
       end
     end
 
+    private def inspector_key(stamp, file)
+      {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
+    end
+
     def refresh : Nil
       session = context.session
       database = session.try(&.database)
@@ -388,14 +393,19 @@ module Garnet::Editor
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
       env = {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
       stamp = {env, doc.try(&.revision)}.hash
-      key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
-      return if key == @seen
+      key = inspector_key(stamp, file)
+      if key == @seen
+        preview_drag(doc)
+        return
+      end
+      @style_drag = nil
       @seen = key
       data = doc.try { |document| working_tree(document.tree) }
       screen = data.try(&.["root"]?)
       if screen && !UIDocument.find(screen, @selected)
         @multi.clear
         @selected = screen["id"].as_s
+        @seen = inspector_key(stamp, file)
       end
       @comparison.selected = @canvas.selected = @selected
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
@@ -437,9 +447,13 @@ module Garnet::Editor
       return false unless doc.is_a?(UIDocument)
       return false unless @revision == doc.revision.to_i64 - 1
       patch = doc.preview_patch || return false
-      return false if @canvas.preview_data.try(&.item_fields.has_key?(patch[0]))
-      return false if @compare && !@comparison.patch_widget(patch[0], patch[1], @theme)
-      @canvas.patch_widget(patch[0], patch[1], @theme)
+      patch_previews(*patch)
+    end
+
+    private def patch_previews(id, change)
+      return false if @canvas.preview_data.try(&.item_fields.has_key?(id))
+      return false if @compare && !@comparison.patch_widget(id, change, @theme)
+      @canvas.patch_widget(id, change, @theme)
     end
 
     private def refresh_library(database, screen, file)
@@ -510,6 +524,7 @@ require "./ui_devices"
 require "./ui_panels"
 
 require "./ui_library"
+require "./ui_numeric_drag"
 require "./ui_inspector"
 require "./ui_components"
 

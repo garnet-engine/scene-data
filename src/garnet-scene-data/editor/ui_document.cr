@@ -224,12 +224,26 @@ module Garnet::Editor
       padding padding_left padding_right padding_top padding_bottom padding_start padding_end gap grow shrink
       margin margin_left margin_right margin_top margin_bottom margin_start margin_end x y absolute wrap align justify writing_direction]
 
+    private def direct_layout?(node, keys)
+      node["type"].as_s.in?("column", "row", "panel", "label", "spacer", "progress", "button") &&
+        !node["class"]? && !node["sizes"]? && !node["modal"]? && keys.all? { |key| LAYOUT_KEYS.includes?(key) }
+    end
+
+    # Use the same eligibility rules as a committed edit without recording
+    # a temporary change or cloning the rest of the screen.
+    def preview_layout(id, key, value)
+      node = UIDocument.find(@data["root"], id) || return
+      return unless direct_layout?(node, {key})
+      style = node["style"]?.try(&.clone) || return
+      style.as_h[key] = value if value
+      UI::Declarative::StyleSpec.from_any(style)
+    end
+
     private def remember_patch(node, id, op, keys)
       @preview_patch = nil
       if keys == ["text"] && node["type"].as_s == "label" && !node["bind"]? && !node["locale_key"]?
         @preview_patch = {id, node["text"]?.try(&.as_s) || ""}
-      elsif op["op"].as_s == "set_style" && node["type"].as_s.in?("column", "row", "panel", "label", "spacer", "progress", "button") &&
-            !node["class"]? && !node["sizes"]? && !node["modal"]? && op["values"].as_h.each_key.all? { |key| LAYOUT_KEYS.includes?(key) }
+      elsif op["op"].as_s == "set_style" && direct_layout?(node, op["values"].as_h.each_key)
         @preview_patch = {id, UI::Declarative::StyleSpec.from_any(node["style"]?.try(&.clone))}
       end
     end

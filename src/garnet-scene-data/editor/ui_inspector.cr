@@ -32,13 +32,14 @@ module Garnet::Editor
 
     private def selection_styles(root)
       @mixed.clear
+      @selected_styles.clear
       return unless @multi.size > 1
-      styles = [] of Hash(String, JSON::Any)
       UIDocument.walk(root) do |item, _|
         if @multi.includes?(item["id"].as_s)
-          styles << (item["style"]?.try(&.as_h) || {} of String => JSON::Any)
+          @selected_styles[item["id"].as_s] = item["style"]?.try(&.as_h) || {} of String => JSON::Any
         end
       end
+      styles = @selected_styles.values
       styles.each do |style|
         style.each_key { |key| @mixed << key if styles.any? { |other| other[key]? != style[key]? } }
       end
@@ -299,11 +300,11 @@ module Garnet::Editor
         end
         nil
       }
-      style_input(key, style[key]?, id, apply)
+      style_input(key, style[key]?, id, apply, group, variant)
       tokens(key, apply) if @tokens == key
     end
 
-    private def style_input(key, value, id, apply)
+    private def style_input(key, value, id, apply, group, variant)
       mixed = @mixed.includes?(key)
       unit = if @multi.size <= 1 && key.in?("width", "height")
                percent = value.to_s.ends_with?("%")
@@ -316,7 +317,8 @@ module Garnet::Editor
                  end
                end
              end
-      field(key.tr("_", " ").capitalize, mixed ? nil : value, key, unit, mixed, &apply)
+      drag = numeric_drag(key, value, id, group, variant)
+      field(key.tr("_", " ").capitalize, mixed ? nil : value, key, unit, mixed, drag, &apply)
     end
 
     private def patch_variant(id, group, variant, changes)

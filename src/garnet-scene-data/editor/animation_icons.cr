@@ -104,6 +104,17 @@ module Garnet::Editor
 
     # --- Gizmo & Stage --------------------------------------------------------
 
+    RESIZE_HORIZONTAL = stroke(1.5) do |pen|
+      pen.move_to(2, 8)
+      pen.line_to(14, 8)
+      pen.move_to(5, 5)
+      pen.line_to(2, 8)
+      pen.line_to(5, 11)
+      pen.move_to(11, 5)
+      pen.line_to(14, 8)
+      pen.line_to(11, 11)
+    end
+
     MOVE = combine(
       stroke(1.3) do |pen|
         pen.move_to(8.0, 3.8); pen.line_to(8.0, 12.2)

@@ -765,6 +765,13 @@ before adding assets because creation refreshes the project.
   Edit individual insets and borders under Constraints and Edge borders.
   The layout scope button switches sizing fields and resize handles
   between the base layout and the selected device class.
+- In Edit, drag a style label marked **↔** horizontally to adjust its value
+  on the canvas. Hold Shift for fine steps. The preview follows the drag.
+  Release to commit one undoable edit. Losing pointer capture cancels it.
+  A drag preserves percentages and respects the active device or state
+  override. For layers with matching units, dragging applies the same delta
+  to each starting value, clamped at the property's limits. Enter a value
+  directly to replace a token or set mixed units to a common value.
 - Use Shared style to extract a layer's style, apply it to other widgets,
   publish local overrides or detach a copy. Inspect shows layout bounds
   and where values came from. Appearance previews interaction overrides.
