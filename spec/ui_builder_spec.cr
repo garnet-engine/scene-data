@@ -232,6 +232,136 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "drags the first selected root in both previews and restores it when returning to the start" do
+    design_screen do |driver, mode, doc|
+      %w[review compare].each { |key| driver.click(test_id: "ui-#{key}"); mode.refresh }
+      data = JSON.parse(%({"schema":"garnet-ui-v1","root":{"id":"menu","type":"column","style":{"width":"100%","height":70}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      widths = -> {
+        [mode.canvas, mode.comparison].map do |canvas|
+          (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("menu"))[3].width
+        end
+      }
+      bounds = driver.refresh.accessibility.find!(&.test_id.==("ui-drag:width")).bounds
+      driver.router.move(bounds.x + 53, bounds.y + 5)
+      driver.router.down
+      driver.router.move(bounds.x + 28, bounds.y + 5)
+      mode.refresh
+      widths.call.should eq([720, 292.5])
+      driver.router.move(bounds.x + 53, bounds.y + 5)
+      mode.refresh
+      widths.call.should eq([960, 390])
+      driver.router.up
+      mode.refresh
+      doc.revision.should eq(revision)
+      doc.tree.should eq(data)
+      driver.click(test_id: "ui-lock:menu")
+      mode.refresh
+      driver.refresh.find(test_id: "ui-drag:width").should be_empty
+    end
+  end
+
+  it "previews percentage drags, cancels on capture loss and commits once on release" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","style":{"width":400},"children":[
+          {"type":"panel","id":"card","style":{"width":"50%","height":100,"padding":"md"}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:card")
+      mode.refresh
+      driver.refresh.find(test_id: "ui-drag:padding").should be_empty
+      begin_drag = -> {
+        bounds = driver.refresh.accessibility.find!(&.test_id.==("ui-drag:width")).bounds
+        driver.router.move(bounds.x + 5, bounds.y + 5)
+        driver.router.down
+        bounds
+      }
+      width = -> { (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("card"))[3].width }
+      revision = doc.revision
+      root = (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("screen"))[0]
+      bounds = begin_drag.call
+      driver.router.move(bounds.x + 15, bounds.y + 5)
+      mode.refresh
+      (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("screen"))[0].same?(root).should be_true
+      width.call.should be_close(240, 0.01)
+      doc.tree.should eq(data)
+      driver.router.blur
+      mode.refresh
+      width.call.should eq(200)
+      doc.revision.should eq(revision)
+      bounds = begin_drag.call
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.router.move(bounds.x + 20, bounds.y + 5)
+      mode.refresh
+      width.call.should be_close(206, 0.01)
+      driver.router.move(bounds.x + 30, bounds.y + 5)
+      mode.refresh
+      width.call.should be_close(210, 0.01)
+      doc.revision.should eq(revision)
+      driver.router.up
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      doc.revision.should eq(revision + 1)
+      doc.tree["root"]["children"][0]["style"]["width"].as_s.should eq("52.5%")
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+      width.call.should eq(200)
+      bounds = begin_drag.call
+      driver.router.move(bounds.x + 15, bounds.y + 5)
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"card","values":{"width":180}}))])
+      driver.router.up
+      mode.refresh
+      width.call.should eq(180)
+    end
+  end
+
+  it "adjusts mixed padding relatively in one undo and isolates device overrides" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"menu","type":"column","children":[
+          {"type":"panel","id":"a","style":{"padding":8,"width":"50%"},"sizes":{"desktop":{"padding":16}}},
+          {"type":"panel","id":"b","style":{"padding":3,"width":100}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(id : String) { driver.click(test_id: "ui-#{id}"); mode.refresh }
+      drag = ->(dx : Int32) {
+        rect = driver.refresh.accessibility.find!(&.test_id.==("ui-drag:padding")).bounds
+        driver.router.move(rect.x + 10, rect.y + 5)
+        driver.router.down
+        driver.router.move(rect.x + 10 + dx, rect.y + 5)
+        mode.refresh
+        driver.router.up
+        mode.refresh
+      }
+      click.call("node:a")
+      click.call("size-scope")
+      drag.call(5)
+      card = doc.tree["root"]["children"][0]
+      card["sizes"]["desktop"]["padding"].as_f.should eq(21)
+      card["style"]["padding"].as_i.should eq(8)
+      mode.history(true)
+      mode.refresh
+      click.call("size-scope")
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      click.call("node:b")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      driver.refresh.find(test_id: "ui-drag:width").should be_empty
+      revision = doc.revision
+      drag.call(-5)
+      doc.tree["root"]["children"].as_a.map(&.["style"]["padding"].as_f).should eq([3, 0])
+      doc.revision.should eq(revision + 1)
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+    end
+  end
+
   it "converts actual layout sizes using the padded parent and shows mixed style values" do
     design_screen do |driver, mode, doc|
       data = JSON.parse(<<-JSON)

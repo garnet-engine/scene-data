@@ -242,14 +242,22 @@ module Garnet::Editor
       end
     end
 
-    private def field(name, value, key, unit : Entity? = nil, mixed = false, &apply : String ->)
+    private def field_label(name, drag)
+      label = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+        width: L::Length.points(92_f32), height: L::Length.points(26_f32), gap: 3_f32), clip: true))
+      label << H.flex_label(context.font, name, color: H::MUTED, size: 12_f32)
+      label << H.icon_glyph(Icons::RESIZE_HORIZONTAL, size: 12_f32, color: H::MUTED) if drag
+      label
+    end
+
+    private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, &apply : String ->)
       line = H.row
-      label = U::Widgets.label(U::Label.new(name, context.font, 12_f32, H::MUTED),
-        U::Style.new(layout: L::Style.new(width: L::Length.points(92_f32)), clip: true))
+      label = field_label(name, drag)
       line << label
       field_swatch(line, key, value)
       text = value.to_s
       input, editor = H.text_input(context.font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}") { |_| flush_field }
+      drag_label(label, input, drag, name) if drag
       editor << U::FocusId.new("ui-field:#{key}")
       owner = {@active_reference, @component}
       commit = -> {
