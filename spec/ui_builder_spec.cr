@@ -2307,3 +2307,78 @@ describe "Caption guides" do
     end
   end
 end
+
+describe "UI command inspector" do
+  it "edits, resets, traces and reloads typed game commands" do
+    buy = Garnet::UI::Declarative::CommandDefinition.new("Shop.buy", [
+      Garnet::UI::Declarative::WidgetProperty.integer("quantity", 1, minimum: 1, maximum: 5),
+      Garnet::UI::Declarative::WidgetProperty.choice("currency", "gold", %w[gold silver]),
+      Garnet::UI::Declarative::WidgetProperty.boolean("gift", false),
+    ])
+    Garnet::UI::Declarative::ModelSchema.register("review.shop", {} of String => String, ["Leave"], definitions: {"Buy" => buy})
+    design_screen do |driver, mode, doc|
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      data = JSON.parse(%({"schema":"garnet-ui-v1","model":"review.shop","root":{"id":"checkout","type":"button","text":"Buy","style":{"width":180,"height":54}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      %w[section:Appearance section:Layout section:Content section:Bindings use:action:Buy].each { |id| click.call(id) }
+      labels = driver.refresh.accessibility.map(&.label)
+      labels.should contain("Handler · Shop.buy")
+      labels.should_not contain("No compatible sources yet")
+      set = ->(text : String) {
+        driver.click(test_id: "ui-field:argument:quantity")
+        driver.router.text_command(:select_all)
+        driver.type(text)
+        driver.press(:enter)
+        mode.refresh
+      }
+      revision = doc.revision
+      set.call("6")
+      doc.revision.should eq(revision)
+      set.call("3")
+      click.call("argument:currency:silver")
+      click.call("argument:gift")
+      click.call("reset:argument:gift")
+      doc.tree["root"]["arguments"]["gift"]?.should be_nil
+      click.call("use:action:Leave")
+      doc.tree["root"]["arguments"]?.should be_nil
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["arguments"]["quantity"].as_i.should eq(3)
+      mode.save
+      session = mode.context.session || fail("Missing session")
+      file = session.document(mode.active_reference || fail("Missing screen"))
+      saved = Garnet::UI::Declarative::Document.from_json(File.read(file.path))
+      saved.validate_bindings!
+      saved.root.attributes["arguments"]["currency"].as_s.should eq("silver")
+      click.call("test")
+      click.call("trace")
+      click_preview_widget(driver, mode, "checkout")
+      trace = mode.canvas.trace || fail("Expected command trace")
+      actions = trace.samples.flat_map(&.actions)
+      actions.size.should eq(1)
+      actions.first.should contain("Shop.buy")
+      actions.first.should contain(%("quantity":3))
+      actions.first.should contain(%("gift":false))
+      schema = Garnet::Editor::UIDocumentType.new("ui").document_schema(Garnet::SceneData::Registry.new)
+      command = schema["x-models"]["review.shop"]["definitions"]["Buy"]
+      command["destination"].as_s.should eq("Shop.buy")
+      command["arguments"]["quantity"]["maximum"].as_f.should eq(5)
+    end
+  end
+
+  it "keeps bad command arguments inspectable and blocks saving even without a model" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(%({"schema":"garnet-ui-v1","root":{"id":"bad","type":"button","text":"Go","action":"Go","arguments":{"count":2}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      mode.canvas.frame.should_not be_nil
+      expect_raises(Garnet::SceneData::Error, /registered model/) { doc.validate }
+      doc.metadata["binding_issues"][0]["id"].as_s.should eq("bad")
+      mode.canvas.toggle_test
+      mode.refresh
+      click_preview_widget(driver, mode, "bad")
+      mode.canvas.action.should be_nil
+    end
+  end
+end

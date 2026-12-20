@@ -97,7 +97,7 @@ module Garnet::Editor
         context.log("World UI (#{config.screen}) → #{id}")
         nil
       })
-      config.mount(U::Declarative::Document.new(doc.root), ctx)
+      config.mount(preview.preview_document(doc.root, ctx), ctx)
     end
 
     def advance(delta : Time::Span) : Nil

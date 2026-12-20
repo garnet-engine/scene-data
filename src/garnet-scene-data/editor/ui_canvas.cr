@@ -112,9 +112,8 @@ module Garnet::Editor
       # synthetic targets, and the full contract is enforced on save.
       catalogs.try(&.errors.each { |message| @issues << {doc.root.id, message} })
       root = expanded_text? || locale || @forced_state || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
-      doc = U::Declarative::Document.new(root)
       preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
-      preview.collect(doc.root)
+      preview.collect(root)
       @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
         locale: locale, writing_direction: direction,
@@ -122,6 +121,7 @@ module Garnet::Editor
       # The host controls the leading edge of a fixed-width screen. Keep it
       # in sync with the document even after incremental style updates.
       @writing_direction = ctx.writing_direction || L::WritingDirection::LTR
+      doc = preview.preview_document(root, ctx)
       node, _scope = doc.instantiate(ctx)
       index_pages(node) unless testing?
       edges = safe_insets

@@ -101,11 +101,38 @@ module Garnet::Editor
       fields = Catalog::ENTRIES[kind]?.try(&.fields) || [] of String
       keys = fields.select(&.starts_with?("bind")) + %w[bind_enabled bind_visible]
       keys << "drop_collection" if fields.includes?("drop_collection")
-      keys.each { |key| binding_options(data, node, key, kind) }
       if fields.includes?("action")
         binding_choices(node, "action", data.schema.try(&.commands) || data.actions.keys)
+        command_arguments(node, data.schema)
       end
+      keys.each { |key| binding_options(data, node, key, kind) }
       panel << button("Reset all samples", "reset-samples") { @samples.clear } unless @samples.empty?
+    end
+
+    private def command_arguments(node, schema)
+      action = node["action"]?.try(&.as_s?)
+      definition = action.try { |name| schema.try(&.definitions[name]?) }
+      values = node["arguments"]?.try(&.as_h?)
+      if definition
+        panel << H.text_label(context.font, "Handler · #{definition.destination}", color: H::ACCENT)
+        definition.arguments.each do |argument|
+          typed_field(argument, values.try(&.[argument.key]?), "argument:#{argument.key}") do |value|
+            change_argument(node, argument.key, value)
+          end
+        end
+      end
+      if node["arguments"]?
+        panel << button("Reset arguments", "reset-arguments") { update(node, "arguments", nil) }
+      end
+    end
+
+    private def change_argument(node, key, value)
+      id = node["id"].as_s
+      latest = current.try { |file| UIDocument.find(working_tree(file.document.tree)["root"], id) } || return
+      return unless latest["action"]? == node["action"]?
+      values = latest["arguments"]?.try(&.as_h?.try(&.dup)) || {} of String => JSON::Any
+      value ? (values[key] = value) : values.delete(key)
+      update(node, "arguments", values.empty? ? nil : values)
     end
 
     private def binding_options(data, node, key, kind)
@@ -115,6 +142,7 @@ module Garnet::Editor
         sources = sources.merge(fields)
       end
       names = sources.select { |_, type| allowed.includes?(type) }.keys
+      return if names.empty? && !node[key]?
       binding_choices(node, key, names)
       return unless current = node[key]?.try(&.as_s)
       sample_editor(current, "data:#{key}") unless current.starts_with?("item.")

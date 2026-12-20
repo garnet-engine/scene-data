@@ -121,34 +121,38 @@ module Garnet::Editor
     end
 
     private def project_property(node, property)
-      key = property.key
-      value = node[key]? || property.default
-      control = "property:#{key}"
+      typed_field(property, node[property.key]?, "property:#{property.key}") do |value|
+        update(node, property.key, value)
+      end
+    end
+
+    private def typed_field(property, override, control, &apply : JSON::Any? -> Nil)
+      value = override || property.default
       reset = H.icon_button(Icons::RESET, "Reset #{property.label} to #{property.default}", variant: :quiet,
-        size: 18_f32, enabled: node.as_h.has_key?(key), test_id: "ui-reset:#{control}") { update(node, key, nil) }
+        size: 18_f32, enabled: !!override, test_id: "ui-reset:#{control}") { apply.call(nil) }
       if property.kind.boolean? || property.kind.choice?
         line = H.row
         line << field_label(property.label, nil)
-        line << project_options(node, property, value, control)
+        line << typed_options(property, value, control, apply)
         line << H.spacer if property.kind.boolean?
         line << reset
         panel << line
       else
         field(property.label, value, control, reset: reset) do |text|
-          update(node, key, property.parse(text))
+          apply.call(property.parse(text))
         end
       end
     end
 
-    private def project_options(node, property, value, control)
+    private def typed_options(property, value, control, apply)
       if property.kind.boolean?
-        on = value.as_bool
-        return button(on ? "On" : "Off", control, on, :default) { update(node, property.key, !on) }
+        on = value.as_bool? || false
+        return button(on ? "On" : "Off", control, on, :default) { apply.call(JSON::Any.new(!on)) }
       end
       row = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1, basis: 0, min_width: 0, gap: 4, wrap: true)))
       property.choices.each do |option|
-        active = value.as_s == option
-        row << button(option, "#{control}:#{option}", active, :default) { update(node, property.key, option) }
+        active = value.as_s? == option
+        row << button(option, "#{control}:#{option}", active, :default) { apply.call(JSON::Any.new(option)) }
       end
       row
     end
