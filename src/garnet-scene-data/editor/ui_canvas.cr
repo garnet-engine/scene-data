@@ -19,6 +19,7 @@ module Garnet::Editor
     getter frame : U::Frame?
     getter action : String?
     property selected : String?
+    property selected_layers = Set(String).new
     @root : U::Root?
     @router = U::Router.new
     @width = 960_f32
@@ -34,7 +35,7 @@ module Garnet::Editor
     @size : Point?
     @press : Point?
 
-    def initialize(@select : Proc(String, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil), *, @reference : Bool = false)
+    def initialize(@select : Proc(String, Garnet::Input::Modifiers, Nil), @commit : Proc(String, Hash(String, JSON::Any), Nil), *, @reference : Bool = false)
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
         min_height: 0_f32, min_width: 0_f32), background: Color.hex(0x15191e), clip: true))
       @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
@@ -47,7 +48,7 @@ module Garnet::Editor
           if event.button.middle? || event.modifiers.alt?
             @pan_start = {p[0] - @pan[0], p[1] - @pan[1]}
           elsif event.button.left?
-            press(p)
+            press(p, event.modifiers)
           end
         end
       end
@@ -310,14 +311,15 @@ module Garnet::Editor
       @frame.try(&.elements.find { |entry| entry[1] == @selected }).try(&.[3])
     end
 
-    private def press(point)
+    private def press(point, modifiers)
       return unless frame = @frame
       x, y = @cursor = local(point)
       if testing?
         @router.move(x, y)
         @router.down
         layout
-      elsif (box = selection) && handle?(box, x, y)
+      elsif (box = selection) && handle?(box, x, y, modifiers)
+        resize_peers(frame)
         @resize = box
         @press = {x, y}
       elsif x.in?(0_f32..@width) && y.in?(0_f32..@height)
@@ -325,12 +327,13 @@ module Garnet::Editor
           rect = entry[3]
           x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height
         end
-        @select.call(target[1]) if target
+        @select.call(target[1], modifiers) if target
       end
     end
 
-    private def handle?(box, x, y)
-      return false if @reference
+    private def handle?(box, x, y, modifiers)
+      return false if modifiers.shift? || modifiers.control? || modifiers.super?
+      return false if @reference || @selected_layers.size > 1
       right = (box.x + box.width - x).abs * @scale < 7
       bottom = (box.y + box.height - y).abs * @scale < 7
       @horizontal = right && (bottom || (box.y + box.height / 2 - y).abs * @scale < 7)
@@ -347,14 +350,11 @@ module Garnet::Editor
         layout
       elsif (box = @resize) && (origin = @press)
         dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
-        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width + dx) : box.width
-        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height + dy) : box.height
+        @snap_x = @snap_y = nil
+        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width + dx, box.x, true) : box.width
+        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height + dy, box.y, false) : box.height
         @size = {w, h}
       end
-    end
-
-    private def snap(value)
-      (guides? ? (value / 8).round * 8 : value.round).clamp(1_f32, 16384_f32)
     end
 
     private def release
@@ -392,7 +392,9 @@ module Garnet::Editor
     end
 
     private def length(node, length, value, horizontal, frame)
-      return JSON::Any.new(value.to_i64) unless length.try(&.percent?)
+      unless length.try(&.percent?)
+        return value == value.round ? JSON::Any.new(value.to_i64) : JSON::Any.new(value.to_f64)
+      end
       span = parent_span(node, horizontal, frame)
       return JSON::Any.new("#{length.try(&.value)}%") unless span > 0
       JSON::Any.new("#{(value * 100 / span).round(3)}%")
@@ -414,6 +416,8 @@ module Garnet::Editor
     private def cancel
       @pan_start = @size = @press = nil
       @resize = nil
+      @snap_x = @snap_y = nil
+      @peers.clear
     end
 
     private def paint_baselines(canvas, x, y)
@@ -452,14 +456,28 @@ module Garnet::Editor
           canvas.stroke(V::Path.rect(x + r.x * @scale, y + r.y * @scale, r.width * @scale, r.height * @scale), GUIDE, V::Stroke.new(width: 1))
         end
       end
+      paint_selection(canvas, frame, x, y)
+    end
+
+    private def paint_selection(canvas, frame, x, y)
+      if @selected_layers.size > 1
+        frame.elements.each do |_, id, _, rect|
+          next if id == @selected || !@selected_layers.includes?(id)
+          canvas.stroke(V::Path.rect(x + rect.x * @scale, y + rect.y * @scale,
+            rect.width * @scale, rect.height * @scale), ACCENT, V::Stroke.new(width: 1))
+        end
+      end
       return unless box = selection
       w, h = @size || {box.width, box.height}
       left, top = x + box.x * @scale, y + box.y * @scale
       canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
-      return if @reference
+      return if @reference || @selected_layers.size > 1
+      paint_snap(canvas, x, y, left, top, w * @scale, h * @scale)
       { {1_f32, 1_f32}, {1_f32, 0.5_f32}, {0.5_f32, 1_f32} }.each do |horizontal, vertical|
         canvas.fill(V::Path.rect(left + w * @scale * horizontal - 4, top + h * @scale * vertical - 4, 8, 8), ACCENT)
       end
     end
   end
 end
+
+require "./ui_snap"

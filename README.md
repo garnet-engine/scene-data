@@ -743,10 +743,19 @@ before adding assets because creation refreshes the project.
   Shift selects a range, and Command or Ctrl toggles individual layers.
   Edit several styles together, group siblings or delete a selection in
   one undo step. Large hierarchies only mount the visible rows and a buffer.
-- Select on the canvas or in Layers. Drag an edge or corner handle to
-  resize. Percentage units and untouched dimensions are preserved. Guides
-  show bounds and snap resizing to eight units. Alt-drag pans, the wheel
-  zooms and Frame centers the selection.
+- Select on the canvas or in Layers. Both support Shift for ranges and
+  Command or Ctrl to toggle layers. Each preview outlines the selection.
+  Select visible, unlocked, absolutely positioned siblings to align their
+  edges or centers in the Inspector. The gap readout measures layout units
+  between adjacent bounds in visual order. With at least three layers and
+  enough space, distribute equal gaps without moving the outer layers.
+  Each command is one undo step. A device position override disables its
+  axis. For flow children, **Edit parent** opens the layout controls.
+- Drag an edge or corner handle on one layer to resize. Percentage units
+  and untouched dimensions are preserved. With **Guides** on, a free
+  layer's moving edge snaps to a visible sibling edge or midpoint within
+  five screen pixels, then falls back to the eight-unit grid. Alt-drag
+  pans, the wheel zooms and Frame centers the selection.
 - Open **Typography** on a label, rich caption or control to set alignment,
   reading direction, wrapping, minimum line height and a line limit.
   The family picker appears when the project registers font sets through

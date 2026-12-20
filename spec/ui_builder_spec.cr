@@ -362,6 +362,164 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "snaps a free resize edge to visible siblings before the grid and preserves percentages" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","style":{"width":400,"height":300},"children":[
+          {"type":"panel","id":"card","style":{"absolute":true,"x":20,"y":10,"width":"25%","height":40}},
+          {"type":"panel","id":"target","style":{"absolute":true,"x":173,"y":80,"width":70,"height":40}},
+          {"type":"panel","id":"hidden","style":{"visible":false,"absolute":true,"x":175,"width":70,"height":40}},
+          {"type":"panel","id":"group","style":{"absolute":true,"x":10,"y":180,"width":300,"height":70},"children":[
+            {"type":"panel","id":"nested","style":{"absolute":true,"x":165,"width":40,"height":40}}]}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:card")
+      mode.refresh
+      driver.click(test_id: "ui-guides")
+      mode.refresh
+      drag = ->(dest : Int32) {
+        canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+        scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
+        x = canvas.x + canvas.width/2 - 480 * scale
+        y = canvas.y + canvas.height/2 - 240 * scale
+        driver.router.move(x + 120 * scale, y)
+        driver.router.down
+        driver.router.move(x + dest * scale, y)
+        driver.router.up
+        mode.refresh
+      }
+      drag.call(175)
+      style = doc.tree["root"]["children"][0]["style"]
+      style["width"].as_s.should eq("38.25%")
+      style["height"].as_i.should eq(40)
+      mode.history(true)
+      mode.refresh
+      drag.call(146)
+      doc.tree["root"]["children"][0]["style"]["width"].as_s.should eq("32.0%")
+      mode.history(true)
+      mode.refresh
+      driver.click(test_id: "ui-guides")
+      mode.refresh
+      drag.call(175)
+      doc.tree["root"]["children"][0]["style"]["width"].as_s.should eq("38.75%")
+    end
+  end
+
+  it "selects on the canvas and spaces absolute siblings in visual order with one undo" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","style":{"width":400,"height":300},"children":[
+          {"type":"panel","id":"last","style":{"absolute":true,"x":310,"y":210,"width":60,"height":40}},
+          {"type":"panel","id":"first","style":{"absolute":true,"x":10,"y":20,"width":"10%","height":30}},
+          {"type":"panel","id":"middle","style":{"absolute":true,"x":90,"y":70,"margin_left":5,"width":80,"height":50}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      rect = ->(id : String) { (mode.canvas.frame || fail("No preview")).elements.find!(&.[1].==(id))[3] }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
+      %w[first middle last].each do |id|
+        box = rect.call(id)
+        driver.pointer_click(canvas.x + canvas.width/2 + (box.x + box.width/2 - 480)*scale,
+          canvas.y + canvas.height/2 + (box.y + box.height/2 - 270)*scale)
+        mode.refresh
+        driver.router.modifiers = Garnet::Input::Modifiers::Control
+      end
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.canvas.selected_layers.should eq(Set{"first", "middle", "last"})
+      click = ->(key : String) { driver.click(test_id: "ui-arrange:#{key}"); mode.refresh }
+      revision = doc.revision
+      click.call("x:space")
+      rect.call("first").x.should eq(10)
+      rect.call("middle").x.should eq(140)
+      rect.call("last").x.should eq(310)
+      doc.tree["root"]["children"][2]["style"]["x"].as_f.should eq(135)
+      doc.tree["root"]["children"][1]["style"]["width"].as_s.should eq("10%")
+      doc.revision.should eq(revision + 1)
+      click.call("x:space")
+      doc.revision.should eq(revision + 1)
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+      click.call("y:space")
+      rect.call("middle").y.should eq(105)
+      mode.history(true)
+      mode.refresh
+      click.call("y:center")
+      %w[first middle last].each do |id|
+        box = rect.call(id)
+        (box.y + box.height/2).should eq(135)
+      end
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+      click.call("x:end")
+      %w[first middle last].each do |id|
+        box = rect.call(id)
+        (box.x + box.width).should eq(370)
+      end
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+      driver.click(test_id: "ui-lock:middle")
+      mode.refresh
+      driver.refresh.find(test_id: "ui-arrange:x:start").should be_empty
+    end
+  end
+
+  it "respects axis overrides and disables spacing without enough room" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","style":{"width":400,"height":300},"children":[
+          {"type":"panel","id":"a","style":{"absolute":true,"width":80,"height":40},"sizes":{"desktop":{"x":10}}},
+          {"type":"panel","id":"b","style":{"absolute":true,"x":120,"y":5,"width":80,"height":40}},
+          {"type":"panel","id":"c","style":{"absolute":true,"x":250,"y":10,"width":80,"height":40}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:a")
+      mode.refresh
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.click(test_id: "ui-node:c")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      buttons = driver.refresh.accessibility
+      buttons.find!(&.test_id.==("ui-arrange:x:start")).enabled.should be_false
+      buttons.find!(&.test_id.==("ui-arrange:y:space")).enabled.should be_false
+      driver.click(test_id: "ui-arrange:y:start")
+      mode.refresh
+      doc.tree["root"]["children"].as_a.first["sizes"]["desktop"]["x"].as_i.should eq(10)
+      doc.tree["root"]["children"].as_a.last["style"]["y"].as_f.should eq(0)
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "offers the parent layout for flow children without converting them to absolute coordinates" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"row","children":[
+          {"type":"button","id":"first","text":"Start"},{"type":"button","id":"last","text":"Quit"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:first")
+      mode.refresh
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.click(test_id: "ui-node:last")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      driver.refresh.find(test_id: "ui-arrange:x:start").should be_empty
+      driver.click(test_id: "ui-layout-parent")
+      mode.refresh
+      mode.selected.should eq("screen")
+      mode.canvas.selected_layers.should be_empty
+      doc.tree.should eq(data)
+    end
+  end
+
   it "converts actual layout sizes using the padded parent and shows mixed style values" do
     design_screen do |driver, mode, doc|
       data = JSON.parse(<<-JSON)

@@ -62,7 +62,7 @@ module Garnet::Editor
       review_issues
       commands(root, node, id)
       if @multi.size > 1
-        @properties << H.text_label(context.font, "Layout and style affect all selected layers", muted: true)
+        arrange_controls(root, id)
       else
         identity(node, id)
         content(node, kind)
