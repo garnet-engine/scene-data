@@ -82,7 +82,9 @@ module Garnet::Editor
     @writing_direction = L::WritingDirection::LTR
     property? reduced_motion = false
     property? safe_area = false
+    property device_insets : U::ContentInsets = U::ContentInsets::ZERO
     property? expanded_text = false
+    property text_percent = 100
     getter preview_data : UIPreviewData?
     getter issues = [] of Tuple(String, String)
     getter? focus_map = false
@@ -104,7 +106,7 @@ module Garnet::Editor
       # Keep invalid drafts inspectable. Only this isolated preview uses
       # synthetic targets, and the full contract is enforced on save.
       catalogs.try(&.errors.each { |message| @issues << {doc.root.id, message} })
-      root = expanded_text? || locale ? preview_root(doc.root, catalogs, locale) : doc.root
+      root = expanded_text? || locale || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
       doc = U::Declarative::Document.new(root)
       preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
       preview.collect(doc.root)
@@ -117,7 +119,9 @@ module Garnet::Editor
       @writing_direction = ctx.writing_direction || L::WritingDirection::LTR
       node, _scope = doc.instantiate(ctx)
       index_pages(node) unless testing?
-      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
+      edges = safe_insets
+      host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start,
+        padding_left: edges.left, padding_top: edges.top, padding_right: edges.right, padding_bottom: edges.bottom), clip: true))
       host << node
       @root = U::Root.new(host, theme)
       @last_tick = Time.instant
@@ -128,10 +132,15 @@ module Garnet::Editor
 
     # Templates have already resolved variants, slots and input substitutions.
     # Only the derived tree changes. IDs, binding keys and rich tags stay intact.
-    private def preview_root(spec, catalogs, locale)
+    private def preview_root(spec, catalogs, locale, theme)
       tree = JSON::Any.new(spec.attributes).clone
       UIDocument.walk(tree) do |node, _|
         catalogs.try(&.translate(node, locale, @issues)) if locale
+        if @text_percent != 100
+          style = node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)
+          size = U::Declarative::StyleSpec.from_any(style).resolved_font_size(theme)
+          style.as_h["font_size"] = JSON::Any.new({size.to_f64 * @text_percent / 100, 4096.0}.min)
+        end
         next unless expanded_text?
         %w[text markup tooltip empty_text loading_text error_text].each do |prop|
           if text = node[prop]?.try(&.as_s)
@@ -148,7 +157,7 @@ module Garnet::Editor
     @static_issues = 0
 
     def patch_widget(id, patch, theme)
-      return false if expanded_text? || testing?
+      return false if expanded_text? || testing? || @text_percent != 100
       frame = @frame || return false
       node = frame.elements.find(&.[1].==(id)).try(&.[0]) || return false
       if patch.is_a?(String)
@@ -165,8 +174,13 @@ module Garnet::Editor
       true
     end
 
-    private def inset
-      safe_area? ? (@width < 500 ? 28_f32 : 40_f32) : 0_f32
+    private def safe_insets
+      safe_area? ? @device_insets : U::ContentInsets::ZERO
+    end
+
+    def safe_bounds
+      edges = safe_insets
+      L::Rect.new(edges.left, edges.top, @width - edges.horizontal, @height - edges.vertical)
     end
 
     def advance
@@ -388,7 +402,8 @@ module Garnet::Editor
       # Detached preview nodes have no ECS World parent. Use the authored
       # tree in this frame and the device viewport for its outermost node.
       parent = frame.elements.find(&.[0].children.includes?(node)).try(&.[0])
-      parent ? content_span(parent, frame.box(parent), horizontal) : (horizontal ? @width : @height) - inset * 2
+      return content_span(parent, frame.box(parent), horizontal) if parent
+      horizontal ? safe_bounds.width : safe_bounds.height
     end
 
     private def content_span(parent, bounds, horizontal)
@@ -425,7 +440,8 @@ module Garnet::Editor
       end
       canvas.stroke(bounds, Color.hex(0x485260), V::Stroke.new(width: 1))
       if safe_area?
-        canvas.stroke(V::Path.rect(x + inset * @scale, y + inset * @scale, (@width - 2 * inset) * @scale, (@height - 2 * inset) * @scale), GUIDE, V::Stroke.new(width: 1))
+        safe = safe_bounds
+        canvas.stroke(V::Path.rect(x + safe.x * @scale, y + safe.y * @scale, safe.width * @scale, safe.height * @scale), GUIDE, V::Stroke.new(width: 1))
       end
       paint_focus(canvas, frame, x, y) if focus_map?
       return if testing?

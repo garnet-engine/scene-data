@@ -78,6 +78,7 @@ module Garnet::Editor
       center = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, gap: 6_f32, padding: 6_f32)))
       center << @tools
       center << @review_panel
+      center << @inset_panel
       pair = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1, basis: 0, min_height: 0, min_width: 0, gap: 6)))
       pair << @canvas.entity
       @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
@@ -102,16 +103,20 @@ module Garnet::Editor
     end
 
     def layout_state : JSON::Any?
-      @docks.try { |docks| context.workspace.dock_json(docks.snapshot) } || @pending_layout
+      docks = @docks || return @pending_layout
+      state = context.workspace.dock_json(docks.snapshot)
+      state.as_h["device_insets"] = JSON.parse(@device_edges.to_json) unless @device_edges.empty?
+      state
     end
 
     def layout_signature : UInt64
-      @docks.try(&.layout_signature) || 0_u64
+      {@docks.try(&.layout_signature), @device_edges}.hash
     end
 
     def restore_layout_state(state : JSON::Any) : Nil
       if docks = @docks
         docks.restore(context.workspace.read_dock(state, ids: PANELS))
+        restore_insets(state)
         @pending_layout = nil
       else
         @pending_layout = state
@@ -381,7 +386,7 @@ module Garnet::Editor
       file = current
       doc = file.try(&.document)
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
-      env = {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      env = {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
       stamp = {env, doc.try(&.revision)}.hash
       key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
       return if key == @seen
@@ -404,6 +409,7 @@ module Garnet::Editor
       refresh_library(database, screen, file)
       toolbar(file, screen, {doc.try(&.object_id), doc.try(&.revision), @component})
       review_controls
+      inset_controls
       @motion_inspector = @motion_inspected = nil
       if screen && data
         inspector(screen, data)
@@ -479,9 +485,12 @@ module Garnet::Editor
       preview_interaction(data)
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
+      @canvas.device_insets = preview_insets(@device, true)
       @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device, @catalogs, @locale, @locale_direction)
       if other = comparison_device
+        @comparison.device_insets = preview_insets(other, @match_preview)
         @comparison.safe_area = @canvas.safe_area?
+        @comparison.text_percent = @canvas.text_percent
         @comparison.expanded_text = @canvas.expanded_text?
         @comparison.reduced_motion = @canvas.reduced_motion?
         samples = @compare_scenario ? scenario_data(schema, @compare_scenario) : scenario_data(schema, @scenario).merge(@samples)
@@ -497,6 +506,7 @@ module Garnet::Editor
   end
 end
 
+require "./ui_devices"
 require "./ui_panels"
 
 require "./ui_library"
