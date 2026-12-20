@@ -888,6 +888,12 @@ before adding assets because creation refreshes the project.
   focus, handler phases and timings. Widget links return to Edit and frame
   the source. For a component, the link selects its owning instance.
   Layout time covers the whole preview root, including drawing construction.
+  Choose **Widget costs** to see the eight most expensive named widgets
+  in that sample. **Sync** measures binding updates and layout preparation
+  for each widget, excluding its children. **Paint** includes the picture
+  cache lookup and any drawing commands recorded for that widget. **Solve**
+  covers shared layout and measurement once for the tree. The totals include
+  anonymous widgets. **Show** selects the source when it still exists.
   Listener timings exclude deferred callbacks. Trace adds overhead and
   excludes GPU presentation. Text writes show only “Changed”. Close the
   trace or remount the screen to discard its history.

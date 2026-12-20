@@ -958,6 +958,40 @@ describe Garnet::Editor::UITrace do
     end
   end
 
+  it "ranks bounded widget timings and links the selected sample back to the authored layer" do
+    design_screen do |driver, mode, doc|
+      controls = Array.new(14) do |index|
+        {type: "button", id: "button_#{index}", text: "Action", action: "apply", initial_focus: index == 0, style: {height: 30}}
+      end
+      root = {type: "column", id: "choices", children: controls}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      mode.context.commands.run("ui.trace", "ui").should be_true
+      mode.refresh
+      trace = mode.canvas.trace || fail("Expected trace")
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:tab))
+      mode.refresh
+      sample = trace.samples.last
+      trace.pending_profile.should be_nil
+      costs = sample.costs
+      costs.widgets.size.should eq(8)
+      costs.widgets.map(&.total).should eq(costs.widgets.map(&.total).sort!.reverse!)
+      (costs.sync + costs.paint + costs.solve).should be <= sample.duration
+      (costs.recorded + costs.cached).should be >= 14
+      driver.click(test_id: "ui-trace-pause")
+      mode.refresh
+      driver.click(test_id: "ui-trace-costs")
+      mode.refresh
+      index = costs.widgets.index { |entry| entry.node.name.try(&.starts_with?("button_")) } || fail("No button timing")
+      driver.click(test_id: "ui-trace-widget:#{index}")
+      mode.refresh
+      mode.selected.should eq(costs.widgets[index].node.name)
+      mode.canvas.trace.should be_nil
+      doc.revision.should eq(revision)
+    end
+  end
+
   it "shows sample writes without retaining typed text and freezes or clears recorded data" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)

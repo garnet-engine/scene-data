@@ -243,8 +243,9 @@ module Garnet::Editor
 
     private def layout
       return unless root = @root
-      start = Time.instant if @trace
-      frame = root.layout(@width, @height, writing_direction: @writing_direction)
+      profile = @trace.try(&.pending_profile)
+      start = Time.instant if profile
+      frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
       @trace.try(&.record(duration, root.layout_stats, @router.focused_id)) if duration
