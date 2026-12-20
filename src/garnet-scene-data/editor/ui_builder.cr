@@ -47,7 +47,15 @@ module Garnet::Editor
           edit({op: "set_style", id: id, values: values})
         end
       })
-      @comparison = UICanvas.new(pick, ->(_id : String, _values : Hash(String, JSON::Any)) { nil }, reference: true)
+      @canvases = [@canvas]
+      (DEVICES.size - 1).times do |index|
+        reference = UICanvas.new(pick, ->(_id : String, _values : Hash(String, JSON::Any)) { nil }, reference: true)
+        if index > 0
+          reference.entity << U::Semantics.new(:image, "UI reference #{index + 1}", test_id: "ui-comparison-#{index + 1}")
+        end
+        @canvases << reference
+      end
+      @comparison = @canvases[1]
     end
 
     def setup : Nil
@@ -80,12 +88,7 @@ module Garnet::Editor
       center << @tools
       center << @review_panel
       center << @inset_panel
-      pair = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1, basis: 0, min_height: 0, min_width: 0, gap: 6)))
-      pair << @canvas.entity
-      @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
-      pair << @comparison.entity
-      @canvas_pair = pair
-      center << pair
+      center << (@canvas_pair = canvas_grid)
       center << @flow_panel
       center << @motion_panel
       center << @footer
@@ -131,8 +134,7 @@ module Garnet::Editor
       @style_drag = nil
       close_locale_menu
       flush_field
-      @canvas.close
-      @comparison.close
+      @canvases.each(&.close)
       @mounted = nil
     end
 
@@ -379,7 +381,7 @@ module Garnet::Editor
     end
 
     private def preview_environment(doc, database)
-      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @device_grid, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
     end
 
     def refresh : Nil
@@ -411,8 +413,7 @@ module Garnet::Editor
         @selected = screen["id"].as_s
         @seen = inspector_key(stamp, file)
       end
-      @comparison.selected = @canvas.selected = @selected
-      @comparison.selected_layers = @canvas.selected_layers = @multi.dup
+      sync_preview_selection
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp
@@ -459,8 +460,7 @@ module Garnet::Editor
 
     private def patch_previews(id, change)
       return false if @canvas.preview_data.try(&.item_fields.has_key?(id))
-      return false if @compare && !@comparison.patch_widget(id, change, @theme)
-      @canvas.patch_widget(id, change, @theme)
+      preview_views.all? { |_, canvas| canvas.patch_widget(id, change, @theme) }
     end
 
     private def refresh_library(database, screen, file)
@@ -497,22 +497,15 @@ module Garnet::Editor
                                                                   ]}}.to_json)
       end
       @theme = theme
-      @comparison.forced_state = @canvas.forced_state = forced_paint_state
+      @canvas.forced_state = forced_paint_state
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
       @canvas.device_insets = preview_insets(@device, true)
-      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device, @catalogs, @locale, @locale_direction)
-      if other = comparison_device
-        @comparison.device_insets = preview_insets(other, @match_preview)
-        @comparison.safe_area = @canvas.safe_area?
-        @comparison.text_percent = @canvas.text_percent
-        @comparison.expanded_text = @canvas.expanded_text?
-        @comparison.reduced_motion = @canvas.reduced_motion?
-        samples = @compare_scenario ? scenario_data(schema, @compare_scenario) : scenario_data(schema, @scenario).merge(@samples)
-        @comparison.mount(data, theme, context, samples, other, @catalogs, @compare_locale || @locale, @compare_direction)
-      end
+      shared = scenario_data(schema, @scenario).merge(@samples)
+      @canvas.mount(data, theme, context, shared, @device, @catalogs, @locale, @locale_direction)
+      mount_references(data, theme, schema, shared)
     rescue error
-      @comparison.close
+      @canvases.skip(1).each(&.close)
       @canvas.mount(nil, U::Theme.dark, context, @samples, @device)
       @notice = error.message || "Preview unavailable"
       @error = true
@@ -522,6 +515,7 @@ module Garnet::Editor
 end
 
 require "./ui_devices"
+require "./ui_device_grid"
 require "./ui_panels"
 
 require "./ui_library"

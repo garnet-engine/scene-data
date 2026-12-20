@@ -143,7 +143,7 @@ module Garnet::Editor
 
     private def resize_preview
       @canvas.device(*preview_dimensions)
-      @comparison.device(*preview_dimensions) if @compare && @match_preview
+      @comparison.device(*preview_dimensions) if !@device_grid && @compare && @match_preview
     end
 
     private def comparison_device
@@ -152,6 +152,7 @@ module Garnet::Editor
 
     private def compare_directions : Nil
       @review = true
+      device_grid(false)
       compare_device unless @compare
       @match_preview = true
       @comparison.device(*preview_dimensions)
@@ -162,6 +163,7 @@ module Garnet::Editor
     end
 
     private def comparison_name
+      return if @device_grid
       @match_preview ? "Matched" : @compare
     end
 
@@ -169,9 +171,8 @@ module Garnet::Editor
       @match_preview = false
       choices = DEVICES.keys.reject(@device)
       @compare = @compare.try { |device| choices[(choices.index(device) || -1) + 1]? } || (@compare ? nil : choices.first)
-      @comparison.close
-      @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
-      @compare.try { |device| @comparison.device(*DEVICES[device]) }
+      @baseline_index = 0
+      configure_references
     end
 
     @scenario : String?
@@ -219,7 +220,10 @@ module Garnet::Editor
       close_locale_menu
       @review_panel.children.to_a.each(&.kill!)
       return unless @review
-      @review_panel << button(comparison_name || "Compare", "compare", !!@compare) { compare_device }
+      @review_panel << button("All devices", "all-devices", @device_grid) { device_grid(!@device_grid) }
+      unless @device_grid
+        @review_panel << button(comparison_name || "Compare", "compare", !!@compare) { compare_device }
+      end
       @review_panel << button("Rotate", "rotate", @rotated) { @rotated = !@rotated; resize_preview }
       @review_panel << button("#{@density}× DPI", "density", @density > 1) { @density = @density % 3 + 1; resize_preview }
       @review_panel << button("Safe area", "safe", @canvas.safe_area?) { @canvas.safe_area = !@canvas.safe_area? }
@@ -246,7 +250,7 @@ module Garnet::Editor
     @issue_page = 0
 
     private def issue_count
-      @canvas.issues.size + (@compare ? @comparison.issues.size : 0)
+      preview_views.sum { |_, canvas| canvas.issues.size }
     end
 
     private def issue_pages
@@ -268,19 +272,20 @@ module Garnet::Editor
         issue_pages
         first = @issue_page * ISSUE_PAGE_SIZE
         last = {first + ISSUE_PAGE_SIZE, issue_count}.min
-        (first...last).each do |index|
-          if index < @canvas.issues.size
-            review_issue(@canvas, @device, index)
-          else
-            review_issue(@comparison, comparison_name.to_s, index - @canvas.issues.size)
+        offset = 0
+        preview_views.each do |name, canvas|
+          count = canvas.issues.size
+          ({first - offset, 0}.max...{last - offset, count}.min).each do |index|
+            review_issue(canvas, name, index)
           end
+          offset += count
         end
       end
     end
 
     private def review_issue(canvas, device, index)
       id, message = canvas.issues[index]
-      prefix = @compare ? "#{device} · " : ""
+      prefix = @device_grid || @compare ? "#{device} · " : ""
       panel << button("#{prefix}#{id} · #{message}", "issue:#{device}:#{id}:#{message}") do
         select_node(id)
         canvas.selected = @selected
