@@ -41,7 +41,7 @@ module Garnet::Editor
     private def status(file)
       font = context.font
       dimensions = preview_dimensions.join(" × ")
-      dimensions += "  ·  #{@compare}" if @compare
+      dimensions += "  ·  #{comparison_name}" if @compare
       @footer << H.text_label(font, dimensions, muted: true)
       hint = if @flow_open
                "Drag to connect · Double-click to edit"

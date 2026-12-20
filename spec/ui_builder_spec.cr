@@ -1089,3 +1089,98 @@ describe Garnet::Editor::UILocales do
     end
   end
 end
+
+describe "Workshop writing direction" do
+  it "mirrors only the selected language, including fallback and safe areas, without editing the document" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      File.write(File.join(dir, "en.json"), %({"start":"Start"}))
+      File.write(File.join(dir, "ar.json"), %({"other":"Other"}))
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","style":{"width":300},"children":[
+          {"id":"actions","type":"row","style":{"padding_start":15},"children":[
+            {"id":"start","type":"button","locale_key":"start","text":"Go","style":{"width":70,"height":44}}]},
+          {"id":"clock","type":"row","style":{"writing_direction":"ltr"},"children":[
+            {"id":"tick","type":"panel","style":{"width":50,"height":20}}]}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.context.commands.run("ui.reload_locales", "ui")
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review compare safe locale locale:en compare-locale compare-locale:ar].each { |key| click.call(key) }
+      x = ->(canvas : Garnet::Editor::UICanvas, id : String) {
+        (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==(id))[3].x
+      }
+      x.call(mode.canvas, "start").should eq(55)
+      x.call(mode.comparison, "screen").should eq(62)
+      x.call(mode.comparison, "start").should eq(277)
+      x.call(mode.comparison, "tick").should eq(62)
+      mode.comparison.issues.should contain({"start", "ar · Fallback for start"})
+      %w[compare-locale compare-locale:direction:ltr].each { |key| click.call(key) }
+      x.call(mode.comparison, "start").should eq(43)
+      %w[compare-locale compare-locale:direction:auto].each { |key| click.call(key) }
+      x.call(mode.comparison, "start").should eq(277)
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "previews opposing directions at the same size without catalogs and persists only inspector edits" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"bar","type":"row","style":{"width":"100%"},"children":[
+          {"id":"first","type":"panel","style":{"width":60,"height":24}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review compare compare-locale compare-locale:direction:rtl compare-locale compare-locale:match].each { |key| click.call(key) }
+      x = ->(canvas : Garnet::Editor::UICanvas) {
+        (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("first"))[3].x
+      }
+      x.call(mode.canvas).should eq(0)
+      x.call(mode.comparison).should eq(900)
+      click.call("rotate")
+      x.call(mode.comparison).should eq(480)
+      doc.tree.should eq(data)
+      click.call("writing_direction:ltr")
+      doc.tree["root"]["style"]["writing_direction"].as_s.should eq("ltr")
+      x.call(mode.comparison).should eq(0)
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+      x.call(mode.comparison).should eq(480)
+      %w[locale locale:direction:rtl].each { |key| click.call(key) }
+      mode.context.commands.run("ui.compare_directions", "ui").should be_true
+      mode.refresh
+      x.call(mode.canvas).should eq(480)
+      x.call(mode.comparison).should eq(0)
+      doc.tree.should eq(data)
+    end
+  end
+
+  it "uses resolved logical padding for overflow and unit conversion after localized style edits" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","style":{"width":400,"padding_start":40,"padding_end":20,"border":2},"children":[
+          {"id":"caption","type":"label","text":"Unbroken","style":{"width":84,"height":25,"padding_start":78}},
+          {"id":"half","type":"panel","style":{"width":"50%","height":22}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      mode.canvas.converted_size("half", "width", true).should eq("50.0%")
+      mode.canvas.issues.should contain({"caption", "Text may overflow"})
+      driver.click(test_id: "ui-node:caption")
+      mode.refresh
+      driver.click(test_id: "ui-section:Layout")
+      mode.refresh
+      driver.click(test_id: "ui-section:Constraints")
+      mode.refresh
+      driver.click(test_id: "ui-reset:padding_start")
+      mode.refresh
+      doc.tree["root"]["children"][0]["style"]["padding_start"]?.should be_nil
+      mode.canvas.issues.should_not contain({"caption", "Text may overflow"})
+    end
+  end
+end
