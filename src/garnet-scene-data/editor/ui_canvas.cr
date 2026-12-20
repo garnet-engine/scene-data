@@ -69,6 +69,7 @@ module Garnet::Editor
 
     def close
       cancel
+      @trace = nil
       @page_paths.clear
       @router.close
       @root.try(&.close)
@@ -107,7 +108,7 @@ module Garnet::Editor
       preview.collect(doc.root)
       @issues.concat(preview.issues)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
-        textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { @action = id; nil })
+        textures: preview.textures, reduced_motion: reduced_motion?, on_action: ->(id : String) { preview_command(id) })
       node, _scope = doc.instantiate(ctx)
       index_pages(node) unless testing?
       host = U::Widgets.panel(U::Style.new(layout: L::Style.new(align: :start, padding: inset), clip: true))
@@ -225,6 +226,7 @@ module Garnet::Editor
 
     def toggle_test
       cancel
+      toggle_trace if @trace
       @router.blur
       @testing = !@testing
       layout
@@ -233,8 +235,11 @@ module Garnet::Editor
 
     private def layout
       return unless root = @root
+      start = Time.instant if @trace
       frame = root.layout(@width, @height)
+      duration = Time.instant - start if start
       @router.present(frame)
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id)) if duration
       @frame = frame
     end
 

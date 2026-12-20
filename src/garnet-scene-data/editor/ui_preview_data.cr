@@ -13,11 +13,24 @@ module Garnet::Editor
     def initialize(@samples : Hash(String, String), @context : Context, @schema : U::Declarative::ModelSchema? = nil, @expanded = false)
     end
 
-    private def target(initial : T) : U::Target(T) forall T
+    property trace : UITrace?
+
+    private def target(key, initial : T) : U::Target(T) forall T
       value = initial
       revision = 0_u64
       U::ProcTarget(T).new(revision: -> { revision.as(UInt64?) }, read: -> { value },
-        write: ->(next_value : T) { value = next_value; revision &+= 1; nil })
+        write: ->(next_value : T) {
+          if @trace && value != next_value
+            if value.is_a?(String) || value.is_a?(Array)
+              @trace.try(&.changed(key, "Changed"))
+            else
+              @trace.try(&.changed(key, "#{value} → #{next_value}"))
+            end
+          end
+          value = next_value
+          revision &+= 1
+          nil
+        })
     end
 
     @captions = [] of U::Declarative::NodeSpec
@@ -36,7 +49,7 @@ module Garnet::Editor
       # its source in the authored hierarchy.
       @conditions.each do |node, key, initial|
         register(node, key, "boolean")
-        @model.flags[key] ||= target(sample_flag(key, initial))
+        @model.flags[key] ||= target(key, sample_flag(key, initial))
       end
       @meters.each { |node, key| add_number(node, key) }
       @maximums.each { |node, key| add_number(node, key, node.number("divisor", 1_f32)) }
@@ -72,7 +85,7 @@ module Garnet::Editor
       register(spec, key, "number")
       value = @samples[key]?.try(&.to_f32) || default
       raise ArgumentError.new("Invalid number") unless value.finite?
-      @model.numbers[key] ||= target(value)
+      @model.numbers[key] ||= target(key, value)
     rescue ArgumentError
       @issues << {spec.id, "Invalid sample for #{key}"}
     end
@@ -120,7 +133,7 @@ module Garnet::Editor
       register(spec, key, "collection") unless key.empty?
       if filter = spec.attributes["bind_filter"]?.try(&.as_s)
         register(spec, filter, "text")
-        @values[filter] ||= target(@samples[filter]? || "")
+        @values[filter] ||= target(filter, @samples[filter]? || "")
       end
       definition = @schema.try(&.collections[key]?) || example_collection
       @model.collections[key] ||= preview_collection(definition, @samples[key]?)
@@ -181,12 +194,12 @@ module Garnet::Editor
         add_number(spec, key)
       when "checkbox", "switch"
         register(spec, key, "boolean")
-        @model.flags[key] ||= target(sample_flag(key, spec.flag?("checked")))
+        @model.flags[key] ||= target(key, sample_flag(key, spec.flag?("checked")))
       when "tabs", "select", "radio_group"
         register(spec, key, "choice")
         index = sample.try(&.to_i) || spec.number("selected").to_i
         raise ArgumentError.new("Invalid choice") unless index.in?(0...spec.strings("options").size)
-        @model.choices[key] ||= choice(index)
+        @model.choices[key] ||= choice(key, index)
       when "list"
         sample_list(spec, key, sample)
       when "image"
@@ -205,25 +218,29 @@ module Garnet::Editor
       register(spec, key, "list")
       items = sample ? sample.split('|').map!(&.strip) : spec.strings("items")
       items.map! { |text| Localization.pseudo(text) } if sample && @expanded
-      @model.lists[key] ||= target(items)
+      @model.lists[key] ||= target(key, items)
     end
 
     private def sample_image(spec, key, sample)
       register(spec, key, "texture")
       return unless sample
       @textures[sample] ||= texture(sample)
-      @values[key] ||= target(sample)
+      @values[key] ||= target(key, sample)
     end
 
     private def sample_text(spec, key, sample)
       sample = Localization.pseudo(sample) if sample && @expanded
-      @values[key] ||= target(sample || spec.text || spec.markup || "") if sample || spec.type == "text_field"
+      @values[key] ||= target(key, sample || spec.text || spec.markup || "") if sample || spec.type == "text_field"
     end
 
-    private def choice(index : Int32?) : U::Target(Int32?)
+    private def choice(key, index : Int32?) : U::Target(Int32?)
       value = index
       U::ProcTarget(Int32?).new(revision: -> { nil.as(UInt64?) }, read: -> { value },
-        write: ->(next_value : Int32?) { value = next_value; nil })
+        write: ->(next_value : Int32?) {
+          @trace.try(&.changed(key, "#{value} → #{next_value}")) if value != next_value
+          value = next_value
+          nil
+        })
     end
   end
 end

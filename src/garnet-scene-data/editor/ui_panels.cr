@@ -28,8 +28,12 @@ module Garnet::Editor
       @tools << H.icon_button(Icons::FIT_SEL, "Frame selected widget", variant: :quiet, test_id: "ui-frame") { @canvas.frame_selection }
       @tools << H.divider
       @tools << button("Guides", "guides", @canvas.guides?) { @canvas.toggle_guides }
-      @tools << button("Flow", "flow", enabled: !!screen && !@canvas.testing?) { toggle_flow }
-      @tools << button("Motion", "motion", @motion_open, enabled: !!file && !@canvas.testing?) { toggle_motion }
+      if @canvas.testing?
+        @tools << button("Trace", "trace", !!@canvas.trace, enabled: !!screen) { toggle_trace }
+      else
+        @tools << button("Flow", "flow", enabled: !!screen) { toggle_flow }
+        @tools << button("Motion", "motion", @motion_open, enabled: !!file) { toggle_motion }
+      end
       @tools << button("Review", "review", @review) { @review = !@review; @seen = nil }
       @tools << button(@canvas.testing? ? "Edit" : "Test", "test", @canvas.testing?, :primary, !!file) { @canvas.toggle_test }
     end
