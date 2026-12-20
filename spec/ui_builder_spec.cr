@@ -1184,3 +1184,61 @@ describe "Workshop writing direction" do
     end
   end
 end
+
+describe "Workshop typography" do
+  it "edits a caption's line policy and preserves it across text patches and undo" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"column","children":[
+          {"id":"caption","type":"label","text":"Chart of the southern archipelago","style":{"width":126,"height":48,"padding_start":5}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[node:caption section:Layout section:Content section:Typography text_align:center text_direction:rtl text_wrap:break_word].each { |key| click.call(key) }
+      driver.click(test_id: "ui-field:max_lines")
+      driver.type("1")
+      driver.press(:enter)
+      mode.refresh
+      style = doc.tree["root"]["children"][0]["style"]
+      style["text_align"].should eq("center")
+      style["text_direction"].should eq("rtl")
+      style["text_wrap"].should eq("break_word")
+      style["max_lines"].as_f.should eq(1)
+      mode.canvas.issues.should contain({"caption", "Text shortened to fit the line limit"})
+      lines = mode.canvas.text_guides("caption")
+      lines.size.should eq(1)
+      lines.first[0].should be >= 5
+      lines.first[1].should be > 0
+      lines.first[2].should be <= 121
+      click.call("guides")
+      driver.refresh
+      doc.apply_json([JSON.parse({op: "update_node", id: "caption", values: {text: "Map"}}.to_json)])
+      mode.refresh
+      mode.canvas.issues.should_not contain({"caption", "Text shortened to fit the line limit"})
+      mode.canvas.text_guides("caption").first[0].should be > 30
+      click.call("reset:text_align")
+      doc.tree["root"]["children"][0]["style"]["text_align"]?.should be_nil
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["children"][0]["style"]["text_align"].should eq("center")
+    end
+  end
+end
+
+describe "Caption guides" do
+  it "reserves the leading switch indicator and follows the selected project face" do
+    builder_project do |_, _, mode|
+      family = mode.context.font
+      Garnet::UI::Declarative::FontLibrary.register("Workshop headings", family)
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"controls","type":"column","children":[
+          {"id":"start","type":"switch","text":"Map","style":{"width":240,"height":40,"font_family":"Workshop headings"}},
+          {"id":"end","type":"switch","text":"Map","style":{"width":240,"height":40,"writing_direction":"rtl"}}]}}
+        JSON
+      mode.canvas.mount(data, Garnet::UI::Theme.dark, mode.context, {} of String => String, "Desktop")
+      mode.canvas.text_guides("start").first[0].should be_close(34.8, 0.01)
+      mode.canvas.text_guides("end").first[0].should eq(0)
+    end
+  end
+end

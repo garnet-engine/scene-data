@@ -42,13 +42,38 @@ module Garnet::Editor
       end
     end
 
+    # Preview-space line segments follow alignment and the resolved logical insets.
+    def text_guides(id : String)
+      result = [] of Tuple(Float32, Float32, Float32)
+      entry = @frame.try(&.elements.find { |item| item[1] == id }) || return result
+      node, _, _, box = entry
+      label = node[U::Caption]?.try(&.label) || node[U::RichCaption]?.try(&.label) || return result
+      content = caption_rect(node, box)
+      lines = label.paragraph(content.width).lines
+      lines.each do |line|
+        result << {content.x + line.x, content.y + line.baseline, line.width}
+      end
+      result
+    end
+
+    private def caption_rect(node, box)
+      geometry = node[U::Box]
+      insets = geometry.insets
+      width = box.width - insets.horizontal
+      height = box.height - insets.vertical
+      indicator = node[U::Selected]?.try(&.indicator_width(width, height)) || 0_f32
+      left = insets.left + (geometry.writing_direction.ltr? ? indicator : 0_f32)
+      L::Rect.new(box.x + left, box.y + insets.top, {width - indicator, 1_f32}.max, height)
+    end
+
     private def audit_caption(node, id, box, label)
       style = node[U::Style]
-      insets = node[U::Box].insets
-      width = {box.width - insets.horizontal, 1_f32}.max
+      content = caption_rect(node, box)
+      width = content.width
       paragraph = label.paragraph(width)
       audit_glyphs(paragraph, id)
-      if paragraph.width > width + 1 || paragraph.height > box.height - insets.vertical + 1
+      @issues << {id, "Text shortened to fit the line limit"} if label.truncated?(width)
+      if paragraph.width > width + 1 || paragraph.height > content.height + 1
         @issues << {id, "Text may overflow"}
       end
       if (fill = style.background) && fill.alpha == 1 && label.color.alpha == 1

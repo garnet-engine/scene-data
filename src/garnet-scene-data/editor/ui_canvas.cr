@@ -153,7 +153,7 @@ module Garnet::Editor
       node = frame.elements.find(&.[1].==(id)).try(&.[0]) || return false
       if patch.is_a?(String)
         label = node[U::Caption]?.try(&.label) || return false
-        node << U::Caption.new(U::Label.new(patch, label.family, label.size, label.color))
+        node << U::Caption.new(label.with_text(patch))
       else
         style = node[U::Style]
         updated = patch.to_ui_style(theme, style.layout.direction)
@@ -400,6 +400,14 @@ module Garnet::Editor
       @resize = nil
     end
 
+    private def paint_baselines(canvas, x, y)
+      id = @selected || return
+      text_guides(id).each do |left, baseline, length|
+        next unless length > 0
+        canvas.fill(V::Path.rect(x + left * @scale, y + baseline * @scale, length * @scale, 1_f32), ACCENT)
+      end
+    end
+
     private def paint(canvas, width, height)
       return unless (frame = @frame) && width > 32 && height > 32
       @viewport = {width, height}
@@ -421,6 +429,7 @@ module Garnet::Editor
       paint_focus(canvas, frame, x, y) if focus_map?
       return if testing?
       if guides?
+        paint_baselines(canvas, x, y)
         frame.elements.each do |entry|
           r = entry[3]
           canvas.stroke(V::Path.rect(x + r.x * @scale, y + r.y * @scale, r.width * @scale, r.height * @scale), GUIDE, V::Stroke.new(width: 1))
