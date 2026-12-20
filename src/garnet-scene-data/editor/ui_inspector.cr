@@ -58,6 +58,7 @@ module Garnet::Editor
         identity(node, id)
         content(node, kind)
       end
+      motion_settings(node) if @motion_open && @multi.size <= 1 && node["motion"]?
       style_inspector(node, kind, id)
       section("Interaction") { behavior(node, root) } if @multi.size <= 1
       section("Accessibility") { semantics(node) } if @multi.size <= 1

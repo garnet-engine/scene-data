@@ -724,3 +724,69 @@ describe "UI Builder collections" do
     end
   end
 end
+
+describe Garnet::Editor::WidgetTimeline do
+  it "round trips weighted keys and retains the source on failed operations" do
+    motion = JSON.parse(%({"tracks":{"rotation":[{"time":0,"value":12,"tangent_mode":"free","out_weight":0.2,"out_slope":8},{"time":0.5,"value":0}]}}))
+    mirror = Garnet::Editor::WidgetTimeline.project(Garnet::UI::MotionClip.new(motion))
+    change = Garnet::UI::Timeline::Operation.parse(JSON.parse(%({"op":"set_item","id":"rotation:1","changes":{"time":0.7}})))
+    result = Garnet::Editor::WidgetTimeline.change(mirror, [change])
+    result["rotation"][0]["out_weight"].as_f.should eq(0.2)
+    result["rotation"][0]["out_slope"].as_f.should eq(8)
+    result["rotation"][1]["time"].as_f.should eq(0.7)
+    mirror.curve("rotation").keys.last.time.should eq(0.5)
+    bad = Garnet::UI::Timeline::Operation.parse(JSON.parse(%({"op":"remove_item","id":"missing"})))
+    expect_raises(Garnet::UI::Timeline::Error) { Garnet::Editor::WidgetTimeline.change(mirror, [bad]) }
+    mirror.curve("rotation").size.should eq(2)
+  end
+
+  it "creates a clip, scrubs and switches views without losing undo or persisting the pose" do
+    builder_project do |ws, session, mode|
+      driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)
+      driver.click(test_id: "ui-new")
+      deadline = Time.instant + 8.seconds
+      until mode.active_reference || Time.instant > deadline
+        ws.frame(1280_f32, 820_f32)
+        sleep 10.milliseconds
+      end
+      ref = mode.active_reference || fail("Screen did not import")
+      doc = session.document(ref).document
+      driver.click(test_id: "ui-motion")
+      mode.refresh
+      driver.click(test_id: "ui-motion:Rise")
+      mode.refresh
+      driver.refresh.find(test_id: "timeline").size.should eq(1)
+      clip = doc.tree["root"]["motion"]
+      clip["tracks"]["y"].as_a.size.should eq(2)
+      id = doc.tree["root"]["id"].as_s
+      driver.click(test_id: "timeline-ruler")
+      mode.refresh
+      mode.canvas.pose(id, 0.125)
+      player = (mode.canvas.frame || fail("No motion preview")).elements.find!(&.[1].==(id))[0][Garnet::UI::Motion].player
+      player.opacity.should be_close(0.5, 0.01)
+      driver.click(test_id: "timeline-track-opacity-mute")
+      player.opacity.should eq(1.0)
+      doc.tree["root"]["motion"].should eq(clip)
+      driver.click(test_id: "timeline-track-opacity-mute")
+      driver.click(test_id: "ui-motion-curves")
+      mode.refresh
+      driver.refresh.find(test_id: "curve-editor").size.should eq(1)
+      driver.click(test_id: "ui-motion-key:rotation")
+      mode.refresh
+      doc.tree["root"]["motion"]["tracks"]["rotation"].as_a.size.should eq(2)
+      driver.click(test_id: "ui-reset:key-value")
+      mode.refresh
+      doc.tree["root"]["motion"]["tracks"]["rotation"][0]["value"].as_f.should eq(0.0)
+      mode.history(true)
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["motion"].should eq(clip)
+      driver.click(test_id: "ui-motion-remove")
+      mode.refresh
+      doc.tree["root"]["motion"]?.should be_nil
+      mode.history(true)
+      mode.save
+      JSON.parse(File.read(session.document(ref).path))["root"]["motion"].should eq(clip)
+    end
+  end
+end

@@ -795,6 +795,19 @@ before adding assets because creation refreshes the project.
   requires at least one example record. Changes stay in the editor. In
   Test, navigate through the grid with the arrows or activate a tile.
   **Next UI screen** cycles through the project's screens.
+- Select a widget and open **Motion** (or run **Toggle widget animation**).
+  Start with Fade, Rise, Slide or Pop. Scrub the ruler in **Keys** and use
+  **Add key** to key a property at that time. A new track starts with two
+  keys. Drag keys horizontally to retime them. Switch to **Curves** to
+  adjust values, interpolation and tangent handles. Select one key to enter
+  exact seconds and values in the inspector. The two views share
+  selection and time. Changes go through the screen's undo history.
+  Mute, solo and lock are local to the selected widget's editing session.
+  **Remove** clears its animation.
+- Choose a Motion trigger in the inspector. **Animate on flag** lists
+  boolean model fields. In **Test**, trigger the actual animation through
+  input or sample values. **Review → Reduce motion** jumps to the target.
+  Scrubbing in Edit leaves bindings, samples and saved layout untouched.
 - In **Review**, cycle **Sample data** through the project's named scenarios.
   Compare starts linked to the primary sample, including manual edits.
   Cycle the second view's **Linked** button to compare a different scenario.

@@ -17,6 +17,24 @@ module Garnet::Editor
     alias L = Garnet::Layout
     alias A = Garnet::Animation
     alias TL = Garnet::UI::Timeline
+    TIMELINE_PALETTE = TL::Palette.new(
+      background: Garnet::Color.hex(0x1b1f25),
+      row: Garnet::Color.hex(0x232830),
+      row_alternate: Garnet::Color.hex(0x1f242b),
+      group_row: Garnet::Color.hex(0x292f39),
+      active_row: Garnet::Color.hex(0x313844),
+      grid_minor: Garnet::Color.hex(0x272c34),
+      grid_major: Garnet::Color.hex(0x39404b),
+      text: Garnet::Color.hex(0xfbf8f2),
+      dim_text: Garnet::Color.hex(0x9ca5b4),
+      item: Garnet::Color.hex(0xd6dbe4),
+      marker: Garnet::Color.hex(0xf6b47c),
+      selected: Garnet::Color.hex(0xf6b47c),
+      playhead: Garnet::Color.hex(0xf57c73),
+      toggle_on: Garnet::Color.hex(0x795c4d),
+      toggle_off: Garnet::Color.hex(0x2a3038),
+    )
+
     alias UG = Garnet::UIGraph
     alias Entity = Garnet::Entity
 
