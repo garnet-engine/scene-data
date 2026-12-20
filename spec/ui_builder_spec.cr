@@ -2382,3 +2382,54 @@ describe "UI command inspector" do
     end
   end
 end
+
+describe "Workshop staged settings" do
+  it "traces Apply and Cancel on a private draft and resets it on leaving Test" do
+    form = Garnet::UI::Declarative::FormDefinition.new([
+      Garnet::UI::Declarative::WidgetProperty.boolean("audio", true),
+      Garnet::UI::Declarative::WidgetProperty.text("profile", "Koa"),
+      Garnet::UI::Declarative::WidgetProperty.choice("mode", "Window", %w[Window Full]),
+    ]) { |values| "Choose a name" if values["profile"].as_s.blank? }
+    Garnet::UI::Declarative::ModelSchema.register("studio.settings", {} of String => String, form: form)
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"studio.settings","root":{"id":"screen","type":"column","style":{"width":320,"height":300},"children":[
+          {"id":"audio","type":"checkbox","bind":"audio","text":"Music","style":{"height":40}},
+          {"id":"apply","type":"button","text":"Apply","action":"Apply","bind_enabled":"form.can_apply","style":{"height":40}},
+          {"id":"cancel","type":"button","text":"Cancel","action":"Cancel","style":{"height":40}},
+          {"id":"error","type":"label","bind":"form.error","style":{"height":40}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      %w[test trace].each { |id| driver.click(test_id: "ui-#{id}"); mode.refresh }
+      preview = mode.canvas.preview_data || fail("Missing form preview")
+      flags = preview.model.flags
+      flags["audio"].read.should be_true
+      flags["form.can_apply"].read.should be_false
+      click_preview_widget(driver, mode, "audio")
+      flags["form.can_apply"].read.should be_true
+      click_preview_widget(driver, mode, "cancel")
+      flags["audio"].read.should be_true
+      click_preview_widget(driver, mode, "audio")
+      preview.values["profile"].write(" ")
+      flags["form.can_apply"].read.should be_false
+      preview.values["form.error"].read.should eq("Choose a name")
+      preview.values["profile"].write("Bram")
+      click_preview_widget(driver, mode, "apply")
+      flags["form.dirty"].read.should be_false
+      flags["audio"].read.should be_false
+      trace = mode.canvas.trace || fail("Expected form trace")
+      trace.samples.flat_map(&.actions).should eq(["Cancel", "Apply"])
+      trace.samples.any?(&.changes.has_key?("audio")).should be_true
+      trace.samples.to_s.should_not contain("Bram")
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      fresh = mode.canvas.preview_data || fail("Missing design preview")
+      fresh.model.flags["audio"].read.should be_true
+      doc.revision.should eq(revision)
+      schema = Garnet::Editor::UIDocumentType.new("ui").document_schema(Garnet::SceneData::Registry.new)
+      schema["x-models"]["studio.settings"]["form"]["mode"]["enum"].as_a.map(&.as_s).should eq(%w[Window Full])
+    end
+  end
+end

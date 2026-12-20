@@ -73,6 +73,7 @@ module Garnet::Editor
     # trace receivers and never reach into the game's handler registry.
     def preview_document(root, ctx)
       if schema = @schema
+        schema.form.try { |form| bind_form(form, ctx, root.id) }
         # A named screen still needs targets for authored fallback captions
         # when no scenario is selected. Resolve them after locale expansion.
         @captions.each do |caption|
@@ -82,6 +83,7 @@ module Garnet::Editor
         end
         @model.commands.concat(schema.commands)
         schema.definitions.values.map(&.destination).uniq!.each do |destination|
+          next if @model.handler(destination)
           @model.handle(destination) do |event|
             item = event.item_id.try { |id| " [#{id}]" }
             ctx.on_action.try(&.call("#{event.action} → #{event.destination}#{item} #{event.arguments.to_json}"))
@@ -101,6 +103,22 @@ module Garnet::Editor
         end
       end
       U::Declarative::Document.new(U::Declarative::NodeSpec.from_any(tree))
+    end
+
+    # Each preview, including each comparison device, gets a separate
+    # in-memory snapshot. Do not feed user-entered values into the trace.
+    private def bind_form(form, ctx, id)
+      initial = U::Declarative::FormDefinition::Values.new
+      @samples.each do |key, sample|
+        if value = form.sample(key, sample)
+          initial[key] = value
+        end
+      rescue error : ArgumentError
+        @issues << {id, error.message || "Invalid sample for #{key}"}
+      end
+      session = form.bind(ctx, initial) { nil }
+      session.on_change = ->(key : String) { @trace.try(&.changed(key, "Changed")); nil }
+      session.on_action = ctx.on_action
     end
 
     private def register(spec, key, kind)

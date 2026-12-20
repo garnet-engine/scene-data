@@ -57,7 +57,8 @@ module Garnet::Editor
         definitions = model.definitions.transform_values do |command|
           {destination: command.destination, arguments: command.arguments.to_h { |field| {field.key, field.schema} }}
         end
-        {model.name, {fields: model.fields, commands: model.commands, definitions: definitions, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
+        form = model.form.try(&.fields.to_h { |field| {field.key, field.schema} })
+        {model.name, {fields: model.fields, form: form, commands: model.commands, definitions: definitions, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
       end
       widgets = UI::Declarative::Catalog::ENTRIES.transform_values do |item|
         {group: item.group, fields: item.fields, container: item.container,

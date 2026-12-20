@@ -36,6 +36,13 @@ module Garnet::Editor
     end
 
     private def sample_editor(key, test)
+      if form = @canvas.preview_data.try(&.schema.try(&.form))
+        return if U::Declarative::FormDefinition::STATUS.has_key?(key)
+        if field = form.fields.find(&.key.==(key))
+          form_sample(form, field, test)
+          return
+        end
+      end
       case @canvas.preview_data.try(&.kinds[key]?)
       when "collection"
         collection_samples(key) if test == "sample"
@@ -60,6 +67,18 @@ module Garnet::Editor
       else
         field("Sample", @samples[key]?, test) do |value|
           value.empty? ? @samples.delete(key) : (@samples[key] = value)
+        end
+      end
+    end
+
+    private def form_sample(form, field, test)
+      key = field.key
+      sample = @samples[key]?.try { |text| form.sample(key, text) }
+      typed_field(field, sample, test) do |value|
+        if value
+          @samples[key] = field.kind.choice? ? field.choices.index!(value.as_s).to_s : value.to_s
+        else
+          @samples.delete(key)
         end
       end
     end
@@ -142,6 +161,9 @@ module Garnet::Editor
         sources = sources.merge(fields)
       end
       names = sources.select { |_, type| allowed.includes?(type) }.keys
+      if key == "bind" && data.schema.try(&.form) && kind.in?("text_field", "checkbox", "switch")
+        names.reject! { |name| U::Declarative::FormDefinition::STATUS.has_key?(name) }
+      end
       return if names.empty? && !node[key]?
       binding_choices(node, key, names)
       return unless current = node[key]?.try(&.as_s)

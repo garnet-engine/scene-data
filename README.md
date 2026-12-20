@@ -833,6 +833,18 @@ before adding assets because creation refreshes the project.
   world panels. It cannot purchase items or modify the running game.
   Agents can read each model's `definitions` in `x-models` for the destination
   and argument schemas, then set `action` and `arguments` in one `update_node`.
+- For settings, register a model with a `FormDefinition` as in the UI
+  shard's `examples/settings_form.cr`. Open `examples/settings.ui.json`
+  in a project with that registration. Use **Bindings** to edit typed
+  samples or choose a scenario. Bind the Apply button's enabled state to
+  `form.can_apply` and a label to `form.error`. The form status fields are
+  read-only. Agents can inspect field defaults, ranges and options under
+  each model's `form` in `x-models`.
+  In **Test**, Apply accepts a valid draft for that preview and Cancel
+  restores its last accepted values. Each device keeps its own copy.
+  Leaving Test discards edits. **Trace** records which fields changed
+  and which actions ran without including entered values. The game's
+  save handler never runs in Workshop.
 - For a structured inventory, choose a project model with a collection.
   Add **Content → Collection**, select its source in Content and set
   Columns, Row height and Sort by. Edit the child layers as a repeating
