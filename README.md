@@ -938,6 +938,21 @@ before adding assets because creation refreshes the project.
   **Rotate** turns the primary device clockwise. **DPI** changes its density
   from 1× to 3×. Choose **Match primary size** in the comparison language
   menu to use the same dimensions, density, orientation and safe area.
+- In Edit mode, open **Review → Baselines**. Choose the primary or comparison
+  preview and **Save baseline**. Change a layout, reload a translation or
+  edit a theme and compare **Saved** and **Current** in the Inspector.
+  Select an added or changed widget to frame it. For nested components the
+  row shows the full widget ID and selects the owning instance. Removed
+  widgets have no jump target. **Update baseline** asks before replacing
+  the saved result and checks for external changes.
+- Baselines are local JSON files under `.garnet/ui-baselines/`. Each
+  screen, component, device, language, direction, page and named scenario
+  uses its own reference. Safe bounds, text settings and forced interaction
+  states also distinguish previews. Manual sample changes are compared
+  against the current scenario. Saving a baseline leaves asset history
+  untouched. The comparison covers visible named widgets, their clipped
+  bounds, captions, solid colors, radius, opacity, enabled state and
+  accessibility metadata. Check artwork and rendering effects separately.
 - Enable **Safe area** and open **Insets** to replace the example values
   with measured left, top, right and bottom distances in physical pixels
   for the displayed orientation. **Apply** or Enter updates all four edges.

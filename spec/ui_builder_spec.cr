@@ -63,6 +63,114 @@ describe Garnet::Editor::UIDocument do
 end
 
 describe Garnet::Editor::UIBuilder do
+  it "compares saved review baselines independently by device and language and frames a changed instance" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      catalog = File.join(dir, "fr.json")
+      File.write(catalog, %({"start":"Jouer"}))
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{"menu":{"root":{"id":"base","type":"column","children":[
+          {"id":"play","type":"button","text":"Play","locale_key":"start","style":{"width":180,"height":48}}]}}},
+         "root":{"type":"column","id":"screen","children":[{"id":"card","type":"instance","component":"menu"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      revision = doc.revision
+      mode.context.commands.run("ui.reload_locales", "ui")
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      click.call("review")
+      driver.refresh.find(test_id: "ui-baselines").size.should eq(1)
+      %w[compare baselines baseline-save baseline-other baseline-save compare-locale compare-locale:fr baseline-save].each { |key| click.call(key) }
+      files = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json"))
+      files.size.should eq(3)
+      File.write(catalog, %({"start":"Démarrer"}))
+      click.call("reload-locales")
+      change = "baseline-change:card/play"
+      label = driver.refresh.accessibility.find!(&.test_id.==("ui-#{change}")).label
+      label.to_s.should contain("Jouer")
+      label.to_s.should contain("Démarrer")
+      click.call(change)
+      mode.selected.should eq("card")
+      click.call("baseline-primary")
+      driver.refresh.find(test_id: "ui-baseline-match").size.should eq(1)
+      click.call("baseline-other")
+      click.call("baseline-update")
+      click.call("baseline-cancel")
+      driver.refresh.find(test_id: "ui-#{change}").size.should eq(1)
+      click.call("baseline-update")
+      click.call("baseline-confirm")
+      driver.refresh.find(test_id: "ui-baseline-match").size.should eq(1)
+      click.call("expand")
+      driver.refresh.find(test_id: "ui-baseline-save").size.should eq(1)
+      click.call("expand")
+      driver.refresh.find(test_id: "ui-baseline-match").size.should eq(1)
+      doc.revision.should eq(revision)
+      doc.tree.should eq(screen)
+    end
+  end
+
+  it "reports review baseline geometry, paint, additions and removals and protects an unreadable file" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"type":"column","id":"menu","children":[
+          {"id":"play","type":"button","text":"Play","style":{"width":100,"height":48,"background":"#123456"}},
+          {"id":"old","type":"label","text":"Old"}]}}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      click.call("review")
+      driver.refresh.find(test_id: "ui-baselines").size.should eq(1)
+      %w[baselines baseline-save].each { |key| click.call(key) }
+      children = screen["root"]["children"].as_a
+      children[0]["style"].as_h.merge!(JSON.parse(%({"width":150,"background":"#654321"})).as_h)
+      children[1].as_h["id"] = JSON::Any.new("new")
+      replace.call
+      find = ->(id : String) { driver.refresh.accessibility.find!(&.test_id.==("ui-baseline-change:#{id}")) }
+      find.call("play").label.to_s.should contain("Width")
+      find.call("play").label.to_s.should contain("#654321")
+      before = driver.refresh.accessibility.find!(&.test_id.==("ui-baseline-before:play:Background"))
+      after = driver.refresh.accessibility.find!(&.test_id.==("ui-baseline-after:play:Background"))
+      before.label.should eq("#123456")
+      after.label.should eq("#654321")
+      before.bounds.width.should be > 0
+      (before.bounds.x + before.bounds.width).should be <= after.bounds.x
+      find.call("old").enabled.should be_false
+      find.call("new").label.to_s.should contain("Added")
+      mode.history(true)
+      mode.refresh
+      driver.refresh.find(test_id: "ui-baseline-match").size.should eq(1)
+      click.call("test")
+      driver.refresh.find(test_id: "ui-baseline-match").should be_empty
+      file = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json")).first
+      File.write(file, "{broken")
+      click.call("test")
+      driver.refresh.find(test_id: "ui-baseline-error").size.should eq(1)
+      driver.refresh.find(test_id: "ui-baseline-save").should be_empty
+      File.read(file).should eq("{broken")
+    end
+  end
+
+  it "rejects a stale review baseline replacement after a concurrent file change" do
+    design_screen do |driver, mode, _|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review baselines baseline-save].each { |key| click.call(key) }
+      file = Dir.glob(File.join(project.root, ".garnet", "ui-baselines", "*.json")).first
+      click.call("add:button")
+      click.call("baseline-update")
+      external = File.read(file) + "\n"
+      File.write(file, external)
+      click.call("baseline-confirm")
+      File.read(file).should eq(external)
+      driver.refresh.find(test_id: "ui-baseline-confirm").should be_empty
+      driver.refresh.find(test_id: "ui-baseline-update").size.should eq(1)
+    end
+  end
+
   it "saves pending inspector edits and preserves units on a single-axis resize" do
     builder_project do |ws, session, mode|
       driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 820_f32)

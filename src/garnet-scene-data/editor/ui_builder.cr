@@ -522,6 +522,7 @@ require "./ui_inspector"
 require "./ui_components"
 
 require "./ui_audit"
+require "./ui_baselines"
 require "./ui_locales"
 require "./ui_styles"
 require "./ui_routes"
