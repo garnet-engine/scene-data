@@ -507,6 +507,70 @@ private def design_screen(&)
 end
 
 describe "Workshop UI authoring" do
+  it "edits typed project widget properties, rejects invalid values and reloads the saved preview" do
+    properties = [
+      Garnet::UI::Declarative::WidgetProperty.number("fraction", 0.5, minimum: 0, maximum: 1, label: "Fill"),
+      Garnet::UI::Declarative::WidgetProperty.integer("segments", 6, minimum: 1, maximum: 32),
+      Garnet::UI::Declarative::WidgetProperty.choice("origin", "top", %w[top left]),
+      Garnet::UI::Declarative::WidgetProperty.boolean("clockwise", true),
+      Garnet::UI::Declarative::WidgetProperty.text("caption", "Mana"),
+    ]
+    Garnet::UI::Declarative::Catalog.register("test_meter", properties: properties) do |spec, ctx|
+      meter = Garnet::UI::Widgets.panel(spec.style.to_ui_style(ctx.theme))
+      meter << Garnet::UI::Amount.new(spec.number("fraction"))
+      meter
+    end
+    design_screen do |driver, mode, doc|
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      set = ->(key : String, value : String) {
+        driver.click(test_id: "ui-field:property:#{key}")
+        driver.router.text_command(:select_all)
+        driver.type(value)
+        driver.press(:enter)
+        mode.refresh
+      }
+      %w[group:Project add:test_meter].each { |key| click.call(key) }
+      widget = -> { doc.tree["root"]["children"][0] }
+      amount = -> {
+        frame = mode.canvas.frame || fail("Missing preview")
+        frame.elements.find!(&.[1].==("test_meter"))[0][Garnet::UI::Amount].value
+      }
+      amount.call.should eq(0.5)
+      widget.call["fraction"]?.should be_nil
+      revision = doc.revision
+      set.call("fraction", "1.5")
+      doc.revision.should eq(revision)
+      amount.call.should eq(0.5)
+      set.call("fraction", "0.8")
+      amount.call.should eq(0.8_f32)
+      set.call("segments", "12")
+      set.call("caption", "Stamina")
+      click.call("property:origin:left")
+      click.call("property:clockwise")
+      widget.call["clockwise"].as_bool.should be_false
+      click.call("reset:property:clockwise")
+      widget.call["clockwise"]?.should be_nil
+      mode.history(true)
+      mode.refresh
+      widget.call["clockwise"].as_bool.should be_false
+      driver.click(test_id: "ui-field:property:segments")
+      driver.router.text_command(:select_all)
+      driver.type("16")
+      mode.save
+      session = mode.context.session || fail("Missing session")
+      file = session.document(mode.active_reference || fail("Missing screen"))
+      saved = Garnet::UI::Declarative::Document.from_json(File.read(file.path))
+      attrs = saved.root.children.first.attributes
+      attrs["segments"].as_i.should eq(16)
+      attrs["fraction"].as_f.should eq(0.8)
+      attrs["origin"].as_s.should eq("left")
+      attrs["caption"].as_s.should eq("Stamina")
+      attrs["clockwise"].as_bool.should be_false
+      schema = Garnet::Editor::UIDocumentType.new("ui").document_schema(Garnet::SceneData::Registry.new)
+      schema["x-widgets"]["test_meter"]["properties"]["fraction"]["maximum"].as_f.should eq(1)
+    end
+  end
+
   it "uses catalog controls, types numeric settings and isolates preview samples" do
     design_screen do |driver, mode, doc|
       driver.click(test_id: "ui-add:slider")

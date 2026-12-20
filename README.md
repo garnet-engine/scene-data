@@ -805,6 +805,17 @@ before adding assets because creation refreshes the project.
   Mark a row, column, panel or scroll view as a **Content slot**. Copy a
   layer and use **Paste content** on a linked instance to replace that
   slot's children. Restore brings back the source content.
+- Register custom controls with `Garnet::UI::Declarative::Catalog.register`
+  in both Workshop and game startup. Add a control from **Widgets → Project**.
+  Its **Content** section uses the registered `properties:` definitions
+  for numeric fields, text, toggles and choices. The reset arrow removes
+  an override and restores its declared default. Invalid input leaves the
+  document and preview unchanged. The UI shard's `examples/radial_meter.cr`
+  demonstrates the registration and drawing code.
+- Agents can inspect `x-widgets` in `get_document_schema`. Each widget's
+  `properties` map describes project fields with their JSON type, title,
+  default, optional minimum and maximum, and allowed choices. Send typed
+  values to `update_node` and use null to remove an override.
 - Under **Bindings**, choose a registered project model or leave the
   screen on **Inferred** to discover names from its widgets. Type a
   filter and press Enter to narrow the field and command choices. Reuse

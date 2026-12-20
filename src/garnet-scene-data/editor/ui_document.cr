@@ -55,10 +55,14 @@ module Garnet::Editor
       models = UI::Declarative::ModelSchema.all.to_h do |model|
         {model.name, {fields: model.fields, commands: model.commands, scenarios: model.scenarios.keys, collections: model.collections.transform_values(&.fields)}}
       end
+      widgets = UI::Declarative::Catalog::ENTRIES.transform_values do |item|
+        {group: item.group, fields: item.fields, container: item.container,
+         properties: item.properties.to_h { |property| {property.key, property.schema} }}
+      end
       JSON.parse({type: "object", required: %w[schema root], definitions: {node: node, component: component},
                   properties: {schema: {const: UI::Declarative::SCHEMA}, model: {type: "string"}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
                   "x-models": models,
-                  "x-widgets": UI::Declarative::Catalog::ENTRIES.transform_values { |item| {group: item.group, fields: item.fields, container: item.container} }}.to_json)
+                  "x-widgets": widgets}.to_json)
     end
 
     def operations_schema(registry : SceneData::Registry) : JSON::Any
