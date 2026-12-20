@@ -162,9 +162,21 @@ module Garnet::Editor
       edit({op: "update_node", id: node["id"], values: {key => value}})
     end
 
+    private def warning_color(node, key)
+      apply = ->(text : String) { update(node, key, text.strip.presence); nil }
+      reset = H.icon_button(Icons::RESET, "Reset warning color to destructive", variant: :quiet,
+        size: 18_f32, enabled: node.as_h.has_key?(key), test_id: "ui-reset:#{key}") { apply.call("") }
+      field("Warning color", node[key]? || "destructive", key, reset: reset, &apply)
+      tokens(key, apply) if @tokens == key
+    end
+
     private def property_editor(node, key)
       label = key.tr("_", " ").capitalize
       case key
+      when "warning_below_percent"
+        field("Warn below (%)", node[key]?, key) { |text| update(node, key, text.presence.try(&.to_f)) }
+      when "warning_color"
+        warning_color(node, key)
       when "value", "divisor", "step", "minimum", "maximum", "row_height", "transition_ms"
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_f)) }
       when "slice", "selected", "columns"
