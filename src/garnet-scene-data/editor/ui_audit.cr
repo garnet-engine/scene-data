@@ -235,6 +235,7 @@ module Garnet::Editor
       @review_panel << button("Reduce motion", "motion", @canvas.reduced_motion?) { @canvas.reduced_motion = !@canvas.reduced_motion? }
       scenario_controls
       locale_controls
+      baseline_controls
       @review_panel << button("Issues (#{issue_count})", "issues", @sections.includes?("Issues")) do
         @sections.delete("Issues") unless @sections.add?("Issues")
         @seen = nil
@@ -261,6 +262,7 @@ module Garnet::Editor
 
     private def review_issues
       return unless @review
+      review_baselines
       section("Issues") do
         panel << H.text_label(context.font, "No issues detected", muted: true) if issue_count.zero?
         issue_pages
