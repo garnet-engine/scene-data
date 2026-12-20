@@ -10,7 +10,11 @@ module Garnet::Editor
       panel << H.library_heading(context.font, text)
     end
 
-    private def toolbar(file)
+    private def toolbar(file, screen, revision)
+      @flow_open = false unless screen
+      @canvas_pair.try { |pair| pair << pair[U::Style].with_display(!@flow_open) }
+      @flow_panel << @flow_panel[U::Style].with_display(@flow_open)
+      return flow_tools(screen, revision) if @flow_open && screen
       DEVICES.each_key do |name|
         @tools << button(name, "device:#{name}", @device == name) do
           @device = name
@@ -24,6 +28,7 @@ module Garnet::Editor
       @tools << H.icon_button(Icons::FIT_SEL, "Frame selected widget", variant: :quiet, test_id: "ui-frame") { @canvas.frame_selection }
       @tools << H.divider
       @tools << button("Guides", "guides", @canvas.guides?) { @canvas.toggle_guides }
+      @tools << button("Flow", "flow", enabled: !!screen && !@canvas.testing?) { toggle_flow }
       @tools << button("Motion", "motion", @motion_open, enabled: !!file && !@canvas.testing?) { toggle_motion }
       @tools << button("Review", "review", @review) { @review = !@review; @seen = nil }
       @tools << button(@canvas.testing? ? "Edit" : "Test", "test", @canvas.testing?, :primary, !!file) { @canvas.toggle_test }
@@ -34,7 +39,9 @@ module Garnet::Editor
       dimensions = preview_dimensions.join(" × ")
       dimensions += "  ·  #{@compare}" if @compare
       @footer << H.text_label(font, dimensions, muted: true)
-      hint = if @canvas.testing?
+      hint = if @flow_open
+               "Drag to connect · Double-click to edit"
+             elsif @canvas.testing?
                @canvas.action.try { |id| "Action · #{id}" } || "Click the canvas to test navigation"
              elsif file
                "Alt-drag to pan · Drag handles to resize"
@@ -222,7 +229,8 @@ module Garnet::Editor
                     children: [{id: "item_title", type: "label", bind: "item.name", style: {padding: 8}}]}.to_json)
       when "list"
         JSON.parse({id: kind, type: kind, items: ["First", "Second", "Third"], row_height: 28, style: {height: 140}}.to_json)
-      when "tabs", "stack"
+      when "stack" then menu_template
+      when "tabs"
         pages = %w[first second].map { |id| {id: id, type: "column", style: {padding: 6, gap: 4}} }
         JSON.parse({id: kind, type: kind, options: ["First", "Second"], children: pages, style: {height: 180}}.to_json)
       else

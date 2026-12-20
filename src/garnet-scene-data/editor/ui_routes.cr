@@ -64,3 +64,41 @@ module Garnet::Editor
     end
   end
 end
+
+module Garnet::Editor
+  class UICanvas
+    private alias PageStep = Tuple(U::Declarative::ScreenStack, String)
+    @page_paths = {} of String => Array(PageStep)
+
+    # Resolve through the instantiated hierarchy, including nested stacks.
+    # Tests always mount a fresh tree at the authored entry page.
+    private def index_pages(node, path = [] of PageStep) : Nil
+      if !path.empty? && (name = node[Garnet::Name]?)
+        @page_paths[name.value] = path
+      end
+      stack = node[U::Declarative::Navigation]?.try(&.stack)
+      node.children.each do |child|
+        if stack && (page = child[Garnet::Name]?)
+          index_pages(child, path + [{stack, page.value}])
+        else
+          index_pages(child, path)
+        end
+      end
+    end
+
+    def reveal_page(id)
+      return if testing? || !id
+      path = @page_paths[id]? || return
+      changed = false
+      path.each do |stack, page|
+        next if stack.current == page
+        while stack.back
+          break if stack.current == page
+        end
+        stack.push(page) unless stack.current == page
+        changed = true
+      end
+      layout if changed
+    end
+  end
+end

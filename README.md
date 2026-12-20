@@ -821,6 +821,19 @@ before adding assets because creation refreshes the project.
   to an action or stack destination, then inspect its links in Screen flow.
   Click the canvas in Test, use Tab or arrows and activate with Enter or
   Space. The footer reports actions without calling gameplay handlers.
+- **Flow** (`ui.flow`) shows the selected screen’s navigation stacks. If
+  there is no stack, select a container and choose **+ Menu** to insert
+  a working example with settings and a dialog. Choose a stack in the
+  toolbar. Drag a button output to a page’s Open input or to Back to
+  return to the previous page. Select a connection to inspect its button.
+  Double-click a page to edit it on the canvas. **Set Start** chooses the
+  first non-modal page shown in Test and at runtime. Selecting a hidden
+  widget in Edit reveals its page without changing that entry point.
+  Dragging nodes stores `flow_position` on pages and on the stack for
+  Back. **Arrange** resets these positions. Connections edit the existing
+  `navigate` fields and share document undo with layout edits. Renaming
+  or deleting widgets updates navigation and focus links. Save checks
+  resolved destinations, entry pages and incompatible dialog links.
 - Review cycles a second read-only device beside the working canvas with
   Compare. Rotate and the 1× to 3× density setting apply to the primary
   viewport. Safe area uses illustrative insets, Long text expands authored

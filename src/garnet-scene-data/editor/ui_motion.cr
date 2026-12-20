@@ -69,6 +69,7 @@ module Garnet::Editor
     @motion_view : (MT::TimelineView | MT::CurveEditor)?
 
     private def toggle_motion
+      @flow_open = false
       @motion_open = !@motion_open
       @seen = nil
     end

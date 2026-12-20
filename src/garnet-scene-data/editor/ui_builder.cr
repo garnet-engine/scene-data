@@ -55,6 +55,7 @@ module Garnet::Editor
           context.switch_mode("ui") if open_asset(ref)
         end
       end
+      context.commands.register("ui.flow", "Toggle screen flow", category: "UI Builder", mode: "ui") { toggle_flow }
       context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
@@ -76,7 +77,9 @@ module Garnet::Editor
       pair << @canvas.entity
       @comparison.entity << @comparison.entity[U::Style].with_display(!!@compare)
       pair << @comparison.entity
+      @canvas_pair = pair
       center << pair
+      center << @flow_panel
       center << @motion_panel
       center << @footer
       panels = [
@@ -138,6 +141,8 @@ module Garnet::Editor
       entry = session.database.entry?(reference) || return false
       return false unless entry.kind.in?("ui", "theme")
       file = session.document(entry.reference)
+      @flow_open = false
+      @flow_id = nil
       @component = nil
       @active_reference = file.reference
       @selected = file.document.tree["root"]?.try(&.["id"].as_s)
@@ -339,6 +344,7 @@ module Garnet::Editor
       session = context.session
       database = session.try(&.database)
       choose_asset(session)
+      sync_flow_selection
       @canvas.advance
       advance_motion
       file = current
@@ -363,8 +369,10 @@ module Garnet::Editor
         @environment = env
         @revision = doc.try(&.revision)
       end
+      @canvas.reveal_page(@selected)
+      @comparison.reveal_page(@selected)
       refresh_library(database, screen, file)
-      toolbar(file)
+      toolbar(file, screen, {doc.try(&.object_id), doc.try(&.revision), @component})
       review_controls
       @motion_inspector = @motion_inspected = nil
       if screen && data
@@ -468,6 +476,7 @@ require "./ui_components"
 require "./ui_audit"
 require "./ui_styles"
 require "./ui_routes"
+require "./ui_flow"
 
 require "./ui_bindings"
 

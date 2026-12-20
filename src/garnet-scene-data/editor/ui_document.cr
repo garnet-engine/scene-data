@@ -96,10 +96,32 @@ module Garnet::Editor
 
     def validate : Nil
       check(@data)
-      return unless kind == "ui" && @data["model"]?
-      UI::Declarative::Document.from_any(@data).validate_bindings!
+      return unless kind == "ui"
+      document = UI::Declarative::Document.from_any(@data)
+      validate_navigation(document.root)
+      document.validate_bindings! if @data["model"]?
     rescue error : ArgumentError
-      raise SceneData::Error.new(error.message || "Invalid UI binding", code: "invalid_value")
+      raise SceneData::Error.new(error.message || "Invalid UI document", code: "invalid_value")
+    end
+
+    # Validate resolved components and slots. A nested stack owns its own
+    # buttons, even when it is itself a page in the surrounding stack.
+    private def validate_navigation(node, pages = {} of String => Bool, source = "") : Nil
+      if node.type == "stack"
+        pages = node.children.to_h { |page| {page.id, page.flag?("modal")} }
+        raise ArgumentError.new("Page ID 'back' is reserved for navigation") if pages.has_key?("back")
+        initial = node.attributes["start"]?.try(&.as_s) || node.children.first.id
+        raise ArgumentError.new("Choose a non-modal start page for #{node.id}") unless pages[initial]? == false
+        node.children.each { |page| validate_navigation(page, pages, page.id) }
+        return
+      end
+      if !pages.empty? && (target = node.attributes["navigate"]?.try(&.as_s)) && target != "back"
+        raise ArgumentError.new("Unknown destination '#{target}' on #{node.id}") unless pages.has_key?(target)
+        if source == target || (pages[source] && pages[target])
+          raise ArgumentError.new("Invalid navigation from #{source} to #{target} on #{node.id}")
+        end
+      end
+      node.children.each { |child| validate_navigation(child, pages, source) }
     end
 
     def metadata : Hash(String, JSON::Any)
@@ -318,6 +340,27 @@ module Garnet::Editor
       UIDocument.find(root, id) || raise ArgumentError.new("Missing widget #{id}")
     end
 
+    # Structural edits already operate on a private draft. Repair references
+    # there so undo restores names, focus links and routes together.
+    private def relink(root, ids, replacement = nil)
+      UIDocument.walk(root) do |node, _|
+        if (target = node["navigate"]?) && target != "back" && ids.includes?(target.as_s)
+          patch(node, "navigate", replacement || JSON::Any.new(nil))
+        end
+        if node["type"]? == "stack" && (start = node["start"]?) && ids.includes?(start.as_s)
+          first = node["children"].as_a.find { |page| page["modal"]? != true }
+          patch(node, "start", replacement || first.try(&.["id"]) || JSON::Any.new(nil))
+        end
+        node["focus"]?.try { |focus| relink_focus(focus, ids, replacement) }
+      end
+    end
+
+    private def relink_focus(focus, ids, replacement)
+      focus.as_h.keys.each do |direction|
+        patch(focus, direction, replacement || JSON::Any.new(nil)) if ids.includes?(focus[direction].as_s)
+      end
+    end
+
     private def edit_screen(data, op)
       root = data["root"]
       case action = op["op"].as_s
@@ -325,12 +368,15 @@ module Garnet::Editor
         op["value"].as_s unless op["value"].raw.nil?
         patch(data, action.lchop("set_"), op["value"])
       when "update_node", "set_style"
-        node = lookup(root, op["id"].as_s)
-        target = action == "set_style" ? (node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)) : node
-        op["values"].as_h.each { |key, value| patch(target, key, value) }
+        update_widget(root, action, op)
       when "add_node", "move_node", "remove_node"
         node = action == "add_node" ? op["node"].clone : detach(root, op["id"].as_s)
-        return if action == "remove_node"
+        if action == "remove_node"
+          ids = Set(String).new
+          UIDocument.walk(node) { |child, _| ids << child["id"].as_s }
+          relink(root, ids)
+          return
+        end
         # Looking up the destination after removal makes cycles impossible.
         parent = lookup(root, op["parent"].as_s)
         raise ArgumentError.new("Select a container") unless UI::Declarative::Catalog.lookup(parent["type"].as_s).container
@@ -339,6 +385,15 @@ module Garnet::Editor
         raise ArgumentError.new("Invalid insertion index") unless (0..children.size).includes?(index)
         children.insert(index, node)
       else raise ArgumentError.new("Unknown UI operation")
+      end
+    end
+
+    private def update_widget(root, action, op)
+      node = lookup(root, op["id"].as_s)
+      target = action == "set_style" ? (node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)) : node
+      op["values"].as_h.each { |key, value| patch(target, key, value) }
+      if action == "update_node" && (name = op["values"]["id"]?)
+        relink(root, Set{op["id"].as_s}, name)
       end
     end
 
