@@ -833,6 +833,12 @@ before adding assets because creation refreshes the project.
   world panels. It cannot purchase items or modify the running game.
   Agents can read each model's `definitions` in `x-models` for the destination
   and argument schemas, then set `action` and `arguments` in one `update_node`.
+- For a low-health warning, open the UI shard's `examples/health.ui.json`
+  and select the progress bar. Under **Content**, set **Warn below (%)**
+  and use the **Warning color** swatch to choose a theme token, or enter
+  a hex color. In **Test**, move the slider. The caption and fill use the
+  same HP value. The example changes color below 25% and restores the
+  normal fill at 25%. Reset the percentage to remove the warning.
 - For settings, register a model with a `FormDefinition` as in the UI
   shard's `examples/settings_form.cr`. Open `examples/settings.ui.json`
   in a project with that registration. Under **Review**, cycle **Sample

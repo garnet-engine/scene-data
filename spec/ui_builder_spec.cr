@@ -2383,6 +2383,47 @@ describe "UI command inspector" do
   end
 end
 
+describe "Workshop progress warnings" do
+  it "edits a percentage and color, rejects invalid thresholds and restores normal fill on reset" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(%({"schema":"garnet-ui-v1","root":{"id":"health","type":"progress","value":0.2,"style":{"width":240,"height":18,"foreground":"#00ff00"}}}))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      fill = -> {
+        driver.refresh
+        frame = mode.canvas.frame || fail("Missing preview")
+        frame.elements.find!(&.[1].==("health"))[0][Garnet::UI::Foreground].color
+      }
+      set = ->(key : String, text : String) {
+        driver.click(test_id: "ui-field:#{key}")
+        driver.router.text_command(:select_all)
+        driver.type(text)
+        driver.press(:enter)
+        mode.refresh
+      }
+      fill.call.should eq(Garnet::Color.hex(0x00ff00))
+      revision = doc.revision
+      set.call("warning_below_percent", "150")
+      doc.revision.should eq(revision)
+      set.call("warning_below_percent", "25")
+      doc.tree["root"]["warning_below_percent"].as_f.should eq(25)
+      set.call("warning_color", "#ff0000")
+      fill.call.should eq(Garnet::Color.hex(0xff0000))
+      driver.click(test_id: "ui-swatch:warning_color")
+      mode.refresh
+      driver.click(test_id: "ui-token:warning_color:primary")
+      mode.refresh
+      doc.tree["root"]["warning_color"].as_s.should eq("primary")
+      mode.history(true)
+      mode.refresh
+      fill.call.should eq(Garnet::Color.hex(0xff0000))
+      driver.click(test_id: "ui-reset:warning_below_percent")
+      mode.refresh
+      fill.call.should eq(Garnet::Color.hex(0x00ff00))
+    end
+  end
+end
+
 describe "Workshop staged settings" do
   it "shows the selected scenario in Bindings and restores it when an override is reset" do
     form = Garnet::UI::Declarative::FormDefinition.new([
