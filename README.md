@@ -821,6 +821,21 @@ before adding assets because creation refreshes the project.
   to an action or stack destination, then inspect its links in Screen flow.
   Click the canvas in Test, use Tab or arrows and activate with Enter or
   Space. The footer reports actions without calling gameplay handlers.
+- To review translations, put `<language-tag>.json` (flat or nested) or
+  `<language-tag>.po` in `locales/` under the project or its asset root.
+  Workshop checks the project folder first and reports duplicate tags.
+  Select a text widget and open **Translations** to search for a key and
+  apply it through document history. The source caption stays in the asset.
+- **Review → Language** uses the runtime message formatter on resolved
+  widgets. **Compare** can follow that language or use another one. Source
+  shows authored text. Fallback defaults to `en` if available, otherwise
+  the first tag alphabetically. Change it in Review. **Long text** expands
+  the translated copy. Use **Reload UI languages** after editing catalogs.
+  Language choices affect the preview only. Issues identify fallback use,
+  missing keys, invalid formats, missing glyphs and possible overflow.
+  When formatting fails (including a missing message argument), the affected
+  widget keeps its source text. Glyph diagnostics use Workshop's preview
+  fonts. Verify final fonts and layout on the target device.
 - **Test → Trace** opens a live inspector for the current screen. The
   command **Trace preview input** also starts Test from Edit. The latest
   64 samples group events, actions and sample writes by preview layout.

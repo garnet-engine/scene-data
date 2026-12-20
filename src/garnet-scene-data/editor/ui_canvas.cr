@@ -91,7 +91,7 @@ module Garnet::Editor
       @focus_map = !@focus_map
     end
 
-    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String)
+    def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String, catalogs : UILocales? = nil, locale : String? = nil)
       close
       @routes.clear
       @issues.clear
@@ -102,7 +102,8 @@ module Garnet::Editor
       @issues.concat(doc.binding_issues)
       # Keep invalid drafts inspectable. Only this isolated preview uses
       # synthetic targets, and the full contract is enforced on save.
-      root = expanded_text? ? expanded_root(doc.root) : doc.root
+      catalogs.try(&.errors.each { |message| @issues << {doc.root.id, message} })
+      root = expanded_text? || locale ? preview_root(doc.root, catalogs, locale) : doc.root
       doc = U::Declarative::Document.new(root)
       preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
       preview.collect(doc.root)
@@ -122,9 +123,11 @@ module Garnet::Editor
 
     # Templates have already resolved variants, slots and input substitutions.
     # Only the derived tree changes. IDs, binding keys and rich tags stay intact.
-    private def expanded_root(spec)
+    private def preview_root(spec, catalogs, locale)
       tree = JSON::Any.new(spec.attributes).clone
       UIDocument.walk(tree) do |node, _|
+        catalogs.try(&.translate(node, locale, @issues)) if locale
+        next unless expanded_text?
         %w[text markup tooltip empty_text loading_text error_text].each do |prop|
           if text = node[prop]?.try(&.as_s)
             node.as_h[prop] = JSON::Any.new(Localization.pseudo(text))

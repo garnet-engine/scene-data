@@ -995,3 +995,97 @@ describe Garnet::Editor::UITrace do
     end
   end
 end
+
+describe Garnet::Editor::UILocales do
+  it "compares real catalogs on resolved instances with independent language, fallback and expansion" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      File.write(File.join(dir, "en.json"), %({"battle":{"attack":"Strike","guard":"Guard"}}))
+      File.write(File.join(dir, "fr.po"), "msgid \"battle.attack\"\nmsgstr \"Frapper\"\n")
+      File.write(File.join(dir, "fr_CA.json"), %({"battle":{"guard":"Défendre"}}))
+      File.write(File.join(dir, "strings.meta.json"), %({"owner":"Designer"}))
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{"action":{"root":{"id":"base","type":"column","children":[
+          {"type":"label","id":"title","text":"Attack","locale_key":"battle.attack"},
+          {"type":"button","id":"block","text":"Block","locale_key":"battle.guard"}]}}},
+          "root":{"type":"column","id":"hud","children":[{"type":"instance","id":"card","component":"action"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      mode.context.commands.run("ui.reload_locales", "ui").should be_true
+      mode.refresh
+      driver.click(test_id: "ui-review")
+      mode.refresh
+      driver.click(test_id: "ui-compare")
+      mode.refresh
+      driver.click(test_id: "ui-locale")
+      driver.click(test_id: "ui-locale:en")
+      mode.refresh
+      driver.click(test_id: "ui-compare-locale")
+      driver.click(test_id: "ui-compare-locale:fr")
+      mode.refresh
+      caption = ->(canvas : Garnet::Editor::UICanvas, id : String) {
+        frame = canvas.frame || fail("Missing language preview")
+        frame.elements.find!(&.[1].==(id))[0][Garnet::UI::Caption].label.text
+      }
+      caption.call(mode.canvas, "card/title").should eq("Strike")
+      caption.call(mode.comparison, "card/title").should eq("Frapper")
+      caption.call(mode.comparison, "card/block").should eq("Guard")
+      mode.comparison.issues.should contain({"card/block", "fr · Fallback for battle.guard"})
+      driver.click(test_id: "ui-compare-locale")
+      driver.click(test_id: "ui-compare-locale:fr-ca")
+      mode.refresh
+      caption.call(mode.comparison, "card/block").should eq("Défendre")
+      caption.call(mode.comparison, "card/title").should eq("Frapper")
+      driver.click(test_id: "ui-expand")
+      mode.refresh
+      caption.call(mode.comparison, "card/title").should eq(Garnet::Localization.pseudo("Frapper"))
+      caption.call(mode.canvas, "card/title").should eq(Garnet::Localization.pseudo("Strike"))
+      doc.tree.should eq(screen)
+    end
+  end
+
+  it "preserves source text for broken messages and refreshes keys, glyphs and overflow after catalog edits" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      dir = File.join(project.asset_root, "locales")
+      Dir.mkdir_p(dir)
+      path = File.join(dir, "en.json")
+      File.write(path, %({"title":"Hello {name}"}))
+      File.write(File.join(dir, "fr.json"), "{")
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"type":"label","id":"label","locale_key":"title","text":"Source",
+          "style":{"width":80,"height":24,"font_size":16}}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.context.commands.run("ui.reload_locales", "ui")
+      mode.refresh
+      driver.click(test_id: "ui-review")
+      mode.refresh
+      driver.click(test_id: "ui-locale")
+      driver.click(test_id: "ui-locale:en")
+      mode.refresh
+      mode.canvas.issues.any? { |_, message| message.includes?("fr.json") }.should be_true
+      mode.canvas.issues.any? { |_, message| message.includes?("title") }.should be_true
+      frame = mode.canvas.frame || fail("Missing fallback preview")
+      frame.elements.find!(&.[1].==("label"))[0][Garnet::UI::Caption].label.text.should eq("Source")
+      File.write(path, {"title" => "This caption will overflow with a missing glyph \u{10FFFD}", "short" => "Yes"}.to_json)
+      File.delete(File.join(dir, "fr.json"))
+      driver.click(test_id: "ui-reload-locales")
+      mode.refresh
+      mode.canvas.issues.any? { |_, message| message.includes?("U+10FFFD") }.should be_true
+      mode.canvas.issues.should contain({"label", "Text may overflow"})
+      doc.tree.should eq(data)
+      driver.click(test_id: "ui-section:Translations")
+      mode.refresh
+      driver.click(test_id: "ui-locale-key:short")
+      mode.refresh
+      doc.tree["root"]["locale_key"].as_s.should eq("short")
+      mode.canvas.issues.any? { |_, message| message.includes?("glyph") }.should be_false
+      mode.history(true)
+      mode.refresh
+      doc.tree.should eq(data)
+    end
+  end
+end

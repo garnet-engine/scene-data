@@ -59,6 +59,7 @@ module Garnet::Editor
       context.commands.register("ui.flow", "Toggle screen flow", category: "UI Builder", mode: "ui") { toggle_flow }
       context.commands.register("ui.motion", "Toggle widget animation", category: "UI Builder", mode: "ui") { toggle_motion }
       context.commands.register("ui.next_screen", "Next UI screen", category: "UI Builder", mode: "ui") { next_screen }
+      context.commands.register("ui.reload_locales", "Reload UI languages", category: "UI Builder", mode: "ui") { reload_locales }
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
       context.commands.register("ui.theme", "New UI theme", category: "UI Builder", mode: "ui") { create("theme") }
@@ -117,6 +118,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      close_locale_menu
       flush_field
       @canvas.close
       @comparison.close
@@ -345,13 +347,14 @@ module Garnet::Editor
       session = context.session
       database = session.try(&.database)
       choose_asset(session)
+      sync_locales(database)
       sync_flow_selection
       @canvas.advance
       advance_motion
       file = current
       doc = file.try(&.document)
       synchronize_model(doc.as?(UIDocument).try(&.model_name))
-      env = {doc.try(&.object_id), database.try(&.object_id), @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      env = {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @density, @rotated, @canvas.safe_area?, @canvas.testing?, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
       stamp = {env, doc.try(&.revision)}.hash
       key = {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
       return if key == @seen
@@ -449,13 +452,13 @@ module Garnet::Editor
       preview_interaction(data)
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
-      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device)
+      @canvas.mount(data, theme, context, scenario_data(schema, @scenario).merge(@samples), @device, @catalogs, @locale)
       if other = @compare
         @comparison.safe_area = @canvas.safe_area?
         @comparison.expanded_text = @canvas.expanded_text?
         @comparison.reduced_motion = @canvas.reduced_motion?
         samples = @compare_scenario ? scenario_data(schema, @compare_scenario) : scenario_data(schema, @scenario).merge(@samples)
-        @comparison.mount(data, theme, context, samples, other)
+        @comparison.mount(data, theme, context, samples, other, @catalogs, @compare_locale || @locale)
       end
     rescue error
       @comparison.close
@@ -474,6 +477,7 @@ require "./ui_inspector"
 require "./ui_components"
 
 require "./ui_audit"
+require "./ui_locales"
 require "./ui_styles"
 require "./ui_routes"
 require "./ui_flow"
