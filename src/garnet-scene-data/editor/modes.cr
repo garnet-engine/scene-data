@@ -340,6 +340,10 @@ module Garnet::Editor
     def deactivated : Nil
     end
 
+    # Preserve in-progress edits before the workspace closes.
+    def checkpoint : Nil
+    end
+
     # Called every editor frame while the mode is active.
     def refresh : Nil
     end

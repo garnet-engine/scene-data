@@ -275,6 +275,7 @@ module Garnet::Editor
       drag_label(label, input, drag, name) if drag
       editor << U::FocusId.new("ui-field:#{key}")
       owner = {@active_reference, @component}
+      state = editor[U::Interactive].state
       commit = -> {
         current_text = input.buffer.text
         if text != current_text && owner == {@active_reference, @component}
@@ -285,11 +286,14 @@ module Garnet::Editor
             problem(ex)
           end
           @invalid_field = @error
-          text = current_text unless @error
+          unless @error
+            text = current_text
+            @field_inputs[state] = {key, text, input} if @field_inputs.has_key?(state)
+          end
         end
         nil
       }
-      state = editor[U::Interactive].state
+      @field_inputs[state] = {key, text, input}
       @field_commits[state] = commit
       state.on(:blur) { |event| event.defer { commit.call } }
       line << editor

@@ -735,6 +735,18 @@ screen or theme in Assets. Enter a file stem and choose **+ Screen** or
 live under the project asset root in `ui/`. Save other dirty documents
 before adding assets because creation refreshes the project.
 
+- Workshop checks the active screen or theme for unsaved edits once a
+  second and checkpoints it when switching assets, leaving UI Builder or
+  closing the workspace. Drafts live under `.garnet/recovery/ui/`. Opening
+  an asset with a draft offers **Restore** and **Discard**. Restore is one
+  undoable edit. If the source changed, choose **Recover copy** to open
+  the draft in a new asset. Save that copy when satisfied.
+- Unsubmitted inspector text appears separately above the canvas. Check
+  the value, then choose **Apply** or **Dismiss**. Apply uses the same
+  validation as typing in the inspector. It requires the original widget,
+  field, value, device and style state. If the field is hidden, reopen its
+  section. For individual timeline keys, copy the text to the correct key
+  manually. Preview samples and search queries stay out of recovery.
 - Browse Layout, Content and Controls, or type a search and press Enter.
   Click to insert or drag a widget onto a container in Layers. Filter
   the hierarchy by name or type. Drag a layer to a new parent, reorder

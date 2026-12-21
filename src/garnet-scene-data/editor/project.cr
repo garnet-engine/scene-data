@@ -571,6 +571,8 @@ module Garnet::Editor
       @dirty
     end
 
+    getter disk_revision : String
+
     # Shared by save and the multi-screen component review.
     def check_disk_revision! : Nil
       unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
