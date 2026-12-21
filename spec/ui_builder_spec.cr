@@ -2608,6 +2608,152 @@ describe "Workshop layer reveal" do
 end
 
 describe Garnet::Editor::UITrace do
+  it "records a slider drag as one playthrough step and replays it on a narrower mirrored track" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"slider","id":"volume","test_id":"gain","bind":"level","maximum":100,"step":5,
+           "style":{"width":320,"height":44,"padding":10},"sizes":{"phone":{"width":180,"writing_direction":"rtl"}}},
+          {"type":"button","id":"apply","text":"Apply","action":"save","style":{"width":140,"height":44}}]}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      frame = mode.canvas.frame || fail("No preview")
+      box = frame.elements.find!(&.[1].==("volume"))[3]
+      scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+      move = ->(offset : Float32) {
+        driver.router.move(canvas.x + canvas.width/2 + (box.x + offset - frame.width/2) * scale,
+          canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale)
+      }
+      move.call(70_f32)
+      driver.router.down
+      move.call(160_f32)
+      move.call(235_f32)
+      driver.router.up
+      mode.refresh
+      trace = mode.canvas.trace || fail("No trace")
+      trace.failure.should be_nil
+      trace.recording.try(&.steps.size).should eq(1)
+      click_preview_widget(driver, mode, "apply")
+      click.call("trace-save")
+      click.call("test")
+      root["children"][0].as_h["id"] = JSON::Any.new("renamed")
+      replace.call
+      revision = doc.revision
+      %w[device:Phone test trace trace-replay].each { |key| click.call(key) }
+      8.times { mode.refresh }
+      trace = mode.canvas.trace || fail("No replay")
+      trace.failure.should be_nil
+      trace.completed.should eq(2)
+      trace.passed?.should be_true
+      trace.samples.compact_map(&.changes["level"]?).should eq(["0.0 → 20.0", "20.0 → 50.0", "50.0 → 75.0"])
+      entry = (mode.canvas.frame || fail("No replay frame")).elements.find!(&.[1].==("renamed"))
+      entry[3].width.should eq(180)
+      entry[0][Garnet::UI::Box].writing_direction.rtl?.should be_true
+      entry[0][Garnet::UI::Amount].value.should eq(75)
+      mode.canvas.action.should eq("save")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "stops slider playthroughs before a covered press or a changed range and releases capture" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"slider","id":"volume","bind":"level","maximum":100,"step":1,"style":{"width":240,"height":44}},
+          {"type":"button","id":"apply","text":"Apply","action":"save","style":{"width":140,"height":44}}]}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      %w[volume apply].each { |id| click_preview_widget(driver, mode, id) }
+      click.call("trace-save")
+      click.call("test")
+      root["children"].as_a << JSON.parse(%({"type":"button","id":"cover","text":"Overlay","action":"wrong","style":{"absolute":true,"width":240,"height":44}}))
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      3.times { mode.refresh }
+      trace = mode.canvas.trace || fail("No replay")
+      trace.failure.to_s.should contain("covered")
+      trace.failed_id.should eq("volume")
+      mode.canvas.action.should be_nil
+      click.call("test")
+      root["children"].as_a.pop
+      root["children"][0].as_h["maximum"] = JSON::Any.new(50_i64)
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      3.times { mode.refresh }
+      trace = mode.canvas.trace || fail("No replay")
+      trace.failure.to_s.should contain("expected 50")
+      trace.completed.should eq(0)
+      mode.canvas.action.should be_nil
+      frame = mode.canvas.frame || fail("No preview")
+      frame.elements.find!(&.[1].==("volume"))[0][Garnet::UI::Interactive].state.pressed?.should be_false
+      click.call("replay-show")
+      mode.selected.should eq("volume")
+    end
+  end
+
+  it "keeps a captured slider release outside its track from becoming a click during playthrough" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"slider","id":"volume","bind":"level","action":"clicked","maximum":100,"step":1,
+           "style":{"width":240,"height":44,"padding":8}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      frame = mode.canvas.frame || fail("No preview")
+      box = frame.elements.find!(&.[1].==("volume"))[3]
+      scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+      x = canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale
+      y = canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale
+      driver.router.move(x, y)
+      driver.router.down
+      driver.router.move(x + 56 * scale, y)
+      driver.router.move(x + 56 * scale, y + 64 * scale)
+      driver.router.up
+      mode.refresh
+      mode.canvas.action.should be_nil
+      click.call("trace-save")
+      click.call("trace-replay")
+      6.times { mode.refresh }
+      trace = mode.canvas.trace || fail("No replay")
+      trace.samples.flat_map(&.events).any?(&.kind.click?).should be_false
+      trace.passed?.should be_true
+      mode.canvas.action.should be_nil
+      click.call("trace-replay")
+      frame = mode.canvas.frame || fail("Missing preview")
+      slider = frame.elements.find!(&.[1].==("volume"))[0]
+      slider[Garnet::UI::Interactive].state.pressed?.should be_true
+      click.call("trace-stop")
+      slider[Garnet::UI::Interactive].state.pressed?.should be_false
+      mode.canvas.action.should be_nil
+    end
+  end
+
+  it "rejects malformed slider playthroughs and still reads earlier activation recordings" do
+    run = Garnet::Editor::UIPlaythrough.new("menu", nil)
+    step = {id: "volume", actions: [] of String, changes: {} of String => String, pages: {} of String => String}
+    legacy = {screen: "menu", version: 1, steps: [step]}
+    run.load(legacy.to_json).steps.first.slider.should be_nil
+    drag = step.merge({slider: [{position: [0.5, 0.2], value: 50, writes: ["level"]}]})
+    expect_raises(ArgumentError) { run.load(legacy.merge({steps: [drag]}).to_json) }
+    current = legacy.merge({version: 2, steps: [drag]})
+    run.load(current.to_json).steps.first.slider.try(&.size).should eq(1)
+    [0, 513].each do |size|
+      broken = drag.merge({slider: Array.new(size, drag[:slider].first)})
+      expect_raises(ArgumentError, /Invalid slider/) { run.load(current.merge({steps: [broken]}).to_json) }
+    end
+  end
+
   it "replays a saved playthrough across layout, language and widget ID changes with fresh state" do
     design_screen do |driver, mode, doc|
       project = mode.context.session.try(&.project) || fail("Missing project")

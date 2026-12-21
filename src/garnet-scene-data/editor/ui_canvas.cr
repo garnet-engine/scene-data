@@ -57,7 +57,11 @@ module Garnet::Editor
       end
       input.on(:pointer_move, button: nil) { |event| event.local_position.try { |point| move(point) } }
       input.on(:pointer_up, button: nil) { |event| event.defer { release } }
-      input.on(:pointer_cancel, button: nil) { |_| @router.blur; cancel }
+      input.on(:pointer_cancel, button: nil) do |_|
+        @trace.try(&.stop_playthrough("Slider gesture cancelled")) if @trace.try(&.drag)
+        @router.blur
+        cancel
+      end
       @entity << U::WheelHandler.event do |wheel|
         if testing?
           @router.wheel(*@cursor, wheel.delta_y, wheel.delta_x)
@@ -283,15 +287,15 @@ module Garnet::Editor
       @action = nil
     end
 
-    private def layout
+    private def layout(slider_move = false)
       return unless root = @root
       clear_pixel_tools
-      profile = @trace.try(&.pending_profile)
+      profile = @trace.try(&.pending_profile(slider_move))
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data)) if duration
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile)) if duration && profile
       @frame = frame
     end
 
@@ -366,9 +370,8 @@ module Garnet::Editor
       return unless frame = @frame
       x, y = @cursor = local(point)
       if testing?
-        @router.move(x, y)
-        @router.down
-        layout
+        begin_slider(frame, x, y)
+        route_move(frame, down: true)
       elsif picker = @pixel_picker
         picker.call({x.floor.to_i, y.floor.to_i}) if 0 <= x < @width && 0 <= y < @height
       else
@@ -411,8 +414,7 @@ module Garnet::Editor
       if start = @pan_start
         @pan = {point[0] - start[0], point[1] - start[1]}
       elsif testing?
-        @router.move(*@cursor)
-        layout
+        @frame.try { |frame| route_move(frame) }
       elsif (box = @resize) && (origin = @press)
         dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
         @snap_x = @snap_y = nil
@@ -423,9 +425,12 @@ module Garnet::Editor
     end
 
     private def release
-      if testing? && !@pan_start
+      if testing? && !@pan_start && !@trace.try(&.replay)
         @router.up
         layout
+        if (trace = @trace) && (drag = trace.drag)
+          finish_slider(trace, drag)
+        end
       elsif (size = @size) && (id = selected)
         commit_resize(id, size)
       end
