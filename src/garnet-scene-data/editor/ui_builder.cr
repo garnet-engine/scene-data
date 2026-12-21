@@ -495,7 +495,7 @@ module Garnet::Editor
         @properties << H.flex_label(context.font, "Select a widget", color: H::MUTED)
       end
       motion_panel(screen)
-      recovery_controls(file)
+      recovery_controls(file, screen)
       status(file)
       context.workspace.refresh_toolbar
     rescue error

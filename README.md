@@ -823,6 +823,11 @@ before adding assets because creation refreshes the project.
   **Guides** draws the selected caption's baselines. Review distinguishes
   shortened text from overflow and reports missing glyphs. Clear the
   limit to inspect the complete caption at the current device width.
+- In **Content**, press Shift+Enter to insert a line break in a caption
+  or rich text **Markup**. Enter commits the entire edit as one undo step.
+  You can also paste several lines. For a text input widget, enable
+  **Multiline** first. The Inspector uses the widget's registered font
+  family as a fallback for characters missing from the editor font.
 - Inspector fields apply on Enter, focus loss or Save. Clear optional
   fields to reset them. Width and height show Auto, pt or %. Click Auto
   to capture the current size, then click the unit to convert between

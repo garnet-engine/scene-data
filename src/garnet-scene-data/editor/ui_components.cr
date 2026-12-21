@@ -200,7 +200,7 @@ module Garnet::Editor
         prefix = instance["id"].as_s
         full_id = id == source["id"].as_s ? prefix : "#{prefix}/#{id}"
         actual = resolved[full_id]? || next
-        field(id, actual[key]?, "override:#{id}") do |text|
+        attribute_field(actual, key, id, "override:#{id}") do |text|
           props = overrides.dup
           text.empty? ? props.delete(key) : (props[key] = JSON::Any.new(text))
           next_changes = changes.dup

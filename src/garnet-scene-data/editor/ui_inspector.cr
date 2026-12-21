@@ -193,7 +193,7 @@ module Garnet::Editor
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_i)) }
       when "checked", "multiline", "draggable", "descending", "initial_focus", "modal"
         on = node[key]?.try(&.as_bool) || false
-        panel << button(label, key, on) { update(node, key, !on) }
+        panel << button(label, key, on) { toggle_attribute(node, key, !on) }
       when "options", "items"
         field(label, node[key]?.try(&.as_a.join(" | ")), key) do |value|
           values = value.split('|').map(&.strip).reject(&.empty?)
@@ -212,6 +212,18 @@ module Garnet::Editor
         end
       else attribute(node, key)
       end
+    end
+
+    private def toggle_attribute(node, key, enabled)
+      if key == "multiline" && !enabled
+        # Blur can commit new text in the same click as the toggle.
+        id = node["id"].as_s
+        latest = current.try { |file| UIDocument.find(working_tree(file.document.tree)["root"], id) } || return
+        if latest["text"]?.try(&.as_s.includes?('\n'))
+          return note("Remove line breaks before turning off Multiline", true)
+        end
+      end
+      update(node, key, enabled)
     end
 
     private def behavior(node, root)

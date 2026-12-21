@@ -256,15 +256,40 @@ module Garnet::Editor
       label
     end
 
-    private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, *, reset : Entity? = nil, &apply : String ->)
+    private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, *,
+                      reset : Entity? = nil, multiline_height : Float32? = nil, font = context.font, &apply : String ->)
       line = H.row
       label = field_label(key == "accessible_name" ? "Name" : name, drag)
       line << label
       field_swatch(line, key, value)
       text = value.to_s
-      input, editor = H.text_input(context.font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}") { |_| flush_field }
+      input, editor = H.text_input(font, text, grow: 1_f32, name: name, test_id: "ui-field:#{key}",
+        multiline_height: multiline_height) { |_| flush_field }
       drag_label(label, input, drag, name) if drag
       editor << U::FocusId.new("ui-field:#{key}")
+      bind_field(editor, input, key, text, apply)
+      expanded = multiline_height && multiline_height > 27_f32
+      if expanded
+        line << H.flex_label(context.font, "Shift+Enter for new line", size: 11_f32, color: H::MUTED)
+      else
+        line << editor
+      end
+      line << unit if unit
+      line << H.text_label(context.font, "Mixed", muted: true) if mixed
+      reset ||= field_reset(name, key, text, mixed, apply)
+      if reset
+        reset << U::FocusId.new("ui-reset:#{key}")
+        line << reset
+      end
+      panel << line
+      if expanded
+        body = H.row
+        body << editor
+        panel << body
+      end
+    end
+
+    private def bind_field(editor, input, key, text, apply)
       owner = {@active_reference, @component}
       state = editor[U::Interactive].state
       commit = -> {
@@ -287,15 +312,6 @@ module Garnet::Editor
       @field_inputs[state] = {key, text, input}
       @field_commits[state] = commit
       state.on(:blur) { |event| event.defer { commit.call } }
-      line << editor
-      line << unit if unit
-      line << H.text_label(context.font, "Mixed", muted: true) if mixed
-      reset ||= field_reset(name, key, text, mixed, apply)
-      if reset
-        reset << U::FocusId.new("ui-reset:#{key}")
-        line << reset
-      end
-      panel << line
     end
 
     private def field_reset(name, key, text, mixed, apply)
@@ -395,9 +411,32 @@ module Garnet::Editor
     end
 
     private def attribute(node, key)
-      field(key.tr("_", " ").capitalize, node[key]?, key) do |value|
+      attribute_field(node, key, key.tr("_", " ").capitalize, key) do |value|
         edit({op: "update_node", id: node["id"], values: {key => value.presence}})
       end
+    end
+
+    private def attribute_field(node, key, name, control, &apply : String ->)
+      height = caption_height(node, key)
+      font = height ? caption_font(node) : context.font
+      field(name, node[key]?, control, multiline_height: height, font: font, &apply)
+    end
+
+    private def caption_height(node, key)
+      return 104_f32 if key == "markup"
+      return unless key == "text"
+      return if node["type"]? == "text_field" && node["multiline"]? != true
+      # Short control captions keep the same footprint as other properties.
+      text = node[key]?.try(&.as_s?) || ""
+      text.includes?('\n') || node["type"]? == "label" ? 58_f32 : 27_f32
+    end
+
+    # Keep markup in the editor face and fill gaps from the caption's project fonts.
+    private def caption_font(node)
+      name = node["style"]?.try(&.["font_family"]?).try(&.as_s?) || return context.font
+      return context.font unless U::Declarative::FontLibrary.names.includes?(name)
+      extra = U::Declarative::FontLibrary.fetch(name).regular
+      Text::FontFamily.new((context.font.fonts + extra.fonts).uniq.first(64))
     end
 
     private def theme_inspector(data)
