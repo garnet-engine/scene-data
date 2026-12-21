@@ -64,8 +64,7 @@ module Garnet::Editor
       end
       @entity << U::WheelHandler.event do |wheel|
         if testing?
-          @router.wheel(*@cursor, wheel.delta_y, wheel.delta_x)
-          layout
+          route_wheel(wheel)
         else
           zoom(wheel.delta_y.positive? ? 1.1_f32 : 0.91_f32)
         end
@@ -292,16 +291,16 @@ module Garnet::Editor
       @action = nil
     end
 
-    private def layout(slider_move = false)
+    private def layout(slider_move = false, scroll = nil)
       return unless root = @root
       clear_pixel_tools
-      profile = @trace.try(&.pending_profile(slider_move))
+      profile = @trace.try(&.pending_profile(slider_move || !scroll.nil?))
       at = @preview_clock.call if profile
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at)) if duration && profile && at
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll)) if duration && profile && at
       @frame = frame
     end
 

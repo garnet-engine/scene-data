@@ -2607,7 +2607,130 @@ describe "Workshop layer reveal" do
   end
 end
 
+private def preview_wheel(driver, mode, id, delta)
+  canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+  frame = mode.canvas.frame || fail("Missing preview")
+  box = frame.elements.find!(&.[1].==(id))[3]
+  scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+  x = canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale
+  y = canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale
+  driver.router.move(x, y)
+  driver.router.wheel(x, y, delta)
+  mode.refresh
+end
+
 describe Garnet::Editor::UITrace do
+  it "records a wheel burst as one playthrough step and routes it before an offscreen activation on Phone" do
+    design_screen do |driver, mode, doc|
+      items = Array.new(20) { |i| {type: "button", id: "item#{i}", action: "buy#{i}", text: "Item #{i}", style: {height: 44, shrink: 0}} }
+      view = {type: "scroll_view", id: "inventory", test_id: "stock", style: {width: 260, height: 132}, sizes: {phone: {height: 88}}, children: items}
+      replace = ->(id : String) {
+        root = {type: "column", id: "menu", children: [view.merge({id: id})]}
+        doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+        mode.refresh
+      }
+      replace.call("inventory")
+      now = Time.instant
+      mode.canvas.preview_clock = -> { now }
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      preview_wheel(driver, mode, "inventory", -100_f32)
+      trace = mode.canvas.trace || fail("Missing trace")
+      recording = trace.recording || fail("Missing recording")
+      recording.steps.should be_empty
+      now += 100.milliseconds
+      preview_wheel(driver, mode, "inventory", 374_f32)
+      now += 150.milliseconds
+      preview_wheel(driver, mode, "inventory", 10000_f32)
+      preview_wheel(driver, mode, "inventory", 10000_f32)
+      recording.steps.size.should eq(1)
+      recording.version.should eq(4)
+      recording.steps.first.selector.should eq("stock")
+      now += 1.second
+      click_preview_widget(driver, mode, "item19")
+      mode.canvas.action.should eq("buy19")
+      %w[trace-save test].each { |key| click.call(key) }
+      replace.call("renamed")
+      %w[device:Phone test trace trace-timed].each { |key| click.call(key) }
+      offset = -> {
+        frame = mode.canvas.frame || fail("Missing frame")
+        frame.elements.find!(&.[1].==("renamed"))[0][Garnet::UI::Scroll].position.offset
+      }
+      preview_wheel(driver, mode, "renamed", 10000_f32)
+      offset.call.should eq(0)
+      now += 100.milliseconds
+      mode.refresh
+      offset.call.should be_close(396, 0.01)
+      now += 150.milliseconds
+      mode.refresh
+      offset.call.should eq(792)
+      mode.canvas.action.should be_nil
+      now += 1.second
+      mode.refresh
+      mode.canvas.trace.try(&.passed?).should be_true
+      mode.canvas.action.should eq("buy19")
+      click.call("trace-replay")
+      4.times { mode.refresh }
+      mode.canvas.trace.try(&.passed?).should be_true
+      offset.call.should eq(792)
+      mode.canvas.action.should eq("buy19")
+    end
+  end
+
+  it "replays nested playthrough scrolling and fails at the source when an overlay intercepts the wheel" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"scroll_view","id":"outer","style":{"width":240,"height":160},"children":[
+            {"type":"scroll_view","id":"inner","style":{"height":100,"shrink":0},"children":[
+              {"type":"panel","id":"content","style":{"height":350,"shrink":0}}]},
+            {"type":"panel","id":"tail","style":{"height":240,"shrink":0}}]}]}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      preview_wheel(driver, mode, "inner", 280_f32)
+      %w[trace-save trace-replay].each { |key| click.call(key) }
+      mode.canvas.trace.try(&.passed?).should be_true
+      driver.refresh.find(test_id: "ui-trace-scroll:0").size.should eq(1)
+      driver.refresh.find(test_id: "ui-trace-scroll:1").size.should eq(1)
+      frame = mode.canvas.frame || fail("Missing frame")
+      %w[outer inner].map { |id| frame.elements.find!(&.[1].==(id))[0][Garnet::UI::Scroll].position.offset }.should eq([30, 250])
+      click.call("test")
+      root["children"].as_a << JSON.parse(%({"type":"button","id":"cover","text":"Overlay","action":"wrong","style":{"absolute":true,"width":240,"height":160}}))
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      trace = mode.canvas.trace || fail("Missing trace")
+      trace.failure.should eq("Scroll mismatch · inner")
+      trace.completed.should eq(0)
+      mode.canvas.action.should be_nil
+      click.call("replay-show")
+      mode.selected.should eq("inner")
+      root["children"].as_a.pop
+      root["children"][0]["children"][0]["children"][0]["style"].as_h["height"] = JSON::Any.new(70_i64)
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.canvas.trace.try(&.failure).should eq("Scroll unavailable · inner")
+    end
+  end
+
+  it "rejects malformed scroll playthroughs and incompatible version tags" do
+    run = Garnet::Editor::UIPlaythrough.new("menu", nil)
+    target = {id: "items", fraction: 0.5}
+    point = {position: [0.5, 0.2], targets: [target], at_ms: 50}
+    step = {id: "items", actions: [] of String, changes: {} of String => String, pages: {} of String => String, clicked: false, at_ms: 50, scroll: [point]}
+    data = {screen: "menu", version: 4, steps: [step]}
+    run.load(data.to_json).steps.size.should eq(1)
+    expect_raises(ArgumentError, /scroll/) { run.load(data.merge({version: 3}).to_json) }
+    bad = [point.merge({position: [-0.2, 0.5]}), point.merge({targets: [target.merge({fraction: 1.1})]}),
+           point.merge({targets: [target.merge({id: "other"})]}), point.merge({targets: [target].clear})]
+    bad.each do |entry|
+      expect_raises(ArgumentError, /scroll/) { run.load(data.merge({steps: [step.merge({scroll: [entry]})]}).to_json) }
+    end
+    expect_raises(ArgumentError, /timing/) { run.load(data.merge({steps: [step.merge({scroll: [point.merge({at_ms: 51}), point]})]}).to_json) }
+  end
+
   it "offers timed playthroughs for new recordings and keeps fast replay for older files" do
     design_screen do |driver, mode, _|
       project = mode.context.session.try(&.project) || fail("Missing project")

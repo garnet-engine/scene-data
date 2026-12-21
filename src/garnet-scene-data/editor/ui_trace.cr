@@ -43,7 +43,8 @@ module Garnet::Editor
 
     record Sample, sequence : UInt64, events : Array(U::DispatchTrace::Entry),
       actions : Array(String), changes : Hash(String, String), focus : String?,
-      duration : Time::Span, stats : Layout::TreeStats, costs : Costs, at_ms : Int64
+      duration : Time::Span, stats : Layout::TreeStats, costs : Costs, at_ms : Int64,
+      scroll : UIPlaythrough::ScrollPoint? = nil
 
     LIMIT = 64
     @profile = U::LayoutTrace.new
@@ -88,20 +89,20 @@ module Garnet::Editor
       @changes[key] = value
     end
 
-    def pending_profile(slider_move = false) : U::LayoutTrace?
+    def pending_profile(force_sample = false) : U::LayoutTrace?
       # Pointer moves normally skip dispatch tracing. A slider may write
       # its binding during layout, after we decide whether to profile it.
-      return if paused? || (!slider_move && @last == @dispatch.revision && @changes.empty? && @actions.empty?)
+      return if paused? || (!force_sample && @last == @dispatch.revision && @changes.empty? && @actions.empty?)
       @profile
     end
 
-    def record(duration, stats, focus, frame, preview, profile, at)
+    def record(duration, stats, focus, frame, preview, profile, at, scroll = nil)
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
       @samples.shift if @samples.size == LIMIT
       elapsed = (at - @started).total_milliseconds.to_i64
-      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview), elapsed)
+      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview), elapsed, scroll)
       @actions = [] of String
       @changes = {} of String => String
       return if @drag
@@ -211,6 +212,10 @@ module Garnet::Editor
     end
 
     private def trace_title(sample)
+      if scroll = sample.scroll
+        target = scroll.targets.first
+        return "##{sample.sequence}  Scroll · #{target.selector} · #{(target.fraction * 100).round.to_i}%"
+      end
       event = sample.events.find(&.kind.click?) || sample.events.last?
       target = event.try(&.path.last.name) || event.try(&.path.last.test_id) || sample.actions.first?
       field = sample.changes.keys.first?
@@ -235,6 +240,10 @@ module Garnet::Editor
     end
 
     private def trace_changes(sample)
+      sample.scroll.try &.targets.each_with_index do |target, index|
+        label = "Show #{target.id} · #{(target.fraction * 100).round.to_i}%"
+        @properties << button(label, "trace-scroll:#{index}") { reveal_trace(target.id) }
+      end
       sample.changes.each do |key, value|
         @properties << H.text_label(context.font, "#{key}   #{value}", color: H::ACTIVE_GRN)
         @canvas.preview_data.try(&.consumers[key]?).try(&.each do |id|
