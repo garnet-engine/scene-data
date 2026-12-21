@@ -48,6 +48,8 @@ module Garnet::Editor
     private def inspector(root, data)
       if trace = @canvas.trace
         trace_inspector(trace, root, data)
+      elsif project = @component_project
+        project_components(project, data)
       else
         widget_inspector(root, data)
       end

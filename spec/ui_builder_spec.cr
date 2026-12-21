@@ -2587,3 +2587,137 @@ describe "Workshop staged settings" do
     end
   end
 end
+
+private def create_component_screen(ws, mode, name)
+  id = mode.create("ui", name) || fail "Could not create #{name}"
+  deadline = Time.instant + 8.seconds
+  until mode.active_reference == id || Time.instant > deadline
+    ws.frame(1420_f32, 980_f32)
+    sleep 10.milliseconds
+  end
+  mode.active_reference.should eq(id)
+  id
+end
+
+describe "Project UI components" do
+  it "reviews a link, preserves local text, then updates both screens in one reversible transaction" do
+    builder_project do |ws, session, mode|
+      driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+      source = create_component_screen(ws, mode, "library")
+      library = session.document(source)
+      component = JSON.parse(%({"root":{"id":"label","type":"label","text":"Guest"}}))
+      screen = library.document.tree
+      screen.as_h["components"] = JSON::Any.new({"member" => component})
+      library.document.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      library.save
+      targets = %w[party squad].map do |name|
+        id = create_component_screen(ws, mode, name)
+        file = session.document(id)
+        if name == "party"
+          %w[Appearance Layout Content Component].each do |part|
+            driver.click(test_id: "ui-section:#{part}")
+            mode.refresh
+          end
+        end
+        driver.click(test_id: "ui-project-components")
+        mode.refresh
+        driver.click(test_id: "ui-link:#{source}:member")
+        mode.refresh
+        file.document.tree["components"]?.should be_nil
+        driver.click(test_id: "ui-apply-links")
+        mode.refresh
+        driver.click(test_id: "ui-instance:member")
+        mode.refresh
+        file.document.tree["root"]["children"][0]["component"].should eq("member")
+        file.save
+        id
+      end
+      first = session.document(targets.first).document
+      first.apply_json([JSON.parse(%({"op":"update_node","id":"member","values":{"overrides":{"label":{"text":"Nerea"}}}}))])
+      mode.open_asset(source)
+      mode.refresh
+      library = session.document(source) # Importing the screens reopens the library.
+      component["root"].as_h["text"] = JSON::Any.new("Adventurer")
+      library.document.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      library.save
+      problems = ws.mode_context.asset_problems.select(&.code.==("stale_ui_component"))
+      problems.compact_map(&.asset).sort!.should eq(targets.sort)
+      mode.refresh
+      driver.click(test_id: "ui-project-components")
+      mode.refresh
+      driver.click(test_id: "ui-update-consumers")
+      mode.refresh
+      driver.refresh.accessibility.map(&.label).should contain("member · label · text")
+      driver.refresh.accessibility.map(&.label).should contain("Guest → Adventurer")
+      driver.refresh.accessibility.map(&.label).should contain("ui.party · includes unsaved edits")
+      driver.click(test_id: "ui-apply-links")
+      mode.refresh
+      targets.each do |id|
+        session.document(id).document.tree["components"]["member"]["root"]["text"].should eq("Adventurer")
+      end
+      first.tree["root"]["children"][0]["overrides"]["label"]["text"].should eq("Nerea")
+      driver.click(test_id: "ui-undo-links")
+      mode.refresh
+      targets.each do |id|
+        session.document(id).document.tree["components"]["member"]["root"]["text"].should eq("Guest")
+      end
+      ws.redo_transaction.should_not be_nil
+      session.save_all
+      ws.mode_context.asset_problems.select(&.code.==("stale_ui_component")).should be_empty
+      targets.each do |id|
+        JSON.parse(File.read(session.document(id).path))["components"]["member"]["root"]["text"].should eq("Adventurer")
+      end
+
+      # An external tool rebuilt the layer without the original stable key.
+      component["root"].as_h["id"] = JSON::Any.new("replacement")
+      library.document.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      library.save
+      mode.refresh
+      driver.click(test_id: "ui-project-components")
+      mode.refresh
+      driver.click(test_id: "ui-update-consumers")
+      mode.refresh
+      driver.refresh.accessibility.map(&.test_id).should_not contain("ui-apply-links")
+      driver.click(test_id: "ui-retarget:member:label:replacement")
+      mode.refresh
+      first.tree["root"]["children"][0]["overrides"]["label"]["text"].should eq("Nerea")
+      driver.click(test_id: "ui-apply-links")
+      mode.refresh
+      first.tree["root"]["children"][0]["overrides"]["replacement"]["text"].should eq("Nerea")
+      driver.click(test_id: "ui-save-links")
+      mode.refresh
+      targets.each { |id| session.document(id).dirty?.should be_false }
+      mode.open_asset(targets.first)
+      mode.refresh
+      driver.click(test_id: "ui-node:member")
+      mode.refresh
+      driver.click(test_id: "ui-edit-source")
+      mode.refresh
+      mode.active_reference.should eq(source)
+      mode.selected.should eq("replacement")
+    end
+  end
+end
+
+describe "Component update review" do
+  it "blocks an external edit before changing any of the reviewed screens" do
+    builder_project do |ws, session, mode|
+      source = create_component_screen(ws, mode, "shared")
+      first = create_component_screen(ws, mode, "one")
+      second = create_component_screen(ws, mode, "two")
+      file = session.document(source)
+      data = file.document.tree
+      data.as_h["components"] = JSON.parse(%({"title":{"root":{"type":"label","id":"name","text":"Player"}}}))
+      file.document.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      file.save
+      review = Garnet::Editor::UIComponentReview.new(session, source)
+      review.review(first, ["title"])
+      review.review(second, ["title"])
+      destination = session.document(second)
+      File.write(destination.path, File.read(destination.path) + "\n")
+      expect_raises(IO::Error, /changed on disk/) { review.apply(ws) }
+      session.document(first).dirty?.should be_false
+      destination.dirty?.should be_false
+    end
+  end
+end

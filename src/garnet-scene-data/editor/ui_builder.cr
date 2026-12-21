@@ -184,6 +184,8 @@ module Garnet::Editor
       @flow_open = false
       @flow_id = nil
       @component = nil
+      close_component_project
+      @link_transaction = nil
       @active_reference = file.reference
       @selected = file.document.tree["root"]?.try(&.["id"].as_s)
       @canvas.fit
@@ -342,11 +344,9 @@ module Garnet::Editor
           end
         end
       end
-      if @component
+      if component = @component
         source = file.document.tree
-        doc = UIDocument.new("ui", working_tree(source))
-        doc.apply_json(ops)
-        source["components"][@component.as(String)].as_h["root"] = doc.tree["root"]
+        UIComponentLinks.new(source).edit(component, ops)
         replace_screen(file, source)
       else
         file.document.apply_json(ops)

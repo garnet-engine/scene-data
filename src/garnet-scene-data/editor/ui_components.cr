@@ -1,3 +1,4 @@
+require "./ui_component_project"
 require "./ui_component_inputs"
 
 module Garnet::Editor
@@ -60,11 +61,17 @@ module Garnet::Editor
       library = data["components"]?.try(&.as_h) || {} of String => JSON::Any
       if node["type"].as_s == "instance"
         name = node["component"].as_s
-        panel << button("Edit #{name}", "edit-source") { open_source(name) }
+        link = data["component_links"]?.try(&.[name]?)
+        if link
+          source = link["source"].as_s
+          panel << button("Open #{source}", "edit-source") { reveal_component_source(source, name) }
+        else
+          panel << button("Edit #{name}", "edit-source") { open_source(name) }
+        end
         panel << button("Detach", "detach") { detach_instance(node, data) }
         panel << button("Reset overrides", "reset-overrides") { update(node, "overrides", nil) }
         instance_inputs(node, library[name])
-        component_variants(node, library[name])
+        component_variants(node, library[name], !link)
         component_slots(node, library[name]["root"])
         component_overrides(node, library[name]["root"], data)
       elsif !@component
@@ -77,6 +84,10 @@ module Garnet::Editor
         end
         input_source(source_name, node, data)
       end
+      unless @component
+        linked_screen_actions
+        panel << button("Project components", "project-components") { browse_components }
+      end
       return if library.empty?
       heading(panel, "Insert instance")
       library.each_key do |component_name|
@@ -87,7 +98,16 @@ module Garnet::Editor
       end
     end
 
-    private def component_variants(node, definition)
+    private def reveal_component_source(source, name)
+      session = context.session || return
+      data = session.document(source).document.tree
+      layer = data["components"][name]["root"]["id"].as_s
+      note("Source #{name} unavailable", true) unless reveal_reference([source, name, layer])
+    rescue error
+      problem(error)
+    end
+
+    private def component_variants(node, definition, editable)
       if variants = definition["variants"]?
         row = H.row(wrap: true)
         row << button("Base", "variant-base", !node["variant"]?) { update(node, "variant", nil) }
@@ -96,7 +116,7 @@ module Garnet::Editor
         end
         panel << row
       end
-      return unless node["overrides"]?.try(&.as_h.any? { |_, patch| !patch.as_h.empty? })
+      return unless editable && node["overrides"]?.try(&.as_h.any? { |_, patch| !patch.as_h.empty? })
       field("Save variant", nil, "new-variant") do |key|
         save_variant(node, key.strip) unless key.blank?
       end
