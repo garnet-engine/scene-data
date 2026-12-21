@@ -1,5 +1,6 @@
 require "digest/sha256"
 require "./ui_scroll_replay"
+require "./ui_focus_replay"
 
 module Garnet::Editor
   # Store semantic targets and logical slider positions across sessions.
@@ -27,10 +28,11 @@ module Garnet::Editor
       getter pages : Hash(String, String)
       getter slider : Array(SliderPoint)?
       getter scroll : Array(ScrollPoint)?
+      getter key : String?
       getter? clicked : Bool = true
       getter at_ms : Int64?
 
-      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil, @scroll = nil)
+      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil, @scroll = nil, @key = nil)
       end
 
       def selector
@@ -82,6 +84,13 @@ module Garnet::Editor
       if point = sample.scroll
         return capture_scroll(point, sample, frame)
       end
+      if (key = sample.key) && NAVIGATION_KEYS.includes?(key)
+        return capture_navigation(key, sample, frame)
+      end
+      capture_activation(sample, frame)
+    end
+
+    private def capture_activation(sample, frame)
       clicks = sample.events.select(&.kind.click?)
       return if clicks.empty? && sample.actions.empty? && sample.changes.empty?
       return "Only control activations can be recorded" unless clicks.size == 1
@@ -90,7 +99,8 @@ module Garnet::Editor
       return "Control handler failed" if event.failed
       target = event.path.last
       return "Control needs an ID" unless id = target.name || target.test_id
-      @steps << Step.new(id, target.test_id, sample.actions, sample.changes, UIPlaythrough.pages(frame), at_ms: sample.at_ms)
+      @version = 5 if sample.key
+      @steps << Step.new(id, target.test_id, sample.actions, sample.changes, UIPlaythrough.pages(frame), at_ms: sample.at_ms, key: sample.key)
       nil
     end
 
@@ -101,12 +111,13 @@ module Garnet::Editor
 
     def load(contents : String)
       stored = UIPlaythrough.from_json(contents)
-      unless stored.version.in?(1, 2, 3, 4) && stored.screen == @screen && stored.component == @component &&
+      unless stored.version.in?(1, 2, 3, 4, 5) && stored.screen == @screen && stored.component == @component &&
              stored.steps.size.in?(1..UITrace::LIMIT)
         raise ArgumentError.new("Invalid playthrough for this screen")
       end
       stored.steps.each do |step|
         validate_scroll(stored.version, step)
+        validate_key(stored.version, step)
         next unless points = step.slider
         unless stored.version >= 2 && points.size.in?(1..MAX_POINTS) && points.all?(&.valid?)
           raise ArgumentError.new("Invalid slider gesture")
@@ -260,6 +271,9 @@ module Garnet::Editor
     end
 
     private def replay_event(trace, step)
+      if key = step.key
+        return replay_key(trace, step, key)
+      end
       if scroll = step.scroll
         return replay_scroll(trace, step, scroll)
       end
@@ -269,6 +283,8 @@ module Garnet::Editor
         return replay_slider(trace, step, node, id, points)
       end
       revision = trace.revision
+      # A mouse press establishes the starting focus for later keys.
+      @router.focus_entity(node.entity) if trace.replay.try(&.version) == 5 && node.enabled
       unless node.enabled && @router.activate(node.entity)
         return trace.stop_playthrough("Unavailable · #{step.selector}", id)
       end
@@ -378,6 +394,7 @@ module Garnet::Editor
         trace.timed = timed
       else
         trace.recording = new_playthrough
+        @canvas.entity << U::RequestFocus.new
       end
     end
 
@@ -405,6 +422,7 @@ module Garnet::Editor
         recording.steps.last(TRACE_ROWS).each do |step|
           label = step.slider ? "Slider · #{step.selector}" : step.selector
           label = "Scroll · #{step.selector}" if step.scroll
+          label = "#{step.key} · #{step.selector}" if step.key
           @properties << H.text_label(context.font, label, muted: true)
         end
         return true
@@ -432,7 +450,7 @@ module Garnet::Editor
     private def playthrough_buttons
       line = H.row(wrap: true)
       line << H.icon_label_button(context.font, Icons::RECORD, "Record", icon_color: Color.hex(0xf57c73),
-        test_id: "ui-trace-record", tooltip: "Record activations, scrolling and slider drags from a fresh preview", enabled: !!@playthrough_file) { start_playthrough }
+        test_id: "ui-trace-record", tooltip: "Record focus, activations, scrolling and slider drags from a fresh preview", enabled: !!@playthrough_file) { start_playthrough }
       if saved = @saved_playthrough
         line << H.icon_label_button(context.font, Icons::PLAY, "Replay · #{saved.steps.size}", icon_color: H::ACTIVE_GRN,
           test_id: "ui-trace-replay", tooltip: "Replay without waiting between inputs") { start_playthrough(saved) }

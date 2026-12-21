@@ -40,7 +40,7 @@ module Garnet::Editor
         @steps.pop
       end
       return "Recording limit reached" if @steps.size == UITrace::LIMIT
-      @version = 4
+      @version = 4 if @version < 4
       points << point
       @steps << Step.new(target.id, target.test_id, sample.actions, sample.changes, pages,
         clicked: false, at_ms: point.at_ms, scroll: points)

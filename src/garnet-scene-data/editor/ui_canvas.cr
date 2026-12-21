@@ -227,7 +227,7 @@ module Garnet::Editor
     end
 
     def accepts_text? : Bool
-      testing? && @router.editing_text?
+      testing? && !@trace.try(&.replay) && @router.editing_text?
     end
 
     def insert_text(value : String) : Bool
@@ -291,16 +291,16 @@ module Garnet::Editor
       @action = nil
     end
 
-    private def layout(slider_move = false, scroll = nil)
+    private def layout(slider_move = false, scroll = nil, key = nil)
       return unless root = @root
       clear_pixel_tools
-      profile = @trace.try(&.pending_profile(slider_move || !scroll.nil?))
+      profile = @trace.try(&.pending_profile(slider_move || !scroll.nil? || !key.nil?))
       at = @preview_clock.call if profile
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll)) if duration && profile && at
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll, key)) if duration && profile && at
       @frame = frame
     end
 
@@ -324,25 +324,18 @@ module Garnet::Editor
     end
 
     private def test_key(stroke)
+      return true if @trace.try(&.replay)
       return true if edit_key(stroke)
-      case stroke.key
-      when .left?           then @router.navigate(:left)
-      when .right?          then @router.navigate(:right)
-      when .up?             then @router.navigate(:up)
-      when .down?           then @router.navigate(:down)
-      when .tab?            then return tab(stroke.shift?)
-      when .enter?, .space? then @router.activate
-      when .escape?         then back_or_exit
-      else                       return false
+      if stroke.key.escape?
+        back_or_exit
+        layout
+        return true
       end
-      layout
-      true
-    end
-
-    private def tab(reverse)
-      moved = @router.tab(reverse: reverse)
-      layout
-      moved
+      key = stroke.key.tab? && stroke.shift? ? "Shift+Tab" : stroke.key.to_s
+      return false unless UIPlaythrough::NAVIGATION_KEYS.includes?(key) || UIPlaythrough::ACTIVATION_KEYS.includes?(key)
+      handled = route_preview_key(key)
+      layout(key: handled ? key : nil)
+      handled || !stroke.key.tab?
     end
 
     private def back_or_exit

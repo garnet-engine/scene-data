@@ -2607,6 +2607,13 @@ describe "Workshop layer reveal" do
   end
 end
 
+private def preview_trade_menu(mode, doc, first)
+  children = %w[buy sell].map { |id| {type: "button", id: id, text: id, action: id, initial_focus: first == id, style: {width: 160, height: 48}} }
+  root = {type: "column", id: "menu", children: children}
+  doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+  mode.refresh
+end
+
 private def preview_wheel(driver, mode, id, delta)
   canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
   frame = mode.canvas.frame || fail("Missing preview")
@@ -2620,6 +2627,129 @@ private def preview_wheel(driver, mode, id, delta)
 end
 
 describe Garnet::Editor::UITrace do
+  it "checks the keyboard playthrough path before activating the focused button" do
+    design_screen do |driver, mode, doc|
+      buttons = %w[map cargo sail].map do |id|
+        {type: "button", id: id, text: id, test_id: "open-#{id}", action: id, initial_focus: id == "map", style: {width: 160, height: 48}}
+      end
+      replace = -> {
+        root = {type: "column", id: "menu", children: buttons}
+        doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+        mode.refresh
+      }
+      replace.call
+      now = Time.instant
+      mode.canvas.preview_clock = -> { now }
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      driver.refresh
+      driver.router.key_focused?.should be_true
+      keys = [Garnet::UI::KeyStroke.new(:tab), Garnet::UI::KeyStroke.new(:down),
+              Garnet::UI::KeyStroke.new(:tab, modifiers: :shift), Garnet::UI::KeyStroke.new(:enter)]
+      keys.each do |stroke|
+        now += 100.milliseconds
+        driver.press(stroke.key, stroke.modifiers).should be_true
+        mode.refresh
+      end
+      mode.canvas.action.should eq("cargo")
+      run = mode.canvas.trace.try(&.recording) || fail("Missing recording")
+      run.steps.map(&.selector).should eq(%w[open-cargo open-sail open-cargo open-cargo])
+      %w[trace-save test].each { |key| click.call(key) }
+      buttons[1] = buttons[1].merge({id: "hold"})
+      replace.call
+      %w[device:Phone test trace trace-timed].each { |key| click.call(key) }
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:space))
+      mode.canvas.action.should be_nil
+      now += 300.milliseconds
+      mode.refresh
+      mode.canvas.trace.try(&.completed).should eq(3)
+      mode.canvas.action.should be_nil
+      now += 100.milliseconds
+      mode.refresh
+      mode.canvas.trace.try(&.passed?).should be_true
+      mode.canvas.action.should eq("cargo")
+      click.call("test")
+      buttons.swap(1, 2)
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      5.times { mode.refresh }
+      trace = mode.canvas.trace || fail("Missing trace")
+      trace.completed.should eq(0)
+      trace.failure.should eq("Tab · expected open-cargo, got open-sail")
+      mode.canvas.action.should be_nil
+      click.call("replay-show")
+      mode.selected.should eq("hold")
+    end
+  end
+
+  it "rejects an unhandled playthrough direction even if its destination already has focus" do
+    design_screen do |driver, mode, doc|
+      preview_trade_menu(mode, doc, "buy")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      driver.press(:down).should be_true
+      mode.refresh
+      %w[trace-save test].each { |key| click.call(key) }
+      preview_trade_menu(mode, doc, "sell")
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.canvas.trace.try(&.failure).should eq("Down · no response from sell")
+    end
+  end
+
+  it "stops a keyboard playthrough if initial focus moves before Space" do
+    design_screen do |driver, mode, doc|
+      preview_trade_menu(mode, doc, "buy")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      mode.canvas.handle_key(Garnet::UI::KeyStroke.new(:space))
+      mode.refresh
+      %w[trace-save test].each { |key| click.call(key) }
+      preview_trade_menu(mode, doc, "sell")
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.canvas.action.should be_nil
+      mode.canvas.trace.try(&.failure).should eq("Space · expected buy, got sell")
+    end
+  end
+
+  it "replays a click, a Tab into a clipped row and a wheel step in one playthrough" do
+    design_screen do |driver, mode, doc|
+      items = Array.new(6) { |i| {type: "button", id: "item#{i}", action: "select#{i}", text: "Item #{i}", style: {height: 44, shrink: 0}} }
+      view = {type: "scroll_view", id: "inventory", style: {width: 260, height: 88}, children: items}
+      root = {type: "column", id: "menu", children: [view]}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      click_preview_widget(driver, mode, "item1")
+      driver.press(:tab).should be_true
+      mode.refresh
+      driver.press(:space).should be_true
+      mode.refresh
+      mode.canvas.action.should eq("select2")
+      preview_wheel(driver, mode, "inventory", 500_f32)
+      run = mode.canvas.trace.try(&.recording) || fail("Missing recording")
+      run.version.should eq(5)
+      run.steps.map(&.selector).should eq(%w[item1 item2 item2 inventory])
+      %w[trace-save trace-replay].each { |key| click.call(key) }
+      6.times { mode.refresh }
+      trace = mode.canvas.trace || fail("Missing trace")
+      trace.failure.should be_nil
+      trace.passed?.should be_true
+      trace.samples.flat_map(&.actions).should eq(%w[select1 select2])
+    end
+  end
+
+  it "rejects keyboard playthroughs with invalid keys, versions or activation flags" do
+    run = Garnet::Editor::UIPlaythrough.new("menu", nil)
+    step = {id: "items", actions: [] of String, changes: {} of String => String, pages: {} of String => String, clicked: false, at_ms: 50, key: "Tab"}
+    data = {screen: "menu", version: 5, steps: [step]}
+    run.load(data.to_json).steps.size.should eq(1)
+    expect_raises(ArgumentError, /keyboard/) { run.load(data.merge({version: 4}).to_json) }
+    [step.merge({key: "A"}), step.merge({key: "Enter"}), step.merge({clicked: true})].each do |bad|
+      expect_raises(ArgumentError, /keyboard/) { run.load(data.merge({steps: [bad]}).to_json) }
+    end
+  end
+
   it "records a wheel burst as one playthrough step and routes it before an offscreen activation on Phone" do
     design_screen do |driver, mode, doc|
       items = Array.new(20) { |i| {type: "button", id: "item#{i}", action: "buy#{i}", text: "Item #{i}", style: {height: 44, shrink: 0}} }
