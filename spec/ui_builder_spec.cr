@@ -3618,6 +3618,69 @@ describe Garnet::Editor::UITrace do
 end
 
 describe Garnet::Editor::UILocales do
+  it "checks localized links on the comparison device and clears repaired destinations on reload" do
+    design_screen do |driver, mode, doc|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      path = File.join(dir, "fr.json")
+      File.write(path, {routes: "<link=ships>Port</link> <link=back>Retour</link>"}.to_json)
+      source = "<link=back>Back</link> <link=port>Port <b>Solis</b></link>"
+      root = {id: "page", type: "column", children: [
+        {id: "routes", type: "rich_text", markup: source, locale_key: "routes", style: {width: 250, height: 120}},
+      ]}
+      screen = JSON.parse({schema: "garnet-ui-v1", root: root}.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      mode.context.commands.run("ui.reload_locales", "ui").should be_true
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review compare].each { |key| click.call(key) }
+      driver.click(test_id: "ui-compare-locale")
+      driver.click(test_id: "ui-compare-locale:fr")
+      mode.refresh
+      links = ->(canvas : Garnet::Editor::UICanvas) { canvas.issues.select(&.[1].includes?("link ·")) }
+      links.call(mode.comparison).should eq([{"routes", "fr · Missing link · port"}, {"routes", "fr · Unexpected link · ships"}])
+      links.call(mode.canvas).should be_empty
+      click.call("issues")
+      click.call("issue:Phone:routes:fr · Missing link · port")
+      mode.selected.should eq("routes")
+      File.write(path, {routes: "<link=port>Port Solis</link> <link=back>Retour</link>"}.to_json)
+      click.call("reload-locales")
+      links.call(mode.comparison).should be_empty
+      doc.tree.should eq(screen)
+    end
+  end
+
+  it "compares localized links against fallback copy for key-only rich text and counts registered icon links" do
+    builder_project do |_, session, mode|
+      project = session.project
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      fonts = Garnet::Text::RichFontSet.new(mode.context.font, icons: {"pin" => Garnet::Vector::Path.rect(0, 0, 16, 16)})
+      Garnet::UI::Declarative::FontLibrary.register("Audit fleet", fonts)
+      File.write(File.join(dir, "en.json"), {routes: "<link=map><icon=pin/></link> <link=port>Port</link>", broken: "{name}"}.to_json)
+      File.write(File.join(dir, "fr.json"), {routes: "\\<link=map>Carte <link=port> </link>", broken: "Bonjour"}.to_json)
+      catalogs = Garnet::Editor::UILocales.new(project)
+      issues = [] of Tuple(String, String)
+      node = JSON.parse({id: "card/title", type: "rich_text", locale_key: "routes", style: {font_family: "Audit fleet"}}.to_json)
+      catalogs.translate(node.clone, "fr", issues)
+      issues.should eq([{"card/title", "fr · Missing link · map"}, {"card/title", "fr · Missing link · port"}])
+      issues.clear
+      catalogs.translate(node.clone, "en", issues)
+      plain = JSON.parse({id: "plain", type: "label", text: "Port", locale_key: "routes"}.to_json)
+      catalogs.translate(plain, "en", issues)
+      issues.should be_empty
+      node.as_h["text"] = JSON::Any.new("<link=map>Map</link> <link=port>Port</link>")
+      catalogs.translate(node.clone, "en", issues)
+      issues.should be_empty
+      node.as_h.delete("text")
+      node.as_h["locale_key"] = JSON::Any.new("broken")
+      catalogs.translate(node, "fr", issues)
+      node["markup"].should eq("Bonjour")
+      issues.should be_empty
+    end
+  end
+
   it "compares real catalogs on resolved instances with independent language, fallback and expansion" do
     design_screen do |driver, mode, doc|
       project = mode.context.session.try(&.project) || fail("Missing project")

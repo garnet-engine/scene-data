@@ -1039,6 +1039,13 @@ before adding assets because creation refreshes the project.
   When formatting fails (including a missing message argument), the affected
   widget keeps its source text. Glyph diagnostics use Workshop's preview
   fonts. Verify final fonts and layout on the target device.
+- For translated rich text, **Review → Issues** lists missing and unexpected
+  link destinations by widget and language. Select a warning to frame the
+  caption. Workshop compares distinct targets with the authored markup or
+  text. If the widget has no source copy, it uses the selected fallback
+  translation when available. Reordering, restyling and repeating a link
+  are fine. Registered inline icons count as link content. Use **Test**
+  to check that each label leads to the intended action.
 - Run **Compare writing directions** (`ui.compare_directions`) to see
   the current screen beside its opposite layout using the same language,
   sample data and viewport. This also works before adding catalogs.
