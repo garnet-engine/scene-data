@@ -224,6 +224,7 @@ module Garnet::Editor
       close_component_project
       @link_transaction = nil
       @active_reference = file.reference
+      @reading_page = 0
       reset_layer_history
       @selected = file.document.tree["root"]?.try(&.["id"].as_s)
       @canvas.fit
@@ -428,7 +429,8 @@ module Garnet::Editor
       # Tab or a pointer click can change D-pad reachability without editing
       # the document, firing an action or recording a trace.
       focus_issues = @canvas.issues.hash if @canvas.testing? && @canvas.focus_map?
-      {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, focus_issues,
+      reading = @canvas.frame.try(&.accessibility.hash) if reading_order_open? && @canvas.testing?
+      {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, focus_issues, reading,
        file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
     end
 
@@ -586,6 +588,7 @@ require "./ui_image"
 require "./ui_components"
 
 require "./ui_audit"
+require "./ui_reading_order"
 require "./ui_baselines"
 require "./ui_pixels"
 require "./ui_locales"

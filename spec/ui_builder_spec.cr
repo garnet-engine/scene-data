@@ -4648,3 +4648,62 @@ describe "Workshop image editing gestures" do
     end
   end
 end
+
+describe "Workshop reading order" do
+  it "pages large snapshots and shows only the active dialog after a Test transition" do
+    design_screen do |driver, mode, doc|
+      buttons = Array.new(12) do |index|
+        {type: "button", id: "item#{index}", text: "Option #{index}", navigate: "dialog", initial_focus: index.zero?, style: {height: 32, width: 160}}
+      end
+      home = {type: "column", id: "home", children: buttons}
+      dialog = {type: "column", id: "dialog", modal: true, children: [{type: "button", id: "cancel", text: "Cancel", navigate: "back", style: {height: 44, width: 160}}]}
+      root = {type: "stack", id: "menu", children: [home, dialog]}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      rows = -> { driver.refresh.accessibility.select(&.test_id.try(&.starts_with?("ui-reading-row:"))) }
+      click.call("review")
+      click.call("section:Reading order")
+      click.call("reading-next")
+      rows.call.last.label.to_s.should contain("Option 11")
+      click.call("test")
+      driver.refresh
+      driver.press(:enter).should be_true
+      mode.refresh
+      rows.call.map(&.label).should eq(["1   dialog · Dialog", "2   Cancel · Button"])
+    end
+  end
+
+  it "reviews the mounted names, edits order without moving layers and restores it on undo" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"button","id":"start","text":"Go","accessible_name":"Begin voyage","style":{"width":160,"height":48}},
+          {"type":"button","id":"help","text":"Help","style":{"width":160,"height":48,"enabled":false}},
+          {"type":"button","id":"off","text":"Hidden","style":{"visible":false}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      rows = -> { driver.refresh.accessibility.select(&.test_id.try(&.starts_with?("ui-reading-row:"))) }
+      click.call("review")
+      click.call("section:Reading order")
+      rows.call.map(&.test_id).should eq(%w[ui-reading-row:1 ui-reading-row:2])
+      rows.call.first.label.to_s.should contain("Begin voyage")
+      rows.call.last.label.to_s.should contain("Disabled")
+      click.call("reading-row:2")
+      mode.selected.should eq("help")
+      click.call("field:reading_order")
+      driver.router.text_command(:select_all)
+      driver.type("-1")
+      driver.press(:tab)
+      mode.refresh
+      rows.call.first.label.to_s.should contain("Help")
+      doc.tree["root"]["children"][1]["reading_order"].as_i.should eq(-1)
+      doc.undo.should be_true
+      mode.refresh
+      rows.call.first.label.to_s.should contain("Begin voyage")
+      doc.tree["root"].should eq(root)
+    end
+  end
+end

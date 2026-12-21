@@ -63,6 +63,7 @@ module Garnet::Editor
       label = @multi.size > 1 ? "#{@multi.size} layers" : kind.tr("_", " ").capitalize
       heading(@properties, label)
       review_issues
+      section("Reading order") { reading_order(node) } if @review
       commands(root, node, id)
       if @multi.size > 1
         arrange_controls(root, id)
@@ -73,9 +74,11 @@ module Garnet::Editor
       end
       motion_settings(node) if @motion_open && @multi.size <= 1 && node["motion"]?
       style_inspector(node, kind, id, data)
-      section("Interaction") { behavior(node, root) } if @multi.size <= 1
-      section("Accessibility") { semantics(node) } if @multi.size <= 1
-      section("Component") { component_editor(node, data) } if @multi.size <= 1
+      if @multi.size <= 1
+        section("Interaction") { behavior(node, root) }
+        section("Accessibility") { semantics(node) } unless reading_order_open?
+        section("Component") { component_editor(node, data) }
+      end
       routes
       if @multi.size <= 1
         section("Bindings") do
@@ -232,6 +235,12 @@ module Garnet::Editor
 
     private def semantics(node)
       attribute(node, "accessible_name")
+      field("Read order", node["reading_order"]?, "reading_order") do |value|
+        text = value.strip.presence
+        order = text.try(&.to_i?)
+        raise ArgumentError.new("Use a whole number for reading order") if text && !order
+        update(node, "reading_order", order)
+      end
       attribute(node, "role")
       attribute(node, "test_id")
       if entry = @canvas.frame.try(&.accessibility.find { |item| item.entity[Garnet::Name]?.try(&.value) == node["id"].as_s })
