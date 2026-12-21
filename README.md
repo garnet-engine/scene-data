@@ -763,6 +763,15 @@ before adding assets because creation refreshes the project.
   enough space, distribute equal gaps without moving the outer layers.
   Each command is one undo step. A device position override disables its
   axis. For flow children, **Edit parent** opens the layout controls.
+- Select an image and open **Content**. In **Crop**, drag a corner or edge
+  of the orange frame to trim the source. Drag inside to reposition the
+  crop. Each release creates one undo step. Enter exact source pixels in
+  X, Y, Width and Height. Resetting Width or Height extends to the image
+  edge from the current origin.
+- For stretchable frames, use **Slices** to drag the cyan guides or set
+  the four fixed borders separately. The values are measured from the
+  cropped edges. **Reset** clears only the active mode. Clear slices before
+  choosing a mask. The source texture and the widget's layout stay intact.
 - Drag an edge or corner handle on one layer to resize. Percentage units
   and untouched dimensions are preserved. With **Guides** on, a free
   layer's moving edge snaps to a visible sibling edge or midpoint within

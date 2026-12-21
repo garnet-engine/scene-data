@@ -108,6 +108,7 @@ module Garnet::Editor
           collection_content(node)
         else
           fields.each do |key|
+            next if kind == "image" && key == "slice" # Edited with the crop rectangle.
             if property = definition.properties.find(&.key.==(key))
               project_property(node, property)
             else
@@ -181,7 +182,9 @@ module Garnet::Editor
         warning_color(node, key)
       when "value", "divisor", "step", "minimum", "maximum", "row_height", "transition_ms"
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_f)) }
-      when "slice", "selected", "columns"
+      when "crop"
+        image_editor(node)
+      when "selected", "columns"
         field(label, node[key]?, key) { |text| update(node, key, text.presence.try(&.to_i)) }
       when "checked", "multiline", "draggable", "descending", "initial_focus", "modal"
         on = node[key]?.try(&.as_bool) || false
