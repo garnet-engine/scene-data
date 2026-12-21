@@ -158,7 +158,7 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def recovery_controls(file)
+    private def recovery_controls(file, screen)
       row = @recovery_panel
       row.children.to_a.each(&.kill!)
       recovery = @recovery
@@ -167,7 +167,7 @@ module Garnet::Editor
       return unless recovery.pending || recovery.field
       row << row[U::Style].with_display(true)
       if field = recovery.field
-        recovery_input(row, recovery, field)
+        recovery_input(row, recovery, field, screen)
       elsif draft = recovery.pending
         changed = draft.base != file.disk_revision
         copy = changed || file.dirty?
@@ -185,12 +185,12 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def recovery_input(row, recovery, field)
+    private def recovery_input(row, recovery, field, screen)
       key = field.key
       row << H.text_label(context.font, "Recovered · #{key}", color: H::ACCENT)
-      input, editor = H.text_input(context.font, field.text, grow: 1_f32, name: "Recovered text", test_id: "ui-recovered-text") { }
-      row << editor
       match = @field_inputs.find { |_, (id, original, _)| id == key && original == field.original }
+      input, editor = recovery_editor(field, screen, match)
+      row << editor
       enabled = match && !key.in?("key-time", "key-value") && field.selected == @selected && field.component == @component &&
                 field.state == @state && field.local == @local_size &&
                 field.device == @device && field.multi.to_set == @multi
@@ -205,6 +205,14 @@ module Garnet::Editor
         end
       end
       row << button("Dismiss", "dismiss-field") { finish_input(recovery) }
+    end
+
+    private def recovery_editor(field, screen, match)
+      multiline = field.text.includes?('\n') || match.try(&.[1][2].buffer.multiline?)
+      node = UIDocument.find(screen, field.selected) if screen && multiline
+      font = node ? caption_font(node) : context.font
+      H.text_input(font, field.text, grow: 1_f32, name: "Recovered text", test_id: "ui-recovered-text",
+        multiline_height: multiline ? 58_f32 : nil) { }
     end
 
     private def finish_input(recovery)

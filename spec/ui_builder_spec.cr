@@ -3976,6 +3976,86 @@ describe "Workshop writing direction" do
 end
 
 describe "Workshop typography" do
+  it "keeps multiline caption input enabled until its line breaks are removed" do
+    design_screen do |driver, mode, doc|
+      root = {id: "notes", type: "text_field", text: "Port\nPier", multiline: true}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-multiline")
+      mode.refresh
+      doc.tree["root"]["multiline"].as_bool.should be_true
+      driver.click(test_id: "ui-field:text")
+      driver.router.text_command(:select_all)
+      driver.type("Port")
+      driver.click(test_id: "ui-multiline")
+      mode.refresh
+      doc.tree["root"]["multiline"].as_bool.should be_false
+      doc.tree["root"]["text"].should eq("Port")
+    end
+  end
+
+  it "edits a multiline caption override without changing its component" do
+    design_screen do |driver, mode, doc|
+      caption = {id: "title", type: "label", text: "Departure\nPier 3"}
+      screen = {schema: "garnet-ui-v1", components: {notice: {root: caption}},
+                root: {id: "card", type: "instance", component: "notice"}}
+      doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      mode.refresh
+      %w[section:Appearance section:Layout section:Component].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      driver.refresh.find(test_id: "ui-field:override:title").size.should eq(1)
+      driver.click(test_id: "ui-field:override:title")
+      driver.router.text_command(:select_all)
+      driver.type("Arrival\nPier 4")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["overrides"]["title"]["text"].should eq("Arrival\nPier 4")
+      doc.tree["components"]["notice"]["root"]["text"].should eq(caption[:text])
+    end
+  end
+
+  it "edits multiline caption markup with Shift+Enter and commits one undo step on Enter" do
+    design_screen do |driver, mode, doc|
+      source = "<b>Next sailing</b>"
+      root = {id: "screen", type: "column", children: [
+        {id: "routes", type: "rich_text", markup: source, style: {width: 240, height: 100}},
+      ]}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:routes")
+      mode.refresh
+      revision = doc.revision
+      driver.click(test_id: "ui-field:markup")
+      driver.router.text_command(:document_end)
+      driver.press(:enter, Garnet::Input::Modifiers::Shift)
+      driver.type("<link=port>Port Solis</link>")
+      doc.revision.should eq(revision)
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["children"][0]["markup"].should eq("#{source}\n<link=port>Port Solis</link>")
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["children"][0]["markup"].should eq(source)
+    end
+  end
+
+  it "opens an existing multiline caption and commits pasted labels on blur" do
+    design_screen do |driver, mode, doc|
+      root = {id: "notice", type: "label", text: "Port Solis\nPier 3"}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      driver.refresh.find(test_id: "ui-field:text").size.should eq(1)
+      driver.click(test_id: "ui-field:text")
+      driver.router.text_command(:select_all)
+      driver.type("Baloa\nPier 4")
+      driver.click(test_id: "ui-field:id")
+      mode.refresh
+      doc.tree["root"]["text"].should eq("Baloa\nPier 4")
+    end
+  end
+
   it "edits a caption's line policy and preserves it across text patches and undo" do
     design_screen do |driver, mode, doc|
       data = JSON.parse(<<-JSON)
@@ -4431,6 +4511,32 @@ describe "Workshop coordinated motion" do
 end
 
 describe "Workshop recovery" do
+  it "restores an unsubmitted multiline caption without flattening its markup" do
+    design_screen do |driver, mode, doc|
+      session = mode.context.session || fail("No session")
+      ref = mode.active_reference || fail("No screen")
+      root = {id: "routes", type: "rich_text", markup: "Tickets"}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-field:markup")
+      driver.router.text_command(:select_all)
+      draft = "<b>Departure</b>\n<link=port>Port Solis</link>"
+      driver.type(draft)
+      mode.checkpoint
+      doc.tree["root"]["markup"].should eq("Tickets")
+      dir = session.project.root
+      reopen_builder(dir, File.join(dir, "assets/main.scene.json")) do |_, next_session, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.click(test_id: "ui-recover")
+        reopened.refresh
+        fresh.refresh.find(test_id: "ui-recovered-text").size.should eq(1)
+        fresh.click(test_id: "ui-recover-field")
+        reopened.refresh
+        next_session.document(ref).document.tree["root"]["markup"].should eq(draft)
+      end
+    end
+  end
+
   it "recovers an unsubmitted inspector edit after interruption without replacing a newer screen" do
     design_screen do |driver, mode, doc|
       session = mode.context.session || fail("No session")

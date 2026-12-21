@@ -294,15 +294,18 @@ module Garnet::Editor
       grow : Float32 = 0_f32,
       name : String = "Field",
       test_id : String? = nil,
+      multiline_height : Float32? = nil,
       &on_submit : String ->
     ) : Tuple(U::TextField, Entity)
-      tf = U::TextField.new(initial, font, 12_f32)
+      tf = U::TextField.new(initial, font, 12_f32, multiline: !multiline_height.nil?)
+      height = L::Length.points(multiline_height || 27_f32)
       layout = if width
-                 L::Style.new(width: L::Length.points(width), height: L::Length.points(27_f32), padding: 4_f32, shrink: 0_f32)
+                 L::Style.new(width: L::Length.points(width), height: height, padding: 4_f32, shrink: 0_f32)
                else
-                 L::Style.new(grow: grow, min_width: L::Length.points(32_f32), basis: 0_f32, height: L::Length.points(27_f32), padding: 4_f32)
+                 L::Style.new(grow: grow, min_width: L::Length.points(32_f32), basis: 0_f32, height: height, padding: 4_f32)
                end
       entity = U::Widgets.text_field(tf, U::Style.new(layout: layout, background: INPUT_BG, rounded_clip: false))
+      entity << U::SubmitOnEnter.new { on_submit.call(tf.buffer.text) } if multiline_height
       interaction = entity[U::Interactive].state
       entity << U::Bind.apply(-> { interaction.focused? }, -> { interaction.revision }) do |node, focused|
         node << U::BoxStyle.new(fill: :background, radius: 4_f32,
