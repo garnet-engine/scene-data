@@ -105,6 +105,7 @@ module Garnet::Editor
     getter preview_data : UIPreviewData?
     getter issues = [] of Tuple(String, String)
     getter? focus_map = false
+    setter preview_clock : Proc(Time::Instant) = -> { Time.instant }
     @last_tick = Time.instant
 
     def toggle_focus
@@ -141,7 +142,7 @@ module Garnet::Editor
         padding_left: edges.left, padding_top: edges.top, padding_right: edges.right, padding_bottom: edges.bottom), clip: true))
       host << node
       @root = U::Root.new(host, theme)
-      @last_tick = Time.instant
+      @last_tick = @preview_clock.call
       layout
       pose(nil, 0.0) unless testing?
       audit(doc.root)
@@ -214,7 +215,11 @@ module Garnet::Editor
     end
 
     def advance
-      now = Time.instant
+      return if @trace.try(&.timed?)
+      advance_to(@preview_clock.call)
+    end
+
+    private def advance_to(now)
       delta = now - @last_tick
       @last_tick = now
       return unless testing? && (root = @root) && root.needs_frame?
@@ -291,11 +296,12 @@ module Garnet::Editor
       return unless root = @root
       clear_pixel_tools
       profile = @trace.try(&.pending_profile(slider_move))
+      at = @preview_clock.call if profile
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile)) if duration && profile
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at)) if duration && profile && at
       @frame = frame
     end
 

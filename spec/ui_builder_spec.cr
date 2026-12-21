@@ -2608,6 +2608,154 @@ describe "Workshop layer reveal" do
 end
 
 describe Garnet::Editor::UITrace do
+  it "offers timed playthroughs for new recordings and keeps fast replay for older files" do
+    design_screen do |driver, mode, _|
+      project = mode.context.session.try(&.project) || fail("Missing project")
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[add:button test trace trace-record].each { |key| click.call(key) }
+      click_preview_widget(driver, mode, "button")
+      recording = mode.canvas.trace.try(&.recording) || fail("Missing playthrough")
+      file = recording.path(project.root)
+      click.call("trace-save")
+      driver.refresh.find(test_id: "ui-trace-timed").size.should eq(1)
+      data = JSON.parse(File.read(file))
+      data["version"].as_i.should eq(3)
+      data["steps"][0]["at_ms"].as_i64.should be >= 0
+      data.as_h["version"] = JSON::Any.new(2_i64)
+      data["steps"][0].as_h.delete("at_ms")
+      File.write(file, data.to_json)
+      %w[trace-close trace].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-trace-timed").should be_empty
+      click.call("trace-replay")
+      mode.canvas.trace.try(&.passed?).should be_true
+    end
+  end
+
+  it "rejects negative, missing and out-of-order playthrough timestamps including early releases" do
+    run = Garnet::Editor::UIPlaythrough.new("menu", nil)
+    point = {position: [0.5, 0.5], value: 50, writes: ["level"], at_ms: 75}
+    step = {id: "volume", actions: [] of String, changes: {} of String => String, pages: {} of String => String}
+    drag = step.merge({slider: [point], at_ms: 100})
+    data = {screen: "menu", version: 3, steps: [drag, step.merge({at_ms: 100})]}
+    run.load(data.to_json).steps.size.should eq(2)
+    bad = [step, step.merge({at_ms: -1}), drag.merge({at_ms: 74}),
+           drag.merge({slider: [point, point.merge({at_ms: 71})]})]
+    bad.each do |item|
+      expect_raises(ArgumentError, /timing/) { run.load(data.merge({steps: [item]}).to_json) }
+    end
+    expect_raises(ArgumentError, /timing/) { run.load(data.merge({steps: [drag, drag]}).to_json) }
+  end
+
+  it "replays a timed playthrough against absolute deadlines including the initial wait and a held slider" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"slider","id":"volume","bind":"level","maximum":100,"step":5,"style":{"width":240,"height":44},
+           "motion":{"trigger":"press","tracks":{"opacity":[{"time":0,"value":1},{"time":1,"value":0.5}]}}},
+          {"type":"button","id":"apply","text":"Apply","action":"save","style":{"width":140,"height":44}}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      now = Time.instant
+      mode.canvas.preview_clock = -> { now }
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      frame = mode.canvas.frame || fail("Missing preview")
+      box = frame.elements.find!(&.[1].==("volume"))[3]
+      scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+      x = canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale
+      y = canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale
+      now += 100.milliseconds
+      driver.router.move(x, y)
+      driver.router.down
+      now += 80.milliseconds
+      driver.router.move(x + 60 * scale, y)
+      now += 20.milliseconds
+      driver.router.move(x + 36 * scale, y)
+      now += 300.milliseconds
+      driver.router.up
+      mode.refresh
+      now += 500.milliseconds
+      click_preview_widget(driver, mode, "apply")
+      click.call("trace-save")
+      now += 5.seconds
+      click.call("trace-timed")
+      trace = mode.canvas.trace || fail("Missing replay")
+      slider = (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("volume"))[0]
+      start = now
+      tick = ->(ms : Int32) { now = start + ms.milliseconds; mode.refresh }
+      tick.call(99)
+      slider[Garnet::UI::Interactive].state.pressed?.should be_false
+      tick.call(100)
+      slider[Garnet::UI::Interactive].state.pressed?.should be_true
+      slider[Garnet::UI::Amount].value.should eq(50)
+      tick.call(179)
+      slider[Garnet::UI::Amount].value.should eq(50)
+      tick.call(499)
+      trace.samples.compact_map(&.changes["level"]?).should eq(["0.0 → 50.0", "50.0 → 75.0", "75.0 → 65.0"])
+      slider[Garnet::UI::Interactive].state.pressed?.should be_true
+      slider[Garnet::UI::Motion].player.time.should be_close(0.399, 0.0001)
+      tick.call(500)
+      slider[Garnet::UI::Interactive].state.pressed?.should be_false
+      trace.completed.should eq(1)
+      tick.call(650)
+      slider[Garnet::UI::Motion].player.time.should be_close(0.250, 0.0001)
+      tick.call(999)
+      mode.canvas.action.should be_nil
+      tick.call(1000)
+      trace.passed?.should be_true
+      trace.samples.flat_map(&.actions).should eq(["save"])
+      click.call("trace-timed")
+      tick.call(1750)
+      second = (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("volume"))[0]
+      second[Garnet::UI::Motion].player.time.should be_close(0.15, 0.0001)
+      click.call("trace-stop")
+      tick.call(2500)
+      mode.canvas.action.should be_nil
+      mode.canvas.trace.try(&.failure).should eq("Replay stopped")
+    end
+  end
+
+  it "keeps a burst of simultaneous playthrough actions ordered and interruptible" do
+    design_screen do |driver, mode, doc|
+      actions = Array.new(10) { |i| "action#{i}" }
+      buttons = actions.map { |key| {type: "button", id: key, action: key, text: key, style: {width: 120, height: 44}} }
+      root = {type: "column", id: "menu", children: buttons}
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      now = Time.instant
+      mode.canvas.preview_clock = -> { now }
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      now += 2.seconds
+      actions.each { |id| click_preview_widget(driver, mode, id) }
+      click.call("trace-save")
+      click.call("trace-timed")
+      trace = mode.canvas.trace || fail("Missing replay")
+      next_input = -> { driver.refresh.accessibility.find!(&.test_id.==("ui-replay-next")).label.to_s }
+      driver.refresh.find(test_id: "ui-replay-next").size.should eq(1)
+      next_input.call.should contain("action0")
+      next_input.call.should contain("Next at 2.0 s")
+      now += 3.seconds
+      mode.refresh
+      trace.completed.should eq(8)
+      trace.samples.flat_map(&.actions).should eq(actions.first(8))
+      next_input.call.should contain("action8")
+      mode.refresh
+      trace.passed?.should be_true
+      trace.samples.flat_map(&.actions).should eq(actions)
+      driver.refresh.find(test_id: "ui-replay-next").should be_empty
+      click.call("trace-timed")
+      now += 3.seconds
+      mode.refresh
+      click.call("trace-stop")
+      mode.refresh
+      mode.canvas.trace.try(&.completed).should eq(8)
+      mode.canvas.action.should eq("action7")
+    end
+  end
+
   it "records a slider drag as one playthrough step and replays it on a narrower mirrored track" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)
