@@ -425,7 +425,11 @@ module Garnet::Editor
     end
 
     private def inspector_key(stamp, file)
-      {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
+      # Tab or a pointer click can change D-pad reachability without editing
+      # the document, firing an action or recording a trace.
+      focus_issues = @canvas.issues.hash if @canvas.testing? && @canvas.focus_map?
+      {stamp, @selected, @device, @canvas.testing?, @canvas.guides?, @canvas.focus_map?, focus_issues,
+       file.try(&.dirty?), @canvas.action, @canvas.trace.try(&.revision)}.hash
     end
 
     private def preview_environment(doc, database)
