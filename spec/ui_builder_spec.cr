@@ -1606,6 +1606,45 @@ describe "UI Builder collections" do
     end
   end
 
+  it "authors a responsive inventory grid across four preview sizes and restores fixed columns" do
+    rows = Array.new(12) { |i| Garnet::UI::Declarative::Item.new("i#{i}", {"name" => "Item #{i}"}) }
+    bag = Garnet::UI::Declarative::CollectionSchema.new({"name" => "text"}, rows)
+    Garnet::UI::Declarative::ModelSchema.register("review.grid", {} of String => String, collections: {"cargo" => bag})
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"review.grid","root":{"id":"screen","type":"column","style":{"width":"100%","height":"100%"},"children":[
+          {"id":"gear","type":"collection","bind":"cargo","columns":6,"style":{"height":230,"width":"100%"},
+           "children":[{"id":"cell","type":"label","bind":"item.name","style":{"grow":1,"font_size":16}}]}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      click.call("node:gear")
+      driver.click(test_id: "ui-field:min_cell_width")
+      driver.type("200")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["children"][0]["min_cell_width"].as_f.should eq(200)
+      %w[review all-devices].each { |key| click.call(key) }
+      counts = -> {
+        mode.preview_views.map do |_, canvas|
+          frame = canvas.frame || fail("Missing preview")
+          cells = frame.accessibility.select(&.test_id.try(&.starts_with?("gear.i")))
+          cells.count(&.bounds.y.==(cells.first.bounds.y))
+        end
+      }
+      counts.call.should eq([4, 1, 5, 6])
+      phone = mode.preview_views[1][1]
+      phone.frame.try(&.accessibility.find!(&.test_id.==("gear.i5")).bounds.height).should eq(10)
+      phone.issues.should_not contain({"cell", "Text may overflow"})
+      driver.refresh.find(label: "1 × 390.0 pt").size.should eq(1)
+      mode.history(true)
+      mode.refresh
+      counts.call.should eq([6, 6, 6, 6])
+      doc.tree.should eq(data)
+    end
+  end
+
   it "creates a grid, exposes record fields only within the template and previews stress and empty states" do
     row = Garnet::UI::Declarative::Item.new("rope", {"name" => "Rope", "quantity" => "12"})
     bag = Garnet::UI::Declarative::CollectionSchema.new({"name" => "text", "quantity" => "number"}, [row])

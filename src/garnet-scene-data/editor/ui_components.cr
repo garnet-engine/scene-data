@@ -24,7 +24,7 @@ module Garnet::Editor
       parent = parent_of(root, @selected)
       while parent
         if parent["type"].as_s == "collection"
-          fields = parent.as_h.select("type", "bind", "columns", "row_height", "sort_by", "descending")
+          fields = parent.as_h.select("type", "bind", "columns", "min_cell_width", "row_height", "sort_by", "descending")
           fields["id"] = JSON::Any.new("__preview_items")
           fields["style"] = JSON.parse(%({"height":"100%","width":"100%"}))
           return JSON::Any.new(fields)

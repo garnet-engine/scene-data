@@ -231,7 +231,7 @@ module Garnet::Editor
         JSON.parse({id: kind, type: kind, options: ["First", "Second"], style: {height: kind == "select" ? 32 : 64}}.to_json)
       when "collection"
         key = @canvas.preview_data.try(&.schema).try(&.collections.keys.first?) || "items"
-        JSON.parse({id: kind, type: kind, bind: key, columns: 1, row_height: 44, style: {height: 220},
+        JSON.parse({id: kind, type: kind, bind: key, row_height: 44, style: {height: 220},
                     children: [{id: "item_title", type: "label", bind: "item.name", style: {padding: 8}}]}.to_json)
       when "list"
         JSON.parse({id: kind, type: kind, items: ["First", "Second", "Third"], row_height: 28, style: {height: 140}}.to_json)

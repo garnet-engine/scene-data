@@ -17,12 +17,40 @@ module Garnet::Editor
       data = @canvas.preview_data || return
       key = node["bind"]?.try(&.as_s)
       binding_choices(node, "bind", data.kinds.select { |_, type| type == "collection" }.keys)
-      %w[columns row_height draggable].each { |field| property_editor(node, field) }
+      field("Min cell width", node["min_cell_width"]?, "min_cell_width") do |value|
+        update(node, "min_cell_width", value.presence.try(&.to_f))
+      end
+      adaptive = node.as_h.has_key?("min_cell_width")
+      field(adaptive ? "Max columns" : "Columns", node["columns"]?, "columns") do |value|
+        update(node, "columns", value.presence.try(&.to_i))
+      end
+      if adaptive
+        collection_sizes(node)
+      else
+        panel << H.text_label(context.font, "Set a minimum width to fit columns automatically.", size: 11_f32, muted: true)
+      end
+      %w[row_height draggable].each { |field| property_editor(node, field) }
       if source = data.model.collections[key || ""]?
         binding_choices(node, "sort_by", source.schema.fields.keys)
         property_editor(node, "descending")
       end
       %w[empty_text loading_text error_text].each { |field| property_editor(node, field) }
+    end
+
+    private def collection_sizes(node)
+      spec = U::Declarative::NodeSpec.from_any(node)
+      preview_views.each do |name, canvas|
+        entry = canvas.frame.try(&.elements.find { |item| item[1] == spec.id }) || next
+        list = entry[0].children.first? || next
+        width = list[U::Box]?.try(&.rect.width) || next
+        next unless width > 0
+        columns = spec.collection_columns(width)
+        line = H.row
+        line << H.text_label(context.font, name, muted: true)
+        line << H.spacer
+        line << H.text_label(context.font, "#{columns} × #{(width / columns).round(1)} pt", color: H::ACCENT)
+        panel << line
+      end
     end
 
     private def collection_samples(key)
