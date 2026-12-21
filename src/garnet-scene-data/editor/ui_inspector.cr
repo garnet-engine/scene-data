@@ -425,15 +425,7 @@ module Garnet::Editor
       patch.empty? ? options.delete(variant) : (options[variant] = JSON::Any.new(patch))
       update(node, group, options)
     end
-
-    private def tokens(key, apply)
-      palette = H.row(wrap: true)
-      %w[background surface popover foreground muted primary primary_foreground accent border input ring destructive].each do |name|
-        sample = button(name.tr("_", " "), "token:#{key}:#{name}") { @tokens = nil; apply.call(name) }
-        sample << U::BoxStyle.new(bottom: U::Border.new(3_f32, swatch(key, name) || H::FG))
-        palette << sample
-      end
-      panel << palette
-    end
   end
 end
+
+require "./ui_token_picker"

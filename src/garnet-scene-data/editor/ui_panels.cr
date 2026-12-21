@@ -82,15 +82,7 @@ module Garnet::Editor
       line << button("+ Screen", "new", false, :primary) { create("ui", name.buffer.text) }
       line << button("+ Theme", "new-theme", false, :default) { create("theme", name.buffer.text) }
       @library << line
-      %w[ui theme].each do |kind|
-        database.entries(kind).each do |entry|
-          line = H.row
-          title = File.basename(entry.path, ".#{kind}.json")
-          title += " *" if context.session.try(&.open_document?(entry.reference)).try(&.dirty?)
-          line << item(title, kind, "asset:#{entry.reference}", entry.reference == active_reference) { open_asset(entry.reference) }
-          @library << line
-        end
-      end
+      project_assets(database)
       return unless root
       heading(@library, "Widgets")
       palette(root)
@@ -303,15 +295,24 @@ module Garnet::Editor
     end
 
     private def field_swatch(line, key, value)
+      if key.in?("padding", "gap", "radius", "font_size")
+        line << H.icon_button(Icons::PARAMETERS, "Choose #{key.tr("_", " ")} token", size: 18_f32, marked: @tokens == key, variant: :quiet, test_id: "ui-swatch:#{key}") { toggle_tokens(key) }
+        return
+      end
       if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color", "warning_color", "fill_color")
         chip = color_chip(swatch(key, value.to_s))
         unless key.starts_with?("colors:")
           chip << U::Interactive.new
           chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")
-          chip[U::Interactive].state.on(:click) { |event| event.defer { @tokens = @tokens == key ? nil : key; @seen = nil } }
+          chip[U::Interactive].state.on(:click) { |event| event.defer { toggle_tokens(key) } }
         end
         line << chip
       end
+    end
+
+    private def toggle_tokens(key)
+      @tokens = @tokens == key ? nil : key
+      @seen = nil
     end
 
     private def swatch(key, value)
@@ -321,16 +322,6 @@ module Garnet::Editor
       else
         Text::RichText.parse_hex_color(token)
       end
-    end
-
-    private def theme_picker(data)
-      heading(panel, "Screen theme")
-      picker = H.row(wrap: true)
-      picker << button("Default", "default-theme", !data["theme"]?) { edit({op: "set_theme", value: nil}) }
-      context.assets.try(&.entries("theme").each do |entry|
-        picker << button(entry.reference, "theme:#{entry.reference}", data["theme"]?.try(&.as_s) == entry.reference) { edit({op: "set_theme", value: entry.reference}) }
-      end)
-      panel << picker
     end
 
     private def choices(style, id, key, options, fallback)
@@ -409,3 +400,5 @@ module Garnet::Editor
     end
   end
 end
+
+require "./ui_asset_search"
