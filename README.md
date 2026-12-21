@@ -1105,12 +1105,20 @@ before adding assets because creation refreshes the project.
   Replay uses the current width, padding, transforms and writing direction.
   It checks the initial hit target, the value and fields written at each
   position, and whether releasing the pointer fired a click. **Stop replay**
-  cancels the press. Version 2 recordings support sliders. Workshop can
-  still open version 1 activation recordings.
-- Replay advances one activation, slider position or release per refresh.
-  Check gesture timing, other drags, scrolling, focus traversal and
-  animation timing separately. Text editing
-  stops recording so private field contents stay out of the file. Use a
+  cancels the press.
+- **Replay** advances one activation, slider position or release per
+  refresh. **Timed** preserves the initial wait, pauses between actions
+  and slider holds. The button shows the recording duration. **Next at**
+  shows the upcoming input and its time from the start. Both modes
+  start with fresh preview data.
+- Version 3 stores milliseconds from Record for each activation, slider
+  position and release. Timed playback advances preview animations to
+  each input time in order. A late refresh processes up to eight due
+  inputs, leaving the rest for the next refresh. Actual display times
+  depend on the refresh rate. Versions 1 and 2 still support fast replay.
+- Check other drags, scrolling and focus traversal separately. Button
+  activations omit the duration of the press. Text editing stops
+  recording so private field contents stay out of the file. Use a
   Back button for recorded navigation. Compare the layout separately in
   **Review → Baselines**.
 - **Flow** (`ui.flow`) shows the selected screen’s navigation stacks. If

@@ -43,7 +43,7 @@ module Garnet::Editor
 
     record Sample, sequence : UInt64, events : Array(U::DispatchTrace::Entry),
       actions : Array(String), changes : Hash(String, String), focus : String?,
-      duration : Time::Span, stats : Layout::TreeStats, costs : Costs
+      duration : Time::Span, stats : Layout::TreeStats, costs : Costs, at_ms : Int64
 
     LIMIT = 64
     @profile = U::LayoutTrace.new
@@ -53,6 +53,11 @@ module Garnet::Editor
     @actions = [] of String
     @changes = {} of String => String
     @last = 0_u64
+
+    getter started : Time::Instant
+
+    def initialize(@started = Time.instant)
+    end
 
     def paused?
       @dispatch.paused?
@@ -90,12 +95,13 @@ module Garnet::Editor
       @profile
     end
 
-    def record(duration, stats, focus, frame, preview, profile)
+    def record(duration, stats, focus, frame, preview, profile, at)
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
       @samples.shift if @samples.size == LIMIT
-      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview))
+      elapsed = (at - @started).total_milliseconds.to_i64
+      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview), elapsed)
       @actions = [] of String
       @changes = {} of String => String
       return if @drag
@@ -110,7 +116,7 @@ module Garnet::Editor
 
     def toggle_trace
       return unless testing?
-      @trace = @trace ? nil : UITrace.new
+      @trace = @trace ? nil : UITrace.new(@preview_clock.call)
       @router.trace = @trace.try(&.dispatch)
       @preview_data.try(&.trace=(@trace))
     end
