@@ -936,7 +936,7 @@ describe "Workshop UI authoring" do
     end
   end
 
-  it "edits multiple sibling styles atomically and wraps them in a group" do
+  it "keeps Workshop layer history and selection together across group, style and delete" do
     design_screen do |driver, mode, doc|
       2.times do
         driver.click(test_id: "ui-add:button")
@@ -954,9 +954,112 @@ describe "Workshop UI authoring" do
       driver.click(test_id: "ui-group-layers")
       mode.refresh
       doc.tree["root"]["children"][0]["children"].as_a.size.should eq(2)
-      mode.history(true)
-      mode.history(true)
+      mode.canvas.selected.should eq("group")
+      undo = -> { mode.history(true); mode.refresh }
+      redo = -> { mode.history(false); mode.refresh }
+      undo.call
+      mode.canvas.selected.should eq("button")
+      mode.canvas.selected_layers.should eq(Set{"button", "button_2"})
+      undo.call
       doc.tree["root"]["children"].as_a.map(&.["style"]["width"]?).should eq([nil, nil])
+      mode.canvas.selected_layers.should eq(Set{"button", "button_2"})
+      redo.call
+      redo.call
+      mode.canvas.selected.should eq("group")
+      mode.canvas.selected_layers.should be_empty
+      undo.call
+      driver.click(test_id: "ui-remove-layers")
+      mode.refresh
+      mode.canvas.selected.should eq("screen")
+      mode.history_state.should eq({true, false})
+      undo.call
+      mode.canvas.selected_layers.should eq(Set{"button", "button_2"})
+      redo.call
+      mode.canvas.selected.should eq("screen")
+      mode.canvas.selected_layers.should be_empty
+    end
+  end
+
+  it "moves a sparse Workshop layer selection up and down without closing gaps" do
+    design_screen do |driver, mode, doc|
+      data = doc.tree
+      data["root"].as_h["children"] = JSON.parse(%w[a b c d].map { |id| {type: "button", id: id} }.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(id : String) { driver.click(test_id: "ui-#{id}"); mode.refresh }
+      click.call("node:d")
+      driver.router.modifiers = Garnet::Input::Modifiers::Control
+      click.call("node:b")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      order = -> { doc.tree["root"]["children"].as_a.map(&.["id"].as_s) }
+      revision = doc.revision
+      click.call("up")
+      order.call.should eq(%w[b a d c])
+      doc.revision.should eq(revision + 1)
+      driver.refresh.accessibility.find!(&.test_id.==("ui-up")).enabled.should be_false
+      click.call("down")
+      order.call.should eq(%w[a b c d])
+      mode.history(true)
+      mode.refresh
+      order.call.should eq(%w[b a d c])
+      mode.canvas.selected_layers.should eq(Set{"b", "d"})
+    end
+  end
+
+  it "shows a layer insertion guide and moves a selection in sibling order in one undo" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"menu","type":"column","children":[
+          {"type":"button","id":"a"},{"type":"button","id":"b"},
+          {"type":"button","id":"c"},{"type":"panel","id":"container"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(id : String) { driver.click(test_id: "ui-node:#{id}"); mode.refresh }
+      click.call("c")
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      click.call("b")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      order = -> { doc.tree["root"]["children"].as_a.map(&.["id"].as_s) }
+      drag = ->(target : String, fraction : Float32) {
+        nodes = driver.refresh.accessibility
+        start = nodes.find!(&.test_id.==("ui-node:c")).bounds
+        dest = nodes.find!(&.test_id.==("ui-node:#{target}")).bounds
+        driver.router.move(start.x + 10, start.y + 10)
+        driver.router.down
+        driver.router.move(dest.x + 10, dest.y + dest.height * fraction)
+        dest
+      }
+      revision = doc.revision
+      row = drag.call("a", 0.1_f32)
+      guide = driver.refresh.accessibility.find!(&.test_id.==("ui-insert:a")).bounds
+      guide.y.should be_close(row.y, 1)
+      doc.revision.should eq(revision)
+      driver.router.up
+      mode.refresh
+      order.call.should eq(%w[b c a container])
+      doc.revision.should eq(revision + 1)
+      mode.canvas.selected_layers.should eq(Set{"b", "c"})
+      row = drag.call("a", 0.9_f32)
+      guide = driver.refresh.accessibility.find!(&.test_id.==("ui-insert:a")).bounds
+      (guide.y + guide.height).should be_close(row.y + row.height, 1)
+      driver.router.up
+      mode.refresh
+      order.call.should eq(%w[a b c container])
+      drag.call("container", 0.5_f32)
+      driver.router.up
+      mode.refresh
+      doc.tree["root"]["children"].as_a.last["children"].as_a.map(&.["id"].as_s).should eq(%w[b c])
+      mode.history(true)
+      mode.refresh
+      order.call.should eq(%w[a b c container])
+      mode.canvas.selected_layers.should eq(Set{"b", "c"})
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"a","values":{"padding":15}}))])
+      click.call("a")
+      mode.history(true)
+      mode.refresh
+      mode.canvas.selected.should eq("a")
+      mode.canvas.selected_layers.should be_empty
     end
   end
 
@@ -1204,6 +1307,36 @@ describe "Workshop UI authoring" do
       driver.click(test_id: "ui-route:go")
       mode.refresh
       mode.selected.should eq("go")
+    end
+  end
+
+  it "restores Workshop layer history at the original scroll position in a virtual list" do
+    design_screen do |driver, mode, doc|
+      data = doc.tree
+      data["root"].as_h["children"] = JSON.parse(Array.new(100) { |index| {type: "label", text: "Item", id: "t#{index}"} }.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      scroll = -> { driver.refresh.find(test_id: "ui-layer-list").first[Garnet::UI::Scroll].position }
+      scroll.call.offset = 1120_f32
+      driver.click(test_id: "ui-node:t40")
+      mode.refresh
+      driver.router.modifiers = Garnet::Input::Modifiers::Shift
+      driver.click(test_id: "ui-node:t42")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      mode.refresh
+      driver.refresh
+      driver.router.focused_id.should eq("ui-node:t42")
+      driver.click(test_id: "ui-group-layers")
+      mode.refresh
+      scroll.call.offset = 0_f32
+      mode.history(true)
+      mode.refresh
+      scroll.call.offset.should eq(1120_f32)
+      mode.canvas.selected_layers.should eq(Set{"t40", "t41", "t42"})
+      mode.history(false)
+      mode.refresh
+      scroll.call.offset.should eq(0_f32)
+      mode.canvas.selected.should eq("group")
     end
   end
 

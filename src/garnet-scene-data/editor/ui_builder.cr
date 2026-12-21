@@ -190,6 +190,7 @@ module Garnet::Editor
       close_component_project
       @link_transaction = nil
       @active_reference = file.reference
+      reset_layer_history
       @selected = file.document.tree["root"]?.try(&.["id"].as_s)
       @canvas.fit
       @state = "normal"
@@ -267,7 +268,7 @@ module Garnet::Editor
 
     def history(undo : Bool) : Bool
       if file = current
-        undo ? file.document.undo : file.document.redo
+        replay_layer_edit(file.document, undo)
         note("")
       end
       true
@@ -352,6 +353,7 @@ module Garnet::Editor
           end
         end
       end
+      revision = file.document.revision
       if component = @component
         source = file.document.tree
         UIComponentLinks.new(source).edit(component, ops)
@@ -359,6 +361,7 @@ module Garnet::Editor
       else
         file.document.apply_json(ops)
       end
+      remember_layer_edit(file.document, revision)
     end
 
     private def problem(error)
@@ -491,7 +494,8 @@ module Garnet::Editor
       key = {database.try(&.object_id), @active_reference, @component, structure, file.try(&.dirty?), @group, @search,
              @layers_filter, @collapsed, @selected, @multi, @locked}.hash
       return if @library_key == key
-      @layer_scroll = @list.try(&.[U::Scroll].position.offset) || 0_f32
+      @layer_scroll = @restored_scroll || @list.try(&.[U::Scroll].position.offset) || 0_f32
+      @restored_scroll = nil
       @list = nil
       @library.children.to_a.each(&.kill!)
       library(database, screen)
@@ -543,6 +547,7 @@ require "./ui_panels"
 require "./ui_recovery"
 
 require "./ui_library"
+require "./ui_layer_drag"
 require "./ui_numeric_drag"
 require "./ui_arrange"
 require "./ui_inspector"

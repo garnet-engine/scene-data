@@ -21,6 +21,10 @@ module Garnet::Editor
     Before
     Into
     After
+
+    def self.at(fraction)
+      fraction < 0.25 ? Before : (fraction > 0.75 ? After : Into)
+    end
   end
 
   # What a `HierarchyTree` shows and what its rows do. Modes subclass it
@@ -257,8 +261,7 @@ module Garnet::Editor
         row = row_at(slot) || return
         return {row, DropPlace::Into} if row.header
         fraction = (y - rect.y) / rect.height
-        place = fraction < 0.25 ? DropPlace::Before : (fraction > 0.75 ? DropPlace::After : DropPlace::Into)
-        return {row, place}
+        return {row, DropPlace.at(fraction)}
       end
       nil
     end
