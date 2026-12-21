@@ -735,6 +735,13 @@ screen or theme in Assets. Enter a file stem and choose **+ Screen** or
 live under the project asset root in `ui/`. Save other dirty documents
 before adding assets because creation refreshes the project.
 
+- Use the sidebar buttons beside **Hierarchy** and **Inspector** to
+  give the canvas more room. The buttons move to the canvas header
+  when both sides are closed. In the command palette, **Stack panels
+  as tabs** gives each panel the full window width. **Reset UI Builder
+  layout** restores three columns. **Restore previous panel layout**
+  switches back to the arrangement before the last stack or reset
+  command in this session. Document undo and device insets are separate.
 - With more than six screens and themes, **Find UI** searches by asset
   reference or path. **Find theme** under **Theme** works the same way
   when there are more than six themes. Each field shows up to six results.

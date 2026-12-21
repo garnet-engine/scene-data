@@ -14,6 +14,7 @@ module Garnet::Editor
     @pending : String?
     @docks : U::DockLayout?
     @pending_layout : JSON::Any?
+    @previous_layout : U::DockState?
     @seen : UInt64?
     @mounted : UInt64?
     @theme = U::Theme.dark
@@ -75,6 +76,35 @@ module Garnet::Editor
       context.commands.register("ui.review", "Review UI issues", category: "UI Builder", mode: "ui") { show_issues }
       context.commands.register("ui.new", "New UI screen", category: "UI Builder", mode: "ui") { create("ui") }
       context.commands.register("ui.theme", "New UI theme", category: "UI Builder", mode: "ui") { create("theme") }
+      context.commands.register("ui.reset_layout", "Reset UI Builder layout", category: "UI Builder", mode: "ui") { arrange_panels(default_panels) }
+      context.commands.register("ui.stack_panels", "Stack panels as tabs", category: "UI Builder", mode: "ui") do
+        if @docks.try(&.groups.size) == 1
+          @docks.try(&.select(:canvas))
+        else
+          arrange_panels(U::DockStackState.new(PANELS, :canvas))
+        end
+      end
+      context.commands.register("ui.previous_layout", "Restore previous panel layout", category: "UI Builder", mode: "ui",
+        enabled: -> { !!@previous_layout }) { @previous_layout.try { |state| arrange_panels(state) } }
+      {:library => "Hierarchy", :canvas => "Canvas", :inspector => "Inspector"}.each do |id, title|
+        context.commands.register("ui.show_#{title.downcase}", "Show #{title}", category: "UI Builder", mode: "ui") do
+          @docks.try(&.select(id))
+        end
+      end
+    end
+
+    private def default_panels
+      left, stage, right = PANELS.map { |id| U::DockStackState.new([id], id) }
+      U::DockSplitState.new(left, U::DockSplitState.new(stage, right, 0.70_f32), 0.21_f32)
+    end
+
+    # Keep device insets and document undo independent of panel changes.
+    private def arrange_panels(state)
+      docks = @docks || return
+      previous = docks.snapshot
+      return if context.workspace.dock_json(previous) == context.workspace.dock_json(state)
+      docks.restore(state)
+      @previous_layout = previous
     end
 
     private def scroll
@@ -98,9 +128,9 @@ module Garnet::Editor
         U::DockPanel.new(:canvas, U::Label.new("Canvas", context.font, 14_f32), center),
         U::DockPanel.new(:inspector, U::Label.new("Inspector", context.font, 14_f32), @properties),
       ]
-      docks = U::DockLayout.new(panels, underlined_tabs: true)
-      left, stage, right = PANELS.map { |id| U::DockStackState.new([id], id) }
-      docks.restore(U::DockSplitState.new(left, U::DockSplitState.new(stage, right, 0.70_f32), 0.21_f32))
+      docks = U::DockLayout.new(panels, underlined_tabs: true,
+        collapsible_panels: [:library, :inspector], hide_collapsed_sidebars: true)
+      docks.restore(default_panels)
       @docks = docks
       @pending_layout.try { |state| restore_layout_state(state) }
       docks.entity << U::Semantics.new(:navigation, "UI Builder", test_id: "ui-builder")
@@ -121,6 +151,7 @@ module Garnet::Editor
     def restore_layout_state(state : JSON::Any) : Nil
       if docks = @docks
         docks.restore(context.workspace.read_dock(state, ids: PANELS))
+        @previous_layout = nil
         restore_insets(state)
         @pending_layout = nil
       else

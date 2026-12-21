@@ -5,6 +5,7 @@ module Garnet::Editor
 
     @reveal_layer = false
     @layer_target : Tuple(Entity, Float32)?
+    @revealed_offset : Float32?
     @picked_descendant : String?
     private record ScreenLayers, id : String, collapsed : Set(String), locked : Set(String), filter : String
     @screen_layers : ScreenLayers?
@@ -100,6 +101,13 @@ module Garnet::Editor
       @layer_target = {list, top - @layer_scroll}
     end
 
+    # Track the row through a resize until the designer scrolls either the
+    # panel or its virtual list independently.
+    private def scrolled_since_reveal?(row, position)
+      offset = @revealed_offset || return false
+      offset != position.offset || (row == @list && row[U::Scroll].position.offset != @layer_scroll)
+    end
+
     private def finish_layer_reveal
       target = @layer_target || return
       row, inset = target
@@ -107,10 +115,12 @@ module Garnet::Editor
       box = row[U::Box]?.try(&.rect) || return
       viewport = @library[U::Box]?.try(&.rect) || return
       return if viewport.height < LAYER_HEIGHT || box.height <= 0
-      @layer_target = nil
       position = @library[U::Scroll].position
+      return @layer_target = nil if scrolled_since_reveal?(row, position)
       size = row == @list ? LAYER_HEIGHT : box.height
-      position.offset = visible_offset(position.offset, viewport.height, box.y + inset, size)
+      next_offset = visible_offset(position.offset, viewport.height, box.y + inset, size)
+      position.offset = next_offset unless position.offset == next_offset
+      @revealed_offset = next_offset
     end
   end
 end

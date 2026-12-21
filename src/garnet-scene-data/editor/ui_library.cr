@@ -129,6 +129,7 @@ module Garnet::Editor
       target = rows.index { |row| row[0]["id"] == @selected } if @reveal_layer
       @reveal_layer = false
       @layer_target = nil
+      @revealed_offset = nil
       if rows.size <= 20
         rows.each_with_index do |row, index|
           entry = hierarchy(*row)
