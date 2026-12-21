@@ -1101,6 +1101,12 @@ before adding assets because creation refreshes the project.
   different binding write or a navigation mismatch. Use **Show** to frame
   the source when available. Inspect the paused trace for the last step.
   Replay uses preview bindings and never calls the game's action handlers.
+- To replay a rich-text link, keep its target stable across translations.
+  For example, change the caption inside `<link=port>Port Solis</link>`
+  without changing `port`. Workshop resolves the recorded action against
+  the current visible runs and clicks a matching text or icon. If the
+  destination disappeared or no clickable point is available, **Show**
+  reveals the caption. Existing recordings use the same action IDs.
 - **Record** gives the canvas keyboard focus. Each handled Tab, Shift+Tab
   or arrow key records the focused control after navigation. Enter and
   Space record the control they activate. Replay follows the same route

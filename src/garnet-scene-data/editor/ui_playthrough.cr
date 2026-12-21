@@ -283,16 +283,31 @@ module Garnet::Editor
       if points = step.slider
         return replay_slider(trace, step, node, id, points)
       end
+      replay_activation(trace, step, node, id)
+    rescue error
+      trace.stop_playthrough(error.message || "Replay failed", id)
+    end
+
+    private def replay_activation(trace, step, node, id)
       revision = trace.revision
-      # A mouse press establishes the starting focus for later keys.
-      @router.focus_entity(node.entity) if trace.replay.try(&.version.>=(5)) && node.enabled
-      unless node.enabled && @router.activate(node.entity)
-        return trace.stop_playthrough("Unavailable · #{step.selector}", id)
+      if node.entity[U::RichCaption]? && step.actions.size == 1
+        # Declarative links emit their target as the action. Find it again
+        # after reflow so the pointer follows the current text and icons.
+        link = step.actions.first
+        point = @frame.try(&.rich_link_point(node.entity, link))
+        return trace.stop_playthrough("Link unavailable · #{link}", id) unless point
+        @router.move(*point)
+        @router.down
+        @router.up
+      else
+        # A mouse press establishes the starting focus for later keys.
+        @router.focus_entity(node.entity) if trace.replay.try(&.version.>=(5)) && node.enabled
+        unless node.enabled && @router.activate(node.entity)
+          return trace.stop_playthrough("Unavailable · #{step.selector}", id)
+        end
       end
       layout
       check_activation(trace, step, id, revision)
-    rescue error
-      trace.stop_playthrough(error.message || "Replay failed", id)
     end
 
     private def release_failed_drag(trace)
