@@ -18,6 +18,8 @@ module Garnet::Editor
     getter? guides = false
     getter frame : U::Frame?
     property pixel_overlay : Graphics::Texture?
+    property pixel_picker : Proc(Tuple(Int32, Int32)?, Nil)?
+    property pixel_marker : Tuple(Int32, Int32)?
     getter action : String?
     property selected : String?
     property selected_layers = Set(String).new
@@ -69,8 +71,14 @@ module Garnet::Editor
 
     @cursor = {0_f32, 0_f32}
 
-    def close
+    def clear_pixel_tools
       @pixel_overlay = nil
+      @pixel_picker = nil
+      @pixel_marker = nil
+    end
+
+    def close
+      clear_pixel_tools
       cancel
       @trace = nil
       @page_paths.clear
@@ -277,7 +285,7 @@ module Garnet::Editor
 
     private def layout
       return unless root = @root
-      @pixel_overlay = nil
+      clear_pixel_tools
       profile = @trace.try(&.pending_profile)
       start = Time.instant if profile
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
@@ -298,7 +306,15 @@ module Garnet::Editor
 
     def handle_key(stroke : U::KeyStroke) : Bool
       return false if stroke.release? || stroke.primary?
+      if stroke.key.escape? && (picker = @pixel_picker)
+        picker.call(nil)
+        return true
+      end
       return false unless testing?
+      test_key(stroke)
+    end
+
+    private def test_key(stroke)
       return true if edit_key(stroke)
       case stroke.key
       when .left?           then @router.navigate(:left)
@@ -353,7 +369,15 @@ module Garnet::Editor
         @router.move(x, y)
         @router.down
         layout
-      elsif (selected = selected_entry) && handle?(selected, x, y, modifiers)
+      elsif picker = @pixel_picker
+        picker.call({x.floor.to_i, y.floor.to_i}) if 0 <= x < @width && 0 <= y < @height
+      else
+        edit_press(frame, x, y, modifiers)
+      end
+    end
+
+    private def edit_press(frame, x, y, modifiers)
+      if (selected = selected_entry) && handle?(selected, x, y, modifiers)
         resize_peers(frame)
         @resize = selected[3]
         @press = {x, y}
@@ -501,6 +525,11 @@ module Garnet::Editor
         end
       end
       paint_selection(canvas, frame, x, y)
+      if point = @pixel_marker
+        marker = V::Path.rect(x + (point[0] + 0.5_f32) * @scale - 6, y + (point[1] + 0.5_f32) * @scale - 6, 12, 12)
+        canvas.stroke(marker, Color.hex(0x15191e), V::Stroke.new(width: 3))
+        canvas.stroke(marker, GUIDE, V::Stroke.new(width: 1.5))
+      end
     end
 
     private def paint_selection(canvas, frame, x, y)
