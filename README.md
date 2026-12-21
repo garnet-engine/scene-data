@@ -1180,6 +1180,15 @@ before adding assets because creation refreshes the project.
   its properties or rendered pixels. Toggle **All devices** off to resume
   the previous comparison, including independent language and scenario
   settings. Closing Review also releases the extra grid previews.
+- **Review → Focus** draws outgoing D-pad routes for the selected control
+  or the current focus in Test. Each line leaves the edge corresponding
+  to the input direction. The arrow points to the destination. Cyan outlines
+  mark other eligible controls. Red outlines mark controls with no route
+  from the current focus or, without focus, the first eligible control.
+  Click a warning under **Issues** to select that layer. Edit **Interaction →
+  Focus neighbors** to reroute a direction or clear it for spatial navigation.
+  The check covers the visible modal scope. Workshop skips unreachable
+  warnings when a reachable virtual row can reveal further controls.
 - In Edit mode, open **Review → Baselines**. Choose the primary or comparison
   preview and **Save baseline**. Change a layout, reload a translation or
   edit a theme and compare **Saved** and **Current** in the Inspector.

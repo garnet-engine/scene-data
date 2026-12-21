@@ -120,24 +120,88 @@ module Garnet::Editor
       color.red * 0.2126 + color.green * 0.7152 + color.blue * 0.0722
     end
 
-    private def paint_focus(canvas, frame, x, y)
-      boxes = frame.elements.to_h { |row| {row[1], row[3]} }
-      frame.elements.each do |node, id, _, rect|
-        next unless node[U::Interactive]?.try(&.state.focusable?)
-        color = @router.focused_id == id ? ACCENT : GUIDE
-        start_x = x + (rect.x + rect.width/2) * @scale
-        start_y = y + (rect.y + rect.height/2) * @scale
-        canvas.stroke(V::Path.rect(x + rect.x * @scale, y + rect.y * @scale, rect.width * @scale, rect.height * @scale), color, V::Stroke.new(width: 2))
-        node[U::FocusNeighbors]?.try(&.targets.each_value do |target|
-          if dest = boxes[target]?
-            path = V::Path.build do |pen|
-              pen.move_to(start_x, start_y)
-              pen.line_to(x + (dest.x + dest.width/2) * @scale, y + (dest.y + dest.height/2) * @scale)
-            end
-            canvas.stroke(path, color, V::Stroke.new(width: 1.5))
-          end
-        end)
+    private FOCUS_WARNING = Color.hex(0xff817d)
+    @focus_routes : U::DirectionalFocusMap?
+    @focus_issues = [] of Tuple(String, String)
+
+    # Compute once per presented frame, only while the overlay is requested.
+    private def focus_routes(frame)
+      @focus_routes ||= begin
+        map = @router.directional_focus_map
+        @focus_issues.clear
+        start = map.entry.try(&.[Garnet::Name]?).try(&.value) || "current focus"
+        frame.elements.each do |node, id, _, _|
+          @focus_issues << {id, "No D-pad route from #{start}"} if map.unreachable.includes?(node)
+        end
+        map
       end
+    end
+
+    def issues
+      return @issues unless focus_map? && (frame = @frame)
+      focus_routes(frame)
+      @focus_issues.empty? ? @issues : @issues + @focus_issues
+    end
+
+    private def paint_focus(canvas, frame, x, y)
+      map = focus_routes(frame)
+      boxes = {} of Entity => L::Rect
+      source = map.entry
+      frame.elements.each do |node, id, _, rect|
+        next unless map.routes.has_key?(node)
+        source = node if !testing? && id == @selected
+        boxes[node] = L::Rect.new(x + rect.x * @scale, y + rect.y * @scale, rect.width * @scale, rect.height * @scale)
+      end
+      boxes.each do |node, box|
+        color = map.unreachable.includes?(node) ? FOCUS_WARNING : (node == source ? ACCENT : GUIDE)
+        canvas.stroke(V::Path.rect(box.x, box.y, box.width, box.height), color, V::Stroke.new(width: 2))
+      end
+      return unless source && (origin = boxes[source]?)
+      map.routes[source].each do |direction, target|
+        next unless dest = boxes[target]?
+        paint_route(canvas, origin, dest, direction) unless source == target
+      end
+    end
+
+    # The exit edge identifies the input direction, even when the route wraps.
+    # Draw the arrowhead outside the destination to keep its caption legible.
+    private def paint_route(canvas, origin, dest, direction)
+      horizontal = direction.left? || direction.right?
+      sign = direction.left? || direction.up? ? -1_f32 : 1_f32
+      if horizontal
+        sx = origin.x + origin.width * (1 + sign)/2
+        sy = origin.y + origin.height/2
+        tx = dest.x + dest.width/2
+        ty = dest.y
+        lane = {origin.y, dest.y}.min - 12
+      else
+        sx = origin.x + origin.width/2
+        sy = origin.y + origin.height * (1 + sign)/2
+        tx = dest.x + dest.width
+        ty = dest.y + dest.height/2
+        lane = {origin.x + origin.width, tx}.max + 12
+      end
+      path = V::Path.build do |pen|
+        pen.move_to(sx, sy)
+        if horizontal
+          pen.line_to(sx + sign * 8, sy)
+          pen.line_to(sx + sign * 8, lane)
+          pen.line_to(tx, lane)
+          pen.line_to(tx, ty - 2)
+          pen.move_to(tx - 4, ty - 7)
+          pen.line_to(tx, ty - 2)
+          pen.line_to(tx + 4, ty - 7)
+        else
+          pen.line_to(sx, sy + sign * 8)
+          pen.line_to(lane, sy + sign * 8)
+          pen.line_to(lane, ty)
+          pen.line_to(tx + 2, ty)
+          pen.move_to(tx + 7, ty - 4)
+          pen.line_to(tx + 2, ty)
+          pen.line_to(tx + 7, ty + 4)
+        end
+      end
+      canvas.stroke(path, ACCENT, V::Stroke.new(width: 2))
     end
   end
 

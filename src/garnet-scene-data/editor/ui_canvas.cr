@@ -90,6 +90,7 @@ module Garnet::Editor
       @preview_data = nil
       @root = nil
       @frame = nil
+      @focus_routes = nil
       @action = nil
     end
 
@@ -102,7 +103,7 @@ module Garnet::Editor
     property forced_state : String?
     PAINT_STATES = %w[normal hover pressed focus selected disabled]
     getter preview_data : UIPreviewData?
-    getter issues = [] of Tuple(String, String)
+    @issues = [] of Tuple(String, String)
     getter? focus_map = false
     setter preview_clock : Proc(Time::Instant) = -> { Time.instant }
     @last_tick = Time.instant
@@ -303,6 +304,7 @@ module Garnet::Editor
       @router.present(frame)
       @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll, key)) if duration && profile && at
       @frame = frame
+      @focus_routes = nil
     end
 
     private def edit_key(stroke)

@@ -2621,6 +2621,50 @@ private def preview_pad(workspace, driver, button : Garnet::Input::GamepadButton
   end
 end
 
+describe "Workshop focus map" do
+  it "finds a bypassed control, skips disabled controls and clears issues on repair or dismissal" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"button","id":"top","text":"First","initial_focus":true,"focus":{"down":"last"},"style":{"width":160,"height":48}},
+          {"type":"button","id":"middle","text":"Second","style":{"width":160,"height":48}},
+          {"type":"button","id":"last","text":"Last","focus":{"up":"top"},"style":{"width":160,"height":48}},
+          {"type":"button","id":"off","text":"Skip","style":{"width":160,"height":48,"enabled":false}}]}
+        JSON
+      mount = -> {
+        doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+        mode.refresh
+      }
+      mount.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      routes = -> { mode.canvas.issues.select(&.[1].starts_with?("No D-pad route")) }
+      click.call("review")
+      routes.call.should be_empty
+      click.call("focus-map")
+      routes.call.should eq([{"middle", "No D-pad route from top"}])
+      click.call("all-devices")
+      click.call("issues")
+      click.call("issue:Phone:middle:No D-pad route from top")
+      mode.selected.should eq("middle")
+      click.call("all-devices")
+      click.call("focus-map")
+      routes.call.should be_empty
+      click.call("focus-map")
+      click.call("test")
+      warning = "ui-issue:Desktop:middle:No D-pad route from top"
+      driver.refresh.accessibility.any?(&.test_id.==(warning)).should be_true
+      driver.press(:tab).should be_true
+      mode.refresh
+      routes.call.should be_empty
+      driver.refresh.accessibility.any?(&.test_id.==(warning)).should be_false
+      click.call("test")
+      root["children"][0].as_h.delete("focus")
+      mount.call
+      routes.call.should be_empty
+    end
+  end
+end
+
 describe "Workshop controller navigation" do
   it "switches between a controller and keyboard in a modal, restores focus and replays the route" do
     design_screen do |driver, mode, doc, workspace|
