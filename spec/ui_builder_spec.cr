@@ -25,13 +25,13 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
-private def reopen_builder(dir, path, &)
+private def reopen_builder(dir, path, *, layout_path = nil, &)
   session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(dir),
     ->(_project : Garnet::Editor::Project) { Garnet::SceneData::Registry.new },
     documents: Garnet::Editor::PluginSet.discover.document_registry)
   face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
   font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
-  workspace = Garnet::Editor::Workspace.new(session.active.document.to_json, font, path, project_session: session)
+  workspace = Garnet::Editor::Workspace.new(session.active.document.to_json, font, path, layout_path, project_session: session)
   workspace.frame(1280_f32, 820_f32)
   workspace.set_mode("ui", switch: true)
   workspace.frame(1280_f32, 820_f32)
@@ -513,6 +513,138 @@ private def design_screen(&)
     end
     ref = mode.active_reference || fail("Screen did not import")
     yield driver, mode, session.document(ref).document
+  end
+end
+
+describe "Workshop panel layouts" do
+  it "keeps the revealed row visible when the window shrinks until the designer scrolls away" do
+    design_screen do |driver, mode, doc|
+      data = doc.tree
+      children = Array.new(50) { |i| {type: "button", id: "item#{i}", text: "Item", style: {absolute: true, width: 100, height: 44}} }
+      data["root"].as_h["children"] = JSON.parse(children.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click_preview_widget(driver, mode, "item49")
+      driver.refresh
+      mode.refresh
+      driver.refresh.find(test_id: "ui-node:item49").size.should eq(1)
+      narrow = Garnet::UI::TestDriver.new(mode.view, 960_f32, 580_f32)
+      narrow.refresh
+      mode.refresh
+      narrow.refresh.find(test_id: "ui-node:item49").size.should eq(1)
+      list = narrow.refresh.find(test_id: "ui-layer-list").first
+      list[Garnet::UI::Scroll].position.offset = 0_f32
+      mode.refresh
+      driver.refresh
+      mode.refresh
+      driver.refresh.find(test_id: "ui-node:item49").should be_empty
+      list[Garnet::UI::Scroll].position.offset.should eq(0)
+    end
+  end
+
+  it "reopens the saved stack and resets it even before an asset is open" do
+    builder_project do |_, session, _|
+      root = session.project.root
+      scene = File.join(root, "assets/main.scene.json")
+      layout = File.join(root, "layout.json")
+      reopen_builder(root, scene, layout_path: layout) do |ws, _, _|
+        ws.run_command("ui.stack_panels").should be_true
+        ws.run_command("ui.show_hierarchy").should be_true
+        ws.save_layout
+      end
+      reopen_builder(root, scene, layout_path: layout) do |ws, _, mode|
+        saved = mode.layout_state || fail("Missing saved layout")
+        saved["active"].as_s.should eq("library")
+        ws.run_command("ui.previous_layout").should be_false
+        ws.run_command("ui.reset_layout").should be_true
+        reset = mode.layout_state || fail("Missing reset layout")
+        reset["first"]["active"].as_s.should eq("library")
+        ws.frame(960_f32, 660_f32)
+      end
+    end
+  end
+
+  it "reclaims both sidebars and brings them back at the saved widths" do
+    design_screen do |driver, mode, doc|
+      bounds = -> { driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds }
+      before = bounds.call
+      saved = mode.layout_state
+      revision = doc.revision
+      driver.refresh.find(test_id: "toggle:library").size.should eq(1)
+      driver.click(test_id: "toggle:library")
+      bounds.call.width.should be > before.width
+      driver.click(test_id: "toggle:inspector")
+      bounds.call.width.should be > 1350
+      folded = mode.layout_state || fail("No layout")
+      folded["first"]["collapsed"].as_bool.should be_true
+      folded["second"]["second"]["collapsed"].as_bool.should be_true
+      driver.click(test_id: "toggle:inspector")
+      driver.click(test_id: "toggle:library")
+      bounds.call.should eq(before)
+      mode.layout_state.should eq(saved)
+      mode.restore_layout_state(folded)
+      bounds.call.width.should be > 1350
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "resets a cramped layout after resize without changing the draft, selection, history or device insets" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.selected.should eq("button")
+      revision = doc.revision
+      before = doc.tree
+      defaults = mode.layout_state || fail("No layout")
+      defaults.as_h["device_insets"] = JSON.parse(%({"Desktop":[20,12,10,5]}))
+      custom = defaults.clone
+      custom.as_h["ratio"] = JSON::Any.new(0.5)
+      custom["second"].as_h["ratio"] = JSON::Any.new(0.25)
+      mode.restore_layout_state(custom)
+      mode.refresh
+      narrow = Garnet::UI::TestDriver.new(mode.view, 960_f32, 660_f32)
+      width = -> { narrow.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds.width }
+      width.call.should be < 160
+      mode.context.commands["ui.reset_layout"]?.should_not be_nil
+      mode.context.commands.run("ui.reset_layout", "ui").should be_true
+      mode.refresh
+      width.call.should be > 480
+      mode.layout_state.should eq(defaults)
+      mode.context.commands.run("ui.previous_layout", "ui").should be_true
+      width.call.should be < 160
+      mode.layout_state.should eq(custom)
+      mode.selected.should eq("button")
+      doc.revision.should eq(revision)
+      doc.tree.should eq(before)
+      mode.history(true)
+      doc.tree["root"]["children"].as_a.should be_empty
+    end
+  end
+
+  it "switches full-width tabs by command and returns to the exact custom arrangement" do
+    design_screen do |driver, mode, doc|
+      commands = mode.context.commands
+      custom = mode.layout_state || fail("No layout")
+      custom.as_h["ratio"] = JSON::Any.new(0.25)
+      mode.restore_layout_state(custom)
+      commands["ui.stack_panels"]?.should_not be_nil
+      commands.run("ui.previous_layout", "ui").should be_false
+      revision = doc.revision
+      commands.run("ui.stack_panels", "ui").should be_true
+      stacked = mode.layout_state || fail("No tabs")
+      stacked["active"].as_s.should eq("canvas")
+      stacked["panels"].as_a.map(&.as_s).should eq(%w[library canvas inspector])
+      driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds.width.should be > 1350
+      commands.run("ui.show_hierarchy", "ui").should be_true
+      driver.refresh.find(test_id: "ui-new").size.should eq(1)
+      commands.run("ui.show_inspector", "ui").should be_true
+      driver.refresh.find(test_id: "ui-field:id").size.should eq(1)
+      commands.run("ui.show_canvas", "ui").should be_true
+      commands.run("ui.stack_panels", "ui").should be_true
+      commands.run("ui.previous_layout", "ui").should be_true
+      mode.layout_state.should eq(custom)
+      doc.revision.should eq(revision)
+    end
   end
 end
 
