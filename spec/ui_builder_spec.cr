@@ -632,7 +632,7 @@ private def design_screen(&)
       sleep 10.milliseconds
     end
     ref = mode.active_reference || fail("Screen did not import")
-    yield driver, mode, session.document(ref).document
+    yield driver, mode, session.document(ref).document, ws
   end
 end
 
@@ -2612,6 +2612,99 @@ private def preview_trade_menu(mode, doc, first)
   root = {type: "column", id: "menu", children: children}
   doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
   mode.refresh
+end
+
+private def preview_pad(workspace, driver, button : Garnet::Input::GamepadButton?)
+  buttons = button ? 1_u16 << button.value : 0_u16
+  workspace.poll_ui_gamepads(driver.router, focused: true) do |pads|
+    pads.poll({0 => Garnet::Input::GamepadSample.reading(0, 0, buttons: buttons)})
+  end
+end
+
+describe "Workshop controller navigation" do
+  it "switches between a controller and keyboard in a modal, restores focus and replays the route" do
+    design_screen do |driver, mode, doc, workspace|
+      root = JSON.parse(<<-JSON)
+        {"type":"stack","id":"menu","start":"home","children":[
+          {"type":"column","id":"home","children":[
+            {"type":"button","id":"open","text":"Open","navigate":"prompt","style":{"width":160,"height":48}}]},
+          {"type":"column","id":"prompt","modal":true,"style":{"width":200,"height":200},"children":[
+            {"type":"button","id":"first","text":"First","style":{"width":160,"height":48}},
+            {"type":"button","id":"disabled","text":"Skip","style":{"width":160,"height":48,"enabled":false}},
+            {"type":"button","id":"last","text":"Last","style":{"width":160,"height":48}}]}]}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      driver.refresh
+      pad = ->(button : Garnet::Input::GamepadButton) {
+        preview_pad(workspace, driver, nil)
+        preview_pad(workspace, driver, button).should be_true
+        mode.refresh
+      }
+      pad.call(Garnet::Input::GamepadButton::A)
+      pad.call(Garnet::Input::GamepadButton::DpadDown)
+      driver.press(:up).should be_true
+      mode.refresh
+      pad.call(Garnet::Input::GamepadButton::B)
+      trace = mode.canvas.trace || fail("No trace")
+      trace.failure.should be_nil
+      run = trace.recording || fail("No recording")
+      run.steps.map(&.selector).should eq(%w[open last first open])
+      run.steps.map(&.key).should eq(["Pad A", "D-pad Down", "Up", "Pad B"])
+      run.steps.last.pages["menu"].should eq("home")
+      run.version.should eq(6)
+      invalid = JSON.parse(run.to_json)
+      invalid.as_h["version"] = JSON::Any.new(5_i64)
+      expect_raises(ArgumentError, /keyboard/) { run.load(invalid.to_json) }
+      %w[trace-save trace-replay].each { |key| click.call(key) }
+      workspace.poll_ui_gamepads(driver.router, focused: true) { fail("Polled during replay") }.should be_false
+      6.times { mode.refresh }
+      trace = mode.canvas.trace || fail("Missing replay")
+      trace.failure.should be_nil
+      trace.passed?.should be_true
+      frame = mode.canvas.frame || fail("Missing frame")
+      Garnet::Editor::UIPlaythrough.focused(frame).try(&.entity[Garnet::Name].value).should eq("open")
+    end
+  end
+
+  it "ignores controller presses held across activation or focus loss and stops polling outside Test" do
+    design_screen do |driver, mode, doc, workspace|
+      preview_trade_menu(mode, doc, "buy")
+      workspace.poll_ui_gamepads(driver.router, focused: true) { fail("Polled in Edit") }.should be_false
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      driver.refresh
+      preview_pad(workspace, driver, Garnet::Input::GamepadButton::A).should be_false
+      preview_pad(workspace, driver, nil)
+      preview_pad(workspace, driver, Garnet::Input::GamepadButton::DpadDown).should be_true
+      workspace.poll_ui_gamepads(driver.router, focused: false) { fail("Polled while blurred") }.should be_false
+      preview_pad(workspace, driver, Garnet::Input::GamepadButton::A).should be_false
+      mode.canvas.action.should be_nil
+      preview_pad(workspace, driver, nil)
+      preview_pad(workspace, driver, Garnet::Input::GamepadButton::A).should be_true
+      preview_pad(workspace, driver, Garnet::Input::GamepadButton::A).should be_false
+      mode.canvas.action.should eq("sell")
+      driver.click(test_id: "ui-trace")
+      mode.refresh
+      driver.refresh
+      workspace.poll_ui_gamepads(driver.router, focused: true) { fail("Polled outside canvas") }.should be_false
+    end
+  end
+
+  it "gives the Test canvas keyboard and controller focus without a pointer click on the game UI" do
+    design_screen do |driver, mode, doc|
+      preview_trade_menu(mode, doc, "buy")
+      driver.click(test_id: "ui-test")
+      mode.refresh
+      driver.refresh
+      driver.router.key_focused?.should be_true
+      driver.press(:down).should be_true
+      driver.press(:enter).should be_true
+      mode.canvas.action.should eq("sell")
+    end
+  end
 end
 
 private def preview_wheel(driver, mode, id, delta)

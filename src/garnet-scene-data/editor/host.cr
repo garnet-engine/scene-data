@@ -1351,6 +1351,9 @@ rescue
               end
               input.handle(event)
             end
+            if editor.poll_ui_gamepads(router, focused: window_focused && !window.iconified?) { |pads| window.poll_gamepads(pads) }
+              had_events = true
+            end
             # Background jobs and the MCP server run on fibers of this thread.
             Fiber.yield if editor.jobs_pending? || editor.mcp
 

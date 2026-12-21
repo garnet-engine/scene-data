@@ -1,6 +1,7 @@
 require "digest/sha256"
 require "./ui_scroll_replay"
 require "./ui_focus_replay"
+require "./ui_gamepad"
 
 module Garnet::Editor
   # Store semantic targets and logical slider positions across sessions.
@@ -99,7 +100,7 @@ module Garnet::Editor
       return "Control handler failed" if event.failed
       target = event.path.last
       return "Control needs an ID" unless id = target.name || target.test_id
-      @version = 5 if sample.key
+      sample.key.try { |input| record_key_version(input) }
       @steps << Step.new(id, target.test_id, sample.actions, sample.changes, UIPlaythrough.pages(frame), at_ms: sample.at_ms, key: sample.key)
       nil
     end
@@ -111,7 +112,7 @@ module Garnet::Editor
 
     def load(contents : String)
       stored = UIPlaythrough.from_json(contents)
-      unless stored.version.in?(1, 2, 3, 4, 5) && stored.screen == @screen && stored.component == @component &&
+      unless stored.version.in?(1, 2, 3, 4, 5, 6) && stored.screen == @screen && stored.component == @component &&
              stored.steps.size.in?(1..UITrace::LIMIT)
         raise ArgumentError.new("Invalid playthrough for this screen")
       end
@@ -284,7 +285,7 @@ module Garnet::Editor
       end
       revision = trace.revision
       # A mouse press establishes the starting focus for later keys.
-      @router.focus_entity(node.entity) if trace.replay.try(&.version) == 5 && node.enabled
+      @router.focus_entity(node.entity) if trace.replay.try(&.version.>=(5)) && node.enabled
       unless node.enabled && @router.activate(node.entity)
         return trace.stop_playthrough("Unavailable · #{step.selector}", id)
       end
