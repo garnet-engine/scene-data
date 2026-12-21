@@ -5,7 +5,7 @@ require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "../src/garnet-scene-data/editor/workspace"
 
-private def builder_project(&)
+private def builder_project(*, themes = 0, &)
   dir = File.tempname("ui-project")
   Dir.mkdir_p(File.join(dir, "assets"))
   File.write(File.join(dir, "garnet.project.json"), {
@@ -15,6 +15,11 @@ private def builder_project(&)
   path = File.join(dir, "assets/main.scene.json")
   File.write(path, %({"version":1,"root":{"id":"world"}}))
   File.write(path + ".garnet.json", {version: 1, guid: "00000000-0000-4000-8000-000000000001", kind: "scene", id: "main"}.to_json)
+  themes.times do |i|
+    theme = File.join(dir, "assets/harbor#{i}.theme.json")
+    File.write(theme, Garnet::UI::ThemeAsset.new.to_json)
+    File.write(theme + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: "theme", id: "theme.harbor#{i}"}.to_json)
+  end
   reopen_builder(dir, path) { |workspace, session, mode| yield workspace, session, mode }
 ensure
   FileUtils.rm_rf(dir) if dir
@@ -508,6 +513,151 @@ private def design_screen(&)
     end
     ref = mode.active_reference || fail("Screen did not import")
     yield driver, mode, session.document(ref).document
+  end
+end
+
+describe "Workshop inspector search" do
+  it "filters tokens live, keeps typing focus and applies only exact or unique matches" do
+    design_screen do |driver, mode, doc|
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      click.call("section:Layout")
+      click.call("swatch:background")
+      click.call("find-token:background")
+      revision = doc.revision
+      driver.type("PRI")
+      mode.refresh
+      driver.refresh.find(test_id: "ui-token:background:accent").should be_empty
+      driver.refresh.find(test_id: "ui-token:background:primary").size.should eq(1)
+      driver.press(:enter)
+      mode.refresh
+      doc.revision.should eq(revision)
+      driver.type("mary fore").should be_true
+      driver.refresh.find(test_id: "ui-token:background:primary").should be_empty
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["style"]["background"].as_s.should eq("primary_foreground")
+      doc.revision.should eq(revision + 1)
+      mode.history(true)
+      mode.refresh
+      click.call("swatch:background")
+      click.call("find-token:background")
+      driver.type("unknown")
+      driver.press(:enter)
+      mode.refresh
+      driver.refresh.find(label: "No matching tokens").size.should eq(1)
+      click.call("clear-token:background")
+      click.call("find-token:background")
+      driver.type("primary")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["style"]["background"].as_s.should eq("primary")
+    end
+  end
+
+  it "traverses the filtered token buttons with Tab and activates the focused result" do
+    design_screen do |driver, mode, doc|
+      %w[section:Layout swatch:background find-token:background].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      driver.type("pri")
+      driver.press(:tab)
+      driver.press(:tab)
+      driver.press(:tab)
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["style"]["background"].as_s.should eq("primary_foreground")
+    end
+  end
+
+  it "searches only compatible spacing tokens and retains device scope" do
+    design_screen do |driver, mode, doc|
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[size-scope swatch:padding find-token:padding].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-token:padding:pill").should be_empty
+      driver.type("md")
+      driver.press(:enter)
+      mode.refresh
+      root = doc.tree["root"]
+      root["style"]["padding"].as_i.should eq(24)
+      root["sizes"]["desktop"]["padding"].as_s.should eq("md")
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["sizes"]?.should be_nil
+    end
+  end
+
+  it "finds screens and assigns themes without leaving the canvas or mounting every match" do
+    builder_project(themes: 64) do |ws, session, mode|
+      ref = create_component_screen(ws, mode, "menu")
+      doc = session.document(ref).document
+      revision = doc.revision
+      driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[section:Layout section:Appearance section:Theme find-theme].each { |key| click.call(key) }
+      driver.type("missing")
+      driver.refresh.find(label: "No matching assets").size.should eq(1)
+      click.call("clear-theme")
+      click.call("find-theme")
+      driver.type("harbor")
+      driver.press(:enter)
+      mode.refresh
+      doc.revision.should eq(revision)
+      driver.refresh.find(label: "Showing 6 of 64 matches").size.should eq(1)
+      driver.refresh.accessibility.count(&.test_id.try(&.starts_with?("ui-theme:"))).should eq(6)
+      driver.type("42.theme").should be_true
+      click.call("theme:theme.harbor42")
+      doc.tree["theme"].as_s.should eq("theme.harbor42")
+      ws.mode.should eq("ui")
+      click.call("find-asset")
+      driver.type("THEME.HARBOR5")
+      driver.refresh.accessibility.find!(&.test_id.try(&.starts_with?("ui-asset:"))).test_id.should eq("ui-asset:theme.harbor5")
+      driver.press(:enter)
+      mode.refresh
+      mode.active_reference.should eq("theme.harbor5")
+      click.call("find-asset")
+      driver.type("menu")
+      driver.press(:enter)
+      mode.refresh
+      mode.active_reference.should eq(ref)
+      doc.tree["theme"].as_s.should eq("theme.harbor42")
+      ws.mode.should eq("ui")
+    end
+  end
+
+  it "browses a large theme library through Assets and returns without editing on cancellation" do
+    builder_project(themes: 64) do |ws, session, mode|
+      ref = create_component_screen(ws, mode, "menu")
+      doc = session.document(ref).document
+      revision = doc.revision
+      driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      driver.refresh.accessibility.count(&.test_id.try(&.starts_with?("ui-asset:"))).should be <= 6
+      %w[section:Layout section:Appearance section:Theme pick-theme].each { |key| click.call(key) }
+      ws.mode.should eq("assets")
+      mode.context.asset_picker.pending.try(&.kinds).should eq(["theme"])
+      mode.context.cancel_asset_pick
+      ws.mode.should eq("ui")
+      doc.revision.should eq(revision)
+      click.call("pick-theme")
+      assets = ws.plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode)
+      assets.search = "harbor63"
+      frame = ws.frame(1420_f32, 980_f32)
+      frame.find(test_id: "assets-item:theme.harbor63").size.should eq(1)
+      frame.find(test_id: "assets-item:theme.harbor62").should be_empty
+      assets.open_asset(session.database.entry("theme.harbor63")).should be_true
+      ws.mode.should eq("ui")
+      mode.active_reference.should eq(ref)
+      doc.tree["theme"].as_s.should eq("theme.harbor63")
+      doc.revision.should eq(revision + 1)
+      mode.history(true)
+      mode.refresh
+      doc.tree["theme"]?.should be_nil
+      click.call("browse-ui")
+      mode.context.asset_picker.pending.try(&.kinds).should eq(%w[ui theme])
+      assets.open_asset(session.database.entry("theme.harbor63")).should be_true
+      mode.active_reference.should eq("theme.harbor63")
+    end
   end
 end
 

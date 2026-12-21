@@ -735,6 +735,13 @@ screen or theme in Assets. Enter a file stem and choose **+ Screen** or
 live under the project asset root in `ui/`. Save other dirty documents
 before adding assets because creation refreshes the project.
 
+- With more than six screens and themes, **Find UI** searches by asset
+  reference or path. **Find theme** under **Theme** works the same way
+  when there are more than six themes. Each field shows up to six results.
+  Press Enter for an exact reference, exact path or a single match, or
+  click a row. Clear the filter to see the current asset. **Browse screens
+  and themes** opens Assets to choose a document. **Browse themes** assigns
+  a theme to the current screen. Cancel returns without changing it.
 - Workshop checks the active screen or theme for unsaved edits once a
   second and checkpoints it when switching assets, leaving UI Builder or
   closing the workspace. Drafts live under `.garnet/recovery/ui/`. Opening
@@ -803,6 +810,10 @@ before adding assets because creation refreshes the project.
   automatic or inherited sizing. Multi-selection marks differing local
   values as Mixed. Enter a common value or reset all in one step. Click a
   color swatch to pick a token or enter a value such as `#RRGGBBAA`.
+  Padding, gap, radius and font size have a token button next to the
+  field. **Find token** filters by name or resolved value as you type.
+  Enter applies an exact name or a single match. With multiple matches,
+  keep typing or choose one. Token edits use the field's current scope.
   Edit individual insets and borders under Constraints and Edge borders.
   The layout scope button switches sizing fields and resize handles
   between the base layout and the selected device class.
