@@ -1180,6 +1180,14 @@ before adding assets because creation refreshes the project.
   its properties or rendered pixels. Toggle **All devices** off to resume
   the previous comparison, including independent language and scenario
   settings. Closing Review also releases the extra grid previews.
+- In **Review**, expand **Reading order** in the Inspector. The numbered
+  list shows the primary preview’s visible accessibility nodes in the order
+  Garnet publishes them, including disabled controls. Children are indented
+  under semantic parents. Select a row to edit the owning widget’s name,
+  role, test ID or **Read order**. Lower integers come first among siblings.
+  Clear the field to restore the default of zero. The visual layout and Tab
+  sequence are independent. In Test, open a modal to inspect just its subtree.
+  Verify final announcements on a device with its screen reader enabled.
 - **Review → Focus** draws outgoing D-pad routes for the selected control
   or the current focus in Test. Each line leaves the edge corresponding
   to the input direction. The arrow points to the destination. Cyan outlines
