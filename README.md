@@ -1087,8 +1087,8 @@ before adding assets because creation refreshes the project.
   sample. A binding can take effect on a later layout, and other work on
   the widget can contribute to the measurement.
 - Choose **Test → Trace → Record** to start a playthrough from the screen's
-  entry page with fresh sample data. Click controls or use keyboard
-  activation. **Save** stores up to 64 activations in a project-local JSON
+  entry page with fresh sample data. Click controls, use keyboard
+  activation or drag a slider. **Save** stores up to 64 steps in a project-local JSON
   file under `.garnet/ui-playthroughs/`. Each screen or component has one
   recording. **Replace** updates it and **Discard** keeps the previous one.
   Save before changing the preview settings, which remount the screen.
@@ -1100,8 +1100,16 @@ before adding assets because creation refreshes the project.
   different binding write or a navigation mismatch. Use **Show** to frame
   the source when available. Inspect the paused trace for the last step.
   Replay uses preview bindings and never calls the game's action handlers.
-- Playthroughs test control activation. Check pointer hit areas, scrolling,
-  drags, focus traversal and animation timing separately. Text editing
+- Each slider gesture counts as one step. Workshop stores up to 512
+  positions relative to the track, including movement beyond its edges.
+  Replay uses the current width, padding, transforms and writing direction.
+  It checks the initial hit target, the value and fields written at each
+  position, and whether releasing the pointer fired a click. **Stop replay**
+  cancels the press. Version 2 recordings support sliders. Workshop can
+  still open version 1 activation recordings.
+- Replay advances one activation, slider position or release per refresh.
+  Check gesture timing, other drags, scrolling, focus traversal and
+  animation timing separately. Text editing
   stops recording so private field contents stay out of the file. Use a
   Back button for recorded navigation. Compare the layout separately in
   **Review → Baselines**.

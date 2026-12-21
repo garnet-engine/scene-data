@@ -83,13 +83,14 @@ module Garnet::Editor
       @changes[key] = value
     end
 
-    def pending_profile : U::LayoutTrace?
-      return if paused? || (@last == @dispatch.revision && @changes.empty? && @actions.empty?)
+    def pending_profile(slider_move = false) : U::LayoutTrace?
+      # Pointer moves normally skip dispatch tracing. A slider may write
+      # its binding during layout, after we decide whether to profile it.
+      return if paused? || (!slider_move && @last == @dispatch.revision && @changes.empty? && @actions.empty?)
       @profile
     end
 
-    def record(duration, stats, focus, frame, preview)
-      profile = pending_profile || return
+    def record(duration, stats, focus, frame, preview, profile)
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
@@ -97,6 +98,7 @@ module Garnet::Editor
       @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview))
       @actions = [] of String
       @changes = {} of String => String
+      return if @drag
       if reason = @recording.try(&.capture(@samples.last, frame))
         stop_playthrough(reason)
       end
