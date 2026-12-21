@@ -57,9 +57,43 @@ module Garnet::Editor
         issues << {id, "#{tag} · Fallback for #{key}"}
       end
       field = node["type"]? == "rich_text" ? "markup" : "text"
+      check_links(node, tag, key, value, issues) if field == "markup"
       node.as_h[field] = JSON::Any.new(value)
     rescue error : KeyError | ArgumentError | Localization::Error
       issues << {node["id"].as_s, "#{tag} · #{key} · #{error.message}"}
+    end
+
+    private def check_links(node, tag, key, value, issues)
+      source = node["markup"]?.try(&.as_s?) || node["text"]?.try(&.as_s?)
+      source = fallback_copy(tag, key) if !source || source.blank?
+      return unless source && source != value
+      return unless source.includes?("link=") || value.includes?("link=")
+      if family = node["style"]?.try(&.["font_family"]?).try(&.as_s?)
+        icons = UI::Declarative::FontLibrary.fetch(family).icons
+      end
+      expected = link_targets(source, icons)
+      actual = link_targets(value, icons)
+      id = node["id"].as_s
+      (expected - actual).each { |target| issues << {id, "#{tag} · Missing link · #{target}"} }
+      (actual - expected).each { |target| issues << {id, "#{tag} · Unexpected link · #{target}"} }
+    end
+
+    private def fallback_copy(tag, key)
+      fallback = @fallback || return
+      @messages.try(&.format(fallback, key)) unless fallback == tag
+    rescue KeyError | ArgumentError | Localization::Error
+      # A broken reference message must not suppress a valid translation.
+      nil
+    end
+
+    # A single destination can span several styles or move in translation.
+    private def link_targets(markup, icons)
+      targets = Set(String).new
+      Text::RichText.parse_markup(markup, icons).each do |span|
+        next if !span.icon? && span.text.blank?
+        span.style.link.try { |target| targets << target }
+      end
+      targets
     end
   end
 
