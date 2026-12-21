@@ -1,4 +1,5 @@
 require "digest/sha256"
+require "./ui_scroll_replay"
 
 module Garnet::Editor
   # Store semantic targets and logical slider positions across sessions.
@@ -25,10 +26,11 @@ module Garnet::Editor
       getter changes : Hash(String, String)
       getter pages : Hash(String, String)
       getter slider : Array(SliderPoint)?
+      getter scroll : Array(ScrollPoint)?
       getter? clicked : Bool = true
       getter at_ms : Int64?
 
-      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil)
+      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil, @scroll = nil)
       end
 
       def selector
@@ -38,7 +40,7 @@ module Garnet::Editor
       # Slider points precede the step's release. An ordinary activation
       # has only its step time.
       def event_ms(index)
-        @slider.try(&.[index]?).try(&.at_ms) || @at_ms
+        @scroll.try(&.[index]?).try(&.at_ms) || @slider.try(&.[index]?).try(&.at_ms) || @at_ms
       end
 
       def mismatch(sample, frame)
@@ -77,6 +79,9 @@ module Garnet::Editor
     end
 
     def capture(sample, frame) : String?
+      if point = sample.scroll
+        return capture_scroll(point, sample, frame)
+      end
       clicks = sample.events.select(&.kind.click?)
       return if clicks.empty? && sample.actions.empty? && sample.changes.empty?
       return "Only control activations can be recorded" unless clicks.size == 1
@@ -96,11 +101,12 @@ module Garnet::Editor
 
     def load(contents : String)
       stored = UIPlaythrough.from_json(contents)
-      unless stored.version.in?(1, 2, 3) && stored.screen == @screen && stored.component == @component &&
+      unless stored.version.in?(1, 2, 3, 4) && stored.screen == @screen && stored.component == @component &&
              stored.steps.size.in?(1..UITrace::LIMIT)
         raise ArgumentError.new("Invalid playthrough for this screen")
       end
       stored.steps.each do |step|
+        validate_scroll(stored.version, step)
         next unless points = step.slider
         unless stored.version >= 2 && points.size.in?(1..MAX_POINTS) && points.all?(&.valid?)
           raise ArgumentError.new("Invalid slider gesture")
@@ -113,6 +119,9 @@ module Garnet::Editor
     protected def validate_timing
       previous = 0_i64
       @steps.each do |step|
+        step.scroll.try &.each do |point|
+          previous = checked_time(point.at_ms, previous)
+        end
         step.slider.try &.each do |point|
           previous = checked_time(point.at_ms, previous)
         end
@@ -131,6 +140,7 @@ module Garnet::Editor
     record Drag, entity : Entity, points : Array(UIPlaythrough::SliderPoint)
     property drag : Drag?
     property replay_index = 0
+    property? replay_drag = false
     property? timed = false
     property recording : UIPlaythrough?
     property replay : UIPlaythrough?
@@ -250,6 +260,9 @@ module Garnet::Editor
     end
 
     private def replay_event(trace, step)
+      if scroll = step.scroll
+        return replay_scroll(trace, step, scroll)
+      end
       node = playback_target(trace, step) || return
       id = node.entity[Garnet::Name]?.try(&.value) || step.id
       if points = step.slider
@@ -268,6 +281,8 @@ module Garnet::Editor
     private def release_failed_drag(trace)
       return if trace.replay || trace.replay_index.zero?
       trace.replay_index = 0
+      return unless trace.replay_drag?
+      trace.replay_drag = false
       @router.blur
       layout
     end
@@ -278,6 +293,7 @@ module Garnet::Editor
       index = trace.replay_index
       unless point = points[index]?
         @router.up
+        trace.replay_drag = false
         layout
         sample = trace.samples.last
         if sample.events.any?(&.kind.click?) != step.clicked?
@@ -295,7 +311,10 @@ module Garnet::Editor
       end
       @router.move(*target)
       trace.replay_index += 1
-      @router.down if index.zero?
+      if index.zero?
+        trace.replay_drag = true
+        @router.down
+      end
       layout(slider_move: true)
       check_slider(trace, entity, id, point)
     end
@@ -385,6 +404,7 @@ module Garnet::Editor
         @properties << line
         recording.steps.last(TRACE_ROWS).each do |step|
           label = step.slider ? "Slider · #{step.selector}" : step.selector
+          label = "Scroll · #{step.selector}" if step.scroll
           @properties << H.text_label(context.font, label, muted: true)
         end
         return true
@@ -412,7 +432,7 @@ module Garnet::Editor
     private def playthrough_buttons
       line = H.row(wrap: true)
       line << H.icon_label_button(context.font, Icons::RECORD, "Record", icon_color: Color.hex(0xf57c73),
-        test_id: "ui-trace-record", tooltip: "Record activations and slider drags from a fresh preview", enabled: !!@playthrough_file) { start_playthrough }
+        test_id: "ui-trace-record", tooltip: "Record activations, scrolling and slider drags from a fresh preview", enabled: !!@playthrough_file) { start_playthrough }
       if saved = @saved_playthrough
         line << H.icon_label_button(context.font, Icons::PLAY, "Replay · #{saved.steps.size}", icon_color: H::ACTIVE_GRN,
           test_id: "ui-trace-replay", tooltip: "Replay without waiting between inputs") { start_playthrough(saved) }

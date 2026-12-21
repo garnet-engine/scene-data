@@ -1088,9 +1088,10 @@ before adding assets because creation refreshes the project.
   the widget can contribute to the measurement.
 - Choose **Test → Trace → Record** to start a playthrough from the screen's
   entry page with fresh sample data. Click controls, use keyboard
-  activation or drag a slider. **Save** stores up to 64 steps in a project-local JSON
-  file under `.garnet/ui-playthroughs/`. Each screen or component has one
-  recording. **Replace** updates it and **Discard** keeps the previous one.
+  activation, scroll a list or drag a slider. **Save** stores up to 64
+  steps in a project-local JSON file under `.garnet/ui-playthroughs/`.
+  Each screen or component has one recording. **Replace** updates
+  it and **Discard** keeps the previous one.
   Save before changing the preview settings, which remount the screen.
 - Choose another device or language and reopen **Trace → Replay**. Each
   step looks up the visible control by test ID, falling back to the widget
@@ -1106,7 +1107,19 @@ before adding assets because creation refreshes the project.
   It checks the initial hit target, the value and fields written at each
   position, and whether releasing the pointer fired a click. **Stop replay**
   cancels the press.
-- **Replay** advances one activation, slider position or release per
+- Scroll vertically with a wheel or trackpad. Workshop groups movements
+  on the same view up to 250 ms apart into one step (up to 512 inputs).
+  Scrolling against a limit without moving any view adds nothing. Select
+  a scroll sample in Trace to see the destination percentage for each
+  affected view. **Show** reveals the corresponding source.
+- Recordings with scrolling use version 4. Each input keeps its timestamp,
+  pointer position relative to the visible view and fraction of the scroll
+  range for every view that moved. Replay computes the wheel distance for
+  the current layout and checks which views moved, including nested views.
+  A covered target or a list that no longer scrolls stops replay. A given
+  percentage can reveal different items after reordering. Include an
+  activation with a stable test ID to check the intended item.
+- **Replay** advances one activation, wheel input, slider position or release per
   refresh. **Timed** preserves the initial wait, pauses between actions
   and slider holds. The button shows the recording duration. **Next at**
   shows the upcoming input and its time from the start. Both modes
@@ -1116,8 +1129,8 @@ before adding assets because creation refreshes the project.
   each input time in order. A late refresh processes up to eight due
   inputs, leaving the rest for the next refresh. Actual display times
   depend on the refresh rate. Versions 1 and 2 still support fast replay.
-- Check other drags, scrolling and focus traversal separately. Button
-  activations omit the duration of the press. Text editing stops
+- Check other drags, custom wheel handlers and focus traversal
+  separately. Button activations omit the duration of the press. Text editing stops
   recording so private field contents stay out of the file. Use a
   Back button for recorded navigation. Compare the layout separately in
   **Review → Baselines**.
