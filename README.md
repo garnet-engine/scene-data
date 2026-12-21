@@ -1101,6 +1101,13 @@ before adding assets because creation refreshes the project.
   different binding write or a navigation mismatch. Use **Show** to frame
   the source when available. Inspect the paused trace for the last step.
   Replay uses preview bindings and never calls the game's action handlers.
+- **Record** gives the canvas keyboard focus. Each handled Tab, Shift+Tab
+  or arrow key records the focused control after navigation. Enter and
+  Space record the control they activate. Replay follows the same route
+  and checks focus before activation. A different destination stops the
+  run before the next action. **Show** reveals the expected control.
+  Text editing remains excluded. Recordings with keys use version 5.
+  Older recordings retain their original activation behavior.
 - Each slider gesture counts as one step. Workshop stores up to 512
   positions relative to the track, including movement beyond its edges.
   Replay uses the current width, padding, transforms and writing direction.
@@ -1112,24 +1119,23 @@ before adding assets because creation refreshes the project.
   Scrolling against a limit without moving any view adds nothing. Select
   a scroll sample in Trace to see the destination percentage for each
   affected view. **Show** reveals the corresponding source.
-- Recordings with scrolling use version 4. Each input keeps its timestamp,
+- Scrolling requires version 4 or later. Each input keeps its timestamp,
   pointer position relative to the visible view and fraction of the scroll
   range for every view that moved. Replay computes the wheel distance for
   the current layout and checks which views moved, including nested views.
   A covered target or a list that no longer scrolls stops replay. A given
   percentage can reveal different items after reordering. Include an
   activation with a stable test ID to check the intended item.
-- **Replay** advances one activation, wheel input, slider position or release per
-  refresh. **Timed** preserves the initial wait, pauses between actions
-  and slider holds. The button shows the recording duration. **Next at**
-  shows the upcoming input and its time from the start. Both modes
-  start with fresh preview data.
+- **Replay** advances one input per refresh. **Timed** preserves the
+  initial wait, pauses between actions and slider holds. The button
+  shows the recording duration. **Next at** shows the upcoming input
+  and its time from the start. Both modes start with fresh preview data.
 - Version 3 stores milliseconds from Record for each activation, slider
   position and release. Timed playback advances preview animations to
   each input time in order. A late refresh processes up to eight due
   inputs, leaving the rest for the next refresh. Actual display times
   depend on the refresh rate. Versions 1 and 2 still support fast replay.
-- Check other drags, custom wheel handlers and focus traversal
+- Check other drags, custom wheel handlers and gamepad input
   separately. Button activations omit the duration of the press. Text editing stops
   recording so private field contents stay out of the file. Use a
   Back button for recorded navigation. Compare the layout separately in

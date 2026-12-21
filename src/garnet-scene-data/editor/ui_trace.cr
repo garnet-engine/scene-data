@@ -44,7 +44,7 @@ module Garnet::Editor
     record Sample, sequence : UInt64, events : Array(U::DispatchTrace::Entry),
       actions : Array(String), changes : Hash(String, String), focus : String?,
       duration : Time::Span, stats : Layout::TreeStats, costs : Costs, at_ms : Int64,
-      scroll : UIPlaythrough::ScrollPoint? = nil
+      scroll : UIPlaythrough::ScrollPoint? = nil, key : String? = nil
 
     LIMIT = 64
     @profile = U::LayoutTrace.new
@@ -96,13 +96,13 @@ module Garnet::Editor
       @profile
     end
 
-    def record(duration, stats, focus, frame, preview, profile, at, scroll = nil)
+    def record(duration, stats, focus, frame, preview, profile, at, scroll = nil, key = nil)
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
       @samples.shift if @samples.size == LIMIT
       elapsed = (at - @started).total_milliseconds.to_i64
-      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview), elapsed, scroll)
+      @samples << Sample.new(@revision, events, @actions, @changes, focus, duration, stats, Costs.capture(profile, @changes, preview), elapsed, scroll, key)
       @actions = [] of String
       @changes = {} of String => String
       return if @drag
@@ -219,7 +219,7 @@ module Garnet::Editor
       event = sample.events.find(&.kind.click?) || sample.events.last?
       target = event.try(&.path.last.name) || event.try(&.path.last.test_id) || sample.actions.first?
       field = sample.changes.keys.first?
-      label = event.try(&.kind.to_s) || "Change"
+      label = sample.key || event.try(&.kind.to_s) || "Change"
       "##{sample.sequence}  " + [field, label, target].compact.join("  ·  ")
     end
 
