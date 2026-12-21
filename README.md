@@ -1159,9 +1159,16 @@ before adding assets because creation refreshes the project.
   any red, green, blue or alpha channel differs by more than that value
   on a 0–255 scale. Toggle **Highlight** to see the original artwork.
   **Most changed bounds** links to up to five widgets. Each changed pixel
-  goes to the frontmost named widget containing its center, so check
-  overlapping layers when identifying the cause. **Update pixels** asks
-  for confirmation and refuses to replace a file changed since comparison.
+  goes to the frontmost named widget containing its center. **Update pixels**
+  asks for confirmation and refuses to replace a file changed since comparison.
+- Choose **Pick pixel** and click the compared preview to see the saved
+  and current RGBA values. The coordinates start at the top left of the
+  captured image. Δ is the largest absolute channel change. Toggle
+  **Highlight** to inspect the artwork without changing the sample.
+  **Layers at pixel** lists the current named bounds covering the pixel
+  center, front to back. Select a row to frame that widget, even under
+  a translucent overlay. Bounds alone cannot identify which draw changed.
+  Choose **Done** or press Escape with the canvas focused to resume editing.
 - Enable **Safe area** and open **Insets** to replace the example values
   with measured left, top, right and bottom distances in physical pixels
   for the displayed orientation. **Apply** or Enter updates all four edges.

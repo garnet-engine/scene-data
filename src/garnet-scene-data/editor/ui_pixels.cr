@@ -124,6 +124,10 @@ module Garnet::Editor
 
   class UIPixelReview
     private alias Raw = Profiler::RawFrameSnapshot
+    record Sample, point : Tuple(Int32, Int32), saved : String, current : String, delta : Int32, layers : Array(String)
+    getter sample : Sample?
+    getter? picking = false
+    property layer_page = 0
     getter frame : UI::Frame
     getter path : String
     getter diff : UIPixelDiff?
@@ -167,10 +171,38 @@ module Garnet::Editor
       compare
     end
 
+    def picking=(@picking : Bool)
+      @sample = nil
+      @layer_page = 0
+      @confirming = false
+    end
+
+    # These are candidates in paint order, not proof of which draw changed.
+    # Query just one pixel on demand, even for a full-screen difference.
+    def pick(point)
+      return self.picking = false unless point
+      reference = @reference || return
+      current = @current || return
+      x, y = point
+      return unless 0 <= x < current.width && 0 <= y < current.height
+      before = reference.bytes[y * reference.row_stride + x * 4, 4]
+      after = current.bytes[y * current.row_stride + x * 4, 4]
+      delta = (0...4).max_of { |i| (before[i].to_i - after[i].to_i).abs }
+      layers = [] of String
+      @frame.elements.reverse_each do |_, id, _, rect|
+        if rect.x <= x + 0.5 < rect.x + rect.width && rect.y <= y + 0.5 < rect.y + rect.height
+          layers << id
+        end
+      end
+      @sample = Sample.new(point, before.hexstring.upcase, after.hexstring.upcase, delta, layers)
+      @layer_page = 0
+    end
+
     private def compare
       reference = @reference || return
       current = @current || return
       @diff = UIPixelDiff.new(reference, current, @frame, @tolerance)
+      self.picking = false if @diff.try(&.count) == 0
       @confirming = false
     end
 
@@ -196,7 +228,7 @@ module Garnet::Editor
 
     private def clear_pixel_review
       @pixel_review = nil
-      @canvases.each(&.pixel_overlay=(nil))
+      @canvases.each(&.clear_pixel_tools)
     end
 
     private def sync_pixel_review
@@ -228,6 +260,7 @@ module Garnet::Editor
       review = @pixel_review
       review.receive if review && review.ready?
       pixel_actions(review, frame, path)
+      canvas.clear_pixel_tools
       return unless review
       canvas.pixel_overlay = review.overlay? ? review.diff.try(&.overlay) : nil
       if message = review.error
@@ -254,11 +287,11 @@ module Garnet::Editor
       panel << line
     end
 
-    private def pixel_status(message, error = false)
+    private def pixel_status(message, error = false, id = "ui-pixel-result")
       color = error ? Color.hex(0xf57c73) : H::MUTED
       group = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 6_f32, min_width: 0_f32, shrink: 0_f32)))
       group << U::BoxStyle.new(fill: H::INPUT_BG, left: U::Border.new(2_f32, color), radius: 3_f32)
-      group << U::Semantics.new(:status, message, test_id: error ? "ui-pixel-error" : "ui-pixel-result")
+      group << U::Semantics.new(:status, message, test_id: error ? "ui-pixel-error" : id)
       group << U::Widgets.label(U::Label.new(message, context.font, 12_f32, color))
       panel << group
     end
@@ -268,15 +301,17 @@ module Garnet::Editor
       return pixel_status("Match · no pixels above tolerance") if count.zero?
       percent = (count * 100.0 / (review.frame.width * review.frame.height)).round(3)
       pixel_status("#{count} #{count == 1 ? "pixel" : "pixels"} changed · #{percent}%")
-      line = H.row
+      line = H.row(wrap: true)
       if review.confirming?
         line << button("Replace pixels", "pixel-confirm", false, :default) { review.save; @seen = nil }
         line << button("Cancel", "pixel-cancel") { review.confirming = false; @seen = nil }
       else
         line << button("Highlight", "pixel-overlay", review.overlay?) { review.overlay = !review.overlay?; @seen = nil }
-        line << button("Update pixels", "pixel-update") { review.confirming = true; @seen = nil }
+        line << button(review.picking? ? "Done" : "Pick pixel", "pixel-pick", review.picking?, :default) { review.picking = !review.picking?; @seen = nil }
+        line << button("Update pixels", "pixel-update") { review.confirming = true; @seen = nil } unless review.picking?
       end
       panel << line
+      return pixel_inspector(canvas, review) if review.picking?
       return if diff.hits.empty?
       heading(panel, "Most changed bounds")
       diff.hits.to_a.sort_by! { |_, hits| -hits }.first(5).each do |id, hits|
@@ -288,6 +323,49 @@ module Garnet::Editor
         end
         row << H.flex_label(context.font, id, size: 12_f32)
         panel << row
+      end
+    end
+
+    private def pixel_inspector(canvas, review)
+      canvas.pixel_picker = ->(point : Tuple(Int32, Int32)?) {
+        review.pick(point)
+        @seen = nil
+        nil
+      }
+      sample = review.sample || return pixel_status("Click a pixel in the preview", id: "ui-pixel-hint")
+      canvas.pixel_marker = sample.point
+      x, y = sample.point
+      change = sample.delta > review.tolerance ? "Δ #{sample.delta}" : "Within tolerance"
+      heading(panel, "Pixel #{x}, #{y}  ·  #{change}")
+      colors = H.row(wrap: true)
+      colors << U::Semantics.new(:status, "Pixel #{x}, #{y} · Saved ##{sample.saved} · Current ##{sample.current}", test_id: "ui-pixel-sample")
+      {"Saved" => sample.saved, "Current" => sample.current}.each do |name, value|
+        cell = H.row
+        if color = Text::RichText.parse_hex_color(value)
+          cell << color_chip(color, 12_f32)
+        end
+        cell << H.text_label(context.font, name, muted: true)
+        cell << H.text_label(context.font, "##{value}")
+        colors << cell
+      end
+      panel << colors
+      layers = sample.layers
+      return pixel_status("No named bounds here", id: "ui-pixel-hint") if layers.empty?
+      heading(panel, "Layers at pixel · front first")
+      pages = (layers.size + BASELINE_PAGE_SIZE - 1) // BASELINE_PAGE_SIZE
+      if pages > 1
+        line = H.row
+        line << button("Previous", "pixel-prev", enabled: review.layer_page > 0) { review.layer_page -= 1; @seen = nil }
+        line << H.text_label(context.font, "#{review.layer_page + 1} / #{pages}", muted: true)
+        line << button("Next", "pixel-next", enabled: review.layer_page + 1 < pages) { review.layer_page += 1; @seen = nil }
+        panel << line
+      end
+      layers[review.layer_page * BASELINE_PAGE_SIZE, BASELINE_PAGE_SIZE].each do |id|
+        panel << button(id, "pixel-layer:#{id}", id == @selected) do
+          select_node(id)
+          canvas.selected = id
+          canvas.frame_selection
+        end
       end
     end
   end

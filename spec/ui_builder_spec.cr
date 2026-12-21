@@ -229,6 +229,126 @@ describe Garnet::Editor::UIBuilder do
     end
   end
 
+  it "uses the pixel inspector to reach a layer behind a transparent widget at the zoomed sample" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"type":"panel","id":"screen","style":{"width":960,"height":540},"children":[
+          {"type":"panel","id":"base","style":{"absolute":true,"x":300,"y":150,"width":250,"height":180}},
+          {"type":"panel","id":"edge","style":{"absolute":true,"x":300,"y":150,"width":100,"height":180}},
+          {"type":"panel","id":"glass","style":{"absolute":true,"x":380,"y":200,"width":200,"height":120,"opacity":0.25}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      workspace = mode.context.workspace
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review baselines pixel-save].each { |key| click.call(key) }
+      stride = 960 * 4 + 8
+      bytes = Bytes.new(stride * 540)
+      offset = 220 * stride + 400 * 4
+      bytes[offset, 4].copy_from(Bytes[17, 34, 51, 255])
+      job = workspace.take_ui_capture || fail("No baseline")
+      job.finish(Garnet::Graphics::Image.new(960, 540, bytes, row_stride: stride))
+      mode.refresh
+      click.call("pixel-compare")
+      bytes[offset, 4].copy_from(Bytes[17, 34, 52, 255])
+      job = workspace.take_ui_capture || fail("No comparison")
+      job.finish(Garnet::Graphics::Image.new(960, 540, bytes, row_stride: stride))
+      mode.refresh
+      driver.refresh.find(test_id: "ui-pixel-widget:glass").size.should eq(1)
+      driver.refresh.find(test_id: "ui-pixel-widget:base").should be_empty
+      driver.refresh.find(test_id: "ui-pixel-pick").size.should eq(1)
+      click.call("pixel-pick")
+      driver.refresh.find(test_id: "ui-pixel-result").size.should eq(1)
+      mode.canvas.zoom(2_f32)
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min * 2
+      driver.pointer_click(canvas.x + canvas.width/2 - 79.5_f32 * scale, canvas.y + canvas.height/2 - 49.5_f32 * scale)
+      mode.refresh
+      sample = driver.refresh.accessibility.find!(&.test_id.==("ui-pixel-sample")).label.to_s
+      sample.should contain("400, 220")
+      sample.should contain("#112233FF")
+      sample.should contain("#112234FF")
+      layers = driver.refresh.accessibility.compact_map(&.test_id).select(&.starts_with?("ui-pixel-layer:"))
+      layers.should eq(%w[ui-pixel-layer:glass ui-pixel-layer:base ui-pixel-layer:screen])
+      click.call("pixel-layer:base")
+      mode.selected.should eq("base")
+      click.call("pixel-tolerance")
+      driver.refresh.find(test_id: "ui-pixel-sample").should be_empty
+      mode.canvas.pixel_overlay.should be_nil
+      workspace.take_ui_capture.should be_nil
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "cancels the pixel inspector when leaving review and restores ordinary canvas selection" do
+    design_screen do |driver, mode, doc|
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review baselines pixel-save].each { |key| click.call(key) }
+      capture = ->(value : UInt8) {
+        request = mode.context.workspace.take_ui_capture || fail("No capture")
+        request.finish(Garnet::Graphics::Image.new(960, 540, Bytes.new(960 * 540 * 4, value)))
+        mode.refresh
+      }
+      capture.call(0_u8)
+      click.call("pixel-compare")
+      capture.call(100_u8)
+      driver.refresh.find(test_id: "ui-pixel-pick").size.should eq(1)
+      click.call("pixel-pick")
+      click_preview_widget(driver, mode, "screen")
+      mode.selected.should eq("button")
+      driver.refresh.find(test_id: "ui-pixel-sample").size.should eq(1)
+      click.call("review")
+      click_preview_widget(driver, mode, "screen")
+      mode.selected.should eq("screen")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "pages the pixel inspector on a reference device and exits with Escape" do
+    design_screen do |driver, mode, doc|
+      data = doc.tree
+      layers = Array.new(8) { |i| {type: "panel", id: "overlay#{i}", style: {absolute: true, width: "100%", height: "100%"}} }
+      data["root"].as_h["children"] = JSON.parse(layers.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[review all-devices baselines baseline-device:Phone pixel-save].each { |key| click.call(key) }
+      capture = ->(value : UInt8) {
+        job = mode.context.workspace.take_ui_capture || fail("No phone capture")
+        {job.width, job.height}.should eq({390, 844})
+        job.finish(Garnet::Graphics::Image.new(390, 844, Bytes.new(390 * 844 * 4, value)))
+        mode.refresh
+      }
+      capture.call(10_u8)
+      click.call("pixel-compare")
+      capture.call(20_u8)
+      click.call("pixel-pick")
+      bounds = driver.refresh.accessibility.find!(&.test_id.==("ui-comparison")).bounds
+      driver.pointer_click(bounds.x + bounds.width/2, bounds.y + bounds.height/2)
+      mode.refresh
+      driver.refresh.find(test_id: "ui-pixel-layer:overlay7").size.should eq(1)
+      driver.refresh.find(test_id: "ui-pixel-layer:overlay0").should be_empty
+      click.call("pixel-next")
+      click.call("pixel-layer:overlay0")
+      mode.selected.should eq("overlay0")
+      mode.canvas.pixel_marker.should be_nil
+      mode.comparison.pixel_marker.should_not be_nil
+      driver.pointer_click(bounds.x + bounds.width/2, bounds.y + bounds.height/2)
+      mode.refresh
+      driver.press(:escape)
+      mode.refresh
+      mode.comparison.pixel_marker.should be_nil
+      driver.refresh.find(test_id: "ui-pixel-sample").should be_empty
+      driver.refresh.find(test_id: "ui-pixel-update").size.should eq(1)
+      doc.revision.should eq(revision)
+    end
+  end
+
   it "preserves an externally edited pixel baseline and reports corrupt data" do
     design_screen do |driver, mode, _|
       workspace = mode.context.workspace
