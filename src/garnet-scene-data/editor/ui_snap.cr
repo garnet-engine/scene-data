@@ -19,7 +19,9 @@ module Garnet::Editor
       end
     end
 
-    private def snap(value, origin, horizontal)
+    private def snap(initial, delta, origin, horizontal, reverse)
+      value = initial + (reverse ? -delta : delta)
+      origin += initial if reverse
       return value.round.clamp(1_f32, 16384_f32) unless guides?
       nearest = 5_f32
       snapped = (value / 8).round * 8
@@ -27,7 +29,7 @@ module Garnet::Editor
         start = horizontal ? peer.x : peer.y
         size = horizontal ? peer.width : peer.height
         {start, start + size, start + size / 2}.each do |target|
-          length = target - origin
+          length = reverse ? origin - target : target - origin
           next unless length.in?(1_f32..16384_f32)
           distance = (value - length).abs * @scale
           next unless distance < nearest
@@ -47,12 +49,12 @@ module Garnet::Editor
       if peer = @snap_x
         start = {top, y + peer.y * @scale}.min
         finish = {top + height, y + (peer.y + peer.height) * @scale}.max
-        canvas.fill(V::Path.rect(left + width, start - 4, 1_f32, finish - start + 8), GUIDE)
+        canvas.fill(V::Path.rect(@drag_pins[0] ? left : left + width, start - 4, 1_f32, finish - start + 8), GUIDE)
       end
       if peer = @snap_y
         start = {left, x + peer.x * @scale}.min
         finish = {left + width, x + (peer.x + peer.width) * @scale}.max
-        canvas.fill(V::Path.rect(start - 4, top + height, finish - start + 8, 1_f32), GUIDE)
+        canvas.fill(V::Path.rect(start - 4, @drag_pins[1] ? top : top + height, finish - start + 8, 1_f32), GUIDE)
       end
     end
   end
