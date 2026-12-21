@@ -71,7 +71,7 @@ module Garnet::Editor
         content(node, kind)
       end
       motion_settings(node) if @motion_open && @multi.size <= 1 && node["motion"]?
-      style_inspector(node, kind, id)
+      style_inspector(node, kind, id, data)
       section("Interaction") { behavior(node, root) } if @multi.size <= 1
       section("Accessibility") { semantics(node) } if @multi.size <= 1
       section("Component") { component_editor(node, data) } if @multi.size <= 1
@@ -243,6 +243,10 @@ module Garnet::Editor
         box = entry[3]
         panel << H.text_label(context.font, "#{box.width.round(1)} × #{box.height.round(1)}  at  #{box.x.round(1)}, #{box.y.round(1)}")
         panel << H.text_label(context.font, "Parent   #{parent_of(data["root"], id).try(&.["id"]) || "Device"}", muted: true)
+        layout = entry[0][U::Style].layout
+        if layout.absolute?
+          panel << H.text_label(context.font, "#{layout.pin_right? ? "Right" : "Left"} #{layout.x.round(1)}   #{layout.pin_bottom? ? "Bottom" : "Top"} #{layout.y.round(1)}", muted: true)
+        end
         geometry = entry[0][U::Box]
         edges = geometry.insets
         panel << H.text_label(context.font, "Writing direction   #{geometry.writing_direction}", muted: true)
@@ -253,7 +257,7 @@ module Garnet::Editor
       explain_style(node, data, entry.try(&.[0]))
     end
 
-    private def style_inspector(node, kind, id)
+    private def style_inspector(node, kind, id, data)
       style = node["style"]? || JSON.parse("{}")
       section("Layout") do
         if container?(kind)
@@ -262,14 +266,14 @@ module Garnet::Editor
           choices(style, id, "justify", %w[start center end space_between space_around space_evenly], "start")
         end
         writing_direction_controls(style, id)
-        sized_fields(node, style, id)
+        sized_fields(node, style, id, data)
         style_switches(style, id, %w[wrap absolute clip])
       end
       if kind.in?("label", "rich_text", "button", "select", "tabs", "radio_group", "checkbox", "switch")
         section("Typography") { typography(style, id) }
       end
       section("Constraints") do
-        %w[min_width max_width min_height max_height basis x y].each { |key| style_field(style, id, key) }
+        %w[min_width max_width min_height max_height basis].each { |key| style_field(style, id, key) }
         %w[padding margin].each do |prop|
           heading(panel, prop.capitalize)
           %w[start end top right bottom left].each { |edge| style_field(style, id, "#{prop}_#{edge}") }
@@ -313,13 +317,43 @@ module Garnet::Editor
       panel << line
     end
 
-    private def sized_fields(node, style, id)
+    private def sized_fields(node, style, id, data)
       local = @local_size && @multi.size <= 1
       active = local ? node["sizes"]?.try(&.[@device.downcase]?) || JSON.parse("{}") : style
       if @multi.size <= 1
         panel << button(local ? "Editing #{@device} overrides" : "All devices", "size-scope", local) { @local_size = !@local_size; @seen = nil }
       end
+      rules = style_rules(node, data, nil)
+      resolved = ->(key : String) {
+        rules[key]?.try(&.reverse_each.find { |rule| local || rule.scope != "sizes" }).try(&.value.as_bool) || false
+      }
+      if resolved.call("absolute") || @mixed.includes?("absolute")
+        pin_axis(id, active, local, "pin_right", resolved.call("pin_right"), "X", "Left", "Right")
+        pin_axis(id, active, local, "pin_bottom", resolved.call("pin_bottom"), "Y", "Top", "Bottom")
+        %w[x y].each { |key| style_field(active, id, key, local ? "sizes" : nil) }
+      end
       %w[width height padding gap margin grow shrink].each { |key| style_field(active, id, key, local ? "sizes" : nil) }
+    end
+
+    private def pin_axis(id, active, local, key, reversed, axis, first, last)
+      apply = ->(value : Bool?) {
+        if local
+          patch_variant(id, "sizes", @device.downcase, {key => JSON::Any.new(value)})
+        else
+          edit({op: "set_style", id: id, values: {key => value}})
+        end
+      }
+      row = H.row
+      row << H.text_label(context.font, "#{axis} from", muted: true)
+      {first, last}.each do |edge|
+        reverse = edge == last
+        selected = !@mixed.includes?(key) && reversed == reverse
+        row << button(edge, "pin:#{edge.downcase}", selected, :default) { apply.call(reverse) }
+      end
+      if active[key]? || @mixed.includes?(key)
+        row << H.icon_button(Icons::RESET, "Reset #{axis} pin", variant: :quiet, size: 18_f32, test_id: "ui-reset:#{key}") { apply.call(nil) }
+      end
+      panel << row
     end
 
     private def appearance(node, id, style)

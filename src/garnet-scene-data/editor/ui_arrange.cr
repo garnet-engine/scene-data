@@ -2,7 +2,7 @@ module Garnet::Editor
   # Work in laid-out coordinates, then apply the displacement to the local
   # offset. This keeps margins, parent offsets and percentage sizes intact.
   class UIArrangement
-    record Item, id : String, start : Float32, size : Float32, offset : Float32 do
+    record Item, id : String, start : Float32, size : Float32, offset : Float32, reverse : Bool = false do
       def finish
         start + size
       end
@@ -62,7 +62,7 @@ module Garnet::Editor
                  end
         delta = target - item.start
         next if delta.abs < 0.0001
-        changes << JSON.parse({op: "set_style", id: item.id, values: {@key => (item.offset + delta).round(4)}}.to_json)
+        changes << JSON.parse({op: "set_style", id: item.id, values: {@key => (item.offset + (item.reverse ? -delta : delta)).round(4)}}.to_json)
       end
       changes
     end
@@ -92,7 +92,7 @@ module Garnet::Editor
         horizontal = key == "x"
         axis = UIArrangement.new(key, layers.map do |node, name, _, box|
           layout = node[U::Style].layout
-          horizontal ? UIArrangement::Item.new(name, box.x, box.width, layout.x) : UIArrangement::Item.new(name, box.y, box.height, layout.y)
+          horizontal ? UIArrangement::Item.new(name, box.x, box.width, layout.x, layout.pin_right?) : UIArrangement::Item.new(name, box.y, box.height, layout.y, layout.pin_bottom?)
         end)
         overridden = nodes.any? { |item| item["sizes"]?.try(&.[@device.downcase]?).try(&.[key]?) }
         arrange_buttons(row, axis, horizontal, overridden)

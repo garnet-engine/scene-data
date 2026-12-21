@@ -241,7 +241,7 @@ module Garnet::Editor
 
     private LAYOUT_KEYS = %w[width height min_width max_width min_height max_height basis
       padding padding_left padding_right padding_top padding_bottom padding_start padding_end gap grow shrink
-      margin margin_left margin_right margin_top margin_bottom margin_start margin_end x y absolute wrap align justify writing_direction]
+      margin margin_left margin_right margin_top margin_bottom margin_start margin_end x y absolute pin_right pin_bottom wrap align justify writing_direction]
 
     private def direct_layout?(node, keys)
       node["type"].as_s.in?("column", "row", "panel", "label", "spacer", "progress", "button") &&

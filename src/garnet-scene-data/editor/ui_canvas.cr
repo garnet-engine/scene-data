@@ -329,9 +329,22 @@ module Garnet::Editor
       {(point[0] - @offset[0]) / @scale, (point[1] - @offset[1]) / @scale}
     end
 
-    private def selection
-      @frame.try(&.elements.find { |entry| entry[1] == @selected }).try(&.[3])
+    private def selected_entry
+      @frame.try(&.elements.find { |entry| entry[1] == @selected })
     end
+
+    private def selection
+      selected_entry.try(&.[3])
+    end
+
+    # Only the free edges move. Resolve pins from the device preview so
+    # classes and size overrides use the same handles as inline styles.
+    private def resize_pins(entry)
+      layout = entry[0][U::Style].layout
+      layout.absolute? ? {layout.pin_right?, layout.pin_bottom?} : {false, false}
+    end
+
+    @drag_pins = {false, false}
 
     private def press(point, modifiers)
       return unless frame = @frame
@@ -340,9 +353,9 @@ module Garnet::Editor
         @router.move(x, y)
         @router.down
         layout
-      elsif (box = selection) && handle?(box, x, y, modifiers)
+      elsif (selected = selected_entry) && handle?(selected, x, y, modifiers)
         resize_peers(frame)
-        @resize = box
+        @resize = selected[3]
         @press = {x, y}
       elsif x.in?(0_f32..@width) && y.in?(0_f32..@height)
         target = frame.elements.reverse_each.find do |entry|
@@ -353,13 +366,19 @@ module Garnet::Editor
       end
     end
 
-    private def handle?(box, x, y, modifiers)
+    private def near_edge?(start, size, reverse, cursor)
+      (start + (reverse ? 0 : size) - cursor).abs * @scale < 7
+    end
+
+    private def handle?(entry, x, y, modifiers)
       return false if modifiers.shift? || modifiers.control? || modifiers.super?
       return false if @reference || @selected_layers.size > 1
-      right = (box.x + box.width - x).abs * @scale < 7
-      bottom = (box.y + box.height - y).abs * @scale < 7
-      @horizontal = right && (bottom || (box.y + box.height / 2 - y).abs * @scale < 7)
-      @vertical = bottom && (right || (box.x + box.width / 2 - x).abs * @scale < 7)
+      box = entry[3]
+      @drag_pins = resize_pins(entry)
+      edge_x = near_edge?(box.x, box.width, @drag_pins[0], x)
+      edge_y = near_edge?(box.y, box.height, @drag_pins[1], y)
+      @horizontal = edge_x && (edge_y || (box.y + box.height / 2 - y).abs * @scale < 7)
+      @vertical = edge_y && (edge_x || (box.x + box.width / 2 - x).abs * @scale < 7)
       @horizontal || @vertical
     end
 
@@ -373,8 +392,8 @@ module Garnet::Editor
       elsif (box = @resize) && (origin = @press)
         dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
         @snap_x = @snap_y = nil
-        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width + dx, box.x, true) : box.width
-        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height + dy, box.y, false) : box.height
+        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width, dx, box.x, true, @drag_pins[0]) : box.width
+        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height, dy, box.y, false, @drag_pins[1]) : box.height
         @size = {w, h}
       end
     end
@@ -492,13 +511,18 @@ module Garnet::Editor
             rect.width * @scale, rect.height * @scale), ACCENT, V::Stroke.new(width: 1))
         end
       end
-      return unless box = selection
+      entry = selected_entry || return
+      box = entry[3]
+      right, bottom = resize_pins(entry)
       w, h = @size || {box.width, box.height}
-      left, top = x + box.x * @scale, y + box.y * @scale
+      left = x + (box.x + (right ? box.width - w : 0_f32)) * @scale
+      top = y + (box.y + (bottom ? box.height - h : 0_f32)) * @scale
       canvas.stroke(V::Path.rect(left, top, w * @scale, h * @scale), ACCENT, V::Stroke.new(width: 1.5))
       return if @reference || @selected_layers.size > 1
       paint_snap(canvas, x, y, left, top, w * @scale, h * @scale)
-      { {1_f32, 1_f32}, {1_f32, 0.5_f32}, {0.5_f32, 1_f32} }.each do |horizontal, vertical|
+      fx = right ? 0_f32 : 1_f32
+      fy = bottom ? 0_f32 : 1_f32
+      { {fx, fy}, {fx, 0.5_f32}, {0.5_f32, fy} }.each do |horizontal, vertical|
         canvas.fill(V::Path.rect(left + w * @scale * horizontal - 4, top + h * @scale * vertical - 4, 8, 8), ACCENT)
       end
     end

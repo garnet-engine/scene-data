@@ -748,6 +748,57 @@ describe "Workshop UI authoring" do
     end
   end
 
+  it "keeps HUD pins fixed while snapping, aligning and overriding one device" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","style":{"width":"100%","height":"100%"},"children":[
+          {"type":"panel","id":"badge","style":{"absolute":true,"x":20,"y":16,"width":80,"height":44}},
+          {"type":"panel","id":"peer","style":{"absolute":true,"pin_right":true,"x":120,"y":430,"width":50,"height":40}},
+          {"type":"panel","id":"origin","style":{"absolute":true,"x":30,"y":64,"width":50,"height":40}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      rect = -> { (mode.canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("badge"))[3] }
+      %w[node:badge pin:right pin:bottom guides].each { |key| click.call(key) }
+      rect.call.should eq(Garnet::Layout::Rect.new(860, 480, 80, 44))
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min
+      x = canvas.x + canvas.width/2 - 480 * scale
+      y = canvas.y + canvas.height/2 - 270 * scale
+      driver.router.move(x + 860 * scale, y + 480 * scale)
+      driver.router.down
+      driver.router.move(x + 842 * scale, y + 471 * scale)
+      driver.refresh
+      driver.router.up
+      mode.refresh
+      rect.call.should eq(Garnet::Layout::Rect.new(840, 470, 100, 54))
+      mode.history(true)
+      mode.refresh
+      rect.call.should eq(Garnet::Layout::Rect.new(860, 480, 80, 44))
+      driver.router.modifiers = Garnet::Input::Modifiers::Control
+      click.call("node:origin")
+      driver.router.modifiers = Garnet::Input::Modifiers::None
+      click.call("arrange:x:start")
+      rect.call.x.should eq(30)
+      mode.history(true)
+      mode.refresh
+      %w[node:badge size-scope pin:left].each { |key| click.call(key) }
+      rect.call.x.should eq(20)
+      doc.tree["root"]["children"][0]["style"]["pin_right"].as_bool.should be_true
+      click.call("reset:pin_right")
+      rect.call.x.should eq(860)
+      %w[review all-devices].each { |key| click.call(key) }
+      mode.preview_views.size.should eq(4)
+      mode.preview_views.each do |_, preview|
+        frame = preview.frame || fail("Missing preview")
+        box = frame.elements.find!(&.[1].==("badge"))[3]
+        (frame.width - box.x - box.width).should eq(20)
+        (frame.height - box.y - box.height).should eq(16)
+      end
+    end
+  end
+
   it "snaps a free resize edge to visible siblings before the grid and preserves percentages" do
     design_screen do |driver, mode, doc|
       data = JSON.parse(<<-JSON)

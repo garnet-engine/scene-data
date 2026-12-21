@@ -777,7 +777,13 @@ before adding assets because creation refreshes the project.
   the four fixed borders separately. The values are measured from the
   cropped edges. **Reset** clears only the active mode. Clear slices before
   choosing a mask. The source texture and the widget's layout stay intact.
-- Drag an edge or corner handle on one layer to resize. Percentage units
+- In **Layout**, enable **Absolute**. Use **X from** and **Y from** to
+  choose physical edges. Positive X and Y measure inward, even in RTL.
+  Changing edges keeps the numbers. Choose **All devices** to switch
+  to a device override. Reset a pin to inherit the underlying edge.
+  **Inspect** shows the effective pins and offsets for the preview.
+- Drag an edge or corner handle on one layer to resize. Handles appear
+  opposite the pinned edges, so the insets stay fixed. Percentage units
   and untouched dimensions are preserved. With **Guides** on, a free
   layer's moving edge snaps to a visible sibling edge or midpoint within
   five screen pixels, then falls back to the eight-unit grid. Alt-drag
