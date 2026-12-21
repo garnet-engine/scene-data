@@ -927,6 +927,19 @@ before adding assets because creation refreshes the project.
   selection and time. Changes go through the screen's undo history.
   Mute, solo and lock are local to the selected widget's editing session.
   **Remove** clears its animation.
+- Use **Layout** for width, height, padding and gap in logical points.
+  Siblings and hit regions follow the changing layout. A size track ends
+  at the measured size of the selected widget. Use **Visual** for movement,
+  rotation, scale, opacity and fill. A fill key of 0 keeps the live
+  background and 1 reaches **Fill target**. Click its swatch to choose a
+  theme color or enter a hex value.
+- **All widgets** previews the mounted clips on one clock, independently
+  of their triggers. Scrub to compare multiple widgets or click **Reverse**
+  during playback to change direction at the current time. Shorter clips
+  hold their final frame. Edits and mute settings apply to the selected
+  widget. To exercise actual input, open the UI shard's
+  `examples/route.ui.json`, enter **Test** and toggle **Show route details**
+  again before the drawer finishes opening.
 - Choose a Motion trigger in the inspector. **Animate on flag** lists
   boolean model fields. In **Test**, trigger the actual animation through
   input or sample values. **Review → Reduce motion** jumps to the target.
