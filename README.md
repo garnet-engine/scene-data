@@ -1108,6 +1108,17 @@ before adding assets because creation refreshes the project.
   run before the next action. **Show** reveals the expected control.
   Text editing remains excluded. Recordings with keys use version 5.
   Older recordings retain their original activation behavior.
+- On the GLFW desktop host, **Test** and **Record** give the canvas
+  input focus. Use a mapped controller's D-pad to move, A to activate
+  and B to dismiss a dialog or return to the previous page. Mix keyboard
+  and controller input freely. Clicking elsewhere in Workshop suspends
+  controller input. Click the canvas to resume. Release held buttons
+  after connecting or returning to the preview.
+- Controller steps use version 6 and replay without a connected device.
+  The recorder checks the focused control after a D-pad move or Back and
+  before activation. Live controller inputs are ignored during replay.
+  The editor uses the standard button mapping. Analog stick motion and
+  raw device timing are outside the recording.
 - Each slider gesture counts as one step. Workshop stores up to 512
   positions relative to the track, including movement beyond its edges.
   Replay uses the current width, padding, transforms and writing direction.
@@ -1135,8 +1146,8 @@ before adding assets because creation refreshes the project.
   each input time in order. A late refresh processes up to eight due
   inputs, leaving the rest for the next refresh. Actual display times
   depend on the refresh rate. Versions 1 and 2 still support fast replay.
-- Check other drags, custom wheel handlers and gamepad input
-  separately. Button activations omit the duration of the press. Text editing stops
+- Check other drags, custom wheel handlers and physical controller
+  mappings separately. Button activations omit the duration of the press. Text editing stops
   recording so private field contents stay out of the file. Use a
   Back button for recorded navigation. Compare the layout separately in
   **Review → Baselines**.

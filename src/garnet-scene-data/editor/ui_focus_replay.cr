@@ -1,7 +1,7 @@
 module Garnet::Editor
   class UIPlaythrough
-    NAVIGATION_KEYS = %w[Tab Shift+Tab Left Right Up Down]
-    ACTIVATION_KEYS = %w[Enter Space]
+    NAVIGATION_KEYS = %w[Tab Shift+Tab Left Right Up Down] + ["D-pad Left", "D-pad Right", "D-pad Up", "D-pad Down", "Pad B"]
+    ACTIVATION_KEYS = ["Enter", "Space", "Pad A"]
 
     # Router#present may restore focus after the accessibility snapshot was
     # built. Read the live interaction on the visible node.
@@ -13,7 +13,7 @@ module Garnet::Editor
       node = UIPlaythrough.focused(frame) || return "No visible focus after #{key}"
       id = node.entity[Garnet::Name]?.try(&.value) || node.test_id || return "Focus target needs an ID"
       return "Recording limit reached" if @steps.size == UITrace::LIMIT
-      @version = 5
+      record_key_version(key)
       @steps << Step.new(id, node.test_id, sample.actions, sample.changes, UIPlaythrough.pages(frame),
         clicked: false, at_ms: sample.at_ms, key: key)
       nil
@@ -22,7 +22,8 @@ module Garnet::Editor
     private def validate_key(version, step)
       key = step.key || return
       keys = step.clicked? ? ACTIVATION_KEYS : NAVIGATION_KEYS
-      if version < 5 || step.scroll || step.slider || !keys.includes?(key) || step.id.empty?
+      minimum = BUTTONS.has_value?(key) ? 6 : 5
+      if version < minimum || step.scroll || step.slider || !keys.includes?(key) || step.id.empty?
         raise ArgumentError.new("Invalid keyboard step")
       end
     end
@@ -31,14 +32,15 @@ module Garnet::Editor
   class UICanvas
     private def route_preview_key(key)
       case key
-      when "Left"           then @router.navigate(:left)
-      when "Right"          then @router.navigate(:right)
-      when "Up"             then @router.navigate(:up)
-      when "Down"           then @router.navigate(:down)
-      when "Tab"            then @router.tab
-      when "Shift+Tab"      then @router.tab(reverse: true)
-      when "Enter", "Space" then @router.activate
-      else                       false
+      when "Left", "D-pad Left"      then @router.navigate(:left)
+      when "Right", "D-pad Right"    then @router.navigate(:right)
+      when "Up", "D-pad Up"          then @router.navigate(:up)
+      when "Down", "D-pad Down"      then @router.navigate(:down)
+      when "Tab"                     then @router.tab
+      when "Shift+Tab"               then @router.tab(reverse: true)
+      when "Enter", "Space", "Pad A" then @router.activate
+      when "Pad B"                   then @router.escape
+      else                                false
       end
     end
 

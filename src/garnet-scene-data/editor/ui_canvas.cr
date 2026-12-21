@@ -287,6 +287,7 @@ module Garnet::Editor
       toggle_trace if @trace
       @router.blur
       @testing = !@testing
+      @entity << U::RequestFocus.new if testing?
       layout
       @action = nil
     end
