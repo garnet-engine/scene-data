@@ -45,6 +45,7 @@ module Garnet::Editor
       @exposing = nil
       @template_list = name ? template_list : nil
       @component = name
+      reset_layer_history
       @selected = nil
       @multi.clear
       @locked.clear

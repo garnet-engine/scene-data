@@ -11,6 +11,48 @@ module Garnet::Editor
     @list : Entity?
     @layer_scroll = 0_f32
 
+    # Only view state travels alongside an edit. A direct document write or
+    # replay outside this mode invalidates the correspondence with its history.
+    private record LayerFocus, selected : String?, multi : Set(String), scroll : Float32, library : Float32
+    @layer_undo = [] of LayerFocus
+    @layer_redo = [] of LayerFocus
+    @layer_revision : UInt64?
+    @restored_scroll : Float32?
+
+    private def reset_layer_history
+      @layer_undo.clear
+      @layer_redo.clear
+      @layer_revision = @restored_scroll = nil
+    end
+
+    private def layer_focus
+      offset = @restored_scroll || @list.try(&.[U::Scroll].position.offset) || 0_f32
+      LayerFocus.new(@selected, @multi.dup, offset, @library[U::Scroll].position.offset)
+    end
+
+    private def remember_layer_edit(doc, previous)
+      return if doc.revision == previous
+      reset_layer_history unless @layer_revision == previous
+      @layer_undo << layer_focus
+      @layer_undo.shift if @layer_undo.size > UIDocument::HISTORY_LIMIT
+      @layer_redo.clear
+      @layer_revision = doc.revision
+    end
+
+    private def replay_layer_edit(doc, undo)
+      reset_layer_history unless @layer_revision == doc.revision
+      from, into = undo ? {@layer_undo, @layer_redo} : {@layer_redo, @layer_undo}
+      return unless undo ? doc.undo : doc.redo
+      @layer_revision = doc.revision
+      focus = from.pop? || return reset_layer_history
+      into << layer_focus
+      @selected = focus.selected
+      @multi = focus.multi
+      @restored_scroll = focus.scroll
+      @library[U::Scroll].position.offset = focus.library
+      @library_key = nil
+    end
+
     private def container?(kind)
       Catalog::ENTRIES[kind]?.try(&.container) || false
     end
@@ -96,6 +138,7 @@ module Garnet::Editor
         end
         holder
       end
+      list << U::Semantics.new(:scroll_view, "Layers", test_id: "ui-layer-list")
       list[U::Scroll].position.offset = @layer_scroll
       @library << list
       @list = list

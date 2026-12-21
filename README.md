@@ -748,13 +748,18 @@ before adding assets because creation refreshes the project.
   section. For individual timeline keys, copy the text to the correct key
   manually. Preview samples and search queries stay out of recovery.
 - Browse Layout, Content and Controls, or type a search and press Enter.
-  Click to insert or drag a widget onto a container in Layers. Filter
-  the hierarchy by name or type. Drag a layer to a new parent, reorder
-  siblings with Up and Down, or copy and paste a branch. The eye toggles
-  visibility in the saved layout. Locks are local to the editing session.
+  Click to insert or drag a widget into Layers. Drop at a row's upper or
+  lower edge to insert at the guide, or in the middle of a container to
+  append inside it. Drag selected siblings together to keep their order.
+  Up and Down shift selected siblings one step, preserving gaps. Filter
+  by name or type, or copy and paste a branch. The eye toggles visibility
+  in the saved layout. Locks are local to the editing session.
   Shift selects a range, and Command or Ctrl toggles individual layers.
   Edit several styles together, group siblings or delete a selection in
-  one undo step. Large hierarchies only mount the visible rows and a buffer.
+  one undo step. Undo and redo restore the selection and scroll positions
+  during layer edits. Opening another screen or component, or modifying
+  the document outside the layer editor, clears this view history.
+  Large hierarchies only mount the visible rows and a buffer.
 - Select on the canvas or in Layers. Both support Shift for ranges and
   Command or Ctrl to toggle layers. Each preview outlines the selection.
   Select visible, unlocked, absolutely positioned siblings to align their

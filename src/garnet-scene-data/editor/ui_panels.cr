@@ -133,22 +133,8 @@ module Garnet::Editor
         end
       end
       entry = item(id, type, "node:#{id}", id == @selected || @multi.includes?(id)) { |event| choose_layer(id, event.modifiers) }
-      entry << draggable("ui-node", id) if depth > 0
-      if container?(type)
-        entry << U::Droppable.new(%w[ui-node ui-type])
-        entry[U::Interactive].state.on(:drop) do |event|
-          if payload = event.payload
-            event.defer do
-              if payload.kind == "ui-type"
-                current.try { |file| add(working_tree(file.document.tree)["root"], payload.items.first, id) }
-              else
-                edit({op: "move_node", id: payload.items.first, parent: id})
-              end
-              @collapsed.delete(id)
-            end
-          end
-        end
-      end
+      entry << U::FocusId.new("ui-node:#{id}")
+      layer_drop_target(entry, id, depth, container?(type))
       line << entry
       layer_action(id, node, line)
       line
@@ -161,19 +147,19 @@ module Garnet::Editor
       nil
     end
 
-    private def add_image(destination)
+    private def add_image(destination, index)
       owner = @active_reference
       context.pick_asset("UI image", kinds: ["texture"]) do |ref|
         if current && owner == @active_reference
           image = JSON.parse({type: "image", id: "image", source: ref, style: {width: 96, height: 96}}.to_json)
-          add(working_tree(current.as(EditableFile).document.tree)["root"], "", destination, image)
+          add(working_tree(current.as(EditableFile).document.tree)["root"], "", destination, image, index)
         end
         nil
       end
     end
 
-    private def add(root, kind, destination = nil, copy : JSON::Any? = nil)
-      return add_image(destination) if kind == "image" && !copy
+    private def add(root, kind, destination = nil, copy : JSON::Any? = nil, index : Int32? = nil)
+      return add_image(destination, index) if kind == "image" && !copy
       if destination.nil?
         chosen = UIDocument.find(root, @selected) || root
         container = container?(chosen["type"].as_s) ? chosen : parent_of(root, @selected)
@@ -198,7 +184,8 @@ module Garnet::Editor
         child.as_h.delete("test_id") if copy
       end
       remap_links(node, renamed)
-      edit({op: "add_node", parent: destination, node: node})
+      operation = {op: "add_node", parent: destination, node: node}
+      edit(index ? operation.merge({index: index}) : operation)
       unless @error
         @collapsed.delete(destination)
         select_node(node["id"].as_s)
@@ -356,19 +343,34 @@ module Garnet::Editor
       panel << line
     end
 
+    private def order_buttons(row, parent, id)
+      siblings = parent["children"].as_a.map(&.["id"].as_s)
+      targets = @multi.size > 1 ? @multi : Set{id}
+      indices = siblings.each_index.select { |i| targets.includes?(siblings[i]) }.to_a
+      movable = indices.size == targets.size && targets.none? { |key| @locked.includes?(key) }
+      {"Up" => -1, "Down" => 1}.each do |name, delta|
+        enabled = movable && indices.all? { |i| (i + delta).in?(0...siblings.size) }
+        row << button(name, name.downcase, false, :default, enabled) do
+          shift_layers(parent["id"], siblings, indices, delta)
+        end
+      end
+    end
+
+    private def shift_layers(parent, siblings, indices, delta)
+      file = current || return
+      # Move the leading edge first so untouched indices stay valid.
+      order = delta > 0 ? indices.reverse : indices
+      ops = order.map { |i| JSON.parse({op: "move_node", id: siblings[i], parent: parent, index: i + delta}.to_json) }
+      apply_edits(file, ops)
+      note("")
+    rescue error
+      problem(error)
+    end
+
     private def commands(root, node, id)
       row = H.row(wrap: true)
       parent = parent_of(root, id)
-      if parent
-        nodes = parent["children"].as_a
-        index = nodes.index!(node)
-        {"Up" => -1, "Down" => 1}.each do |name, delta|
-          offset = index + delta
-          row << button(name, name.downcase, false, :default, offset.in?(0...nodes.size)) do
-            edit({op: "move_node", id: id, parent: parent["id"], index: offset})
-          end
-        end
-      end
+      order_buttons(row, parent, id) if parent
       if @multi.size > 1
         row << button("Group", "group-layers") { group_layers(root) }
         row << button("Delete selected", "remove-layers") { remove_layers }
