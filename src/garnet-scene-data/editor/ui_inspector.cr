@@ -17,7 +17,8 @@ module Garnet::Editor
         @sections.delete(title) unless @sections.add?(title)
         @seen = nil
       end
-      header << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32)
+      header << U::FocusId.new("ui-section:#{title}")
+      focus_box(header, H::INPUT_BG)
       @properties << header
       return unless open
       body = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, padding: 5, gap: 6, shrink: 0)))

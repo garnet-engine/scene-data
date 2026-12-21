@@ -648,6 +648,110 @@ describe "Workshop panel layouts" do
   end
 end
 
+describe "Workshop Inspector keyboard" do
+  it "paints the focused section distinctly and clears the ring on traversal" do
+    design_screen do |driver, _, _|
+      section = driver.refresh.find(test_id: "ui-section:Layout").first
+      resting = section[Garnet::UI::BoxStyle]
+      driver.router.focus_by_id("ui-section:Layout").should be_true
+      driver.refresh
+      section[Garnet::UI::BoxStyle].should_not eq(resting)
+      driver.press(:tab)
+      driver.refresh
+      section[Garnet::UI::BoxStyle].should eq(resting)
+    end
+  end
+
+  it "retains focus on a section when toggled and skips closed controls in both directions" do
+    design_screen do |driver, mode, doc|
+      revision = doc.revision
+      driver.click(test_id: "ui-field:id")
+      30.times do
+        driver.press(:tab)
+        break if driver.refresh.accessibility.any? { |node| node.focused && node.test_id == "ui-section:Layout" }
+      end
+      driver.press(:enter)
+      mode.refresh
+      driver.refresh
+      driver.router.focused_id.should eq("ui-section:Layout")
+      driver.press(:tab)
+      driver.refresh.accessibility.find(&.focused).try(&.test_id).should eq("ui-section:Constraints")
+      driver.press(:tab, Garnet::Input::Modifiers::Shift)
+      driver.press(:enter)
+      mode.refresh
+      driver.refresh
+      driver.router.focused_id.should eq("ui-section:Layout")
+      driver.press(:tab)
+      driver.refresh.accessibility.find(&.focused).try(&.test_id).should eq("ui-direction:column")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "commits a typed width once and keeps focus on the adjacent unit button after rebuilding" do
+    design_screen do |driver, mode, doc|
+      revision = doc.revision
+      driver.click(test_id: "ui-field:width")
+      driver.router.text_command(:select_all)
+      driver.type("360")
+      driver.press(:tab)
+      mode.refresh
+      doc.revision.should eq(revision + 1)
+      doc.tree["root"]["style"]["width"].as_f.should eq(360)
+      driver.refresh
+      driver.router.focused_id.should eq("ui-unit:width")
+      driver.press(:tab, Garnet::Input::Modifiers::Shift)
+      driver.router.focused_id.should eq("ui-field:width")
+      doc.revision.should eq(revision + 1)
+    end
+  end
+
+  it "preserves keyboard focus on reset and token controls after editing padding" do
+    design_screen do |driver, mode, doc|
+      doc.apply_json([JSON.parse(%({"op":"set_style","id":"screen","values":{"padding":10}}))])
+      mode.refresh
+      driver.click(test_id: "ui-field:padding")
+      driver.router.text_command(:select_all)
+      driver.type("24")
+      driver.press(:tab)
+      mode.refresh
+      driver.refresh
+      driver.router.focused_id.should eq("ui-reset:padding")
+      driver.press(:tab, Garnet::Input::Modifiers::Shift)
+      driver.router.text_command(:select_all)
+      driver.type("18")
+      driver.press(:tab, Garnet::Input::Modifiers::Shift)
+      mode.refresh
+      driver.refresh
+      driver.router.focused_id.should eq("ui-swatch:padding")
+      doc.tree["root"]["style"]["padding"].as_f.should eq(18)
+      driver.press(:enter)
+      mode.refresh
+      driver.refresh.find(test_id: "ui-find-token:padding").size.should eq(1)
+    end
+  end
+
+  it "tabs through a short viewport to an offscreen section and back without losing the focus indicator" do
+    design_screen do |_, mode, doc|
+      driver = Garnet::UI::TestDriver.new(mode.view, 1180_f32, 560_f32)
+      revision = doc.revision
+      driver.click(test_id: "ui-field:id")
+      target = "ui-section:Accessibility"
+      driver.refresh.find(test_id: target).should be_empty
+      2.times do |pass|
+        120.times do
+          driver.press(:tab, pass.zero? ? Garnet::Input::Modifiers::None : Garnet::Input::Modifiers::Shift)
+          mode.refresh
+          focused = driver.refresh.accessibility.find(&.focused) || fail("Focus left the visible inspector")
+          break if focused.test_id == target
+        end
+        driver.refresh.accessibility.find(&.focused).try(&.test_id).should eq(target)
+        target = "ui-field:id"
+      end
+      doc.revision.should eq(revision)
+    end
+  end
+end
+
 describe "Workshop inspector search" do
   it "filters tokens live, keeps typing focus and applies only exact or unique matches" do
     design_screen do |driver, mode, doc|
