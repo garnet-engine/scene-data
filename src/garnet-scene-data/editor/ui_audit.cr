@@ -22,16 +22,26 @@ module Garnet::Editor
       frame = @frame || return
       frame.elements.each do |node, id, _, box|
         check_bounds(id, box)
-        if node[U::Interactive]? && @width <= 500 && (box.width < 44 || box.height < 44)
+        measured = audit_size(frame, node, box)
+        if node[U::Interactive]? && @width <= 500 && (measured.width < 44 || measured.height < 44)
           @issues << {id, "Touch target under 44 units"}
         end
         if (role = node[U::Semantics]?) && role.role.image? && role.label.to_s.blank?
           @issues << {id, "Missing image description"}
         end
         if label = node[U::Caption]?.try(&.label) || node[U::RichCaption]?.try(&.label)
-          audit_caption(node, id, box, label)
+          audit_caption(node, id, measured, label)
         end
       end
+    end
+
+    # Frame elements carry the visible intersection. A partially scrolled
+    # row still lays out text at its full height. Retain the visible width
+    # so horizontal clipping in a vertical scroller remains detectable.
+    private def audit_size(frame, node, box)
+      return box if node[U::Box].rect.height <= box.height + 0.5
+      height = frame.scroll_content_height(node) || return box
+      L::Rect.new(box.x, box.y, box.width, height)
     end
 
     private def check_bounds(id, box)

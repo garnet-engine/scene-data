@@ -911,7 +911,11 @@ before adding assets because creation refreshes the project.
   save handler never runs in Workshop.
 - For a structured inventory, choose a project model with a collection.
   Add **Content → Collection**, select its source in Content and set
-  Columns, Row height and Sort by. Edit the child layers as a repeating
+  Columns, Row height and Sort by. For a responsive grid, set **Min cell
+  width** in points. **Max columns** limits the count, up to 16. Review
+  all devices to see the actual column count and cell width for each
+  preview. Clear the minimum to restore fixed columns (default one).
+  Edit the child layers as a repeating
   template. The Bindings picker offers `item.` fields inside the template.
   You can turn the template into a component and edit it with the same
   sample records. Bind a text field and the collection's Bind filter to
