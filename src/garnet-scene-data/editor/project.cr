@@ -571,15 +571,20 @@ module Garnet::Editor
       @dirty
     end
 
+    # Shared by save and the multi-screen component review.
+    def check_disk_revision! : Nil
+      unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
+        raise IO::Error.new("#{path} changed on disk since it was opened")
+      end
+    end
+
     # Stages the document and its side files if it changed (see
     # `SavableFile`). Raises `IO::Error`, keeping the edits open, if the
     # file changed on disk since it was opened, and `ArgumentError` for a
     # side file no pattern of the kind names.
     def stage_save(commit : FileCommit) : Proc(Nil)?
       return unless dirty?
-      unless File.file?(path) && Content::FileSource.new(path).revision == @disk_revision
-        raise IO::Error.new("#{path} changed on disk since it was opened")
-      end
+      check_disk_revision!
       @document.validate
       value = @document.to_json
       revision = Content.sha256(value)

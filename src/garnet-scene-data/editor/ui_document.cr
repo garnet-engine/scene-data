@@ -50,7 +50,11 @@ module Garnet::Editor
         type: {enum: %w[string boolean number]}, default: {type: %w[string boolean number]},
         targets: {type: "array", minItems: 1, items: target},
       }}
+      link = {type: "object", required: %w[source digest], properties: {
+        source: {type: "string"}, digest: {type: "string"},
+      }}
       component = {type: "object", required: ["root"], properties: {
+        layer_keys: {type: "object", additionalProperties: {type: "string"}},
         root: {"$ref" => "#/definitions/node"}, inputs: {type: "object", additionalProperties: input}, variants: {type: "object"},
       }}
       models = UI::Declarative::ModelSchema.all.to_h do |model|
@@ -65,7 +69,7 @@ module Garnet::Editor
          properties: item.properties.to_h { |property| {property.key, property.schema} }}
       end
       JSON.parse({type: "object", required: %w[schema root], definitions: {node: node, component: component},
-                  properties: {schema: {const: UI::Declarative::SCHEMA}, model: {type: "string"}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
+                  properties: {schema: {const: UI::Declarative::SCHEMA}, model: {type: "string"}, root: {"$ref" => "#/definitions/node"}, theme: {type: "string"}, component_links: {type: "object", additionalProperties: link}, components: {type: "object", additionalProperties: {"$ref" => "#/definitions/component"}}, styles: {type: "object"}},
                   "x-models": models,
                   "x-widgets": widgets}.to_json)
     end

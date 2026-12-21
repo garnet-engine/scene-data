@@ -805,6 +805,35 @@ before adding assets because creation refreshes the project.
   Mark a row, column, panel or scroll view as a **Content slot**. Copy a
   layer and use **Paste content** on a linked instance to replace that
   slot's children. Restore brings back the source content.
+- To reuse a component across files, save the source screen, then open
+  **Component → Project components** on the destination. Choose **Link**
+  beside the definition, review its dependencies and click **Apply changes**.
+  Use **Insert instance** to place it. Each screen stores a complete
+  snapshot so the player can load it independently. **Open** on an instance
+  goes to the original definition. **Make local** removes that definition's
+  link and keeps its current contents. **Detach** expands just one instance.
+- After a source edit, save the library and open **Project components →
+  Review linked screens**. Check the old and new values on each affected
+  screen. **Apply changes** updates the drafts as one transaction.
+  **Undo update** reverses the batch while it is still current.
+  **Save linked screens** saves the whole affected files, including any
+  earlier unsaved edits flagged in the review. The destination can also
+  pull one definition with **Review update**. Use **Refresh** after adding
+  or removing screens. The project scan includes open drafts.
+- Renaming a source layer in Workshop preserves its identity across updates.
+  Inputs, variants, content slots and overrides follow that identity.
+  If an external edit replaces a layer, select a compatible replacement
+  for its overrides before applying. A missing compatible layer, a cycle,
+  a locally modified definition or a conflicting style blocks the update.
+  Link components from their original library. Nested components should
+  live in that same library. Shared style classes are copied on first use.
+  Resolve divergent class values explicitly before updating.
+- **Project components → Compare with saved screen** shows unsaved changes
+  by widget and field, including parent changes, child order, style tokens,
+  bindings and overrides. It compares authored values independently of
+  display resolution. Project asset validation checks saved snapshots and
+  reports `stale_ui_component` for available updates and
+  `invalid_ui_component` for broken links.
 - Register custom controls with `Garnet::UI::Declarative::Catalog.register`
   in both Workshop and game startup. Add a control from **Widgets → Project**.
   Its **Content** section uses the registered `properties:` definitions
