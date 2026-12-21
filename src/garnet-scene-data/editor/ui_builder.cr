@@ -187,6 +187,9 @@ module Garnet::Editor
       @flow_open = false
       @flow_id = nil
       @component = nil
+      @screen_layers = @picked_descendant = nil
+      @reveal_layer = false
+      @layer_target = nil
       close_component_project
       @link_transaction = nil
       @active_reference = file.reference
@@ -323,14 +326,6 @@ module Garnet::Editor
       !!UIDocument.find(data["root"], id)
     end
 
-    private def select_node(id : String, modifiers = Garnet::Input::Modifiers::None) : Nil
-      if id.includes?("/") && (file = current)
-        root = working_tree(file.document.tree)["root"]
-        id = id.split('/').first unless UIDocument.find(root, id)
-      end
-      choose_layer(id, modifiers)
-    end
-
     private def edit(operation) : Nil
       file = current || return
       op = JSON.parse(operation.to_json)
@@ -407,6 +402,7 @@ module Garnet::Editor
     end
 
     def refresh : Nil
+      finish_layer_reveal
       sync_pixel_review
       session = context.session
       database = session.try(&.database)

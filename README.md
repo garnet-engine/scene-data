@@ -769,6 +769,14 @@ before adding assets because creation refreshes the project.
   Large hierarchies only mount the visible rows and a buffer.
 - Select on the canvas or in Layers. Both support Shift for ranges and
   Command or Ctrl to toggle layers. Each preview outlines the selection.
+  A canvas click reveals the row in Layers, opening its ancestors and
+  clearing the filter only if it hides the row. For a nested component,
+  the row belongs to the screen instance. Use the Inspector shortcut
+  to edit the picked layer in its definition. **Screen** returns from
+  a local definition to the instance with other folds and locks intact.
+  For a linked definition, the shortcut opens its source document if
+  the original layer still exists. Slot replacements stay with the caller.
+- **Arrange layers.**
   Select visible, unlocked, absolutely positioned siblings to align their
   edges or centers in the Inspector. The gap readout measures layout units
   between adjacent bounds in visual order. With at least three layers and

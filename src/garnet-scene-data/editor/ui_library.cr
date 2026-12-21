@@ -43,6 +43,8 @@ module Garnet::Editor
       reset_layer_history unless @layer_revision == doc.revision
       from, into = undo ? {@layer_undo, @layer_redo} : {@layer_redo, @layer_undo}
       return unless undo ? doc.undo : doc.redo
+      @picked_descendant = @layer_target = nil
+      @reveal_layer = false
       @layer_revision = doc.revision
       focus = from.pop? || return reset_layer_history
       into << layer_focus
@@ -124,11 +126,18 @@ module Garnet::Editor
       @library << line
       rows = [] of LayerRow
       flatten(root, 0, rows)
+      target = rows.index { |row| row[0]["id"] == @selected } if @reveal_layer
+      @reveal_layer = false
+      @layer_target = nil
       if rows.size <= 20
-        rows.each { |row| @library << hierarchy(*row) }
+        rows.each_with_index do |row, index|
+          entry = hierarchy(*row)
+          @library << entry
+          @layer_target = {entry, 0_f32} if index == target
+        end
         return
       end
-      list = U::Widgets.virtual_list(-> { rows.size }, 28_f32, layout: L::Style.new(height: 336, shrink: 0)) do |slot|
+      list = U::Widgets.virtual_list(-> { rows.size }, LAYER_HEIGHT, layout: L::Style.new(height: LAYER_VIEWPORT, shrink: 0)) do |slot|
         holder = U::Widgets.panel
         holder << U::Bind.apply(-> { slot[U::RowIndex].value }) do |item, index|
           item.children.to_a.each { |child| item.delete(child); child.kill! }
@@ -139,6 +148,7 @@ module Garnet::Editor
         holder
       end
       list << U::Semantics.new(:scroll_view, "Layers", test_id: "ui-layer-list")
+      reveal_virtual_row(list, target) if target
       list[U::Scroll].position.offset = @layer_scroll
       @library << list
       @list = list
@@ -146,9 +156,7 @@ module Garnet::Editor
 
     private def flatten(node, depth, rows)
       id = node["id"].as_s
-      if @layers_filter.empty? || id.downcase.includes?(@layers_filter) || node["type"].as_s.includes?(@layers_filter)
-        rows << {node, depth}
-      end
+      rows << {node, depth} if layer_matches?(node)
       return if @collapsed.includes?(id) && @layers_filter.empty?
       node["children"]?.try(&.as_a.each { |child| flatten(child, depth + 1, rows) })
     end
@@ -169,6 +177,7 @@ module Garnet::Editor
       else
         @multi.clear
       end
+      @picked_descendant = nil
       @selected = id
       @state = "normal"
       @tokens = nil
@@ -193,3 +202,5 @@ module Garnet::Editor
     end
   end
 end
+
+require "./ui_layer_reveal"

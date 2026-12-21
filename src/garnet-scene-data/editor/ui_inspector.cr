@@ -66,7 +66,7 @@ module Garnet::Editor
       if @multi.size > 1
         arrange_controls(root, id)
       else
-        identity(node, id)
+        identity(node, id, data)
         section("Inspect") { inspect_layout(node, data) }
         content(node, kind)
       end
@@ -86,7 +86,7 @@ module Garnet::Editor
       section("Theme") { theme_picker(data) }
     end
 
-    private def identity(node, id)
+    private def identity(node, id, data)
       field("Widget ID", id, "id") do |value|
         edit({op: "update_node", id: id, values: {id: value}})
         select_node(value) unless @error
@@ -96,6 +96,7 @@ module Garnet::Editor
       end
       if node["type"].as_s == "instance"
         @properties << H.text_label(context.font, "Uses #{node["component"]}", color: H::ACCENT)
+        picked_source(node, data)
       end
     end
 

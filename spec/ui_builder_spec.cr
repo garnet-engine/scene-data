@@ -2083,6 +2083,174 @@ private def click_preview_widget(driver, mode, id)
   mode.refresh
 end
 
+describe "Workshop layer reveal" do
+  it "opens only the selected branch and clears only a filter that hides the target" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"type":"column","id":"screen","children":[
+          {"type":"panel","id":"other","children":[{"type":"label","id":"sibling","text":"Hidden"}]},
+          {"type":"panel","id":"group","children":[{"type":"panel","id":"body","children":[
+            {"type":"button","id":"actions/map","text":"Map","style":{"width":100,"height":44}}]}]}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[fold:other fold:body fold:group].each { |key| click.call(key) }
+      driver.refresh.find(test_id: "ui-node:actions/map").should be_empty
+      click_preview_widget(driver, mode, "actions/map")
+      mode.selected.should eq("actions/map")
+      driver.refresh.find(test_id: "ui-node:actions/map").size.should eq(1)
+      driver.refresh.find(test_id: "ui-node:sibling").should be_empty
+      click.call("filter-layers")
+      driver.type("button")
+      driver.press(:enter)
+      mode.refresh
+      click_preview_widget(driver, mode, "actions/map")
+      driver.refresh.find(test_id: "ui-node:screen").should be_empty
+      click_preview_widget(driver, mode, "sibling")
+      driver.refresh.find(test_id: "ui-node:sibling").size.should eq(1)
+      driver.refresh.find(test_id: "ui-node:screen").size.should eq(1)
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "reveals the right nested instance and opens its component layer without detaching" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{
+          "icon":{"root":{"type":"panel","id":"face","children":[{"type":"button","id":"label","text":"Set sail","style":{"width":120,"height":44}}]}},
+          "card":{"root":{"type":"panel","id":"tile","children":[{"type":"instance","id":"icon","component":"icon"}]}}},
+         "root":{"type":"column","id":"screen","children":[
+          {"type":"panel","id":"group","children":[{"type":"instance","id":"crew","component":"card"}]},
+          {"type":"instance","id":"crew/main","component":"card"}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      driver.click(test_id: "ui-fold:group")
+      mode.refresh
+      driver.click(test_id: "ui-lock:group")
+      mode.refresh
+      click_preview_widget(driver, mode, "crew/main/icon/label")
+      mode.selected.should eq("crew/main")
+      driver.click(test_id: "ui-reveal-source")
+      mode.refresh
+      mode.selected.should eq("label")
+      driver.refresh.find(test_id: "ui-node:label").size.should eq(1)
+      driver.click(test_id: "ui-leave-source")
+      mode.refresh
+      mode.selected.should eq("crew/main")
+      driver.refresh.find(test_id: "ui-node:crew").should be_empty
+      driver.refresh.accessibility.find!(&.test_id.==("ui-eye:group")).enabled.should be_false
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "follows linked layers into their library only when the original still exists" do
+    builder_project do |ws, session, mode|
+      source = create_component_screen(ws, mode, "library")
+      library = session.document(source)
+      screen = library.document.tree
+      screen.as_h["components"] = JSON.parse(%({"card":{"root":{"type":"panel","id":"face","children":[{"type":"button","id":"caption","text":"Cargo","style":{"width":100,"height":44}}]}}}))
+      library.document.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      library.save
+      target = create_component_screen(ws, mode, "menu")
+      doc = session.document(target).document
+      data = doc.tree
+      Garnet::Editor::UIComponentLinks.new(data).pull(source, screen, "card")
+      data["root"].as_h["children"] = JSON.parse(%([{"type":"instance","id":"card1","component":"card"}]))
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      revision = doc.revision
+      mode.refresh
+      driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+      click_preview_widget(driver, mode, "card1/caption")
+      original = session.document(source).document
+      changed = original.tree
+      changed["components"]["card"]["root"]["children"][0].as_h["id"] = JSON::Any.new("newCaption")
+      original.apply_json([JSON.parse({op: "replace_document", value: changed}.to_json)])
+      driver.click(test_id: "ui-reveal-source")
+      mode.refresh
+      mode.active_reference.should eq(target)
+      mode.selected.should eq("card1")
+      original.undo
+      driver.click(test_id: "ui-reveal-source")
+      mode.refresh
+      mode.active_reference.should eq(source)
+      mode.selected.should eq("caption")
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "resolves overlapping instance prefixes from the expansion and respects replaced slots" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","components":{
+          "card":{"root":{"type":"panel","id":"cardRoot","children":[{"type":"button","id":"main/title","text":"Mine","style":{"width":120,"height":44}}]}},
+          "slot":{"root":{"type":"panel","id":"slotRoot","slot":true,"children":[{"type":"button","id":"caption","text":"Default"}]}}},
+         "root":{"type":"column","id":"screen","children":[
+          {"type":"instance","id":"crew","component":"card"},
+          {"type":"instance","id":"crew/main","component":"slot","slots":{"slotRoot":[
+            {"type":"button","id":"caption","text":"Override","style":{"width":110,"height":44}}]}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      click_preview_widget(driver, mode, "crew/main/title")
+      mode.selected.should eq("crew")
+      driver.refresh.find(test_id: "ui-reveal-source").size.should eq(1)
+      click_preview_widget(driver, mode, "crew/main/caption")
+      mode.selected.should eq("crew/main")
+      driver.refresh.find(test_id: "ui-reveal-source").should be_empty
+    end
+  end
+
+  it "scrolls the hierarchy panel when a short non-virtual tree is below the palette" do
+    design_screen do |_, mode, doc|
+      data = doc.tree
+      children = Array.new(17) { |i| {type: "button", id: "b#{i}", text: "Item", style: {absolute: true, width: 100, height: 44}} }
+      data["root"].as_h["children"] = JSON.parse(children.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver = Garnet::UI::TestDriver.new(mode.view, 1280_f32, 580_f32)
+      driver.refresh.find(test_id: "ui-node:b16").should be_empty
+      click_preview_widget(driver, mode, "b16")
+      driver.refresh
+      mode.refresh
+      row = driver.refresh.accessibility.find!(&.test_id.==("ui-node:b16"))
+      row.bounds.height.should eq(26)
+    end
+  end
+
+  it "scrolls a distant selection into view once and lets the designer scroll away" do
+    design_screen do |driver, mode, doc|
+      data = doc.tree
+      children = Array.new(150) { |i| {type: "button", id: "item#{i}", text: "Item", style: {absolute: true, x: i == 140 ? 250 : 0, width: 100, height: 44}} }
+      data["root"].as_h["children"] = JSON.parse(children.to_json)
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      visible = -> { driver.refresh.find(test_id: "ui-node:item140").size == 1 }
+      visible.call.should be_false
+      click_preview_widget(driver, mode, "item140")
+      driver.refresh
+      mode.refresh
+      visible.call.should be_true
+      mode.selected.should eq("item140")
+      list = driver.refresh.find(test_id: "ui-layer-list").first
+      list[Garnet::UI::Scroll].position.offset = 0_f32
+      mode.refresh
+      visible.call.should be_false
+      ref = mode.active_reference || fail("Missing screen")
+      mode.reveal_reference([ref, "item140"]).should be_true
+      mode.refresh
+      driver.refresh
+      mode.refresh
+      visible.call.should be_true
+      doc.revision.should eq(revision)
+    end
+  end
+end
+
 describe Garnet::Editor::UITrace do
   it "replays a saved playthrough across layout, language and widget ID changes with fresh state" do
     design_screen do |driver, mode, doc|

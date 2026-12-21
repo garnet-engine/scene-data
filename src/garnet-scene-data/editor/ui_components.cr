@@ -42,7 +42,12 @@ module Garnet::Editor
 
     private def open_source(name)
       flush_field
+      if name && !@component && (id = @selected)
+        @screen_layers = ScreenLayers.new(id, @collapsed.dup, @locked.dup, @layers_filter)
+      end
       @exposing = nil
+      @picked_descendant = nil
+      @layers_filter = ""
       @template_list = name ? template_list : nil
       @component = name
       reset_layer_history
@@ -52,6 +57,13 @@ module Garnet::Editor
       @collapsed.clear
       @canvas.fit
       @library_key = @mounted = @seen = nil
+      if !name && (origin = @screen_layers)
+        @screen_layers = nil
+        @collapsed = origin.collapsed
+        @locked = origin.locked
+        @layers_filter = origin.filter
+        select_node(origin.id)
+      end
     end
 
     private def replace_screen(file, data)
