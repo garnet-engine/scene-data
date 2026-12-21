@@ -2614,9 +2614,10 @@ describe Garnet::Editor::UITrace do
       click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
       %w[add:button test trace trace-record].each { |key| click.call(key) }
       click_preview_widget(driver, mode, "button")
+      recording = mode.canvas.trace.try(&.recording) || fail("Missing playthrough")
+      file = recording.path(project.root)
       click.call("trace-save")
       driver.refresh.find(test_id: "ui-trace-timed").size.should eq(1)
-      file = Dir.glob(File.join(project.root, ".garnet", "ui-playthroughs", "*.json")).first
       data = JSON.parse(File.read(file))
       data["version"].as_i.should eq(3)
       data["steps"][0]["at_ms"].as_i64.should be >= 0
