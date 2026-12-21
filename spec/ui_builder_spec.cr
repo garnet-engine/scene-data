@@ -4707,3 +4707,48 @@ describe "Workshop reading order" do
     end
   end
 end
+
+describe "Workshop rich link replay" do
+  it "follows the recorded action when a translated caption reflows and stops when the link disappears" do
+    design_screen do |driver, mode, doc|
+      replace = ->(markup : String, width : Int32) {
+        root = {type: "column", id: "page", children: [
+          {type: "rich_text", id: "routes", test_id: "destinations", markup: markup, style: {width: width, height: 150, padding: 12, font_size: 18}},
+        ]}
+        doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)])
+        mode.refresh
+      }
+      replace.call("<link=back>Cancel</link> or visit <link=port>Port Solis</link>", 400)
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      frame = mode.canvas.frame || fail("Missing frame")
+      entity = frame.find(test_id: "destinations").first
+      label = entity[Garnet::UI::RichCaption].label
+      _, x, y, w, h = label.paragraph(376_f32).link_regions.find!(&.[0].==("port"))
+      scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+      driver.pointer_click(canvas.x + canvas.width/2 + (12 + x + w/2 - frame.width/2) * scale,
+        canvas.y + canvas.height/2 + (12 + y + h/2 - frame.height/2) * scale)
+      mode.refresh
+      mode.canvas.action.should eq("port")
+      %w[trace-save test].each { |key| click.call(key) }
+      replace.call("Destination du jour · <link=port>Port Solis</link> ou <link=back>Retour</link>", 150)
+      %w[device:Phone test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      trace = mode.canvas.trace || fail("Missing trace")
+      trace.failure.should be_nil
+      trace.passed?.should be_true
+      mode.canvas.action.should eq("port")
+      click.call("test")
+      replace.call("<link=back>Retour</link>", 150)
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      trace = mode.canvas.trace || fail("Missing trace")
+      trace.failure.should eq("Link unavailable · port")
+      trace.failed_id.should eq("routes")
+      mode.canvas.action.should be_nil
+      click.call("replay-show")
+      mode.selected.should eq("routes")
+    end
+  end
+end
