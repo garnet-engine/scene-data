@@ -312,7 +312,7 @@ module Garnet::Editor
     end
 
     private def field_swatch(line, key, value)
-      if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color", "warning_color")
+      if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color", "warning_color", "fill_color")
         chip = color_chip(swatch(key, value.to_s))
         unless key.starts_with?("colors:")
           chip << U::Interactive.new

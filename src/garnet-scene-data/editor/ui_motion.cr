@@ -4,13 +4,17 @@ module Garnet::Editor
   class UICanvas
     # Edit mode shows entrances at rest. Scrubbing never writes the source
     # document or triggers gameplay, even when viewing live component instances.
-    def pose(id : String?, seconds : Float64, muted : Set(String)? = nil) : Nil
+    def motion_duration
+      @frame.try(&.elements.max_of? { |entry| entry[0][U::Motion]?.try(&.player.clip.duration) || 0.0 }) || 0.0
+    end
+
+    def pose(id : String?, seconds : Float64, muted : Set(String)? = nil, *, together = false) : Nil
       return if testing?
       frame = @frame || return
       changed = false
       frame.elements.each do |entity, name, _, _|
         next unless player = entity[U::Motion]?.try(&.player)
-        time = name == id ? seconds : (player.clip.trigger == "enter" ? player.clip.duration : 0.0)
+        time = (name == id || together) ? seconds : (player.clip.trigger == "enter" ? player.clip.duration : 0.0)
         player.muted = name == id ? muted : nil
         player.seek(time)
         changed = true
@@ -24,7 +28,7 @@ module Garnet::Editor
     extend self
     private alias T = UI::Timeline
 
-    def project(clip : UI::MotionClip, settings = {} of String => T::Track)
+    def project(clip : UI::MotionClip, settings = {} of String => T::Track, duration = clip.duration)
       tracks = [] of T::Track
       items = [] of T::Item
       clip.tracks.each do |name, curve|
@@ -35,7 +39,7 @@ module Garnet::Editor
             in_slope: key.in_slope, out_slope: key.out_slope, in_weight: key.in_weight, out_weight: key.out_weight)
         end
       end
-      T::Document.new(T::Ruler.new(frame_rate: 60.0, duration: clip.duration), tracks, items)
+      T::Document.new(T::Ruler.new(frame_rate: 60.0, duration: duration), tracks, items)
     end
 
     def change(doc : T::Document, ops : Array(T::Operation))
@@ -55,6 +59,10 @@ module Garnet::Editor
     @motion_panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(gap: 4, min_width: 0, shrink: 0, display: false), clip: true))
     @motion_open = false
     @motion_curves = false
+    @motion_all = false
+    @motion_reverse = false
+    @motion_layout = false
+    @clip_end = 0.0
     @motion_playing = false
     @motion_inspector : Entity?
     @motion_inspected : UInt64?
@@ -82,8 +90,9 @@ module Garnet::Editor
         @seen = nil if @motion_playing
         @motion_playing = false
       elsif @motion_playing
-        @motion_cursor.time = {@motion_cursor.time + (now - @motion_clock).total_seconds, @motion_end}.min
-        if @motion_cursor.time >= @motion_end
+        delta = (now - @motion_clock).total_seconds
+        @motion_cursor.time = (@motion_cursor.time + (@motion_reverse ? -delta : delta)).clamp(0.0, @motion_end)
+        if @motion_cursor.time == (@motion_reverse ? 0.0 : @motion_end)
           @motion_playing = false
           @seen = nil
         end
@@ -97,7 +106,7 @@ module Garnet::Editor
     private def show_motion
       @motion_revision = @motion_cursor.revision
       id = @motion_end > 0 ? @selected : nil
-      preview_views.each { |_, canvas| canvas.pose(id, @motion_cursor.time, @motion_muted) }
+      preview_views.each { |_, canvas| canvas.pose(id, @motion_cursor.time, @motion_muted, together: @motion_all && !!id) }
     end
 
     private def motion_panel(screen)
@@ -117,25 +126,36 @@ module Garnet::Editor
       if changed
         @motion_settings.clear
         @motion_muted.clear
+        @motion_all = false unless @motion_owner
+        @motion_layout = false
         @motion_owner = owner
-        @motion_cursor.time = 0.0
+        @motion_cursor.time = 0.0 unless @motion_all
         @motion_selection.clear
         @motion_playing = false
       end
       if data = node["motion"]?
         clip = U::MotionClip.new(data)
-        @motion_end = clip.duration
-        @motion_cursor.time = clip.duration if changed && clip.trigger == "enter"
+        motion_duration(clip, changed)
         @motion_settings.reject! { |key, _| !clip.tracks.has_key?(key) }
         motion_transport(node)
         motion_tracks(node, data)
-        motion_graph(node, data, WidgetTimeline.project(clip, @motion_settings))
+        motion_graph(node, data, WidgetTimeline.project(clip, @motion_settings, @motion_end))
         inspect_motion_key
       else
         @motion_playing = false
         motion_presets(node)
       end
       show_motion
+    end
+
+    private def motion_duration(clip, changed)
+      @clip_end = @motion_end = clip.duration
+      if @motion_all
+        preview_views.each { |_, view| @motion_end = {@motion_end, view.motion_duration}.max }
+      elsif changed && clip.trigger == "enter"
+        @motion_cursor.time = clip.duration
+      end
+      @motion_cursor.time = @motion_end if @motion_cursor.time > @motion_end
     end
 
     private def motion_settings(node)
@@ -154,6 +174,7 @@ module Garnet::Editor
         end
       end
       @properties << actions
+      motion_fill(node, data) if data["tracks"]["fill"]?
       motion_flags(node, data)
       box = U::Widgets.panel(U::Style.new(layout: L::Style.new(min_width: 0, gap: 4, shrink: 0)))
       @properties << box
@@ -188,6 +209,21 @@ module Garnet::Editor
       op = MT::Operation::SetItem.new(key.id, {property => JSON::Any.new(value)})
       graph.on_edit.try(&.call([op] of MT::Operation))
       @motion_cursor.time = value if property == "time" && !@error
+    end
+
+    private def motion_fill(node, data)
+      apply = ->(text : String) {
+        changed = data.clone
+        if color = text.strip.presence
+          changed.as_h["fill_color"] = JSON::Any.new(color)
+        else
+          changed.as_h.delete("fill_color")
+        end
+        save_motion(node, changed)
+        nil
+      }
+      field("Fill target", data["fill_color"]? || "accent", "fill_color", &apply)
+      tokens("fill_color", apply) if @tokens == "fill_color"
     end
 
     private def motion_flags(node, data)
@@ -230,36 +266,95 @@ module Garnet::Editor
       [Animation::CurveKey.new(0.0, from).to_json_any, Animation::CurveKey.new(duration, finish).to_json_any]
     end
 
+    # Reserve both padding and a rounding margin for fractional glyph
+    # advances. Otherwise two-word labels wrap inside the fixed-height bar.
+    private def motion_button(text, key, marked = false, &action : ->)
+      control = button(text, key, marked, &action)
+      width = control[U::Caption].label.paragraph(1024_f32).width.ceil + 14
+      style = control[U::Style]
+      control << style.with_layout(style.layout.with_spacing(width: width))
+      control << U::BoxStyle.new(fill: H::INPUT_BG, radius: 3_f32) if marked
+      control
+    end
+
     private def motion_transport(node)
       line = H.row(wrap: true)
-      line << button(@motion_playing ? "Pause" : "Play", "motion-play", @motion_playing, :primary) do
-        @motion_cursor.time = 0.0 if @motion_cursor.time >= @motion_end
+      line << H.icon_button(Icons::JUMP_START, "Jump to start", test_id: "ui-motion-start") do
+        @motion_playing = false
+        @motion_cursor.time = 0.0
+        @seen = nil
+      end
+      line << H.icon_button(@motion_playing ? Icons::PAUSE : Icons::PLAY, @motion_playing ? "Pause" : "Play",
+        color: H::ACCENT, test_id: "ui-motion-play") do
+        unless @motion_playing
+          @motion_reverse = false
+          @motion_cursor.time = 0.0 if @motion_cursor.time >= @motion_end
+        end
         @motion_clock = Time.instant
         @motion_playing = !@motion_playing
         @seen = nil
       end
-      line << button("Start", "motion-start") { @motion_playing = false; @motion_cursor.time = 0.0; @seen = nil }
+      line << H.icon_button(Icons::JUMP_END, "Jump to end", test_id: "ui-motion-end") do
+        @motion_playing = false
+        @motion_cursor.time = @motion_end
+        @seen = nil
+      end
+      line << motion_button("Reverse", "motion-reverse", @motion_playing && @motion_reverse) do
+        @motion_reverse = !(@motion_playing && @motion_reverse)
+        @motion_cursor.time = @motion_end if @motion_reverse && @motion_cursor.time.zero?
+        @motion_clock = Time.instant
+        @motion_playing = true
+        @seen = nil
+      end
+      line << motion_button("All widgets", "motion-all", @motion_all) do
+        @motion_playing = false
+        @motion_all = !@motion_all
+        @seen = nil
+      end
       label = H.text_label(context.font, "", muted: true)
       U.bind(label, U::Bind.text { "%.3f / %.3f s" % {@motion_cursor.time, @motion_end} })
       line << label
       line << H.spacer
-      line << button("Keys", "motion-keys", !@motion_curves) { @motion_curves = false; @seen = nil }
-      line << button("Curves", "motion-curves", @motion_curves) { @motion_curves = true; @seen = nil }
-      line << button("Fit", "motion-fit") { @motion_view.try(&.frame_all) }
-      line << button("Remove", "motion-remove") { save_motion(node, nil) }
+      line << motion_button("Keys", "motion-keys", !@motion_curves) { @motion_curves = false; @seen = nil }
+      line << motion_button("Curves", "motion-curves", @motion_curves) { @motion_curves = true; @seen = nil }
+      line << motion_button("Fit", "motion-fit") { @motion_view.try(&.frame_all) }
+      line << motion_button("Remove", "motion-remove") { save_motion(node, nil) }
       @motion_panel << line
     end
 
     private def motion_tracks(node, data)
       line = H.row(wrap: true)
+      line << motion_button("Visual", "motion-transform", !@motion_layout) { @motion_layout = false; @seen = nil }
+      line << motion_button("Layout", "motion-layout", @motion_layout) { @motion_layout = true; @seen = nil }
       line << H.text_label(context.font, "Add key", muted: true)
       U::MotionClip::CHANNELS.each do |name|
+        next unless @motion_layout == U::MotionClip::LAYOUT.includes?(name)
         marked = !!data["tracks"][name]?
-        line << button(name.tr("_", " ").capitalize, "motion-key:#{name}", marked) do
+        line << motion_button(name.tr("_", " ").capitalize, "motion-key:#{name}", marked) do
           add_motion_key(node, data.clone, name)
         end
       end
       @motion_panel << line
+    end
+
+    # A new layout curve finishes at the current measured size. The group
+    # ruler may be longer than this widget's own entrance.
+    private def initial_motion_keys(node, name)
+      unless U::MotionClip::LAYOUT.includes?(name)
+        start = name.starts_with?("scale") ? 0.9 : (name.in?("opacity", "fill") ? 0.0 : 12.0)
+        return motion_keys(name, start, @clip_end)
+      end
+      entry = @canvas.frame.try(&.elements.find { |item| item[1] == node["id"].as_s })
+      raise ArgumentError.new("Select a visible widget") unless entry
+      widget = entry[0]
+      layout = widget[U::Style].layout
+      size = case name
+             when "width"  then widget[U::Box].rect.width
+             when "height" then widget[U::Box].rect.height
+             when "gap"    then layout.gap
+             else               layout.padding
+             end.to_f64
+      [Animation::CurveKey.new(0.0, size * 0.75).to_json_any, Animation::CurveKey.new(@clip_end, size).to_json_any]
     end
 
     private def add_motion_key(node, data, name)
@@ -275,8 +370,7 @@ module Garnet::Editor
           index = keys.as_a.index! { |key| key["time"].raw.as(Int64 | Float64).to_f == time }
         end
       else
-        start = name.starts_with?("scale") ? 0.9 : (name == "opacity" ? 0.0 : 12.0)
-        tracks[name] = JSON::Any.new(motion_keys(name, start, @motion_end))
+        tracks[name] = JSON::Any.new(initial_motion_keys(node, name))
         index = 0
       end
       @motion_selection.set(["#{name}:#{index}"])

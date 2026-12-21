@@ -2721,3 +2721,62 @@ describe "Component update review" do
     end
   end
 end
+
+describe "Workshop coordinated motion" do
+  it "scrubs the complete screen, reverses from the playhead and authors layout and fill curves" do
+    design_screen do |driver, mode, doc|
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"page","type":"row","children":[
+          {"id":"drawer","type":"panel","style":{"width":120,"height":40,"background":"surface"},
+            "motion":{"tracks":{"x":[{"time":0,"value":30},{"time":2,"value":0}]}}},
+          {"id":"next","type":"button","text":"More","style":{"width":80,"height":40},
+            "motion":{"tracks":{"opacity":[{"time":0,"value":0},{"time":3,"value":1}]}}}
+        ]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: screen}.to_json)])
+      mode.refresh
+      %w[node:drawer section:Appearance section:Layout motion motion-all motion-start].each do |key|
+        driver.click(test_id: "ui-#{key}")
+        mode.refresh
+      end
+      all = driver.refresh.accessibility.find!(&.test_id.==("ui-motion-all"))
+      text = Garnet::UI::Label.new("All widgets", mode.context.font, 11_f32)
+      all.bounds.width.should be_close(text.paragraph(1024_f32).width.ceil + 14, 0.01)
+      frame = mode.canvas.frame || fail "No motion preview"
+      players = frame.elements.compact_map { |entry| entry[0][Garnet::UI::Motion]?.try(&.player) }
+      players.map(&.time).should eq([0.0, 0.0])
+      driver.click(test_id: "ui-motion-end")
+      mode.refresh
+      players.map(&.time).should eq([2.0, 3.0])
+      driver.click(test_id: "ui-motion-reverse")
+      mode.refresh
+      mode.refresh
+      players.last.time.should be < 3.0
+      driver.click(test_id: "ui-motion-play")
+      mode.refresh
+      players.last.time.should be > 2.0
+      doc.tree.should eq(screen)
+      driver.click(test_id: "ui-motion-start")
+      mode.refresh
+      driver.click(test_id: "ui-motion-layout")
+      mode.refresh
+      driver.click(test_id: "ui-motion-key:width")
+      mode.refresh
+      tracks = doc.tree["root"]["children"][0]["motion"]["tracks"]
+      tracks["width"][1]["value"].as_f.should eq(120.0)
+      tracks["width"][1]["time"].as_f.should eq(2.0)
+      driver.click(test_id: "ui-motion-transform")
+      mode.refresh
+      driver.click(test_id: "ui-motion-key:fill")
+      mode.refresh
+      driver.click(test_id: "ui-swatch:fill_color")
+      mode.refresh
+      driver.click(test_id: "ui-token:fill_color:primary")
+      mode.refresh
+      doc.tree["root"]["children"][0]["motion"]["fill_color"].should eq("primary")
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"]["children"][0]["motion"]["fill_color"]?.should be_nil
+    end
+  end
+end
