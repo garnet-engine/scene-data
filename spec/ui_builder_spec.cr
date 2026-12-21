@@ -15,6 +15,12 @@ private def builder_project(&)
   path = File.join(dir, "assets/main.scene.json")
   File.write(path, %({"version":1,"root":{"id":"world"}}))
   File.write(path + ".garnet.json", {version: 1, guid: "00000000-0000-4000-8000-000000000001", kind: "scene", id: "main"}.to_json)
+  reopen_builder(dir, path) { |workspace, session, mode| yield workspace, session, mode }
+ensure
+  FileUtils.rm_rf(dir) if dir
+end
+
+private def reopen_builder(dir, path, &)
   session = Garnet::Editor::ProjectSession.new(Garnet::Editor::Project.open(dir),
     ->(_project : Garnet::Editor::Project) { Garnet::SceneData::Registry.new },
     documents: Garnet::Editor::PluginSet.discover.document_registry)
@@ -28,7 +34,6 @@ private def builder_project(&)
   yield workspace, session, mode
 ensure
   workspace.try(&.close)
-  FileUtils.rm_rf(dir) if dir
 end
 
 describe Garnet::Editor::UIDocument do
@@ -2777,6 +2782,158 @@ describe "Workshop coordinated motion" do
       mode.history(true)
       mode.refresh
       doc.tree["root"]["children"][0]["motion"]["fill_color"]?.should be_nil
+    end
+  end
+end
+
+describe "Workshop recovery" do
+  it "recovers an unsubmitted inspector edit after interruption without replacing a newer screen" do
+    design_screen do |driver, mode, doc|
+      session = mode.context.session || fail("No session")
+      ref = mode.active_reference || fail("No screen")
+      file = session.document(ref)
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      driver.click(test_id: "ui-field:width")
+      driver.router.text_command(:select_all)
+      driver.type("177")
+      before = doc.tree
+      mode.refresh
+      sleep 1100.milliseconds
+      mode.refresh
+      doc.tree.should eq(before)
+      external = JSON.parse(File.read(file.path))
+      external["root"].as_h["id"] = JSON::Any.new("external")
+      File.write(file.path, external.to_json)
+      root = session.project.root
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |ws, next_session, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.refresh.find(test_id: "ui-recover-copy").size.should eq(1)
+        fresh.click(test_id: "ui-recover-copy")
+        deadline = Time.instant + 8.seconds
+        until reopened.active_reference != ref || Time.instant > deadline
+          ws.frame(1420_f32, 980_f32)
+          sleep 10.milliseconds
+        end
+        copy = next_session.document(reopened.active_reference || fail("Missing copy"))
+        copy.path.should_not eq(file.path)
+        fresh.click(test_id: "ui-recover-field")
+        reopened.refresh
+        copy.document.tree["root"]["children"][0]["style"]["width"].as_f.should eq(177)
+        reopened.save
+        File.read(file.path).should eq(external.to_json)
+        JSON.parse(File.read(copy.path))["root"]["children"][0]["style"]["width"].as_f.should eq(177)
+      end
+    end
+  end
+
+  it "restores a draft in one undo and removes the checkpoint on save" do
+    design_screen do |driver, mode, _|
+      session = mode.context.session || fail("No session")
+      ref = mode.active_reference || fail("No screen")
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.deactivated
+      root = session.project.root
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |_, next_session, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.refresh.find(test_id: "ui-recover").size.should eq(1)
+        fresh.click(test_id: "ui-recover")
+        reopened.refresh
+        file = next_session.document(ref)
+        file.dirty?.should be_true
+        reopened.history(true)
+        file.dirty?.should be_false
+        reopened.history(false)
+        reopened.save
+        file.dirty?.should be_false
+        Dir.children(File.join(root, ".garnet", "recovery", "ui")).should be_empty
+      end
+    end
+  end
+end
+
+describe "Workshop recovery cleanup" do
+  it "does not reoffer a field committed by Save with keyboard focus still in the input" do
+    design_screen do |driver, mode, _|
+      session = mode.context.session || fail("No session")
+      root = session.project.root
+      driver.click(test_id: "ui-field:width")
+      driver.router.text_command(:select_all)
+      driver.type("320")
+      mode.checkpoint
+      dir = File.join(root, ".garnet", "recovery", "ui")
+      Dir.children(dir).size.should eq(1)
+      mode.save
+      Dir.children(dir).should be_empty
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |_, _, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.refresh.find(test_id: "ui-recover").should be_empty
+      end
+    end
+  end
+
+  it "preserves a damaged snapshot and continues protecting subsequent edits" do
+    design_screen do |driver, mode, _|
+      session = mode.context.session || fail("No session")
+      root = session.project.root
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.checkpoint
+      dir = File.join(root, ".garnet", "recovery", "ui")
+      broken = File.join(dir, Dir.children(dir).first)
+      File.write(broken, "{")
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |_, _, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.click(test_id: "ui-add:button")
+        reopened.refresh
+        reopened.checkpoint
+        File.read(broken).should eq("{")
+        Dir.children(dir).size.should eq(2)
+      end
+    end
+  end
+end
+
+describe "Workshop recovery after other save paths" do
+  it "skips drafts already saved through the session while another mode is active" do
+    design_screen do |driver, mode, _|
+      session = mode.context.session || fail("No session")
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.deactivated
+      session.save_all
+      root = session.project.root
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |_, _, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.refresh.find(test_id: "ui-recover-copy").should be_empty
+        fresh.refresh.find(test_id: "ui-recover").should be_empty
+      end
+    end
+  end
+
+  it "checkpoints a refused save immediately and protects a newer draft from stale discard" do
+    design_screen do |driver, mode, _|
+      session = mode.context.session || fail("No session")
+      root = session.project.root
+      file = session.document(mode.active_reference || fail("No screen"))
+      external = File.read(file.path) + "\n"
+      File.write(file.path, external)
+      driver.click(test_id: "ui-add:button")
+      mode.refresh
+      mode.save
+      File.read(file.path).should eq(external)
+      reopen_builder(root, File.join(root, "assets/main.scene.json")) do |_, _, reopened|
+        fresh = Garnet::UI::TestDriver.new(reopened.view, 1420_f32, 980_f32)
+        fresh.refresh.find(test_id: "ui-recover-copy").size.should eq(1)
+        dir = File.join(root, ".garnet", "recovery", "ui")
+        path = File.join(dir, Dir.children(dir).first)
+        newer = File.read(path) + "\n"
+        File.write(path, newer)
+        fresh.click(test_id: "ui-discard-draft")
+        reopened.refresh
+        File.read(path).should eq(newer)
+      end
     end
   end
 end

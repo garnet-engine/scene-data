@@ -1017,6 +1017,7 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    visible_mode.checkpoint if @mode_context
     @poll_sidebar = nil
     @close_sidebar.try { |shutdown| @close_sidebar = nil; command { shutdown.call } }
     @dynamic_components.try &.request_stop

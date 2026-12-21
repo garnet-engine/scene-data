@@ -86,6 +86,7 @@ module Garnet::Editor
       @docks.try { |existing| return existing.entity }
       center = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32, gap: 6_f32, padding: 6_f32)))
       center << @tools
+      center << @recovery_panel
       center << @review_panel
       center << @inset_panel
       center << (@canvas_pair = canvas_grid)
@@ -134,6 +135,7 @@ module Garnet::Editor
       @style_drag = nil
       close_locale_menu
       flush_field
+      checkpoint
       @canvases.each(&.close)
       @mounted = nil
     end
@@ -177,6 +179,7 @@ module Garnet::Editor
 
     def open_asset(reference : String) : Bool
       flush_field
+      checkpoint
       session = context.session || return false
       entry = session.database.entry?(reference) || return false
       return false unless entry.kind.in?("ui", "theme")
@@ -200,6 +203,9 @@ module Garnet::Editor
       @canvas.toggle_test if @canvas.testing?
       @mounted = @seen = nil
       note("")
+      @field_inputs.clear
+      @field_commits.clear
+      open_recovery(session, entry, file)
       true
     rescue error
       problem(error)
@@ -249,10 +255,12 @@ module Garnet::Editor
       return true if @invalid_field
       if file = current
         file.save
+        checkpoint
         note("Saved #{File.basename(file.path)}")
       end
       true
     rescue error
+      checkpoint
       problem(error)
       true
     end
@@ -371,7 +379,15 @@ module Garnet::Editor
       if session && !session.refreshing?
         if ref = @pending
           @pending = nil
-          note("Could not import #{ref}", true) unless open_asset(ref)
+          source = @copy_source
+          @copy_source = nil
+          if open_asset(ref)
+            if source && (copy = current.as?(AssetFile))
+              restore_draft(copy, source)
+            end
+          else
+            note("Could not import #{ref}", true)
+          end
         elsif @auto_database != session.database.object_id && !current && (first = session.database.entries("ui").first? || session.database.entries("theme").first?)
           @auto_database = session.database.object_id
           open_asset(first.reference)
@@ -392,6 +408,7 @@ module Garnet::Editor
       session = context.session
       database = session.try(&.database)
       choose_asset(session)
+      checkpoint_if_due
       sync_locales(database)
       sync_flow_selection
       @canvas.advance
@@ -418,6 +435,7 @@ module Garnet::Editor
       end
       sync_preview_selection
       @field_commits.clear
+      @field_inputs.clear
       [@properties, @tools, @footer].each { |slot| slot.children.to_a.each &.kill! }
       if stamp != @mounted
         @mounted = stamp
@@ -441,6 +459,7 @@ module Garnet::Editor
         @properties << H.flex_label(context.font, "Select a widget", color: H::MUTED)
       end
       motion_panel(screen)
+      recovery_controls(file)
       status(file)
       context.workspace.refresh_toolbar
     rescue error
@@ -521,6 +540,7 @@ end
 require "./ui_devices"
 require "./ui_device_grid"
 require "./ui_panels"
+require "./ui_recovery"
 
 require "./ui_library"
 require "./ui_numeric_drag"
