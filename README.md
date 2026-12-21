@@ -742,6 +742,11 @@ before adding assets because creation refreshes the project.
   layout** restores three columns. **Restore previous panel layout**
   switches back to the arrangement before the last stack or reset
   command in this session. Document undo and device insets are separate.
+- In the Inspector, use Tab and Shift+Tab to move between controls.
+  Focus scrolls into view. Enter on a section heading opens or closes
+  it and leaves focus on the heading. Tab skips closed sections' fields.
+  Moving out of a field commits its edit and keeps the next control
+  focused if it still exists.
 - With more than six screens and themes, **Find UI** searches by asset
   reference or path. **Find theme** under **Theme** works the same way
   when there are more than six themes. Each field shows up to six results.

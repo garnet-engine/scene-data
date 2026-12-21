@@ -3,11 +3,23 @@ module Garnet::Editor
     private alias Icons = AnimationIcons
 
     private def button(text, key, marked = false, variant = :quiet, enabled = true, &block : ->)
-      H.action_button(context.font, text, marked: marked, variant: variant, enabled: enabled, test_id: "ui-#{key}", &block)
+      id = "ui-#{key}"
+      control = H.action_button(context.font, text, marked: marked, variant: variant, enabled: enabled, test_id: id, &block)
+      control << U::FocusId.new(id)
+      control
     end
 
     private def heading(panel, text)
       panel << H.library_heading(context.font, text)
+    end
+
+    # Custom fills override the normal button style, including its focus ring.
+    private def focus_box(control, fill, edge = nil)
+      state = control[U::Interactive].state
+      control << U::Bind.apply(-> { state.focused? }, -> { state.revision }) do |node, focused|
+        ring = focused ? U::Border.new(1_f32, :primary) : edge
+        node << U::BoxStyle.new(fill: fill, radius: 3_f32, border: ring)
+      end
     end
 
     private def toolbar(file, screen, revision)
@@ -246,7 +258,7 @@ module Garnet::Editor
 
     private def field(name, value, key, unit : Entity? = nil, mixed = false, drag : StyleDrag? = nil, *, reset : Entity? = nil, &apply : String ->)
       line = H.row
-      label = field_label(name, drag)
+      label = field_label(key == "accessible_name" ? "Name" : name, drag)
       line << label
       field_swatch(line, key, value)
       text = value.to_s
@@ -279,7 +291,10 @@ module Garnet::Editor
       line << unit if unit
       line << H.text_label(context.font, "Mixed", muted: true) if mixed
       reset ||= field_reset(name, key, text, mixed, apply)
-      line << reset if reset
+      if reset
+        reset << U::FocusId.new("ui-reset:#{key}")
+        line << reset
+      end
       panel << line
     end
 
@@ -296,13 +311,18 @@ module Garnet::Editor
 
     private def field_swatch(line, key, value)
       if key.in?("padding", "gap", "radius", "font_size")
-        line << H.icon_button(Icons::PARAMETERS, "Choose #{key.tr("_", " ")} token", size: 18_f32, marked: @tokens == key, variant: :quiet, test_id: "ui-swatch:#{key}") { toggle_tokens(key) }
+        control = H.icon_button(Icons::PARAMETERS, "Choose #{key.tr("_", " ")} token", size: 18_f32, marked: @tokens == key, variant: :quiet, test_id: "ui-swatch:#{key}") { toggle_tokens(key) }
+        control << U::FocusId.new("ui-swatch:#{key}")
+        line << control
         return
       end
       if key.starts_with?("colors:") || key.in?("background", "foreground", "border_color", "warning_color", "fill_color")
-        chip = color_chip(swatch(key, value.to_s))
+        color = swatch(key, value.to_s)
+        chip = color_chip(color)
         unless key.starts_with?("colors:")
           chip << U::Interactive.new
+          chip << U::FocusId.new("ui-swatch:#{key}")
+          focus_box(chip, color, H::CARD_EDGE)
           chip << U::Semantics.new(:button, "Choose color token", test_id: "ui-swatch:#{key}")
           chip[U::Interactive].state.on(:click) { |event| event.defer { toggle_tokens(key) } }
         end
