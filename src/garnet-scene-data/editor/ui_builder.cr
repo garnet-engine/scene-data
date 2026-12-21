@@ -546,6 +546,7 @@ require "./ui_library"
 require "./ui_numeric_drag"
 require "./ui_arrange"
 require "./ui_inspector"
+require "./ui_image"
 require "./ui_components"
 
 require "./ui_audit"

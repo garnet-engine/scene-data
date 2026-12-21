@@ -2937,3 +2937,133 @@ describe "Workshop recovery after other save paths" do
     end
   end
 end
+
+private def image_screen(&)
+  builder_project do |ws, session, mode|
+    texture = Garnet::Graphics::Texture.new(Garnet::Graphics::Image.new(80, 60, Bytes.new(80*60*4, 255_u8)))
+    ws.image_loader = ->(_path : String) : Garnet::Graphics::Texture? { texture }
+    File.write(File.join(session.database.root, "atlas.png"), "fixture")
+    session.add_asset("tex.atlas", "texture", "atlas.png")
+    deadline = Time.instant + 8.seconds
+    while session.refreshing? && Time.instant < deadline
+      ws.frame(1420_f32, 980_f32)
+      sleep 10.milliseconds
+    end
+    ref = create_component_screen(ws, mode, "picture")
+    file = session.document(ref)
+    data = JSON.parse(%({"schema":"garnet-ui-v1","root":{"type":"image","id":"frame","source":"tex.atlas","style":{"width":180,"height":120}}}))
+    file.document.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+    mode.refresh
+    driver = Garnet::UI::TestDriver.new(mode.view, 1420_f32, 980_f32)
+    yield driver, mode, file
+  end
+end
+
+describe "Workshop image editing" do
+  it "drags to source pixels, applies asymmetric guides and restores history without changing the texture" do
+    image_screen do |driver, mode, file|
+      doc = file.document
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      box = driver.refresh.accessibility.find!(&.test_id.==("ui-image-source")).bounds
+      scale = {(box.width - 20)/80, (box.height - 20)/60}.min
+      x = box.x + box.width / 2 - 40 * scale
+      y = box.y + box.height / 2 - 30 * scale
+      revision = doc.revision
+      driver.router.move(x, y)
+      driver.router.down
+      driver.router.move(x + 6*scale, y + 3*scale)
+      driver.router.move(x + 12*scale, y + 8*scale)
+      mode.refresh
+      doc.revision.should eq(revision)
+      driver.router.up
+      mode.refresh
+      doc.revision.should eq(revision + 1)
+      crop = JSON.parse(%({"x":12,"y":8,"width":68,"height":52}))
+      doc.tree["root"]["crop"].should eq(crop)
+      click.call("image-slices")
+      driver.refresh.accessibility.find!(&.test_id.==("ui-image-source")).bounds.should eq(box)
+      driver.router.move(x + 12*scale, y + 34*scale)
+      driver.router.down
+      driver.router.move(x + 19*scale, y + 34*scale)
+      driver.router.up
+      mode.refresh
+      doc.tree["root"]["slice"]["left"].as_i.should eq(7)
+      driver.click(test_id: "ui-field:slice:top")
+      driver.router.text_command(:select_all)
+      driver.type("5")
+      mode.save
+      mode.refresh
+      saved = JSON.parse(File.read(file.path))["root"]
+      saved["slice"]["top"].as_i.should eq(5)
+      saved["crop"].should eq(crop)
+      click.call("image-reset")
+      doc.tree["root"]["slice"]?.should be_nil
+      doc.tree["root"]["crop"].should eq(crop)
+      mode.history(true)
+      mode.refresh
+      doc.tree["root"].should eq(saved)
+      File.read(File.join(File.dirname(File.dirname(file.path)), "atlas.png")).should eq("fixture")
+    end
+  end
+
+  it "rejects invalid numeric input and bounds crop edits to the current texture" do
+    image_screen do |driver, mode, file|
+      doc = file.document
+      revision = doc.revision
+      driver.click(test_id: "ui-field:crop:width")
+      driver.router.text_command(:select_all)
+      driver.type("81")
+      driver.press(:enter)
+      mode.refresh
+      doc.revision.should eq(revision)
+      driver.click(test_id: "ui-field:crop:width")
+      driver.router.text_command(:select_all)
+      driver.type("32")
+      driver.press(:enter)
+      mode.refresh
+      doc.tree["root"]["crop"]["width"].as_i.should eq(32)
+      driver.click(test_id: "ui-reset:crop:width")
+      mode.refresh
+      doc.tree["root"]["crop"]["width"].as_i.should eq(80)
+      driver.click(test_id: "ui-image-reset")
+      mode.refresh
+      doc.tree["root"]["crop"]?.should be_nil
+    end
+  end
+end
+
+describe "Workshop image editing gestures" do
+  it "moves a crop inside the image, respects fixed borders, and cancels without an edit" do
+    image_screen do |driver, mode, file|
+      doc = file.document
+      doc.apply_json([JSON.parse(%({"op":"update_node","id":"frame","values":{"crop":{"x":10,"y":10,"width":40,"height":30},"slice":5}}))])
+      mode.refresh
+      box = driver.refresh.accessibility.find!(&.test_id.==("ui-image-source")).bounds
+      scale = {(box.width - 20)/80, (box.height - 20)/60}.min
+      x = box.x + box.width / 2 - 40 * scale
+      y = box.y + box.height / 2 - 30 * scale
+      revision = doc.revision
+      drag_crop = -> {
+        driver.router.move(x + 30*scale, y + 25*scale)
+        driver.router.down
+        driver.router.move(x + 90*scale, y + 55*scale)
+      }
+      drag_crop.call
+      driver.router.blur
+      driver.refresh
+      doc.revision.should eq(revision)
+      drag_crop.call
+      driver.router.up
+      mode.refresh
+      doc.tree["root"]["crop"].should eq(JSON.parse(%({"x":40,"y":30,"width":40,"height":30})))
+      driver.refresh
+      driver.router.move(x + 40*scale, y + 30*scale)
+      driver.router.down
+      driver.router.move(x + 79*scale, y + 59*scale)
+      driver.router.up
+      mode.refresh
+      doc.tree["root"]["crop"].should eq(JSON.parse(%({"x":70,"y":50,"width":10,"height":10})))
+      doc.tree["root"]["slice"].as_i.should eq(5)
+    end
+  end
+end
