@@ -1098,9 +1098,15 @@ before adding assets because creation refreshes the project.
   multiple fields. These timings measure work on the widget during the
   sample. A binding can take effect on a later layout, and other work on
   the widget can contribute to the measurement.
+- Choose **Test → Trace → Style costs** for a fresh pass over the current
+  screen and device. The list ranks applied class, size and component style
+  merges in microseconds, including declarations later overridden. **Show**
+  frames the source layer or its enclosing instance. Select **Style costs**
+  again to measure again. This excludes layout, painting and inline values
+  that require no merge. Tiny samples include clock overhead.
 - Choose **Test → Trace → Record** to start a playthrough from the screen's
   entry page with fresh sample data. Click controls, use keyboard
-  activation, scroll a list or drag a slider. **Save** stores up to 64
+  activation, scroll a list, drag a slider or drop an inventory item. **Save** stores up to 64
   steps in a project-local JSON file under `.garnet/ui-playthroughs/`.
   Each screen or component has one recording. **Replace** updates
   it and **Discard** keeps the previous one.
@@ -1113,6 +1119,13 @@ before adding assets because creation refreshes the project.
   different binding write or a navigation mismatch. Use **Show** to frame
   the source when available. Inspect the paused trace for the last step.
   Replay uses preview bindings and never calls the game's action handlers.
+- To replay a collection drop, use a draggable collection and a button
+  accepting that collection. Keep the item ID and both selectors stable.
+  Replay locates the visible cell after sorting, checks that both centers
+  are reachable, then routes a drag through the preview. The item and
+  destination must match before release. Timed replay performs the gesture
+  as one step at the recorded release time. It does not record intermediate
+  pointer paths or arbitrary file drops.
 - To replay a rich-text link, keep its target stable across translations.
   For example, change the caption inside `<link=port>Port Solis</link>`
   without changing `port`. Workshop resolves the recorded action against

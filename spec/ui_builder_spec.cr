@@ -4921,3 +4921,90 @@ describe "Workshop rich link replay" do
     end
   end
 end
+
+describe "Workshop screen diagnostics" do
+  it "profiles only the active size before any input and reveals the authored layer" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"type":"column","id":"menu","children":[
+          {"type":"button","id":"equip","text":"Equip","sizes":{"phone":{"width":130},"desktop":{"width":200}}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      revision = doc.revision
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[device:Phone test trace trace-styles].each { |key| click.call(key) }
+      driver.refresh.accessibility.any?(&.label.to_s.includes?("size · phone")).should be_true
+      driver.refresh.accessibility.any?(&.label.to_s.includes?("size · desktop")).should be_false
+      mode.canvas.trace.try(&.samples.empty?).should be_true
+      click.call("trace-style:0")
+      mode.selected.should eq("equip")
+      mode.canvas.trace.should be_nil
+      doc.revision.should eq(revision)
+    end
+  end
+
+  it "rejects mismatched identities, legacy formats and mixed gestures in saved drops" do
+    run = Garnet::Editor::UIPlaythrough.new("menu", nil)
+    drop = {source: "gear.pearl", kind: "collection:loot", item: "pearl"}
+    step = {id: "equip", actions: ["Equip:pearl"], changes: {} of String => String,
+            pages: {} of String => String, clicked: false, at_ms: 50, drop: drop}
+    data = {screen: "menu", version: 7, steps: [step]}
+    run.load(data.to_json).steps.first.drop.try(&.item).should eq("pearl")
+    expect_raises(ArgumentError, /collection drop/) { run.load(data.merge({version: 6}).to_json) }
+    [step.merge({key: "Tab"}), step.merge({clicked: true}), step.merge({drop: drop.merge({item: "other"})}),
+     step.merge({drop: drop.merge({kind: "files"})})].each do |bad|
+      expect_raises(ArgumentError, /collection drop/) { run.load(data.merge({steps: [bad]}).to_json) }
+    end
+  end
+
+  it "replays inventory drops by stable item after sorting and stops before a changed target" do
+    design_screen do |driver, mode, doc|
+      root = JSON.parse(<<-JSON)
+        {"type":"column","id":"menu","children":[
+          {"type":"collection","id":"bag","bind":"loot","draggable":true,"style":{"width":260,"height":180},
+           "children":[{"type":"label","id":"title","bind":"item.name"}]},
+          {"type":"button","id":"target","test_id":"slot","action":"Equip","drop_collection":"loot","text":"Equip","style":{"height":50,"width":240}}]}
+        JSON
+      replace = -> { doc.apply_json([JSON.parse({op: "replace_document", value: {schema: "garnet-ui-v1", root: root}}.to_json)]); mode.refresh }
+      replace.call
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[test trace trace-record].each { |key| click.call(key) }
+      canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+      frame = mode.canvas.frame || fail("No preview")
+      scale = {(canvas.width - 32)/frame.width, (canvas.height - 32)/frame.height}.min
+      move = ->(key : String) {
+        box = frame.accessibility.find!(&.test_id.==(key)).bounds
+        driver.router.move(canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale,
+          canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale)
+      }
+      move.call("bag.pearl")
+      driver.router.down
+      move.call("bag.compass")
+      move.call("slot")
+      driver.router.up
+      mode.refresh
+      mode.canvas.action.should eq("Equip:pearl")
+      trace = mode.canvas.trace || fail("No trace")
+      trace.failure.should be_nil
+      trace.recording.try(&.steps.size).should eq(1)
+      click.call("trace-save")
+      click.call("test")
+      root["children"][0].as_h["sort_by"] = JSON::Any.new("name")
+      replace.call
+      %w[device:Phone test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      replay = mode.canvas.trace || fail("No replay")
+      replay.failure.should be_nil
+      replay.passed?.should be_true
+      mode.canvas.action.should eq("Equip:pearl")
+      click.call("test")
+      root["children"][1].as_h.delete("drop_collection")
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      mode.canvas.trace.try(&.failure).should match(/Drop target/)
+      mode.canvas.trace.try(&.completed).should eq(0)
+    end
+  end
+end

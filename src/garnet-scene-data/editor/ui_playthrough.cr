@@ -2,6 +2,8 @@ require "digest/sha256"
 require "./ui_scroll_replay"
 require "./ui_focus_replay"
 require "./ui_gamepad"
+require "./ui_drop_replay"
+require "./ui_style_report"
 
 module Garnet::Editor
   # Store semantic targets and logical slider positions across sessions.
@@ -30,10 +32,11 @@ module Garnet::Editor
       getter slider : Array(SliderPoint)?
       getter scroll : Array(ScrollPoint)?
       getter key : String?
+      getter drop : Drop?
       getter? clicked : Bool = true
       getter at_ms : Int64?
 
-      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil, @scroll = nil, @key = nil)
+      def initialize(@id, @test_id, @actions, @changes, @pages, @slider = nil, @clicked = true, @at_ms = nil, @scroll = nil, @key = nil, @drop = nil)
       end
 
       def selector
@@ -81,7 +84,11 @@ module Garnet::Editor
       pages
     end
 
-    def capture(sample, frame) : String?
+    def capture(sample, frame, drop = nil) : String?
+      if sample.events.any?(&.kind.drop?)
+        return "Unsupported drop" unless drop
+        return capture_drop(drop, sample, frame)
+      end
       if point = sample.scroll
         return capture_scroll(point, sample, frame)
       end
@@ -112,11 +119,12 @@ module Garnet::Editor
 
     def load(contents : String)
       stored = UIPlaythrough.from_json(contents)
-      unless stored.version.in?(1, 2, 3, 4, 5, 6) && stored.screen == @screen && stored.component == @component &&
+      unless stored.version.in?(1, 2, 3, 4, 5, 6, 7) && stored.screen == @screen && stored.component == @component &&
              stored.steps.size.in?(1..UITrace::LIMIT)
         raise ArgumentError.new("Invalid playthrough for this screen")
       end
       stored.steps.each do |step|
+        validate_drop(stored.version, step)
         validate_scroll(stored.version, step)
         validate_key(stored.version, step)
         next unless points = step.slider
@@ -280,6 +288,9 @@ module Garnet::Editor
       end
       node = playback_target(trace, step) || return
       id = node.entity[Garnet::Name]?.try(&.value) || step.id
+      if drop = step.drop
+        return replay_drop(trace, step, node, id, drop)
+      end
       if points = step.slider
         return replay_slider(trace, step, node, id, points)
       end
@@ -437,6 +448,7 @@ module Garnet::Editor
         @properties << line
         recording.steps.last(TRACE_ROWS).each do |step|
           label = step.slider ? "Slider · #{step.selector}" : step.selector
+          step.drop.try { |drop| label = "#{drop.source} → #{step.selector}" }
           label = "Scroll · #{step.selector}" if step.scroll
           label = "#{step.key} · #{step.selector}" if step.key
           @properties << H.text_label(context.font, label, muted: true)

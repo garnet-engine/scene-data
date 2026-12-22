@@ -70,6 +70,7 @@ module Garnet::Editor
     end
 
     def clear
+      @styles = nil
       @failure = @failed_id = nil
       @passed = false
       @dispatch.clear
@@ -96,7 +97,7 @@ module Garnet::Editor
       @profile
     end
 
-    def record(duration, stats, focus, frame, preview, profile, at, scroll = nil, key = nil)
+    def record(duration, stats, focus, frame, preview, profile, at, scroll = nil, key = nil, drop = nil)
       events = @dispatch.entries.select { |entry| entry.sequence > @last }
       @last = @dispatch.revision
       @revision &+= 1
@@ -106,7 +107,7 @@ module Garnet::Editor
       @actions = [] of String
       @changes = {} of String => String
       return if @drag
-      if reason = @recording.try(&.capture(@samples.last, frame))
+      if reason = @recording.try(&.capture(@samples.last, frame, drop))
         stop_playthrough(reason)
       end
     end
@@ -158,8 +159,13 @@ module Garnet::Editor
         @trace_page = 0
       end
       controls << button("Clear", "trace-clear") { trace.clear; @trace_page = 0; @trace_sample = nil }
+      controls << button("Style costs", "trace-styles", !!trace.styles) { measure_styles(trace, data) }
       controls << button("Close", "trace-close") { toggle_trace }
       @properties << controls
+      if styles = trace.styles
+        style_report(trace, styles, root)
+        return
+      end
       if trace.samples.empty?
         @properties << H.text_label(context.font, "Use the preview to record input.", muted: true)
         return

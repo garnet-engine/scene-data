@@ -52,7 +52,7 @@ module Garnet::Editor
 
     private def record_key_version(key)
       if BUTTONS.has_value?(key)
-        @version = 6
+        @version = 6 if @version < 6
       elsif @version < 5
         @version = 5
       end
