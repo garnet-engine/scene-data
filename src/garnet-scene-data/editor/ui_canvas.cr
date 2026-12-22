@@ -293,7 +293,7 @@ module Garnet::Editor
       @action = nil
     end
 
-    private def layout(slider_move = false, scroll = nil, key = nil)
+    private def layout(slider_move = false, scroll = nil, key = nil, drop = nil)
       return unless root = @root
       clear_pixel_tools
       profile = @trace.try(&.pending_profile(slider_move || !scroll.nil? || !key.nil?))
@@ -302,7 +302,7 @@ module Garnet::Editor
       frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
-      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll, key)) if duration && profile && at
+      @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll, key, drop)) if duration && profile && at
       @frame = frame
       @focus_routes = nil
     end
@@ -427,8 +427,9 @@ module Garnet::Editor
 
     private def release
       if testing? && !@pan_start && !@trace.try(&.replay)
+        drop = UIPlaythrough::Drop.snapshot(@router.drag) if @trace.try(&.recording)
         @router.up
-        layout
+        layout(drop: drop)
         if (trace = @trace) && (drag = trace.drag)
           finish_slider(trace, drag)
         end
