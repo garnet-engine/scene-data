@@ -2668,7 +2668,24 @@ describe "Workshop focus map" do
   end
 end
 
+private class WorkshopPressQueue
+  def initialize(@pending = true)
+  end
+
+  def dispatch_accessibility : Bool
+    @pending.tap { @pending = false }
+  end
+end
+
 describe "Workshop controller navigation" do
+  it "wakes an idle editor for a native accessibility press even outside controller Test mode" do
+    design_screen do |driver, _, _, workspace|
+      input = WorkshopPressQueue.new
+      workspace.poll_ui_devices(input, driver.router, focused: true) { fail("Polled in Edit") }.should be_true
+      workspace.poll_ui_devices(input, driver.router, focused: true) { fail("Polled in Edit") }.should be_false
+    end
+  end
+
   it "switches between a controller and keyboard in a modal, restores focus and replays the route" do
     design_screen do |driver, mode, doc, workspace|
       root = JSON.parse(<<-JSON)
