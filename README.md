@@ -812,8 +812,10 @@ before adding assets because creation refreshes the project.
 - Drag an edge or corner handle on one layer to resize. Handles appear
   opposite the pinned edges, so the insets stay fixed. Percentage units
   and untouched dimensions are preserved. With **Guides** on, a free
-  layer's moving edge snaps to a visible sibling edge or midpoint within
-  five screen pixels, then falls back to the eight-unit grid. Alt-drag
+  layer's moving edge snaps within five screen pixels to the closest
+  sibling edge, midpoint or equal opposing gaps, then falls back to the
+  eight-unit grid. The size and gaps appear in layout units at every zoom.
+  Gap measurements use the nearest siblings sharing the row or column. Alt-drag
   pans, the wheel zooms and Frame centers the selection.
 - Open **Typography** on a label, rich caption or control to set alignment,
   reading direction, wrapping, minimum line height and a line limit.
@@ -1123,7 +1125,10 @@ before adding assets because creation refreshes the project.
   accepting that collection. Keep the item ID and both selectors stable.
   Replay locates the visible cell after sorting, checks that both centers
   are reachable, then routes a drag through the preview. The item and
-  destination must match before release. Timed replay performs the gesture
+  destination must match before release. For new recordings, **Show**
+  selects the source collection for a missing item or disabled drag, even
+  if its test ID changed. A rejected drop points to the destination.
+  Timed replay performs the gesture
   as one step at the recorded release time. It does not record intermediate
   pointer paths or arbitrary file drops.
 - To replay a rich-text link, keep its target stable across translations.
@@ -1197,7 +1202,12 @@ before adding assets because creation refreshes the project.
   resolved destinations, entry pages and incompatible dialog links.
 - In **Review**, use **Compare** to cycle through a second read-only device.
   **Rotate** turns the primary device clockwise. **DPI** changes its density
-  from 1× to 3×. Choose **Match primary size** in the comparison language
+  from 1× to 3×, including 1.25×, 1.5× and 1.75×. Preview snaps layout
+  edges to physical pixels at that scale, as the game does. Under **Safe
+  area → Insets**, enter the measured width, height and four insets in
+  physical pixels for this orientation. For example, 402 × 874 points
+  at 3× is 1206 × 2622 px. Apply stores the measurements in workspace
+  layout, while Reset restores the preset. Choose **Match primary size** in the comparison language
   menu to use the same dimensions, density, orientation and safe area.
 - Choose **Review → All devices** for a two-by-two grid of Desktop, Phone,
   Tablet and HD. Select a widget in any pane. Click a device name above a

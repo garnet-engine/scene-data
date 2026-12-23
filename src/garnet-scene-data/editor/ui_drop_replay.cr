@@ -2,15 +2,25 @@ module Garnet::Editor
   class UIPlaythrough
     # Only the stable collection identity crosses the recording boundary.
     # Never serialize drag labels, file paths or arbitrary host payloads.
-    record Drop, source : String, kind : String, item : String do
+    record Drop, source : String, kind : String, item : String, collection_id : String? = nil do
       include JSON::Serializable
 
-      def self.snapshot(drag)
+      def self.snapshot(drag, collections)
         return unless drag && drag.target
         payload = drag.payload
         return unless payload.kind.starts_with?("collection:") && payload.items.size == 1
         source = UI::DispatchTrace::Node.snapshot(drag.source).test_id || return
-        new(source, payload.kind, payload.items.first)
+        item = payload.items.first
+        new(source, payload.kind, item, collections.try(&.[source.rchop(".#{item}")]?))
+      end
+
+      # Older version 7 recordings only have the semantic selector.
+      def owner
+        collection_id || source.rchop(".#{item}")
+      end
+
+      def matches?(drag, entity)
+        drag && drag.source.same?(entity) && drag.payload.kind == kind && drag.payload.items == [item]
       end
 
       def valid?
@@ -53,8 +63,8 @@ module Garnet::Editor
     private def replay_drop(trace, step, target, id, drop)
       frame = @frame || return trace.stop_playthrough("No preview", id)
       matches = frame.accessibility.select(&.test_id.==(drop.source))
-      unless matches.size == 1 && (origin = drop_point(frame, matches.first))
-        return trace.stop_playthrough("Drop source unavailable · #{drop.source}", id)
+      unless matches.size == 1 && matches.first.entity[U::Draggable]? && (origin = drop_point(frame, matches.first))
+        return trace.stop_playthrough("Drop source unavailable · #{drop.source}", drop.owner)
       end
       finish = drop_point(frame, target) || return trace.stop_playthrough("Drop target unavailable · #{step.selector}", id)
       trace.replay_index = 1
@@ -63,8 +73,11 @@ module Garnet::Editor
       @router.down
       @router.move(*finish)
       drag = @router.drag
-      unless drag && drag.source.same?(matches.first.entity) && drag.target.same?(target.entity) && UIPlaythrough::Drop.snapshot(drag) == drop
-        return trace.stop_playthrough("Drop target or item changed · #{step.selector}", id)
+      unless drop.matches?(drag, matches.first.entity)
+        return trace.stop_playthrough("Drop source changed · #{drop.source}", drop.owner)
+      end
+      unless drag.try(&.target).same?(target.entity)
+        return trace.stop_playthrough("Drop target changed · #{step.selector}", id)
       end
       revision = trace.revision
       @router.up

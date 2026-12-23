@@ -126,11 +126,11 @@ module Garnet::Editor
       {@catalogs.object_id, @catalogs.fallback, @locale, @compare_locale, @locale_direction, @compare_direction, @match_preview}
     end
 
-    @locale_menu : Entity?
+    @review_menu : Entity?
 
-    private def close_locale_menu
-      @locale_menu.try(&.kill!)
-      @locale_menu = nil
+    private def close_review_menu
+      @review_menu.try(&.kill!)
+      @review_menu = nil
     end
 
     private def locale_controls
@@ -161,7 +161,7 @@ module Garnet::Editor
       popup << button("Match primary size", "#{key}:match", @match_preview) do
         popup << U::Shown.new(false)
         @match_preview = !@match_preview
-        @comparison.device(*(@match_preview ? preview_dimensions : DEVICES[device]))
+        @comparison.device(*(@match_preview ? preview_dimensions : device_pixels(device)))
       end
     end
 
@@ -171,11 +171,11 @@ module Garnet::Editor
       caption += " · #{direction}" if direction
       trigger = anchor = H.icon_label_button(context.font, Icons::CHEVRON_DOWN, caption,
         variant: :quiet, icon_size: 10_f32, marked: !!default && (!!current || !!direction), test_id: "ui-#{key}") do
-        close_locale_menu
+        close_review_menu
         count = @catalogs.tags.empty? ? 0 : @catalogs.tags.size + (default ? 1 : 0)
         options = key == "compare-locale" ? 2 : (default ? 1 : 0)
         height = ({count, 8}.min + options) * 26_f32 + 10_f32
-        popup = @locale_menu = U::Widgets.popover(view, anchor.as(Entity), 178_f32, height, modal: true)
+        popup = @review_menu = U::Widgets.popover(view, anchor.as(Entity), 178_f32, height, modal: true)
         popup << U::BoxStyle.new(fill: H::CARD_BG, radius: 4_f32)
         direction_options(popup, key, direction) if default
         if count > 0

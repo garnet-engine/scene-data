@@ -63,7 +63,7 @@ module Garnet::Editor
 
     private def refresh_grid
       return if @device_slots.empty?
-      key = {@device_grid, @device, @compare, preview_dimensions}.hash
+      key = {@device_grid, @device, @compare, preview_dimensions, @device_pixels}.hash
       return if @grid_key == key
       @grid_key = key
       @second_row.try { |row| row << row[U::Style].with_display(@device_grid) }
@@ -76,7 +76,7 @@ module Garnet::Editor
         next unless @device_grid
         name = views[index][0]
         primary = index == 0
-        size = primary ? preview_dimensions : DEVICES[name]
+        size = primary ? preview_dimensions : device_pixels(name)
         tooltip = primary ? "Fit the primary preview" : "Make #{name} the primary preview"
         header << H.text_label(context.font, "Primary", size: 11_f32, color: H::ACCENT) if primary
         header << H.action_button(context.font, name, marked: primary, variant: :quiet, tooltip: tooltip, test_id: "ui-grid:#{name}") do
@@ -108,7 +108,7 @@ module Garnet::Editor
       @canvases.skip(1).each(&.close)
       preview_views.each_with_index do |(name, canvas), index|
         next if index == 0
-        canvas.device(*(!@device_grid && @match_preview ? preview_dimensions : DEVICES[name]))
+        canvas.device(*(!@device_grid && @match_preview ? preview_dimensions : device_pixels(name)))
       end
       @seen = nil
     end
@@ -118,6 +118,7 @@ module Garnet::Editor
         next if canvas == @canvas
         matched = !@device_grid && @match_preview
         device = matched ? @device : name
+        canvas.pixel_scale = matched ? @density : 1_f32
         canvas.device_insets = preview_insets(device, matched)
         canvas.safe_area = @canvas.safe_area?
         canvas.text_percent = @canvas.text_percent

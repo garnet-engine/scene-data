@@ -136,7 +136,7 @@ describe Garnet::Editor::UIBuilder do
         (canvas.frame || fail("Missing preview")).elements.find!(&.[1].==("first"))[3].x
       }
       x.call(mode.comparison).should eq(900)
-      %w[all-devices rotate density guides focus-map].each { |key| click.call(key) }
+      %w[all-devices rotate density density:200 guides focus-map].each { |key| click.call(key) }
       mode.preview_views.map { |_, canvas| canvas.frame.try(&.width) }.should eq([270, 390, 1024, 1920])
       mode.preview_views.each do |_, canvas|
         x.call(canvas).should eq(0)
@@ -1114,6 +1114,8 @@ describe "Workshop UI authoring" do
       mode.refresh
       driver.click(test_id: "ui-density")
       mode.refresh
+      driver.click(test_id: "ui-density:200")
+      mode.refresh
       (mode.canvas.frame || fail("Missing rotated preview")).elements.find!(&.[1].==("screen"))[3].width.should eq(246)
       doc.tree.to_json.should_not contain("75")
       driver.click(test_id: "ui-group:Content")
@@ -1141,7 +1143,8 @@ describe "Workshop UI authoring" do
       driver.router.down
       driver.router.move(bounds.x + 28, bounds.y + 5)
       mode.refresh
-      widths.call.should eq([720, 292.5])
+      # The runtime snaps 75% of 390 to the nearest physical pixel at 1×.
+      widths.call.should eq([720, 293])
       driver.router.move(bounds.x + 53, bounds.y + 5)
       mode.refresh
       widths.call.should eq([960, 390])
@@ -3786,7 +3789,7 @@ describe "Workshop writing direction" do
       doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
       mode.refresh
       click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
-      %w[review compare density text-size text-size].each { |key| click.call(key) }
+      %w[review compare density density:200 text-size text-size].each { |key| click.call(key) }
       [mode.canvas, mode.comparison].each do |canvas|
         frame = canvas.frame || fail("No preview")
         frame.elements.find!(&.[1].==("title"))[0][Garnet::UI::Caption].label.size.should eq(30)
@@ -3821,7 +3824,7 @@ describe "Workshop writing direction" do
       saved = mode.layout_state || fail("No workspace state")
       mode.canvas.safe_bounds.should eq(Garnet::Layout::Rect.new(10_f32, 41_f32, 924_f32, 486_f32))
       mode.comparison.safe_bounds.should eq(Garnet::Layout::Rect.new(0_f32, 47_f32, 390_f32, 763_f32))
-      %w[rotate density].each { |key| click.call(key) }
+      %w[rotate density density:200].each { |key| click.call(key) }
       expected = Garnet::Layout::Rect.new(6.5_f32, 5_f32, 243_f32, 462_f32)
       mode.canvas.safe_bounds.should eq(expected)
       mode.canvas.converted_size("screen", "width", true).should eq("100.0%")
@@ -3864,9 +3867,10 @@ describe "Workshop writing direction" do
       driver.click(test_id: "ui-inset:left")
       driver.router.text_command(:select_all)
       driver.type("387")
-      %w[insets-apply density density].each { |key| click.call(key) }
+      %w[insets-apply density density:300].each { |key| click.call(key) }
       mode.canvas.safe_bounds.width.should eq(1)
       click.call("density")
+      click.call("density:100")
       saved = mode.layout_state || fail("No workspace state")
       saved.as_h["device_insets"] = JSON.parse(%({"Phone":[20,0,370,0],"Desktop":[42,7,14,2],"Tablet":[1],"HD":[null,1,2,3]}))
       mode.restore_layout_state(saved)
@@ -4962,7 +4966,7 @@ describe "Workshop screen diagnostics" do
     design_screen do |driver, mode, doc|
       root = JSON.parse(<<-JSON)
         {"type":"column","id":"menu","children":[
-          {"type":"collection","id":"bag","bind":"loot","draggable":true,"style":{"width":260,"height":180},
+          {"type":"collection","id":"bag","test_id":"bag.grid","bind":"loot","draggable":true,"style":{"width":260,"height":180},
            "children":[{"type":"label","id":"title","bind":"item.name"}]},
           {"type":"button","id":"target","test_id":"slot","action":"Equip","drop_collection":"loot","text":"Equip","style":{"height":50,"width":240}}]}
         JSON
@@ -4978,9 +4982,9 @@ describe "Workshop screen diagnostics" do
         driver.router.move(canvas.x + canvas.width/2 + (box.x + box.width/2 - frame.width/2) * scale,
           canvas.y + canvas.height/2 + (box.y + box.height/2 - frame.height/2) * scale)
       }
-      move.call("bag.pearl")
+      move.call("bag.grid.pearl")
       driver.router.down
-      move.call("bag.compass")
+      move.call("bag.grid.compass")
       move.call("slot")
       driver.router.up
       mode.refresh
@@ -4999,12 +5003,131 @@ describe "Workshop screen diagnostics" do
       replay.passed?.should be_true
       mode.canvas.action.should eq("Equip:pearl")
       click.call("test")
+      bag = root["children"][0].as_h
+      bag["test_id"] = JSON::Any.new("inventory.changed")
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      mode.canvas.trace.try(&.failure).should match(/Drop source/)
+      click.call("replay-show")
+      mode.selected.should eq("bag")
+      bag["test_id"] = JSON::Any.new("bag.grid")
+      bag.delete("draggable")
+      replace.call
+      %w[test trace trace-replay].each { |key| click.call(key) }
+      mode.refresh
+      mode.canvas.trace.try(&.failure).should match(/Drop source/)
+      click.call("replay-show")
+      mode.selected.should eq("bag")
+      bag["draggable"] = JSON::Any.new(true)
       root["children"][1].as_h.delete("drop_collection")
       replace.call
       %w[test trace trace-replay].each { |key| click.call(key) }
       mode.refresh
       mode.canvas.trace.try(&.failure).should match(/Drop target/)
       mode.canvas.trace.try(&.completed).should eq(0)
+      click.call("replay-show")
+      mode.selected.should eq("target")
+    end
+  end
+end
+
+describe "Workshop spacing guides" do
+  it "balances the nearest opposing gaps at different zoom levels and respects guide toggling" do
+    design_screen do |driver, mode, doc|
+      data = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","root":{"id":"screen","type":"panel","children":[
+          {"type":"panel","id":"left","style":{"absolute":true,"x":375,"y":250,"width":35,"height":40}},
+          {"type":"panel","id":"card","style":{"absolute":true,"x":430,"y":250,"width":90,"height":40}},
+          {"type":"panel","id":"right","style":{"absolute":true,"x":567,"y":250,"width":50,"height":40}},
+          {"type":"panel","id":"above","style":{"absolute":true,"x":563,"y":180,"width":50,"height":40}}]}}
+        JSON
+      doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+      mode.refresh
+      driver.click(test_id: "ui-node:card")
+      mode.refresh
+      driver.click(test_id: "ui-guides")
+      mode.refresh
+      {1_f32, 2_f32, 1_f32}.each_with_index do |zoom, i|
+        if i == 2
+          driver.click(test_id: "ui-guides")
+          mode.refresh
+        end
+        mode.canvas.fit
+        mode.canvas.zoom(zoom)
+        canvas = driver.refresh.accessibility.find!(&.test_id.==("ui-canvas")).bounds
+        scale = {(canvas.width - 32)/960, (canvas.height - 32)/540}.min * zoom
+        x, y = canvas.x + canvas.width/2, canvas.y + canvas.height/2
+        driver.router.move(x + 40 * scale, y)
+        driver.router.down
+        driver.router.move(x + 69 * scale, y)
+        driver.refresh
+        driver.router.up
+        mode.refresh
+        doc.tree["root"]["children"][1]["style"]["width"].as_i.should eq(i == 2 ? 119 : 117)
+        mode.history(true)
+        mode.refresh
+      end
+    end
+  end
+end
+
+describe "Workshop fractional device scales" do
+  it "maps phone insets through fractional scaling, paired previews and rotation without changing the draft" do
+    design_screen do |driver, mode, doc|
+      original = doc.tree
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[device:Phone review safe density density:125].each { |key| click.call(key) }
+      mode.context.commands.run("ui.compare_directions", "ui")
+      mode.refresh
+      {mode.canvas, mode.comparison}.each do |canvas|
+        frame = canvas.frame || fail("No phone")
+        frame.width.should eq(312)
+        frame.height.should eq(675)
+        canvas.safe_bounds.y.should be_close(37.6, 0.001)
+        frame.elements.find!(&.[1].==("screen"))[3].y.should be_close(37.6, 0.001)
+      end
+      %w[rotate density density:150].each { |key| click.call(key) }
+      mode.canvas.safe_bounds.x.should be_close(34 / 1.5, 0.001)
+      mode.canvas.safe_bounds.should eq(mode.comparison.safe_bounds)
+      %w[density density:175].each { |key| click.call(key) }
+      mode.canvas.safe_bounds.x.should be_close(34 / 1.75, 0.001)
+      doc.tree.should eq(original)
+    end
+  end
+end
+
+describe "Workshop device measurements" do
+  it "reproduces the UIKit phone viewport from physical measurements, persists and resets it" do
+    design_screen do |driver, mode, doc|
+      original = doc.tree.clone
+      click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+      %w[device:Phone review safe density density:300 insets].each { |key| click.call(key) }
+      set = ->(side : String, value : String) {
+        driver.click(test_id: "ui-inset:#{side}")
+        driver.router.text_command(:select_all)
+        driver.type(value).should be_true
+      }
+      set.call("width", "1206")
+      set.call("height", "2622")
+      set.call("top", "186")
+      set.call("bottom", "102")
+      click.call("insets-apply")
+      expected = Garnet::Layout::Rect.new(0_f32, 62_f32, 402_f32, 778_f32)
+      mode.canvas.safe_bounds.should eq(expected)
+      saved = mode.layout_state || fail("Missing device profile")
+      click.call("rotate")
+      mode.canvas.safe_bounds.should eq(Garnet::Layout::Rect.new(34_f32, 0_f32, 778_f32, 402_f32))
+      set.call("width", "2000000")
+      click.call("insets-apply")
+      mode.canvas.safe_bounds.width.should eq(778)
+      click.call("insets-reset")
+      click.call("rotate")
+      mode.canvas.safe_bounds.width.should eq(130)
+      mode.restore_layout_state(saved)
+      mode.refresh
+      mode.canvas.safe_bounds.should eq(expected)
+      doc.tree.should eq(original)
     end
   end
 end
