@@ -125,8 +125,8 @@ module Garnet::Editor
       # Keep invalid drafts inspectable. Only this isolated preview uses
       # synthetic targets, and the full contract is enforced on save.
       catalogs.try(&.errors.each { |message| @issues << {doc.root.id, message} })
-      root = expanded_text? || locale || @forced_state || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme) : doc.root
-      preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?)
+      root = expanded_text? || locale || @forced_state || @text_percent != 100 ? preview_root(doc.root, catalogs, locale, theme, doc.model_name) : doc.root
+      preview = @preview_data = UIPreviewData.new(samples, context, schema, expanded_text?, catalogs.try(&.widgets), locale)
       preview.collect(root)
       ctx = U::Declarative::MountContext.new(context.font, theme, values: preview.values, model: preview.model,
         locale: locale, writing_direction: direction,
@@ -151,13 +151,16 @@ module Garnet::Editor
 
     # Templates have already resolved variants, slots and input substitutions.
     # Only the derived tree changes. IDs, binding keys and rich tags stay intact.
-    private def preview_root(spec, catalogs, locale, theme)
+    private def preview_root(spec, catalogs, locale, theme, model_name)
       tree = JSON::Any.new(spec.attributes).clone
       UIDocument.walk(tree) do |node, _|
         if (state = @forced_state) && node["id"].as_s == @selected
           force_state(node, state)
         end
-        catalogs.try(&.translate(node, locale, @issues)) if locale
+        if catalogs && locale
+          catalogs.translate(node, locale, @issues)
+          catalogs.widgets.try(&.translate_attributes(node.as_h, model_name, locale, @issues)) if model_name
+        end
         if @text_percent != 100
           style = node.as_h["style"] ||= JSON::Any.new({} of String => JSON::Any)
           size = U::Declarative::StyleSpec.from_any(style).resolved_font_size(theme)

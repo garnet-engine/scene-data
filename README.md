@@ -1046,6 +1046,24 @@ before adding assets because creation refreshes the project.
   When formatting fails (including a missing message argument), the affected
   widget keeps its source text. Glyph diagnostics use Workshop's preview
   fonts. Verify final fonts and layout on the target device.
+- To preview localized data from a registered model, add a catalog key
+  `<model>.<collection>.<item ID>.<text field>`, for example
+  `inventory.cargo.rope.name`. Workshop translates the samples before it
+  generates the 1,000-row preview. Filters and sorting use the translated
+  values. IDs, numbers and the registered source records stay unchanged.
+- For attributes outside a caption, use `<model>.<expanded widget ID>.<field>`.
+  The fields are `accessible_name`, `tooltip`, `empty_text`, `loading_text`,
+  `error_text` and `format`. The attribute must already exist. For instance,
+  a catalog entry of `"{value} pièces"` for `inventory.cost.format` preserves
+  the number format in `"Coins {:.0f}"`. Missing placeholders leave the
+  original format visible with a warning. Source mode skips these lookups.
+- In a player, require `garnet-scene-data/ui_messages` and construct
+  `Garnet::SceneData::UIMessages` with the project's `Localization::Messages`.
+  Call `translate_tree(doc.root, model_name, tag)` on a fresh document before
+  mounting. Pass `sample_rows(schema, "inventory.cargo", widget_id, tag)`
+  to `schema.create` for the same translated samples. Both methods accept
+  an optional final array of widget ID and issue message pairs. Keep using
+  `MountContext` messages and locale for captions and writing direction.
 - For translated rich text, **Review → Issues** lists missing and unexpected
   link destinations by widget and language. Select a warning to frame the
   caption. Workshop compares distinct targets with the authored markup or
