@@ -3684,6 +3684,74 @@ describe Garnet::Editor::UILocales do
     end
   end
 
+  it "translates expanded widget attributes without rewriting numeric bindings or source text" do
+    builder_project do |_, session, mode|
+      dir = File.join(session.project.root, "locales")
+      Dir.mkdir_p(dir)
+      File.write(File.join(dir, "fr.json"), {
+        "review.attributes.cost.format"            => "{value} pièces",
+        "review.attributes.search.accessible_name" => "Chercher",
+        "review.attributes.search.tooltip"         => "Recherche",
+        "review.attributes.search.bind"            => "incorrect",
+      }.to_json)
+      Garnet::UI::Declarative::ModelSchema.register("review.attributes", {"price" => "number", "query" => "text"})
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"review.attributes","root":{"id":"screen","type":"column","children":[
+          {"id":"search","type":"text_field","bind":"query","accessible_name":"Search","tooltip":"Find","style":{"width":300,"height":48}},
+          {"id":"cost","type":"label","bind":"price","format":"Coins {:.0f}"}]}}
+        JSON
+      before = screen.to_json
+      mode.canvas.mount(screen, Garnet::UI::Theme.dark, mode.context, {"price" => "4.8"}, "desktop", Garnet::Editor::UILocales.new(session.project), "fr")
+      frame = mode.canvas.frame || fail("Missing preview")
+      frame.find(label: "5 pièces").size.should eq(1)
+      frame.find(label: "Chercher").size.should eq(1)
+      preview = mode.canvas.preview_data || fail("Missing model")
+      preview.values.has_key?("incorrect").should be_false
+      File.write(File.join(dir, "fr.json"), %({"review.attributes.cost.format":"Pièces"}))
+      mode.canvas.mount(screen, Garnet::UI::Theme.dark, mode.context, {"price" => "4.8"}, "desktop", Garnet::Editor::UILocales.new(session.project), "fr")
+      mode.canvas.issues.should contain({"cost", "fr · review.attributes.cost.format · Missing {value}"})
+      fallback = mode.canvas.frame || fail("Missing fallback")
+      fallback.find(label: "Coins 5").size.should eq(1)
+      screen.to_json.should eq(before)
+    end
+  end
+
+  it "localizes collection samples before repeating rows without changing their schema or numeric fields" do
+    row = Garnet::UI::Declarative::Item.new("rope", {"name" => "Rope", "quantity" => "12", "origin" => "Tali"})
+    bag = Garnet::UI::Declarative::CollectionSchema.new({"name" => "text", "quantity" => "number", "origin" => "text"}, [row])
+    Garnet::UI::Declarative::ModelSchema.register("review.supplies", {} of String => String, collections: {"cargo" => bag})
+    builder_project do |_, session, mode|
+      project = session.project
+      dir = File.join(project.root, "locales")
+      Dir.mkdir_p(dir)
+      File.write(File.join(dir, "en.json"), %({"review.supplies.cargo.rope.name":"Line"}))
+      File.write(File.join(dir, "fr.json"), %({"review.supplies.cargo.rope.name":"Corde","review.supplies.cargo.rope.quantity":"99"}))
+      File.write(File.join(dir, "de.json"), %({"review.supplies.cargo.rope.name":"{missing}"}))
+      File.write(File.join(dir, "es.json"), %({}))
+      catalogs = Garnet::Editor::UILocales.new(project)
+      screen = JSON.parse(<<-JSON)
+        {"schema":"garnet-ui-v1","model":"review.supplies","root":{"id":"screen","type":"column","children":[
+          {"id":"gear","type":"collection","bind":"cargo","style":{"height":230,"width":320},
+           "children":[{"id":"cell","type":"label","bind":"item.name"}]}]}}
+        JSON
+      preview = ->(locale : String?, count : String) {
+        mode.canvas.mount(screen, Garnet::UI::Theme.dark, mode.context, {"cargo" => count}, "desktop", catalogs, locale)
+        data = mode.canvas.preview_data || fail("Missing localized collection")
+        data.model.collections["cargo"].items.first
+      }
+      item = preview.call("fr", "1")
+      item.id.should eq("rope")
+      item.values.should eq({"name" => "Corde", "quantity" => "12", "origin" => "Tali"})
+      preview.call("fr", "1000").values["name"].should eq("Corde 1")
+      preview.call("es", "1").values["name"].should eq("Line")
+      mode.canvas.issues.should contain({"gear", "es · Fallback for review.supplies.cargo.rope.name"})
+      preview.call("de", "1").values["name"].should eq("Rope")
+      mode.canvas.issues.any? { |id, warning| id == "gear" && warning.includes?("missing") }.should be_true
+      preview.call(nil, "1").values["name"].should eq("Rope")
+      bag.samples.first.values["name"].should eq("Rope")
+    end
+  end
+
   it "compares real catalogs on resolved instances with independent language, fallback and expansion" do
     design_screen do |driver, mode, doc|
       project = mode.context.session.try(&.project) || fail("Missing project")

@@ -1,3 +1,5 @@
+require "../ui_messages"
+
 module Garnet::Editor
   # One read-only catalog snapshot shared by both device previews. Bad
   # catalogs must not prevent the other languages or source text from loading.
@@ -5,6 +7,7 @@ module Garnet::Editor
     getter errors = [] of String
     getter tags = [] of String
     getter keys = [] of String
+    getter widgets : SceneData::UIMessages?
     getter fallback : String?
     @catalogs = {} of String => Hash(String, String)
     @messages : Localization::Messages?
@@ -27,7 +30,8 @@ module Garnet::Editor
     end
 
     def use_fallback(tag)
-      @messages = Localization::Messages.new(tag, @catalogs)
+      @messages = messages = Localization::Messages.new(tag, @catalogs)
+      @widgets = SceneData::UIMessages.new(messages)
       @fallback = tag
     end
 

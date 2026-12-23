@@ -10,7 +10,8 @@ module Garnet::Editor
 
     getter schema : U::Declarative::ModelSchema?
 
-    def initialize(@samples : Hash(String, String), @context : Context, @schema : U::Declarative::ModelSchema? = nil, @expanded = false)
+    def initialize(@samples : Hash(String, String), @context : Context, @schema : U::Declarative::ModelSchema? = nil, @expanded = false,
+                   @catalogs : SceneData::UIMessages? = nil, @locale : String? = nil)
     end
 
     property trace : UITrace?
@@ -190,7 +191,7 @@ module Garnet::Editor
         @values[filter] ||= target(filter, @samples[filter]? || "")
       end
       definition = @schema.try(&.collections[key]?) || example_collection
-      @model.collections[key] ||= preview_collection(definition, @samples[key]?)
+      @model.collections[key] ||= preview_collection(definition, @samples[key]?, key, spec.id)
       definition.bindings
     end
 
@@ -199,8 +200,13 @@ module Garnet::Editor
       U::Declarative::CollectionSchema.new({"name" => "text"}, rows)
     end
 
-    private def preview_collection(definition, state)
+    private def preview_collection(definition, state, binding, widget_id)
       rows = definition.samples
+      if state == "empty"
+        rows = [] of U::Declarative::Item
+      elsif (schema = @schema) && (locale = @locale) && (catalogs = @catalogs) && schema.collections.has_key?(binding)
+        rows = catalogs.sample_rows(definition, "#{schema.name}.#{binding}", widget_id, locale, @issues)
+      end
       if state == "1000" && !rows.empty?
         rows = Array.new(1000) do |i|
           row = rows[i % rows.size]
@@ -209,7 +215,6 @@ module Garnet::Editor
           U::Declarative::Item.new("sample-#{i}", values, row.height)
         end
       end
-      rows = [] of U::Declarative::Item if state == "empty"
       source = definition.create(rows)
       source.state = :loading if state == "loading"
       source.state = :error if state == "error"
