@@ -35,7 +35,7 @@ module Garnet::Editor
     getter comparison : UICanvas
     @compare : String?
     @rotated = false
-    @density = 1
+    @density = 1_f32
 
     def initialize
       @library = scroll
@@ -140,12 +140,13 @@ module Garnet::Editor
     def layout_state : JSON::Any?
       docks = @docks || return @pending_layout
       state = context.workspace.dock_json(docks.snapshot)
+      state.as_h["device_pixels"] = JSON.parse(@device_pixels.to_json) unless @device_pixels.empty?
       state.as_h["device_insets"] = JSON.parse(@device_edges.to_json) unless @device_edges.empty?
       state
     end
 
     def layout_signature : UInt64
-      {@docks.try(&.layout_signature), @device_edges}.hash
+      {@docks.try(&.layout_signature), @device_edges, @device_pixels}.hash
     end
 
     def restore_layout_state(state : JSON::Any) : Nil
@@ -164,7 +165,7 @@ module Garnet::Editor
     def deactivated : Nil
       clear_pixel_review
       @style_drag = nil
-      close_locale_menu
+      close_review_menu
       flush_field
       checkpoint
       @canvases.each(&.close)
@@ -435,7 +436,7 @@ module Garnet::Editor
     end
 
     private def preview_environment(doc, database)
-      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @device_grid, @density, @rotated, @device_edges, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @device_grid, @density, @rotated, @device_edges, @device_pixels, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
     end
 
     def refresh : Nil
@@ -560,6 +561,7 @@ module Garnet::Editor
       @canvas.forced_state = forced_paint_state
       data = template_preview(data)
       schema = U::Declarative::ModelSchema.find(data.try(&.["model"]?).try(&.as_s))
+      @canvas.pixel_scale = @density
       @canvas.device_insets = preview_insets(@device, true)
       shared = scenario_data(schema, @scenario).merge(@samples)
       @canvas.mount(data, theme, context, shared, @device, @catalogs, @locale, @locale_direction)

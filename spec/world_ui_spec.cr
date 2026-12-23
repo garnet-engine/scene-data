@@ -18,6 +18,7 @@ private def world_panel_project(&)
       {"id":"camera","components":[
         {"type":"garnet.camera3d","version":1,"values":{"orthographic":true,"ortho_height":4.0}},
         {"type":"garnet.transform3d","version":1,"values":{"z":6.0}}]},
+      {"id":"hud"},
       {"id":"sign","components":[{"type":"garnet.world_ui3d","version":1,"values":{"screen":"screen","world_width":3.0}}]}
     ]}}
     JSON
@@ -107,6 +108,47 @@ describe Garnet::Editor::WorldPanels do
       devices.mouse.held?(Garnet::Input::MouseButton::Left).should be_true
       router.up
       viewport.game_panels.last_action.should be_nil
+    ensure
+      router.try(&.close)
+    end
+  end
+
+  it "cancels a world press when a HUD control covers a moving camera and resumes on a new press" do
+    world_panel_project do |ws, _session|
+      viewport = ws.viewport
+      viewport.game_resolution = {960, 540}
+      overlay = Garnet::UI::Widgets.button(style: Garnet::UI::Style.new(layout: Garnet::Layout::Style.new(width: 960, height: 540)))
+      overlay << overlay[Garnet::UI::Style].with_display(false)
+      hits = 0
+      overlay[Garnet::UI::Interactive].state.on(:click) { |_| hits += 1 }
+      viewport.on_play_world = ->(_world : Garnet::World, instance : Garnet::SceneData::Instance) {
+        instance["hud"] << Garnet::UI::Style.new
+        instance["hud"] << overlay
+        nil
+      }
+      ws.play
+      router = Garnet::UI::Router.new
+      router.present(ws.frame(1280_f32, 860_f32))
+      bounds = viewport.game_panel[Garnet::UI::Bounds].rect.should_not be_nil
+      router.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+      router.down
+      game = viewport.game.should_not be_nil
+      game["camera"] << Garnet::Scene::Components::Transform3D.new(0.25, 0, 6)
+      overlay << overlay[Garnet::UI::Style].with_display(true)
+      router.present(ws.frame(1280_f32, 860_f32))
+      router.up
+      viewport.game_panels.last_action.should be_nil
+      hits.should eq(0)
+      router.down
+      router.up
+      hits.should eq(1)
+      viewport.game_panels.last_action.should be_nil
+      overlay << overlay[Garnet::UI::Style].with_display(false)
+      router.present(ws.frame(1280_f32, 860_f32))
+      router.down
+      router.up
+      viewport.game_panels.last_action.should eq("open_map")
+      hits.should eq(1)
     ensure
       router.try(&.close)
     end

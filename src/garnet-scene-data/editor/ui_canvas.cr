@@ -114,6 +114,7 @@ module Garnet::Editor
 
     def mount(tree : JSON::Any?, theme : U::Theme, context : Context, samples : Hash(String, String), device : String, catalogs : UILocales? = nil, locale : String? = nil, direction : L::WritingDirection? = nil)
       close
+      @guide_font = context.font
       @routes.clear
       @issues.clear
       @router = U::Router.new
@@ -253,6 +254,8 @@ module Garnet::Editor
       true
     end
 
+    property pixel_scale = 1_f32
+
     def device(width, height)
       @width, @height = width.to_f32, height.to_f32
       fit
@@ -299,7 +302,7 @@ module Garnet::Editor
       profile = @trace.try(&.pending_profile(slider_move || !scroll.nil? || !key.nil?))
       at = @preview_clock.call if profile
       start = Time.instant if profile
-      frame = root.layout(@width, @height, writing_direction: @writing_direction, trace: profile)
+      frame = root.layout(@width, @height, pixel_scale: @pixel_scale, writing_direction: @writing_direction, trace: profile)
       duration = Time.instant - start if start
       @router.present(frame)
       @trace.try(&.record(duration, root.layout_stats, @router.focused_id, frame, @preview_data, profile, at, scroll, key, drop)) if duration && profile && at
@@ -419,15 +422,15 @@ module Garnet::Editor
       elsif (box = @resize) && (origin = @press)
         dx, dy = @cursor[0] - origin[0], @cursor[1] - origin[1]
         @snap_x = @snap_y = nil
-        w = @horizontal && dx.abs > 0.01_f32 ? snap(box.width, dx, box.x, true, @drag_pins[0]) : box.width
-        h = @vertical && dy.abs > 0.01_f32 ? snap(box.height, dy, box.y, false, @drag_pins[1]) : box.height
+        w = @horizontal && dx.abs > 0.01_f32 ? snap(box, dx, true, @drag_pins[0]) : box.width
+        h = @vertical && dy.abs > 0.01_f32 ? snap(box, dy, false, @drag_pins[1]) : box.height
         @size = {w, h}
       end
     end
 
     private def release
       if testing? && !@pan_start && !@trace.try(&.replay)
-        drop = UIPlaythrough::Drop.snapshot(@router.drag) if @trace.try(&.recording)
+        drop = UIPlaythrough::Drop.snapshot(@router.drag, @preview_data.try(&.collection_ids)) if @trace.try(&.recording)
         @router.up
         layout(drop: drop)
         if (trace = @trace) && (drag = trace.drag)

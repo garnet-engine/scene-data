@@ -36,6 +36,7 @@ module Garnet::Editor
     @captions = [] of U::Declarative::NodeSpec
     getter kinds = {} of String => String
     getter consumers = {} of String => Set(String)
+    getter collection_ids = {} of String => String
     getter item_fields = {} of String => Hash(String, String)
     getter actions = {} of String => Set(String)
     @meters = [] of Tuple(U::Declarative::NodeSpec, String)
@@ -181,6 +182,7 @@ module Garnet::Editor
     end
 
     private def sample_collection(spec)
+      @collection_ids[spec.test_id || spec.id] = spec.id
       key = spec.bind || ""
       register(spec, key, "collection") unless key.empty?
       if filter = spec.attributes["bind_filter"]?.try(&.as_s)

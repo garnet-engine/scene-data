@@ -210,9 +210,9 @@ module Garnet::Editor
     @review_panel = H.row(wrap: true)
 
     private def preview_dimensions
-      w, h = DEVICES[@device]
+      w, h = device_pixels(@device)
       w, h = h, w if @rotated
-      {w // @density, h // @density}
+      {(w / @density).to_i, (h / @density).to_i}
     end
 
     private def resize_preview
@@ -291,7 +291,7 @@ module Garnet::Editor
     end
 
     private def review_controls
-      close_locale_menu
+      close_review_menu
       @review_panel.children.to_a.each(&.kill!)
       return unless @review
       @review_panel << button("All devices", "all-devices", @device_grid) { device_grid(!@device_grid) }
@@ -299,7 +299,7 @@ module Garnet::Editor
         @review_panel << button(comparison_name || "Compare", "compare", !!@compare) { compare_device }
       end
       @review_panel << button("Rotate", "rotate", @rotated) { @rotated = !@rotated; resize_preview }
-      @review_panel << button("#{@density}× DPI", "density", @density > 1) { @density = @density % 3 + 1; resize_preview }
+      density_menu
       @review_panel << button("Safe area", "safe", @canvas.safe_area?) { @canvas.safe_area = !@canvas.safe_area? }
       if @canvas.safe_area?
         @review_panel << button("Insets", "insets", @editing_insets) { @editing_insets = !@editing_insets; @seen = nil }
