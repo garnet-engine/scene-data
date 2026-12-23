@@ -1162,7 +1162,10 @@ before adding assets because creation refreshes the project.
   run before the next action. **Show** reveals the expected control.
   Text editing remains excluded. Recordings with keys use version 5.
   Older recordings retain their original activation behavior.
-- On the GLFW desktop host, **Test** and **Record** give the canvas
+- On macOS, Workshop exposes its visible semantic controls to AppKit.
+  Native button presses wake the editor even when the keyboard and mouse
+  are idle. Disabled or removed controls ignore pending presses.
+- On GLFW and native AppKit hosts, **Test** and **Record** give the canvas
   input focus. Use a mapped controller's D-pad to move, A to activate
   and B to dismiss a dialog or return to the previous page. Mix keyboard
   and controller input freely. Clicking elsewhere in Workshop suspends

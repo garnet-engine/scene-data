@@ -2,6 +2,14 @@ module Garnet::Editor
   class Workspace
     @preview_pads : Garnet::Input::Gamepads(Garnet::Input::Gamepad)?
 
+    # Native presses arrive outside the window event stream. Always drain
+    # both sources before deciding whether the editor may skip its redraw.
+    def poll_ui_devices(input, router, *, focused : Bool, &) : Bool
+      pressed = input.dispatch_accessibility
+      moved = poll_ui_gamepads(router, focused: focused) { |pads| yield pads }
+      pressed || moved
+    end
+
     # Poll only while the visible preview owns input. Starting fresh when
     # ownership returns suppresses buttons held across focus changes.
     def poll_ui_gamepads(router, *, focused : Bool, &) : Bool
