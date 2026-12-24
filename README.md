@@ -781,6 +781,8 @@ before adding assets because creation refreshes the project.
   Large hierarchies only mount the visible rows and a buffer.
 - Select on the canvas or in Layers. Both support Shift for ranges and
   Command or Ctrl to toggle layers. Each preview outlines the selection.
+  Large hierarchies fill the space below the palette. Resizing keeps a
+  revealed row visible until you scroll away.
   A canvas click reveals the row in Layers, opening its ancestors and
   clearing the filter only if it hides the row. For a nested component,
   the row belongs to the screen instance. Use the Inspector shortcut
@@ -1297,6 +1299,9 @@ before adding assets because creation refreshes the project.
 - Enable **Safe area** and open **Insets** to replace the example values
   with measured left, top, right and bottom distances in physical pixels
   for the displayed orientation. **Apply** or Enter updates all four edges.
+  For devices with different landscape cutouts, rotate the preview and
+  choose **Apply rotated only**. This saves a second set of edges for
+  the same physical screen. **Link to original** resumes automatic rotation.
   Leave at least one layout unit at 3× density. **Reset** restores the
   selected device's defaults. Custom edges follow rotation and stay on
   their physical sides when text direction changes. They are saved per

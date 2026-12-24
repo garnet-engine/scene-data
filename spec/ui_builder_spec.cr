@@ -5216,3 +5216,66 @@ describe "Workshop device measurements" do
     end
   end
 end
+
+it "keeps measured iPhone landscape safe areas independent of portrait through restore" do
+  design_screen do |driver, mode, doc|
+    original = doc.tree.clone
+    click = ->(key : String) { driver.click(test_id: "ui-#{key}"); mode.refresh }
+    %w[device:Phone review safe density density:300 insets].each { |key| click.call(key) }
+    set = ->(side : String, value : String) {
+      driver.click(test_id: "ui-inset:#{side}")
+      driver.router.text_command(:select_all)
+      driver.type(value).should be_true
+    }
+    set.call("width", "1290")
+    set.call("height", "2796")
+    set.call("top", "177")
+    set.call("bottom", "102")
+    click.call("insets-apply")
+    portrait = Garnet::Layout::Rect.new(0_f32, 59_f32, 430_f32, 839_f32)
+    mode.canvas.safe_bounds.should eq(portrait)
+    click.call("rotate")
+    set.call("left", "177")
+    set.call("right", "177")
+    set.call("bottom", "60")
+    click.call("insets-rotated")
+    landscape = Garnet::Layout::Rect.new(59_f32, 0_f32, 814_f32, 410_f32)
+    mode.canvas.safe_bounds.should eq(landscape)
+    saved = mode.layout_state || fail("Missing device profile")
+    click.call("rotate")
+    mode.canvas.safe_bounds.should eq(portrait)
+    click.call("insets-reset")
+    mode.restore_layout_state(saved)
+    mode.refresh
+    mode.canvas.safe_bounds.should eq(portrait)
+    click.call("rotate")
+    mode.canvas.safe_bounds.should eq(landscape)
+    click.call("insets-link")
+    mode.canvas.safe_bounds.should eq(Garnet::Layout::Rect.new(34_f32, 0_f32, 839_f32, 430_f32))
+    doc.tree.should eq(original)
+  end
+end
+
+it "fills the hierarchy below the palette and keeps the selected layer visible through resizes" do
+  design_screen do |driver, mode, doc|
+    data = doc.tree
+    children = Array.new(150) { |i| {type: "button", id: "item#{i}", text: "Item", style: {absolute: true, width: 100, height: 44}} }
+    data["root"].as_h["children"] = JSON.parse(children.to_json)
+    doc.apply_json([JSON.parse({op: "replace_document", value: data}.to_json)])
+    mode.refresh
+    ref = mode.active_reference || fail("Missing screen")
+    mode.reveal_reference([ref, "item140"]).should be_true
+    mode.refresh
+    [1180_f32, 770_f32, 1050_f32].each do |height|
+      driver.root.layout(1280_f32, height)
+      mode.refresh
+      frame = driver.root.layout(1280_f32, height)
+      list = frame.accessibility.find!(&.test_id.==("ui-layer-list")).bounds
+      (height - list.y - list.height).should be_close(9_f32, 3_f32)
+      selection = frame.accessibility.find!(&.test_id.==("ui-node:item140")).bounds
+      selection.height.should eq(26)
+      selection.y.should be >= list.y
+      (selection.y + selection.height).should be <= list.y + list.height
+    end
+  end
+end

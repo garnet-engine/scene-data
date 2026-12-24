@@ -11,6 +11,7 @@ module Garnet::Editor
     }
     @device_pixels = {} of String => Tuple(Int32, Int32)
     @device_edges = {} of String => Edges
+    @rotated_edges = {} of String => Edges
     @inset_panel = H.row(wrap: true, gap: 8_f32)
     @editing_insets = false
     @inset_form : UInt64?
@@ -41,6 +42,7 @@ module Garnet::Editor
     end
 
     private def device_edges(name, rotated)
+      return @rotated_edges[name] if rotated && @rotated_edges.has_key?(name)
       left, top, right, bottom = @device_edges[name]? || DEFAULT_EDGES[name]
       rotated ? {bottom, left, top, right} : {left, top, right, bottom}
     end
@@ -68,15 +70,27 @@ module Garnet::Editor
     private def restore_insets(state)
       @device_pixels.clear
       @device_edges.clear
-      state["device_insets"]?.try(&.as_h?).try &.each do |name, data|
-        next unless DEVICES.has_key?(name)
-        values = data.as_a? || next
-        next unless values.size == 4
-        edges = {0, 1, 2, 3}.map { |index| values[index].as_i64?.try { |pixel| pixel.in?(0..Int32::MAX) ? pixel.to_i : -1 } || -1 }
+      @rotated_edges.clear
+      each_saved_edges(state, "device_insets") do |name, edges|
         size = restored_pixels(state, name)
         store_profile(name, size, edges) if valid_edges?(size, edges)
       end
+      each_saved_edges(state, "rotated_insets") do |name, edges|
+        next unless @device_edges.has_key?(name)
+        width, height = device_pixels(name)
+        @rotated_edges[name] = edges if valid_edges?({height, width}, edges)
+      end
       refresh_dimensions
+    end
+
+    private def each_saved_edges(state, key, &)
+      state[key]?.try(&.as_h?).try &.each do |name, data|
+        next unless DEVICES.has_key?(name)
+        values = data.as_a? || next
+        next unless values.size == 4
+        edges = {0, 1, 2, 3}.map { |index| values[index].as_i64?.try { |pixel| pixel.in?(0..8192) ? pixel.to_i : -1 } || -1 }
+        yield name, edges
+      end
     end
 
     private def restored_pixels(state, name)
@@ -100,13 +114,21 @@ module Garnet::Editor
       @seen = nil
     end
 
-    private def apply_insets(fields)
+    private def valid_profile?(size, native, rotated)
+      return false unless valid_edges?(size, native)
+      rotated.nil? || valid_edges?({size[1], size[0]}, rotated)
+    end
+
+    private def apply_insets(fields, separate = false)
       values = {0, 1, 2, 3}.map { |index| fields[index].buffer.text.strip.to_i? || -1 }
       left, top, right, bottom = values
       native = @rotated ? {top, right, bottom, left} : values
       width, height = {4, 5}.map { |index| fields[index].buffer.text.strip.to_i? || -1 }
       size = @rotated ? {height, width} : {width, height}
-      unless valid_edges?(size, native)
+      independent = @rotated && (separate || @rotated_edges.has_key?(@device))
+      native = device_edges(@device, false) if independent
+      rotated = independent ? values : @rotated_edges[@device]?
+      unless valid_profile?(size, native, rotated)
         @notice = "Use 16–8192 px per side, up to 16 MP. Leave space at 3× DPI."
         @error = true
         @seen = nil
@@ -114,6 +136,7 @@ module Garnet::Editor
       end
       @inset_form = nil
       store_profile(@device, size, native)
+      @rotated_edges[@device] = values if independent
       refresh_dimensions
       @notice = ""
       @error = false
@@ -123,7 +146,7 @@ module Garnet::Editor
       panel = @inset_panel
       visible = @review && @canvas.safe_area? && @editing_insets
       # Keep the draft and keyboard focus through unrelated trace refreshes.
-      key = {visible, @device, @rotated, @device_edges[@device]?, device_pixels(@device)}.hash
+      key = {visible, @device, @rotated, @device_edges[@device]?, @rotated_edges[@device]?, device_pixels(@device)}.hash
       return if @inset_form == key
       @inset_form = key
       panel << panel[U::Style].with_display(visible)
@@ -144,9 +167,22 @@ module Garnet::Editor
         panel << group
       end
       panel << button("Apply", "insets-apply", variant: :default) { apply_insets(fields) }
+      if @rotated
+        if @rotated_edges.has_key?(@device)
+          panel << button("Link to original", "insets-link") do
+            @rotated_edges.delete(@device)
+            refresh_dimensions
+            @notice = ""
+            @error = false
+          end
+        else
+          panel << button("Apply rotated only", "insets-rotated") { apply_insets(fields, separate: true) }
+        end
+      end
       panel << button("Reset", "insets-reset") do
         @inset_form = nil
         @device_edges.delete(@device)
+        @rotated_edges.delete(@device)
         @device_pixels.delete(@device)
         refresh_dimensions
         @notice = ""

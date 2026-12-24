@@ -141,12 +141,13 @@ module Garnet::Editor
       docks = @docks || return @pending_layout
       state = context.workspace.dock_json(docks.snapshot)
       state.as_h["device_pixels"] = JSON.parse(@device_pixels.to_json) unless @device_pixels.empty?
+      state.as_h["rotated_insets"] = JSON.parse(@rotated_edges.to_json) unless @rotated_edges.empty?
       state.as_h["device_insets"] = JSON.parse(@device_edges.to_json) unless @device_edges.empty?
       state
     end
 
     def layout_signature : UInt64
-      {@docks.try(&.layout_signature), @device_edges, @device_pixels}.hash
+      {@docks.try(&.layout_signature), @device_edges, @rotated_edges, @device_pixels}.hash
     end
 
     def restore_layout_state(state : JSON::Any) : Nil
@@ -436,7 +437,7 @@ module Garnet::Editor
     end
 
     private def preview_environment(doc, database)
-      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @device_grid, @density, @rotated, @device_edges, @device_pixels, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
+      {doc.try(&.object_id), database.try(&.object_id), locale_settings, @samples, @scenario, @compare_scenario, @component, @device, @state, @state == "normal" ? nil : @selected, @compare, @device_grid, @density, @rotated, @device_edges, @rotated_edges, @device_pixels, @canvas.safe_area?, @canvas.testing?, @canvas.text_percent, @canvas.expanded_text?, @canvas.reduced_motion?}.hash
     end
 
     def refresh : Nil
