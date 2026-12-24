@@ -138,7 +138,7 @@ module Garnet::Editor
         end
         return
       end
-      list = U::Widgets.virtual_list(-> { rows.size }, LAYER_HEIGHT, layout: L::Style.new(height: LAYER_VIEWPORT, shrink: 0)) do |slot|
+      list = U::Widgets.virtual_list(-> { rows.size }, LAYER_HEIGHT, layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 4 * LAYER_HEIGHT, shrink: 0)) do |slot|
         holder = U::Widgets.panel
         holder << U::Bind.apply(-> { slot[U::RowIndex].value }) do |item, index|
           item.children.to_a.each { |child| item.delete(child); child.kill! }
@@ -149,7 +149,7 @@ module Garnet::Editor
         holder
       end
       list << U::Semantics.new(:scroll_view, "Layers", test_id: "ui-layer-list")
-      reveal_virtual_row(list, target) if target
+      @layer_target = {list, target * LAYER_HEIGHT} if target
       list[U::Scroll].position.offset = @layer_scroll
       @library << list
       @list = list

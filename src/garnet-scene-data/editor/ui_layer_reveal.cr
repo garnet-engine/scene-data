@@ -1,7 +1,6 @@
 module Garnet::Editor
   class UIBuilder
-    private LAYER_HEIGHT   =  28_f32
-    private LAYER_VIEWPORT = 336_f32
+    private LAYER_HEIGHT = 28_f32
 
     @reveal_layer = false
     @layer_target : Tuple(Entity, Float32)?
@@ -93,14 +92,6 @@ module Garnet::Editor
       offset.clamp({top + size - height, 0_f32}.max, top)
     end
 
-    # Virtual rows need the inner scroll position before they mount. The
-    # outer scroll view can only be adjusted after the palette has laid out.
-    private def reveal_virtual_row(list, index)
-      top = index * LAYER_HEIGHT
-      @layer_scroll = visible_offset(@layer_scroll, LAYER_VIEWPORT, top, LAYER_HEIGHT)
-      @layer_target = {list, top - @layer_scroll}
-    end
-
     # Track the row through a resize until the designer scrolls either the
     # panel or its virtual list independently.
     private def scrolled_since_reveal?(row, position)
@@ -117,6 +108,14 @@ module Garnet::Editor
       return if viewport.height < LAYER_HEIGHT || box.height <= 0
       position = @library[U::Scroll].position
       return @layer_target = nil if scrolled_since_reveal?(row, position)
+      # The palette and the dock can both change height. Resolve the
+      # virtual offset only after layout, using the actual list viewport.
+      if row == @list
+        inner = row[U::Scroll].position
+        @layer_scroll = visible_offset(inner.offset, box.height, inset, LAYER_HEIGHT)
+        inner.offset = @layer_scroll unless inner.offset == @layer_scroll
+        inset -= @layer_scroll
+      end
       size = row == @list ? LAYER_HEIGHT : box.height
       next_offset = visible_offset(position.offset, viewport.height, box.y + inset, size)
       position.offset = next_offset unless position.offset == next_offset
