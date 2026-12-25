@@ -404,6 +404,80 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "edits named function arguments and inherits live defaults without changing call slots" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+          frame.call
+        end
+        frame.call
+        input = ->(id : String) do
+          field = frame.call.accessibility.find! { |item| item.test_id == id }.entity
+          field[Garnet::UI::Editable].field.buffer
+        end
+        click.call("materials-palette-toggle")
+        click.call("materials-call:matfn.wind")
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        id = canvas.selection.nodes.first
+        canvas.boxes[id].inputs.map(&.label).should eq(%w[amplitude frequency])
+        canvas.boxes[id].outputs.map(&.label).should eq(["offset"])
+        key = "materials-input:#{id}:in_0"
+        input.call(key).text.should eq("0.15")
+        input.call(key).replace_all("0.75")
+        click.call(key)
+        canvas.graph.node(id).properties["in_0"].as_f.should eq(0.75)
+        click.call("materials-open-function")
+        click.call("materials-function_input:amplitude")
+        input.call("materials-input:in_amp:default").text.should eq("0.15")
+        input.call("materials-input:in_amp:default").replace_all("0.25")
+        click.call("materials-input:in_amp:default")
+        input.call("materials-input:in_amp:name").replace_all("strength")
+        click.call("materials-input:in_amp:name")
+        click.call("materials-back")
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        canvas.boxes[id].inputs.first.label.should eq("strength")
+        input.call(key).text.should eq("0.75")
+        click.call("materials-reset:#{id}:in_0")
+        input.call(key).text.should eq("0.25")
+        canvas.graph.node(id).properties.has_key?("in_0").should be_false
+        mode.history(true)
+        input.call(key).text.should eq("0.75")
+        input.call(key).replace_all("[1,2]")
+        click.call(key)
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-field-error:#{id}:in_0")
+        canvas.graph.node(id).properties["in_0"].as_f.should eq(0.75)
+        mode.apply_graph_ops([JSON.parse({op: "connect", from: ["n", "out"], to: [id, "in_0"]}.to_json)])
+        frame.call.accessibility.compact_map(&.test_id).should_not contain(key)
+        mode.apply_graph_ops([JSON.parse({op: "set_input", node: id, port: "in_3", value: 1.0}.to_json)])
+        invalid = frame.call
+        mode.selected_node_id.should eq(id)
+        canvas.graph.node(id).properties.has_key?("in_3").should be_true
+        invalid.accessibility.compact_map(&.test_id).should contain("materials-clear-input:#{id}:in_3")
+        click.call("materials-clear-input:#{id}:in_3")
+        canvas.graph.node(id).properties.has_key?("in_3").should be_false
+        click.call("materials-source:#{id}:in_0")
+        mode.selected_node_id.should eq("n")
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "preserves the canvas across edits and function visits and traces connections" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

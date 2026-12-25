@@ -327,7 +327,31 @@ module Garnet::SceneData
     @groups = {} of String => UIGraph::Group
     @comments = {} of String => UIGraph::Comment
 
-    def to_ui_graph : UIGraph::Graph
+    # Each call can have a different signature. Keep the stable function_call
+    # type for editing and clipboard operations, resolving its pins per node.
+    private class FunctionGraph < UIGraph::Graph
+      @calls = {} of String => UIGraph::NodeType
+
+      def initialize(registry, data, functions)
+        super(registry)
+        load(data)
+        nodes.each do |node|
+          next unless node.type == "function_call"
+          path = node.properties["function"]?.try(&.as_s?) || next
+          fn = functions[path]? || next
+          @calls[path] ||= fn.call_type
+        end
+      end
+
+      def node_type?(node : UIGraph::Node) : UIGraph::NodeType?
+        if node.type == "function_call" && (path = node.properties["function"]?.try(&.as_s?))
+          return @calls[path]? || super
+        end
+        super
+      end
+    end
+
+    def to_ui_graph(functions = {} of String => MaterialFunctionDocument) : UIGraph::Graph
       nodes = @nodes.transform_values do |node|
         entry = {"type" => JSON::Any.new(node.type), "position" => JSON::Any.new([JSON::Any.new(node.x), JSON::Any.new(node.y)])}
         node.title.try { |title| entry["title"] = JSON::Any.new(title) }
@@ -343,7 +367,7 @@ module Garnet::SceneData
       data = {"nodes" => JSON::Any.new(nodes), "edges" => JSON::Any.new(edges)}
       data["groups"] = JSON.parse(@groups.to_json) unless @groups.empty?
       data["comments"] = JSON.parse(@comments.to_json) unless @comments.empty?
-      UIGraph::Graph.parse(@node_registry.to_ui_registry, JSON::Any.new(data))
+      FunctionGraph.new(@node_registry.to_ui_registry, data, functions)
     end
 
     private def write_annotations(json)
@@ -970,6 +994,24 @@ module Garnet::SceneData
       end
     end
 
+    def check_value(value : JSON::Any) : Nil
+      valid = case @data_type
+              when "Float" then numeric?(value)
+              when "Bool"  then !value.as_bool?.nil?
+              when "Vec2", "Vec3", "Vec4", "Color"
+                parts = value.as_a?
+                count = MaterialGraphNodes::VECTOR_DEFAULTS[@data_type][0]
+                numeric?(value) || (parts && parts.size == count && parts.all? { |item| numeric?(item) })
+              else
+                true
+              end
+      raise Error.new("Expected #{@data_type} for #{@name}", code: "invalid_value", path: @name) unless valid
+    end
+
+    private def numeric?(value)
+      value.as_i64? || value.as_f?.try(&.finite?)
+    end
+
     def self.from_json_any(raw : JSON::Any) : self
       h = raw.as_h? || raise Error.new("Function port must be an object", code: "invalid_value")
       name = h["name"]?.try(&.as_s?) || "port"
@@ -1188,6 +1230,18 @@ module Garnet::SceneData
       }
     end
 
+    def call_type : UIGraph::NodeType
+      pins = @inputs.map_with_index { |port, i| UIGraph::PortSpec.input("in_#{i}", port.data_type, label: port.name) }
+      @outputs.each_with_index { |port, i| pins << UIGraph::PortSpec.output("out_#{i}", port.data_type, label: port.name) }
+      UIGraph::NodeType.new("function_call", @name, pins, category: @category, description: @description, width: 192.0)
+    end
+
+    def declaration(node : MaterialGraphNode) : MaterialFunctionPort?
+      ports = node.type == "function_input" ? @inputs : @outputs
+      name = node.inputs["name"]?.try(&.as_s?) || node.id
+      ports.find(&.name.==(name))
+    end
+
     def validate : Nil
       @nodes.each_value { |node| @node_registry.node(node.type) }
     end
@@ -1322,12 +1376,44 @@ module Garnet::SceneData
       id = AnimationFields.string(obj, "node")
       port = AnimationFields.string(obj, "port")
       node = @nodes[id]? || raise Error.new("Unknown node #{id}", code: "unknown_entity", path: id)
+      if node.type.in?("function_input", "function_output") && port.in?("name", "default")
+        return edit_declaration(node, port, obj["value"]? || JSON::Any.new(nil))
+      end
       val = obj["value"]?
       if val.nil? || val.raw.nil?
         node.inputs.delete(port)
       else
         node.inputs[port] = val.clone
       end
+    end
+
+    # Callers connect by slot index. Replace the declaration in place and
+    # update all local references together, without touching any caller.
+    private def edit_declaration(node, property, value) : Nil
+      input = node.type == "function_input"
+      ports = input ? @inputs : @outputs
+      previous = declaration(node) || raise Error.new("Missing function port", path: node.id)
+      index = ports.index!(previous)
+      if property == "default"
+        raise Error.new("Only inputs have defaults", path: node.id) unless input
+        previous.check_value(value)
+        ports[index] = MaterialFunctionPort.new(previous.name, previous.data_type, value.clone)
+        # Older files may have a shadow value on the node itself.
+        references(node.type, previous.name).each(&.inputs.delete("default"))
+      else
+        name = value.as_s?.try(&.strip.presence) || raise Error.new("Enter a port name", code: "invalid_value", path: node.id)
+        return if name == previous.name
+        raise Error.new("Port #{name} already exists", code: "duplicate", path: node.id) if ports.any?(&.name.==(name))
+        references(node.type, previous.name).each do |ref|
+          ref.inputs["name"] = JSON::Any.new(name)
+          ref.title = name if ref.title.try(&.downcase) == previous.name.downcase
+        end
+        ports[index] = MaterialFunctionPort.new(name, previous.data_type, previous.default)
+      end
+    end
+
+    private def references(type, name)
+      @nodes.values.select { |entry| entry.type == type && (entry.inputs["name"]?.try(&.as_s?) || entry.id) == name }
     end
 
     private def parse_json(source : String) : JSON::Any

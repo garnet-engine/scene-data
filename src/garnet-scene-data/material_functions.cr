@@ -20,6 +20,7 @@ module Garnet::SceneData::MaterialGraphCompiler
       fn = @functions[path]? || raise Error.new("Missing material function #{path}", path: call.id)
       raise Error.new("Expanded material exceeds 4096 nodes", path: call.id) if graph.nodes.size + fn.nodes.size > 4096
       inputs = graph.edges.select(&.to_node.==(call.id)).to_h { |edge| {edge.to_port, {edge.from_node, edge.from_port}} }
+      check_arguments(fn, call, inputs)
       outputs = graph.edges.select(&.from_node.==(call.id))
       graph.edges.reject!(&.touches?(call.id))
       graph.nodes.delete(call.id)
@@ -36,6 +37,24 @@ module Garnet::SceneData::MaterialGraphCompiler
         child = graph.nodes[id]
         inline(graph, child, stack + [path]) if child.type == "function_call"
       end
+    end
+
+    private def check_arguments(fn, call, inputs)
+      names = Set(String).new
+      fn.inputs.each_with_index do |port, index|
+        key = "in_#{index}"
+        names << key
+        next if inputs.has_key?(key)
+        if value = call.inputs[key]?
+          port.check_value(value)
+        end
+      end
+      (inputs.keys + call.inputs.keys).each do |key|
+        next if names.includes?(key) || !key.starts_with?("in_")
+        raise Error.new("Unknown input #{key} on #{fn.name}", path: call.id)
+      end
+    rescue error : Error
+      raise Error.new(error.message || "Invalid function input", path: call.id)
     end
 
     private def wire(graph, fn, call, remap, inputs, outputs)
