@@ -163,6 +163,107 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "checks inherited instances without graph sources and reports incompatible prefab additions" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      registry = factory.call(project)
+      database = project.database(registry)
+      database.scan
+      database.entries.select(&.kind.in?("material_graph", "shader")).each do |entry|
+        path = project.local_asset_path(entry.path)
+        File.delete(path + Garnet::Content::AssetDatabase::SIDECAR)
+        File.delete(path)
+      end
+      database.scan
+      child = project.local_asset_path("materials/wood_dark.material.json")
+      saved = File.read(child)
+      File.write(child, saved.sub("mat.wood", "mat.missing"))
+      error = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(database) }
+      error.domain_code.should eq("invalid_instance")
+      error.message.to_s.should contain("mat.missing")
+      File.write(child, saved)
+      project.validate_material_bakes(database)
+      path = project.local_asset_path("level.json")
+      File.write(path, <<-JSON)
+        {"version":1,"root":{"id":"level","children":[{"id":"hut","instance":"prefab",
+          "added_components":[{"node":"lamp","type":"garnet.material2d","version":1,"values":{"material":"mat.wood_dark"}}]}]}}
+        JSON
+      error = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(database) }
+      error.path.should eq("level.json")
+      error.message.to_s.should contain("lamp")
+      error.domain_code.should eq("missing_canvas")
+    end
+  end
+
+  it "checks packaged material dependencies in isolation from the open project" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      bundle = File.join(root, "shipping")
+      Dir.mkdir_p(bundle)
+      manifest = File.join(bundle, "manifest.json")
+      assets = [
+        Garnet::Content::Asset.new("stage", "stage.json", kind: "scene"),
+        Garnet::Content::Asset.new("mat.wood_dark", "dark.json", kind: "material"),
+      ]
+      File.write(File.join(bundle, "stage.json"), <<-JSON)
+        {"version":1,"root":{"id":"door","components":[{"type":"garnet.material3d","version":1,"values":{"slots":["mat.wood_dark"]}}]}}
+        JSON
+      File.write(File.join(bundle, "dark.json"), %({"version":1,"schema":"garnet.material_asset","schema_version":1,"value":{"base":"mat.wood"}}))
+      check = ->(expected : String?) do
+        File.write(manifest, Garnet::Content::Manifest.new(assets).to_json)
+        output, error = IO::Memory.new, IO::Memory.new
+        status = Garnet::Editor::Headless.run(["validate", "--materials-manifest", "shipping/manifest.json"], root, factory, output, error)
+        if expected
+          status.should eq(1)
+          JSON.parse(error.to_s)["domain_code"].as_s.should eq(expected)
+        else
+          status.should eq(0)
+          JSON.parse(output.to_s)["status"].as_s.should eq("valid")
+        end
+      end
+      check.call("invalid_instance")
+      assets << Garnet::Content::Asset.new("mat.wood", "wood.json", kind: "material")
+      File.write(File.join(bundle, "wood.json"), %({"version":1,"schema":"garnet.material_asset","schema_version":1,"value":{"texture":"grain"}}))
+      check.call("invalid_instance")
+      assets << Garnet::Content::Asset.new("grain", "grain.png", kind: "texture")
+      check.call("missing_dependency")
+      File.write(File.join(bundle, "grain.png"), "packed")
+      check.call(nil)
+      File.write(File.join(bundle, "stage.json"), File.read(File.join(bundle, "stage.json")).sub("mat.wood_dark", "mat.lost"))
+      check.call("missing_material")
+    end
+  end
+
+  it "requires packaged program identity and rejects stale or ambiguous bakes" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      registry = factory.call(project)
+      database = project.database(registry)
+      program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
+      saved = Garnet::SceneData::MaterialProgram.dump("leaf", program, defaults, source_key: "current")
+      File.write(project.local_asset_path("leaf.matprog.json"), saved)
+      database.scan
+      manifest = File.join(root, "bundle.json")
+      File.write(File.join(root, "instance.json"), %({"version":1,"schema":"garnet.material_asset.leaf","value":{}}))
+      assets = [Garnet::Content::Asset.new("leaf_instance", "instance.json", kind: "material")]
+      validate = -> do
+        File.write(manifest, Garnet::Content::Manifest.new(assets).to_json)
+        project.validate_material_bakes(database, registry, manifest: manifest)
+      end
+      error = expect_raises(Garnet::SceneData::Error) { validate.call }
+      error.domain_code.should eq("missing_program")
+      assets << Garnet::Content::Asset.new("program", "leaf.json", kind: "material_program")
+      File.write(File.join(root, "leaf.json"), saved.sub("current", "previous"))
+      error = expect_raises(Garnet::SceneData::Error) { validate.call }
+      error.domain_code.should eq("stale_package")
+      File.write(File.join(root, "leaf.json"), saved)
+      validate.call
+      assets << Garnet::Content::Asset.new("second", "duplicate.json", kind: "material_program")
+      File.write(File.join(root, "duplicate.json"), saved)
+      error = expect_raises(Garnet::SceneData::Error) { validate.call }
+      error.domain_code.should eq("duplicate_program")
+    end
+  end
+
   it "checks the saved shader before a headless build and permits unused drafts" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

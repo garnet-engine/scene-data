@@ -39,22 +39,33 @@ module Garnet::SceneData
     def dependencies(source : Content::Source, settings : JSON::Any) : Array(String)
       found = [] of String
       document = JSON.parse(source.open(&.gets_to_end))
-      document["root"]?.try { |root| node(root, found) }
+      if root = document["root"]?
+        SceneImporter.each_component(root, found) do |_, entry, override|
+          component(entry[override ? "component" : "type"]?.try(&.as_s?), entry["version"]?.try(&.as_i?), entry["values"]?, found, override)
+        end
+      end
       found.uniq
     rescue JSON::ParseException
       [] of String
     end
 
-    private def node(value : JSON::Any, found : Array(String)) : Nil
+    # Walk authored changes without expanding prefabs or constructing a world.
+    # The prefab itself is visited separately as a tracked scene.
+    def self.each_component(value : JSON::Any, instances : Array(String)? = nil, &visit : String, JSON::Any, Bool -> Nil) : Nil
       data = value.as_h? || return
-      data["instance"]?.try(&.as_s?).try { |asset| found << asset }
-      data["components"]?.try(&.as_a?).try &.each do |entry|
-        component(entry["type"]?.try(&.as_s?), entry["version"]?.try(&.as_i?), entry["values"]?, found, false)
+      data["instance"]?.try(&.as_s?).try { |asset| instances.try &.<<(asset) }
+      owner = data["id"]?.try(&.as_s?) || "root"
+      {"components", "overrides", "added_components"}.each do |key|
+        data[key]?.try(&.as_a?).try &.each do |entry|
+          next unless entry.as_h?
+          target = entry["node"]?.try(&.as_s?)
+          visit.call(target ? "#{owner}/#{target}" : owner, entry, key == "overrides")
+        end
       end
-      data["overrides"]?.try(&.as_a?).try &.each do |entry|
-        component(entry["component"]?.try(&.as_s?), entry["version"]?.try(&.as_i?), entry["values"]?, found, true)
+      data["children"]?.try(&.as_a?).try &.each { |child| each_component(child, instances, &visit) }
+      data["added_nodes"]?.try(&.as_h?).try &.each_value do |children|
+        children.as_a?.try &.each { |child| each_component(child, instances, &visit) }
       end
-      data["children"]?.try(&.as_a?).try &.each { |child| node(child, found) }
     end
 
     private def component(type : String?, version : Int32?, values : JSON::Any?, found : Array(String), override : Bool) : Nil
