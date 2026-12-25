@@ -339,7 +339,8 @@ module Garnet::SceneData
         NodeSpec.new("static_switch", "Static Switch", "Constants & Parameters",
           inputs: [inp("true_val", "Vec4", "True"), inp("false_val", "Vec4", "False")],
           outputs: [out("out", "Vec4", "Out")],
-          defaults: {"keyword" => j("USE_FEATURE"), "default" => j(false)},
+          defaults: {"keyword" => j("USE_FEATURE"), "default" => j(false),
+                     "true_val" => jv(0.0, 0.0, 0.0, 1.0), "false_val" => jv(0.0, 0.0, 0.0, 1.0)},
           keywords: %w[keyword variant branch toggle], alu_cost: 0),
       ]
     end
@@ -554,7 +555,8 @@ module Garnet::SceneData
         NodeSpec.new("quality_branch", "Quality Branch", "Scene & Geometry",
           [inp("high", "Vec4", "High"), inp("low", "Vec4", "Low")],
           [out("out", "Vec4", "Out")],
-          defaults: {"tier" => j("high")}, keywords: %w[lod platform quality tier], alu_cost: 1),
+          defaults: {"tier" => j("high"), "high" => jv(0.0, 0.0, 0.0, 1.0), "low" => jv(0.0, 0.0, 0.0, 1.0)},
+          keywords: %w[lod platform quality tier], alu_cost: 0),
       ]
     end
 
