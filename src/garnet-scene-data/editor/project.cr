@@ -212,28 +212,71 @@ module Garnet::Editor
           raise ImportFailure.new("Could not load #{entry.reference}: #{error.message}", entry, cause: error)
         end
       end
+      functions = material_functions(database)
+      material_sources(database).each do |entry|
+        compiled = analyze_material_source(entry, functions)
+        label = entry.kind == SceneData::ShaderDocument::KIND ? "Shader Material" : "Material"
+        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
+          label: "#{entry.reference} #{label}")
+      rescue SceneData::Error | IO::Error
+      end
+    end
+
+    private def material_sources(database)
+      database.entries(SceneData::MaterialGraphDocument::KIND) + database.entries(SceneData::ShaderDocument::KIND)
+    end
+
+    private def material_functions(database)
       functions = {} of String => SceneData::MaterialFunctionDocument
       database.entries(SceneData::MaterialFunctionDocument::KIND).each do |entry|
-        doc = SceneData::MaterialFunctionDocument.new(File.read(File.join(asset_root, entry.path)))
+        doc = SceneData::MaterialFunctionDocument.new(File.read(local_asset_path(entry.path)))
         functions[entry.path] = functions[entry.reference] = doc
       rescue SceneData::Error | IO::Error
+        # The graph compiler diagnoses missing functions at their call sites.
       end
-      database.entries(SceneData::MaterialGraphDocument::KIND).each do |entry|
-        path = File.join(asset_root, entry.path)
-        next unless File.file?(path)
-        doc = SceneData::MaterialGraphDocument.new(File.read(path))
-        compiled = SceneData::MaterialGraphCompiler.compile(doc, id: entry.reference, functions: functions)
-        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
-          label: "#{entry.reference} Material")
-      rescue SceneData::Error | IO::Error
+      functions
+    end
+
+    private def analyze_material_source(entry, functions)
+      source = File.read(local_asset_path(entry.path))
+      if entry.kind == SceneData::ShaderDocument::KIND
+        shader = SceneData::ShaderDocument.new(source)
+        SceneData::MaterialGraphCompiler.compile_slang(shader.source, id: entry.reference, domain: shader.domain)
+      else
+        graph = SceneData::MaterialGraphDocument.new(source)
+        SceneData::MaterialGraphCompiler.compile(graph, id: entry.reference, functions: functions)
       end
-      database.entries(SceneData::ShaderDocument::KIND).each do |entry|
-        path = File.join(asset_root, entry.path)
-        next unless File.file?(path)
-        compiled = SceneData::MaterialGraphCompiler.compile_slang(File.read(path), id: entry.reference)
-        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
-          label: "#{entry.reference} Shader Material")
-      rescue SceneData::Error | IO::Error
+    end
+
+    # Check saved sources, never the live preview registry. An unused draft
+    # needs no bake. A standalone compiled program needs no source checkout.
+    def validate_material_bakes(database : Content::AssetDatabase) : Nil
+      sources = material_sources(database)
+      return if sources.empty?
+      programs = SceneData::Registry.new
+      database.entries(SceneData::MaterialProgram::KIND).each do |entry|
+        SceneData::MaterialProgram.load(File.read(local_asset_path(entry.path)), programs)
+      rescue error : ArgumentError | JSON::Error | TypeCastError | KeyError | IO::Error
+        raise ImportFailure.new("Could not load #{entry.reference}: #{error.message}", entry, cause: error)
+      end
+      schemas = database.entries(SceneData::MaterialAssets::KIND).map do |entry|
+        SceneData::DataEnvelope.parse(File.read(local_asset_path(entry.path))).schema
+      end.to_set
+      functions = material_functions(database)
+      sources.each do |entry|
+        id = entry.reference
+        if programs.material_bakes.has_key?(id)
+          result = analyze_material_source(entry, functions)
+          next if result.ok? && programs.material_bakes[id] == SceneData::MaterialProgram.source_key(result)
+          reason = "out of date"
+          code = "stale_bake"
+        else
+          next unless schemas.includes?(SceneData::MaterialAssets::PREFIX + id)
+          reason = "missing"
+          code = "missing_bake"
+        end
+        raise SceneData::Error.new("The game shader for #{id} is #{reason}. Open #{entry.path} in Materials & Shaders and choose Bake for game.",
+          code: "invalid_value", domain: SceneData::MaterialProgram::KIND, domain_code: code, path: entry.path)
       end
     end
 

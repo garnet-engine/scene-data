@@ -151,6 +151,26 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
     end
   end
 
+  it "changes exposed defaults without dropping parameter metadata and restores them on undo" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"noise_value","id":"n","position":[20,50],"inputs":{"scale":1.0}},
+        {"op":"expose_parameter","node":"n","port":"scale","name":"scale_amount","default":2.0,"range":[0.5,8.0],"group":"Noise"}
+      ]
+      JSON
+    before = SD::MaterialGraphCompiler.compile(graph)
+    graph.nodes["n"].inputs["scale"].as_f.should eq(2.0)
+    graph.apply_json(JSON.parse(%([{"op":"set_input","node":"n","port":"scale","value":5.0}])).as_a)
+    after = SD::MaterialGraphCompiler.compile(graph)
+    after.uniforms.first.default.as_f.should eq(5.0)
+    after.uniforms.first.group.should eq("Noise")
+    after.uniforms.first.maximum.should eq(8.0)
+    SD::MaterialProgram.source_key(after).should_not eq(SD::MaterialProgram.source_key(before))
+    graph.undo.should be_true
+    SD::MaterialProgram.source_key(SD::MaterialGraphCompiler.compile(graph)).should eq(SD::MaterialProgram.source_key(before))
+  end
+
   it "supports all invertible MaterialGraphDocument operations with undo/redo, cycle & type checks" do
     doc = SD::MaterialGraphDocument.blank("surface")
     doc.nodes.has_key?("out").should be_true
@@ -418,6 +438,14 @@ describe SD::MaterialGraphCompiler::Expansion do
     result.ok?.should be_true
     result.slang.should contain("n_sample__level_value")
     graph.to_json.should eq(serialized)
+    key = SD::MaterialProgram.source_key(result)
+    graph.apply_json(JSON.parse(%([{"op":"move_nodes","nodes":["sample"],"delta":[23,17]}])).as_a)
+    moved = SD::MaterialGraphCompiler.compile(graph, functions: {"finish.matfn.json" => fn})
+    SD::MaterialProgram.source_key(moved).should eq(key)
+    changed = SD::MaterialFunctionDocument.new(fn.to_json.sub("0.35", "0.85"))
+    rebuilt = SD::MaterialGraphCompiler.compile(graph, functions: {"finish.matfn.json" => changed})
+    rebuilt.ok?.should be_true
+    SD::MaterialProgram.source_key(rebuilt).should_not eq(key)
     missing = SD::MaterialGraphCompiler.compile(graph)
     missing.ok?.should be_false
     missing.diagnostics.first.node_id.should eq("sample")

@@ -1,4 +1,5 @@
 require "base64"
+require "digest/sha256"
 require "./material_assets"
 
 module Garnet::SceneData
@@ -12,11 +13,19 @@ module Garnet::SceneData
       metal_ios : String, metal_function : String, glsl : String, essl : String, hlsl : String
     private record Block, bytes : Bytes
 
-    def self.dump(id : String, program : G::Fragment3D, defaults : G::ShaderParameters?, textures = [] of MaterialGraphCompiler::ReflectedTexture) : String
+    # Hash the expanded compiler inputs, including instance defaults that
+    # may never appear in Slang. Node positions and driver results are irrelevant.
+    def self.source_key(result : MaterialGraphCompiler::CompileResult) : String
+      source = result.slang.gsub("\r\n", "\n").rstrip
+      Digest::SHA256.hexdigest({result.id, result.domain, result.entry_point, source, result.uniforms, result.textures}.to_json)
+    end
+
+    def self.dump(id : String, program : G::Fragment3D, defaults : G::ShaderParameters?, textures = [] of MaterialGraphCompiler::ReflectedTexture,
+                  *, source_key : String? = nil) : String
       fields = program.parameter_fields.map do |field|
         {name: field.name, type: field.type, offset: field.offset, count: field.count, attributes: field.attributes}
       end
-      {version: 1, id: id, name: program.name, spirv: Base64.strict_encode(program.spirv),
+      {version: 1, id: id, source_key: source_key, name: program.name, spirv: Base64.strict_encode(program.spirv),
        metal: program.metal, metal_ios: program.metal_ios, metal_function: program.metal_function,
        glsl: program.glsl, essl: program.essl, hlsl: program.hlsl, size: program.parameter_size,
        textures: textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}.to_json
@@ -55,8 +64,15 @@ module Garnet::SceneData
       MaterialAssets.register_graph_schema(registry, id, params + textures.map(&.to_field))
       registry.material_samplers[schema] = textures
       registry.material_programs[schema] = {program, defaults}
+      registry.material_bakes[id] = data["source_key"]?.try(&.as_s?)
       schema
     end
+  end
+
+  class Registry
+    # The last disk bake is separate from the last successful live preview.
+    # Older compiler-free programs can still be loaded without a source key.
+    getter material_bakes = {} of String => String?
   end
 
   class MaterialProgramImporter < Content::Importer
