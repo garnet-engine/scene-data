@@ -475,6 +475,27 @@ describe "Materials & Shaders Workbench Mode" do
         frame.call
         canvas.graph.node?(id).should be_nil
         canvas.selection.nodes.should be_empty
+
+        click.call("materials-add-node:static_switch")
+        switch = canvas.selection.nodes.first
+        click.call("materials-branch:#{switch}:true_val")
+        document = graph.as(Garnet::SceneData::MaterialGraphDocument)
+        document.switches.first.default.should be_true
+        mode.history(true)
+        document.switches.first.default.should be_false
+        mode.history(false)
+        document.switches.first.default.should be_true
+        field = frame.call.accessibility.find! { |item| item.test_id == "materials-variant-budget" }.entity
+        field[Garnet::UI::Editable].field.buffer.replace_all("8")
+        click.call("materials-variant-budget")
+        document.settings.variant_budget.should eq(8)
+        mode.palette_query = "quality"
+        click.call("materials-add-node:quality_branch")
+        quality = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first
+        click.call("materials-branch:#{quality}:low")
+        document.nodes[quality].branch_port.should eq("low")
+        click.call("materials-branch:#{quality}:high")
+        document.nodes[quality].branch_port.should eq("high")
       ensure
         router.close
         editor.close

@@ -137,6 +137,33 @@
       world.try &.close
     end
 
+    def self.check_switch(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_static_switch","id":"wet","keyword":"USE_WET","default":true},
+          {"op":"set_input","node":"wet","port":"true_val","value":[1,0,0,1]},
+          {"op":"set_input","node":"wet","port":"false_val","value":[0,1,0,1]},
+          {"op":"connect","from":["wet","out"],"to":["out","color"]}
+        ]
+        JSON
+      [true, false].each do |enabled|
+        doc.apply_json([JSON.parse({op: "set_input", node: "wet", port: "default", value: enabled}.to_json)])
+        result = SD::MaterialGraphCompiler.compile(doc, id: "wet_#{enabled}")
+        live = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        player = SD::Registry.new
+        schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+        material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
+        expected = enabled ? [255, 0, 0] : [0, 255, 0]
+        thumbnail = SD::MaterialGraphPreview.render_node(doc, "wet", size: 1)
+        Array(Int32).new(3) { |i| thumbnail.pixels[i].to_i }.should eq(expected)
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
+      end
+    end
+
     def self.sample(renderer, material)
       matrix = Garnet::Math::Mat4
       transform = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(2_f32, 2_f32, 1_f32)
@@ -181,6 +208,7 @@
           begin
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_aux(gl, metal)
+            MaterialPixelSpec.check_switch(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure
             metal.close

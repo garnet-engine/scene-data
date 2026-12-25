@@ -431,6 +431,59 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     expect_raises(ArgumentError, /No canvas program/) { SD::MaterialAssets.canvas_pass(registry, schema, values) }
   end
 
+  it "bakes the saved branch and skips inactive inputs without losing shared dependencies" do
+    doc = SD::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_sample","id":"foam","inputs":{"texture":"foam.png"}},
+        {"op":"add_node","type":"world_pos","id":"world"},
+        {"op":"add_node","type":"quality_branch","id":"quality"},
+        {"op":"connect","from":["world","xyz"],"to":["quality","high"]},
+        {"op":"connect","from":["foam","rgba"],"to":["quality","low"]},
+        {"op":"add_static_switch","id":"wet","keyword":"WET","group":"Water"},
+        {"op":"connect","from":["quality","out"],"to":["wet","true_val"]},
+        {"op":"connect","from":["wet","out"],"to":["out","color"]}
+      ]
+      JSON
+    off = SD::MaterialGraphCompiler.compile(doc)
+    off.ok?.should be_true
+    off.canvas_slang.should_not be_nil
+    off.textures.should be_empty
+    off.stats.texture_samples.should eq(0)
+    off.node_lines.keys.sort!.should eq(%w[out wet])
+    off.slang.should_not contain("#ifdef WET")
+
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"set_input","node":"wet","port":"default","value":true},
+        {"op":"set_input","node":"wet","port":"keyword","value":"wet_foam"}
+      ]
+      JSON
+    saved = SD::MaterialGraphDocument.new(doc.to_json)
+    switch = saved.switches.first
+    {switch.keyword, switch.default, switch.group}.should eq({"WET_FOAM", true, "Water"})
+    high = SD::MaterialGraphCompiler.compile(saved)
+    high.canvas_slang.should be_nil
+    high.node_lines.keys.should contain("world")
+    high.textures.should be_empty
+    saved.apply_json([JSON.parse(%({"op":"set_input","node":"quality","port":"tier","value":"low"}))])
+    low = SD::MaterialGraphCompiler.compile(saved)
+    low.canvas_slang.should_not be_nil
+    low.stats.texture_samples.should eq(1)
+    low.textures.size.should eq(1)
+    low.node_lines.keys.should_not contain("world")
+
+    saved.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"connect","from":["foam","a"],"to":["out","alpha"]},
+        {"op":"set_input","node":"wet","port":"default","value":false}
+      ]
+      JSON
+    shared = SD::MaterialGraphCompiler.compile(saved)
+    shared.stats.texture_samples.should eq(1)
+    shared.node_lines.keys.sort!.should eq(%w[foam out wet])
+  end
+
   it "deterministically compiles MaterialGraphDocument to Slang with reflection, stats, and 4 backends" do
     doc = SD::MaterialGraphDocument.blank("surface")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

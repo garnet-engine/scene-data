@@ -404,6 +404,21 @@ so compute kernels and includes stay out of the material library.
 Use the mesh shader interface
 in `garnet.lighting` and binding 9 for the parameter block.
 
+Select a **Static Switch** and choose **Off** or **On** to bake its False or
+True input. A **Quality Branch** offers **Low** and **High**. Connect either
+input or enter its four channel values directly. The node thumbnail, generated
+shader and packaged player use the same saved choice. Each node selects its
+own input. A build bakes one configuration, so changing it requires a rebuild.
+These choices do not change automatically with the player's device.
+
+The compiler checks both sides for graph errors. Work used only by the
+inactive side drops out of the shader, sample estimates and inline texture
+bindings. Shared nodes and exposed instance parameters remain available.
+**Graph Settings** shows the number of possible static switch combinations
+and the **Budget** when switches are present. Enter a positive limit and
+press Enter. An over-budget graph needs fewer switches or a higher limit
+before it can build.
+
 The editor analyzes edits immediately. When the engine's shader compiler
 is installed, it builds after a short idle interval. **Compile** requests
 a build immediately. To install the compiler, run

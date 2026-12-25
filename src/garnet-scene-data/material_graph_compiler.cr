@@ -241,8 +241,8 @@ module Garnet::SceneData
 
       def run : CompileResult
         check_graph_validity
-        order = topological_order
-        collect_reflection
+        order = selected_order(topological_order)
+        collect_reflection(order)
         alu, tex_samples = compute_costs(order)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
         stats = ShaderStats.new(alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget)
@@ -348,7 +348,28 @@ module Garnet::SceneData
         order
       end
 
-      private def collect_reflection : Nil
+      # Validate the entire graph first. Walk back from all sinks so detached
+      # test chains remain inspectable and shared inputs survive if any active
+      # consumer still needs them.
+      private def selected_order(order : Array(String)) : Array(String)
+        return order if @diagnostics.any?(&.error?) || !@doc.nodes.each_value.any?(&.branch_port)
+        outgoing = @doc.edges.group_by(&.from_node)
+        active = Set(String).new
+        order.reverse_each do |id|
+          if edges = outgoing[id]?
+            needed = edges.any? do |edge|
+              port = @doc.nodes[edge.to_node].branch_port
+              active.includes?(edge.to_node) && (!port || edge.to_port == port)
+            end
+            next unless needed
+          end
+          active << id
+        end
+        order.select { |id| active.includes?(id) }
+      end
+
+      private def collect_reflection(order : Array(String)) : Nil
+        # Exposed inputs are part of the instance schema even when unused.
         offset = 0
         tex_binding = 0
         @doc.parameters.sort_by(&.binding).each do |param|
@@ -368,13 +389,13 @@ module Garnet::SceneData
             offset += sz
           end
         end
-        collect_inline_textures(tex_binding)
-        assign_samplers
+        collect_inline_textures(tex_binding, order)
+        assign_samplers(order.to_set)
       end
 
-      private def collect_inline_textures(next_binding : Int32) : Nil
+      private def collect_inline_textures(next_binding : Int32, order : Array(String)) : Nil
         binding = next_binding
-        @doc.nodes.keys.sort!.each do |nid|
+        order.sort.each do |nid|
           node = @doc.nodes[nid]
           next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "texture_param")
           next if @tex_by_node.has_key?(nid)
@@ -527,12 +548,12 @@ module Garnet::SceneData
 
       # Mesh programs share the standard five texture slots on every backend.
       # Keep color maps in sRGB slots and data maps in linear slots.
-      private def assign_samplers : Nil
+      private def assign_samplers(active : Set(String)) : Nil
         color = [0, 6]
         linear = [4, 3, 5]
         @textures.map! do |tex|
           node = @tex_by_node.key_for(tex.name)
-          normal = @doc.nodes[node].type == "normal_sample" || @doc.edges.any? { |edge| edge.from_node == node && @doc.nodes[edge.to_node].type == "normal_sample" }
+          normal = @doc.nodes[node].type == "normal_sample" || @doc.edges.any? { |edge| edge.from_node == node && active.includes?(edge.to_node) && @doc.nodes[edge.to_node].type == "normal_sample" }
           slot = normal ? linear.shift? : color.shift?
           if slot
             @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
@@ -602,6 +623,10 @@ module Garnet::SceneData
           lines << custom.gsub("$id", v)
           return
         end
+        if port = node.branch_port
+          lines << "float4 #{v}_out = #{inp_expr(node, port, "Vec4")};"
+          return
+        end
         emit_constant_node(node, v, lines) ||
           emit_math_node(node, v, lines) ||
           emit_vector_node(node, v, lines) ||
@@ -623,13 +648,6 @@ module Garnet::SceneData
           lines << "float #{v}_a = #{v}_rgba.a;"
         when "texture_param"
           lines << "// texture parameter #{node.id}"
-        when "static_switch"
-          kw = (node.inputs["keyword"]?.try(&.as_s?) || "USE_FEATURE").upcase
-          lines << "#ifdef #{kw}"
-          lines << "float4 #{v}_out = #{inp_expr(node, "true_val", "Vec4")};"
-          lines << "#else"
-          lines << "float4 #{v}_out = #{inp_expr(node, "false_val", "Vec4")};"
-          lines << "#endif"
         else
           return false
         end
@@ -850,9 +868,6 @@ module Garnet::SceneData
         when "scene_color"
           sample = @canvas ? "mg_image" : "base.Sample"
           lines << "float3 #{v}_rgb = #{sample}(#{uv_expr(node)}).rgb;"
-        when "quality_branch"
-          tier = node.inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high"
-          lines << "float4 #{v}_out = #{inp_expr(node, tier, "Vec4")};"
         else return false
         end
         true

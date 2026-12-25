@@ -101,6 +101,14 @@ module Garnet::SceneData
       @inputs = inputs.dup
     end
 
+    # Both the thumbnail evaluator and the shader scheduler use this choice.
+    def branch_port : String?
+      case @type
+      when "static_switch"  then @inputs["default"]?.try(&.as_bool?) ? "true_val" : "false_val"
+      when "quality_branch" then @inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high"
+      end
+    end
+
     def to_json(json : JSON::Builder) : Nil
       json.object do
         json.field "id", @id
@@ -517,6 +525,7 @@ module Garnet::SceneData
       before = tree
       begin
         operations.each { |item| apply_one(item) }
+        refresh_switches
         validate_annotations
         validate
       rescue error
@@ -538,6 +547,20 @@ module Garnet::SceneData
       end
       validate_parameter_names
       @switches = parse_switches(obj["switches"]?)
+      refresh_switches
+    end
+
+    # The palette, paste and dedicated switch operation all create the same
+    # node. Keep the serialized index in step with edits and older documents.
+    private def refresh_switches : Nil
+      previous = @switches.to_h { |entry| {entry.id, entry} }
+      @switches = @nodes.values.compact_map do |node|
+        next unless node.type == "static_switch"
+        entry = previous[node.id]?
+        keyword = node.inputs["keyword"]?.try(&.as_s?) || "USE_FEATURE"
+        StaticSwitchSpec.new(node.id, keyword.upcase, node.branch_port == "true_val",
+          node.title || entry.try(&.label), entry.try(&.group) || "Variants")
+      end
     end
 
     private def restore_settings(raw : JSON::Any?) : Nil

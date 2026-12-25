@@ -138,13 +138,14 @@ module Garnet::SceneData
       end
 
       private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+        if branch = node.branch_port
+          return eval_input(node, branch, u, v, depth)
+        end
         case node.type
         when "float", "vec2", "vec3", "vec4", "bool" then json_to_sample(node.inputs["value"]?)
         when "color"
           sample = json_to_sample(node.inputs["value"]?, [1.0, 1.0, 1.0, 1.0])
           port == "a" ? vec(sample[3]) : sample
-        when "static_switch"
-          eval_input(node, (node.inputs["default"]?.try(&.as_bool?) || false) ? "true_val" : "false_val", u, v, depth)
         when "texture_param" then checker_sample(u, v, 4.0, 4.0)
         else                      eval_fn_node(node, port, u, v, depth)
         end
@@ -359,7 +360,6 @@ module Garnet::SceneData
         when "fresnel"                 then eval_fresnel(node, u, v, depth)
         when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
         when "facing"                  then vec(1.0)
-        when "quality_branch"          then eval_input(node, node.inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high", u, v, depth)
         end
       end
 

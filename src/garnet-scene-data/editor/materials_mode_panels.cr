@@ -616,9 +616,30 @@ module Garnet::Editor
       end
       inspector << flags_row
 
+      inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
       add_backend_badges(inspector, compiled)
       add_exposed_params_section(inspector, doc)
       add_selected_node_section(inspector, doc)
+    end
+
+    private def variant_budget_row(stats) : Entity
+      row = make_row(wrap: true)
+      row << make_label("#{stats.variant_count} variants · Budget", size: 11_f32)
+      submit = ->(text : String) do
+        budget = text.strip.to_i?
+        if !budget || budget < 1
+          context.report(D::Error.new("Variant budget must be a positive integer", code: "out_of_range", path: "variant_budget"))
+        elsif budget != stats.variant_budget
+          op = JSON.parse({op: "set_domain", variant_budget: budget}.to_json)
+          apply_graph_ops([op], "Set variant budget")
+        end
+        nil
+      end
+      field, input = AnimationInspector.text_input(context.font, stats.variant_budget.to_s,
+        grow: 1_f32, name: "Variant budget", test_id: "materials-variant-budget", &submit)
+      input << U::SubmitOnEnter.new { submit.call(field.buffer.text) }
+      row << input
+      row
     end
 
     private def add_backend_badges(panel : Entity, compiled : D::MaterialGraphCompiler::CompileResult) : Nil
@@ -659,13 +680,41 @@ module Garnet::Editor
       keys
     end
 
+    private def branch_picker(node, port, choices) : Entity
+      row = make_row(wrap: true)
+      row << make_label("Bake", size: 11_f32)
+      choices.each do |label, branch, value|
+        selected = node.branch_port == branch
+        row << make_small_button(label, marked: selected, test_id: "materials-branch:#{node.id}:#{branch}") do
+          unless selected
+            op = JSON.parse({op: "set_input", node: node.id, port: port, value: value}.to_json)
+            apply_graph_ops([op], "Set #{node.id} to #{label}")
+          end
+        end
+      end
+      row
+    end
+
+    private def inspector_ports(panel, doc, node, spec)
+      ports = editable_ports(doc, node, spec)
+      case node.type
+      when "static_switch"
+        ports.delete("default")
+        panel << branch_picker(node, "default", [{"Off", "false_val", false}, {"On", "true_val", true}])
+      when "quality_branch"
+        ports.delete("tier")
+        panel << branch_picker(node, "tier", [{"Low", "low", "low"}, {"High", "high", "high"}])
+      end
+      ports
+    end
+
     private def add_selected_node_section(panel : Entity, doc : D::MaterialGraphDocument | D::MaterialFunctionDocument) : Nil
       nid = @selected_node_id || return
       node = doc.nodes[nid]? || return
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
-      editable_ports(doc, node, spec).each do |port|
+      inspector_ports(panel, doc, node, spec).each do |port|
         param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
         val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
         add_input_label(panel, doc, node, spec, port, param, val)
