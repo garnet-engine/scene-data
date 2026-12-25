@@ -6,6 +6,17 @@ private alias SD = Garnet::SceneData
 private alias G = Garnet::Graphics
 
 describe "PBR Standard Material Schema and Multi-Shape Previews" do
+  it "marks canvas shaders animated only when the output reads time" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    SD::MaterialGraphCompiler.compile(graph).canvas_animated?.should be_false
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","id":"clock","type":"time"},
+      {"op":"connect","from":["clock","time"],"to":["out","alpha"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.canvas_animated?.should be_true
+  end
+
   it "keeps legacy .material.json backward compatible while exposing full PhysicalMaterial3D PBR fields" do
     registry = SD::Registry.new
     SD::Standard3D.register(registry)

@@ -3,6 +3,57 @@ require "file_utils"
 require "../src/garnet-scene-data/runtime"
 
 describe Garnet::SceneData::LoaderPlugin do
+  it "loads a baked canvas material and its inherited instance from the packaged catalog" do
+    root = File.join(Dir.tempdir, "garnet-canvas-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(root)
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::Standard2D.register(registry)
+    Garnet::SceneData::MaterialAssets.register(registry)
+    program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
+    canvas = Garnet::Graphics::Fragment2D.custom("leafCanvas", spirv: program.spirv, parameter_size: program.parameter_size + 16)
+    packed = Garnet::SceneData::MaterialProgram.dump("leaf", program, defaults, canvas: canvas)
+    File.write(File.join(root, "leaf.matprog.json"), packed)
+    File.write(File.join(root, "parent.json"), %({"version":1,"schema":"garnet.material_asset.leaf","schema_version":1,"value":{"tint":[1,0.25,0,1]}}))
+    File.write(File.join(root, "child.json"), %({"version":1,"schema":"garnet.material_asset.leaf","schema_version":1,"value":{"base":"parent","alpha":"additive"}}))
+    File.write(File.join(root, "scene.json"), <<-JSON)
+      {"version":1,"root":{"id":"group","components":[
+        {"type":"garnet.post_process2d","version":1,"values":{"material":"parent"}}],
+        "children":[{"id":"leaf","components":[
+          {"type":"garnet.sprite2d","version":1,"values":{"width":8,"height":8}},
+          {"type":"garnet.material2d","version":1,"values":{"material":"child"}}]}]}}
+      JSON
+    manifest = Garnet::Content::Manifest.new([
+      Garnet::Content::Asset.new("stage", "scene.json", kind: "scene"),
+      Garnet::Content::Asset.new("program", "leaf.matprog.json", kind: "material_program"),
+      Garnet::Content::Asset.new("parent", "parent.json", kind: "material"),
+      Garnet::Content::Asset.new("child", "child.json", kind: "material"),
+    ])
+    world = Garnet::World.new
+    world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, manifest))
+    manager = Garnet::SceneData::SceneManager.new(world, registry)
+    instance = manager.load("stage")
+    scene = Garnet::Scene.new
+    library = world.resource(Garnet::Scene::MaterialLibrary2D)
+    library.advance(0.75)
+    effect = scene.extract(instance.root)[0].as(Garnet::Graphics::EffectsOp)
+    effect.chain.effects.first.should be((library["parent"]? || fail "Missing parent").pass)
+    effect.content[0].as(Garnet::Graphics::PrimitiveOp).primitive.each_draw do |draw|
+      draw.material.tint.should eq(Garnet::Color.new(1, 0.25, 0, 1))
+      draw.blend.additive?.should be_true
+      pass = draw.material.effect.as(Garnet::Graphics::CanvasShaderPass)
+      pass.fragment.name.should eq("leafCanvas")
+      IO::ByteFormat::SystemEndian.decode(Float32, pass.parameter_bytes[-16, 4]).should eq(0.75_f32)
+    end
+    # Removing the last asset also removes its animated sampler.
+    sources = {} of String => String
+    Garnet::SceneData::MaterialAssets.publish(registry, sources, world.resource(Garnet::Scene::MaterialLibrary3D), library)
+    library.ids.should be_empty
+    scene.extract(instance.root)[0].should be_a(Garnet::Graphics::PrimitiveOp)
+  ensure
+    world.try &.close
+    FileUtils.rm_rf(root) if root
+  end
+
   it "leaves unrelated scenes and media unopened when a player supplies a runtime catalog" do
     root = File.join(Dir.tempdir, "garnet-catalog-#{Random::Secure.hex(6)}")
     Dir.mkdir_p(root)

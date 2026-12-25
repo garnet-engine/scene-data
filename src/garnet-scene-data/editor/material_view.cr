@@ -8,6 +8,7 @@ require "./workspace"
 # materials into assets its node uses.
 class Garnet::Editor::Workspace
   @material_library = Garnet::Scene::MaterialLibrary3D.new
+  getter canvas_library = Garnet::Scene::MaterialLibrary2D.new
   @materials_seen : UInt64?
   @animation_library = D::AnimationLibrary.new
   @animations_seen : UInt64?
@@ -123,7 +124,11 @@ class Garnet::Editor::Workspace
   # and Preview's worlds draw with it.
   protected def sync_materials : Nil
     @world.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
-    viewport.game.try(&.root.world).try &.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
+    @world.resource(Garnet::Scene::MaterialLibrary2D) { @canvas_library }
+    if game = viewport.game.try(&.root.world)
+      game.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
+      game.resource(Garnet::Scene::MaterialLibrary2D) { @canvas_library }
+    end
     session = @project_session || return
     sync_material_graph_schemas(session)
     ids = session.database.entries(D::MaterialAssets::KIND).map(&.reference)
@@ -134,9 +139,11 @@ class Garnet::Editor::Workspace
     @materials_seen = key
     @materials_registry = session.registry
     sources = ids.to_h { |id| {id, open.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)} }
-    D::MaterialAssets.publish(session.registry, sources, @material_library).each do |id, error|
-      log("Material #{id} isn't drawn: #{error.message}")
+    previous = @canvas_library.ids
+    D::MaterialAssets.publish(session.registry, sources, @material_library, @canvas_library).each do |id, error|
+      log("Material #{id}: #{error.message}")
     end
+    @inspector_dirty = true unless previous == @canvas_library.ids
   rescue error : IO::Error | KeyError | ArgumentError
     report(error)
   end
@@ -352,7 +359,7 @@ class Garnet::Editor::Workspace
       if program
         D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields, render_defaults: result.render_defaults)
         registry.material_samplers[schema] = result.textures
-        registry.install_material_program(schema, program, canvas)
+        registry.install_material_program(schema, program, canvas, animated: result.canvas_animated?)
       end
       @material_builds[ref] = {doc.object_id, revision, result}
       @material_build_revision &+= 1

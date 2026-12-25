@@ -121,7 +121,7 @@ module Garnet::Editor
       end
       SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields, render_defaults: result.render_defaults)
       registry.material_samplers[schema] = result.textures
-      registry.install_material_program(schema, {program, defaults}, canvas)
+      registry.install_material_program(schema, {program, defaults}, canvas, animated: result.canvas_animated?)
     end
   end
 end

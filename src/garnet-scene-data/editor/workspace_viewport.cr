@@ -339,6 +339,9 @@ class Garnet::Editor::WorkshopViewport
   def advance(delta : Time::Span) : Nil
     dt = delta.total_seconds.to_f32.clamp(0_f32, 0.05_f32)
     @scene_time += dt if @live_scene || (!@game.nil? && !paused?)
+    if @live_scene && !@game
+      @world.resource?(Garnet::Scene::MaterialLibrary2D).try(&.advance(dt))
+    end
     if (!@game.nil? && !paused?) && (playing = game)
       world = playing.root.world.not_nil!
       world.schedule.advance(dt)
@@ -361,6 +364,13 @@ class Garnet::Editor::WorkshopViewport
     world.require_plugin(Garnet::Input::Plugin)
     world.require_plugin(Garnet::Scene::CameraFollow3DPlugin)
     @on_play_world.try &.call(world, instance)
+    # Preview normally drives the schedule without installing the scene
+    # renderer. Use scaled simulation time for both play and single-step.
+    unless world.plugin?(Garnet::Scene::Plugin)
+      world.schedule.add(:post_update, name: "preview.canvas_materials") do |w, seconds|
+        w.resource?(Garnet::Scene::MaterialLibrary2D).try(&.advance(seconds))
+      end
+    end
     @game = instance
     @game_input_focused = true
     @play_view = hud(instance).try { |node| U::Root.new(node) }
@@ -567,13 +577,19 @@ class Garnet::Editor::WorkshopViewport
 
   # Use the presented frame and the same locked-node rules as scene picking.
   def material_target(x : Float32, y : Float32) : String?
-    return if view2d? || !inside_scene?(x, y)
+    return unless inside_scene?(x, y)
     frame = @presented || return
     view = frame.scene
     return unless view && view.instance.same?(@document.preview)
     inverse = frame.window_to_scene || return
     point = inverse.transform(x, y)
-    view.projection.pick(view.draws.reject { |(owner, _)| locked_ids.includes?(owner) }, *point)
+    locked = locked_ids
+    if view2d?
+      return view.shapes.reverse_each.find do |(owner, polygon)|
+        !locked.includes?(owner) && view.instance[owner]?.try(&.[G::Components::Sprite]?) && inside_polygon?(polygon, point)
+      end.try(&.[0])
+    end
+    view.projection.pick(view.draws.reject { |(owner, _)| locked.includes?(owner) }, *point)
   end
 
   def drop_point(x : Float32, y : Float32) : V?

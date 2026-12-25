@@ -36,6 +36,23 @@ module MaterialAssetsSpec
 end
 
 describe Garnet::SceneData::MaterialAssets do
+  it "keeps a valid mesh material when a canvas texture disappears" do
+    registry = MaterialAssetsSpec.registry
+    schema = "garnet.material_asset.stylized_lit"
+    program, _ = registry.material_programs[schema]
+    registry.material_canvases[schema] = Garnet::Graphics::Fragment2D.custom("glossCanvas", spirv: program.spirv, parameter_size: program.parameter_size + 16)
+    meshes = Garnet::Scene::MaterialLibrary3D.new
+    canvas = Garnet::Scene::MaterialLibrary2D.new
+    sources = {"glossy" => MaterialAssetsSpec::GLOSSY}
+    Garnet::SceneData::MaterialAssets.publish(registry, sources, meshes, canvas).should be_empty
+    canvas.ids.should contain("glossy")
+    registry.material_samplers[schema] = [Garnet::SceneData::MaterialGraphCompiler::ReflectedTexture.new("detail", 0, "missing")]
+    failures = Garnet::SceneData::MaterialAssets.publish(registry, sources, meshes, canvas)
+    failures["glossy"].message.should match(/Missing canvas texture detail/)
+    canvas.ids.should be_empty
+    meshes.ids.should contain("glossy")
+  end
+
   it "resolves materials and instances that override their base" do
     registry = MaterialAssetsSpec.registry
     library = Garnet::Scene::MaterialLibrary3D.new

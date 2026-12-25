@@ -35,7 +35,7 @@ module Garnet::SceneData
     def self.dump(result : MaterialGraphCompiler::CompileResult, program : G::Fragment3D, defaults : G::ShaderParameters?,
                   *, canvas : G::Fragment2D? = nil) : String
       raise ArgumentError.new("Missing canvas program for #{result.id}") if result.canvas_slang && !canvas
-      dump(result.id, program, defaults, result.textures, canvas: canvas,
+      dump(result.id, program, defaults, result.textures, canvas: canvas, animated: result.canvas_animated?,
         source_key: source_key(result), render_defaults: result.render_defaults)
     end
 
@@ -46,12 +46,12 @@ module Garnet::SceneData
     end
 
     def self.dump(id : String, program : G::Fragment3D, defaults : G::ShaderParameters?, textures = [] of MaterialGraphCompiler::ReflectedTexture,
-                  *, source_key : String? = nil, render_defaults : MaterialRenderDefaults? = nil, canvas : G::Fragment2D? = nil) : String
+                  *, source_key : String? = nil, render_defaults : MaterialRenderDefaults? = nil, canvas : G::Fragment2D? = nil, animated : Bool = true) : String
       fields = program.parameter_fields.map do |field|
         {name: field.name, type: field.type, offset: field.offset, count: field.count, attributes: field.attributes}
       end
       encode(program).merge({version: 1, id: id, source_key: source_key, render_defaults: render_defaults,
-                             canvas: canvas.try { |fragment| encode(fragment) }, size: program.parameter_size,
+                             canvas: canvas.try { |fragment| encode(fragment).merge({animated: animated}) }, size: program.parameter_size,
                              textures: textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}).to_json
     end
 
@@ -97,12 +97,14 @@ module Garnet::SceneData
         render = MaterialRenderDefaults.from_json(raw.to_json) unless raw.raw.nil?
       end
       if raw = data["canvas"]?.try { |value| value.raw.nil? ? nil : value.as_h }
+        # Pre-metadata bakes may use Time. Keep them moving.
+        animated = raw["animated"]?.try(&.as_bool)
         raise ArgumentError.new("Invalid canvas sampler count") if textures.size > 1
         canvas = G::Fragment2D.new(decode(raw), size + 16, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
       MaterialAssets.register_graph_schema(registry, id, params + textures.map(&.to_field), render_defaults: render)
       registry.material_samplers[schema] = textures
-      registry.install_material_program(schema, {program, defaults}, canvas)
+      registry.install_material_program(schema, {program, defaults}, canvas, animated: animated != false)
       registry.material_bakes[id] = data["source_key"]?.try(&.as_s?)
       schema
     end
