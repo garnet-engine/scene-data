@@ -8,6 +8,9 @@ module Garnet::SceneData
   # Exposed parameter bound to a node's input port in a `MaterialGraphDocument`.
   struct MaterialParameter
     getter name : String
+    # Immutable key used by material documents, animations and the shader ABI.
+    # Graphs written before renames used the initial name for all three.
+    getter binding : String
     getter node : String
     getter port : String
     getter data_type : String
@@ -22,18 +25,28 @@ module Garnet::SceneData
     def initialize(@name : String, @node : String, @port : String, @data_type : String,
                    @default : JSON::Any, *, @minimum : Float64? = nil, @maximum : Float64? = nil,
                    @group : String = "General", label : String? = nil,
-                   @toggle : Bool = false, @color : Bool = false)
+                   @toggle : Bool = false, @color : Bool = false, binding : String? = nil)
+      @binding = binding || @name
       @label = label || @name.tr("_", " ").capitalize
     end
 
     def with_default(value : JSON::Any) : self
       self.class.new(@name, @node, @port, @data_type, value.clone, minimum: @minimum, maximum: @maximum,
-        group: @group, label: @label, toggle: @toggle, color: @color)
+        group: @group, label: @label, toggle: @toggle, color: @color, binding: @binding)
+    end
+
+    def renamed(name : String, label : String? = nil) : self
+      # Preserve an intentionally authored inspector label. Let the default
+      # label follow the name, including when undo restores the first name.
+      label ||= @label unless @label == @name.tr("_", " ").capitalize
+      self.class.new(name, @node, @port, @data_type, @default, minimum: @minimum, maximum: @maximum,
+        group: @group, label: label, toggle: @toggle, color: @color, binding: @binding)
     end
 
     def to_json(json : JSON::Builder) : Nil
       json.object do
         json.field "name", @name
+        json.field "binding", @binding unless @binding == @name
         json.field "node", @node
         json.field "port", @port
         json.field "type", @data_type
@@ -60,7 +73,9 @@ module Garnet::SceneData
       label = obj["label"]?.try(&.as_s?)
       toggle = obj["toggle"]?.try(&.as_bool?) || false
       color = obj["color"]?.try(&.as_bool?) || (dtype == "Color")
-      new(name, node, port, dtype, default, minimum: lo, maximum: hi, group: group, label: label, toggle: toggle, color: color)
+      binding = AnimationFields.string(obj, "binding") if obj.has_key?("binding")
+      new(name, node, port, dtype, default, minimum: lo, maximum: hi, group: group, label: label,
+        toggle: toggle, color: color, binding: binding)
     end
 
     private def self.parse_range(raw : JSON::Any?) : Tuple(Float64?, Float64?)
@@ -294,13 +309,13 @@ module Garnet::SceneData
   #
   # Implements the full operation set from `docs/editor-modes/materials.md` §7:
   # `add_node`, `remove_node`, `move_nodes`, `connect`, `disconnect`, `set_input`,
-  # `expose_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
+  # `expose_parameter`, `rename_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
   # `add_static_switch`, `replace_document`.
   class MaterialGraphDocument < SnapshotAssetDocument
     KIND       = "material_graph"
     EXTENSIONS = [".matgraph.json"]
     OPERATIONS = %w[add_node remove_node move_nodes connect disconnect set_input
-      expose_parameter unexpose_parameter set_domain collapse_to_function
+      expose_parameter rename_parameter unexpose_parameter set_domain collapse_to_function
       add_static_switch replace_document]
 
     DOMAIN_ERRORS = {
@@ -406,7 +421,22 @@ module Garnet::SceneData
       UIGraph::Graph.parse(ui_reg, JSON::Any.new(graph_obj))
     end
 
+    private def validate_parameter_names : Nil
+      taken = Set(String).new
+      @parameters.each_with_index do |param, index|
+        [param.name, param.binding].uniq.each do |key|
+          if key.strip.empty?
+            raise Error.new("Empty material parameter name", code: "invalid_value", path: "parameters[#{index}]")
+          end
+          unless taken.add?(key)
+            raise Error.new("#{key} is already in use", code: "duplicate", path: "parameters[#{index}]")
+          end
+        end
+      end
+    end
+
     def validate : Nil
+      validate_parameter_names
       @node_registry.domain(@settings.domain)
       unless MaterialGraphSettings::BLEND_MODES.includes?(@settings.blend)
         raise Error.new("Unknown blend mode #{@settings.blend}", code: "invalid_value", path: "settings.blend")
@@ -441,6 +471,7 @@ module Garnet::SceneData
       @parameters = (obj["parameters"]?.try(&.as_a?) || [] of JSON::Any).map_with_index do |param, idx|
         MaterialParameter.from_json_any(param, "parameters[#{idx}]")
       end
+      validate_parameter_names
       @switches = parse_switches(obj["switches"]?)
     end
 
@@ -489,6 +520,7 @@ module Garnet::SceneData
     private def apply_meta_op(op : String, obj : Hash(String, JSON::Any)) : Bool
       case op
       when "expose_parameter"     then op_expose_parameter(obj)
+      when "rename_parameter"     then op_rename_parameter(obj)
       when "unexpose_parameter"   then op_unexpose_parameter(obj)
       when "set_domain"           then op_set_domain(obj)
       when "collapse_to_function" then op_collapse_to_function(obj)
@@ -590,18 +622,33 @@ module Garnet::SceneData
       default = obj["default"]? || node.inputs[port]? || spec.defaults[port]? || JSON::Any.new(0.0)
       node.inputs[port] = default.clone if obj.has_key?("default")
       lo, hi = parse_range_field(obj["range"]?)
-      @parameters.reject! { |param| param.name == name || (param.node == node_id && param.port == port) }
+      existing = @parameters.find { |param| param.node == node_id && param.port == port }
+      @parameters.delete(existing) if existing
       @parameters << MaterialParameter.new(name, node_id, port, dtype, default.clone,
         minimum: lo, maximum: hi, group: obj["group"]?.try(&.as_s?) || "General",
         label: obj["label"]?.try(&.as_s?),
         toggle: obj["toggle"]?.try(&.as_bool?) || (dtype == "Bool"),
-        color: obj["color"]?.try(&.as_bool?) || (dtype == "Color"))
+        color: obj["color"]?.try(&.as_bool?) || (dtype == "Color"), binding: existing.try(&.binding))
     end
 
     private def resolved_param_type(obj : Hash(String, JSON::Any), node : MaterialGraphNode,
                                     spec : MaterialGraphNodes::NodeSpec, port : String) : String
       port_spec = spec.input?(port) || spec.output?(port)
       obj["type"]?.try(&.as_s?) || port_spec.try(&.data_type) || infer_type(node.type, node.inputs[port]?)
+    end
+
+    private def op_rename_parameter(obj : Hash(String, JSON::Any)) : Nil
+      name = AnimationFields.string(obj, "name")
+      target = AnimationFields.string(obj, "to").strip
+      index = @parameters.index(&.name.==(name)) ||
+              raise Error.new("Unknown parameter #{name}", code: "unknown_entity", path: "name")
+      unless target.matches?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+        raise Error.new("Use letters, digits or _. Start with a letter or _.", code: "invalid_value", path: "to")
+      end
+      if obj.has_key?("label")
+        label = AnimationFields.string(obj, "label").strip.presence || target.tr("_", " ").capitalize
+      end
+      @parameters[index] = @parameters[index].renamed(target, label)
     end
 
     private def op_unexpose_parameter(obj : Hash(String, JSON::Any)) : Nil

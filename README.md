@@ -447,6 +447,24 @@ the declared defaults. Thumbnails sample at time zero. Missing or recursive
 calls contribute zero in software previews. Check compiler diagnostics before
 baking.
 
+### Renaming exposed parameters
+
+Select an exposed parameter to focus its node. Edit **Name** for the graph
+and **Label** for instance inspectors, then press Enter or choose **Rename**.
+A generated label follows the name. A custom label stays as authored.
+**Find** accepts the new name, label or original saved key.
+
+The saved key stays fixed so existing overrides, inherited values and shader
+bindings keep working. Use that key in material JSON and code. The graph
+stores it as `binding` only when the name differs. Undo and redo affect the
+graph alone. Save and rebake after a label change to update packaged inspectors.
+
+For document operations, use
+`{"op":"rename_parameter","name":"moss_scale","to":"patch_size","label":"Patch size"}`.
+The label is optional. The new name must be an identifier and cannot reuse
+another parameter's name or saved key. Removing an exposure is a separate
+operation and does not preserve the binding for a future exposure.
+
 ### Shipping a graph or shader
 
 Save changes, then choose **Bake for game**. This writes a tracked

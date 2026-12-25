@@ -437,6 +437,12 @@ module Garnet::Editor
     end
 
     def apply_graph_ops(ops : Array(JSON::Any), label : String = "Edit Material Graph") : Nil
+      transact_graph_ops(ops, label)
+    rescue error : D::Error
+      context.report(error)
+    end
+
+    private def transact_graph_ops(ops : Array(JSON::Any), label : String) : Nil
       return if ops.empty?
       file = current_editable || return
       session = context.session || return
@@ -444,8 +450,6 @@ module Garnet::Editor
       sync_graph_editor_from_doc
       invalidate
       context.workspace.refresh_toolbar
-    rescue error : D::Error
-      context.report(error)
     end
 
     # Compiles the open material graph, shader, or material immediately.

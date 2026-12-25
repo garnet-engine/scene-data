@@ -336,20 +336,20 @@ module Garnet::SceneData
       private def collect_reflection : Nil
         offset = 0
         tex_binding = 0
-        @doc.parameters.sort_by(&.name).each do |param|
+        @doc.parameters.sort_by(&.binding).each do |param|
           if param.data_type == "Texture2D"
             asset = extract_asset(param.default)
-            @textures << ReflectedTexture.new(param.name, tex_binding, asset, param.label)
-            @tex_by_node[param.node] = param.name
+            @textures << ReflectedTexture.new(param.binding, tex_binding, asset, param.label)
+            @tex_by_node[param.node] = param.binding
             tex_binding += 1
           else
             stype = MaterialGraphNodes.slang_type(param.data_type)
             sz, align = slang_layout(stype)
             offset = align_to(offset, align)
-            @uniforms << ReflectedUniform.new(param.name, stype, param.data_type, offset, sz,
+            @uniforms << ReflectedUniform.new(param.binding, stype, param.data_type, offset, sz,
               param.default, param.label, param.group, param.minimum, param.maximum,
               param.toggle?, param.color?)
-            @param_by_port[{param.node, param.port}] = param.name
+            @param_by_port[{param.node, param.port}] = param.binding
             offset += sz
           end
         end

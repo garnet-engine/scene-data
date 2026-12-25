@@ -618,14 +618,22 @@ module Garnet::Editor
       end
     end
 
+    private def editable_ports(doc, node, spec)
+      keys = node.inputs.keys + (spec.try(&.defaults.keys) || [] of String)
+      if doc.is_a?(D::MaterialGraphDocument)
+        doc.parameters.each { |param| keys << param.port if param.node == node.id }
+      end
+      keys.uniq!
+      keys
+    end
+
     private def add_selected_node_section(panel : Entity, doc : D::MaterialGraphDocument | D::MaterialFunctionDocument) : Nil
       nid = @selected_node_id || return
       node = doc.nodes[nid]? || return
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
-      keys = (node.inputs.keys + (spec.try(&.defaults.keys) || [] of String)).uniq!
-      keys.each do |port|
+      editable_ports(doc, node, spec).each do |port|
         param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
         val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
         add_input_label(panel, doc, node, spec, port, param, val)
@@ -636,7 +644,40 @@ module Garnet::Editor
             apply_graph_ops([JSON.parse({op: "set_input", node: nid, port: port, value: value}.to_json)], "Set #{nid}.#{port}")
           end
         end
+        parameter_editor(panel, param) if param
       end
+    end
+
+    private def parameter_editor(panel : Entity, param : D::MaterialParameter) : Nil
+      fields = {} of String => U::TextField
+      feedback = make_row(wrap: true)
+      commit = -> { submit_parameter_name(param, fields["Name"].buffer.text.strip, fields["Label"].buffer.text.strip, feedback) }
+      {"Name" => param.name, "Label" => param.label}.each do |title, value|
+        row = make_row
+        row << make_label(title, size: 11_f32)
+        field, input = AnimationInspector.text_input(context.font, value, grow: 1_f32,
+          name: "Parameter #{title}", test_id: "materials-param-#{title.downcase}:#{param.name}") { commit.call }
+        input << U::SubmitOnEnter.new { commit.call }
+        fields[title] = field
+        row << input
+        panel << row
+      end
+      row = make_row(wrap: true)
+      row << make_small_button("Rename", test_id: "materials-rename:#{param.name}") { commit.call }
+      row << make_label("Saved key · #{param.binding}", size: 11_f32, muted: true, test_id: "materials-binding:#{param.name}")
+      panel << row
+      panel << feedback
+    end
+
+    private def submit_parameter_name(param, target, caption, feedback) : Nil
+      clear_children(feedback)
+      return if target == param.name && caption == param.label
+      op = JSON.parse({op: "rename_parameter", name: param.name, to: target}.to_json)
+      op.as_h["label"] = JSON::Any.new(caption) unless caption == param.label
+      transact_graph_ops([op], "Rename #{param.name}")
+    rescue error : D::Error
+      feedback << make_label(error.message || "Rename failed", size: 11_f32,
+        test_id: "materials-rename-error:#{param.name}")
     end
 
     private def graph_node_actions(node) : Entity

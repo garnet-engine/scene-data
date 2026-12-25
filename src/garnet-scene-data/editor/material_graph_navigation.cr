@@ -186,7 +186,7 @@ module Garnet::Editor
       names = Set(String).new
       if doc.is_a?(D::MaterialGraphDocument)
         doc.parameters.each do |param|
-          names << param.node if param.name.downcase.includes?(needle) || param.label.downcase.includes?(needle)
+          names << param.node if [param.name, param.label, param.binding].any?(&.downcase.includes?(needle))
         end
       end
       matches = editor.graph.nodes.select do |node|
@@ -221,6 +221,7 @@ module Garnet::Editor
       row << make_label("Find", size: 11_f32, muted: true)
       field, input = AnimationInspector.text_input(context.font, @find_field.try(&.buffer.text) || "",
         width: 138_f32, name: "Find in graph", test_id: "materials-find") { |query| find_graph_node(query) }
+      input << U::SubmitOnEnter.new { find_graph_node(field.buffer.text) }
       @find_field = field
       row << input
       row << make_small_button("Prev", test_id: "materials-find-prev") { find_graph_node(field.buffer.text, reverse: true) }
