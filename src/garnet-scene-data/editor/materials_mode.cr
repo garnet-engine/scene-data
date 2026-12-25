@@ -150,6 +150,8 @@ module Garnet::Editor
       c.register("materials.undo", "Undo Material Edit", category: "Materials", mode: m) { history(true) }
       c.register("materials.redo", "Redo Material Edit", category: "Materials", mode: m) { history(false) }
       c.register("materials.arrange", "Arrange Material Nodes", category: "Materials", mode: m) { arrange_graph }
+      c.register("materials.group", "Group Selected Material Nodes", category: "Materials", mode: m) { group_nodes }
+      c.register("materials.note", "Add Material Graph Note", category: "Materials", mode: m) { add_note }
       c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { @graph_editor.try(&.frame_all) }
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
@@ -862,6 +864,7 @@ module Garnet::Editor
       rev = ed.selection.revision
       return if rev == @graph_selection_rev
       @graph_selection_rev = rev
+      @inspected = nil
       @selected_node_id = ed.selection.nodes.first?
       invalidate
     end
