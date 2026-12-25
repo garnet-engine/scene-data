@@ -363,6 +363,13 @@ module Garnet::Editor
       path.to_s
     end
 
+    # Resolve a portable asset name before creating a file. Validate the name
+    # separately from the configured root so it cannot escape into the project.
+    def local_asset_path(relative : String) : String
+      name = Content::Pak.normalize_path(Path[relative].to_posix(mappings: false).to_s)
+      local_path(Path[asset_root].join(name).relative_to(root).to_posix(mappings: false).to_s)
+    end
+
     # Checks whether *reference* resolves to an existing asset file inside the
     # project's configured asset roots, `assets/`, or project root.
     def resolve_asset_file?(reference : String) : String?

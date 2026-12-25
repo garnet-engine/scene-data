@@ -162,6 +162,23 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "resolves nested material destinations inside the asset root only" do
+    MaterialsWorkbenchFixture.with_project do |root, _factory|
+      project = Garnet::Editor::Project.open(root)
+      name = "materials/variants/moss.material.json"
+      target = File.join(project.asset_root, "materials", "variants", "moss.material.json")
+      project.local_asset_path(name).should eq(target)
+      project.local_asset_path(File.join("materials", "variants", "moss.material.json")).should eq(target)
+      ["../escape", "materials/../../escape", "/escape", "C:/escape", "..\\escape", "C:escape"].each do |path|
+        expect_raises(ArgumentError) { project.local_asset_path(path) }
+      end
+      {% unless flag?(:win32) %}
+        File.symlink(root, File.join(project.asset_root, "linked"))
+        expect_raises(IO::Error, /symlink/) { project.local_asset_path("linked/moss.material.json") }
+      {% end %}
+    end
+  end
+
   it "leaves standalone shader stages untouched and imports opted-in material sources" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -291,6 +308,7 @@ describe "Materials & Shaders Workbench Mode" do
         mode.save.should be_true
         inst_id = mode.create_instance("matgraph.moss") || fail "No instance created"
         MaterialsWorkbenchFixture.wait_import(editor, session)
+        File.file?(File.join(project.asset_root, session.asset_path(inst_id))).should be_true
         inst_doc = session.data(inst_id).document
         inst_doc.schema.id.should eq("garnet.material_asset.matgraph.moss")
         inst_doc.schema.field?("moss_scale").should_not be_nil

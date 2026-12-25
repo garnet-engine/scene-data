@@ -476,7 +476,7 @@ module Garnet::Editor
         unless existing.kind == D::MaterialProgram::KIND && existing.path == path
           raise ArgumentError.new("Another asset uses #{id}")
         end
-        full = session.project.local_path(Path.new(session.database.root).join(path).relative_to(session.project.root).to_posix.to_s)
+        full = session.project.local_asset_path(path)
         Editor.write_atomic(full) { |io| io << content }
         session.refresh
       else
@@ -666,8 +666,7 @@ module Garnet::Editor
     end
 
     private def write_and_track(session : ProjectSession, id : String, kind : String, path : String, content : String) : Nil
-      full = Path[session.database.root].join(path).expand.to_s
-      raise ArgumentError.new("Material path must stay inside the asset folder") unless full.starts_with?(File.expand_path(session.database.root) + File::SEPARATOR)
+      full = session.project.local_asset_path(path)
       raise ArgumentError.new("Asset already exists") if File.exists?(full)
       Dir.mkdir_p(File.dirname(full))
       Editor.write_atomic(full) { |io| io << content }
