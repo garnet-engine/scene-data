@@ -37,14 +37,19 @@ module Garnet::Editor
       Dir.mkdir(dir, 0o700)
       begin
         File.write(File.join(dir, "surface.slang"), result.slang)
-        File.write(File.join(dir, "shaders.json"), {namespace: "Garnet::MaterialPreview", crystal: "bindings", programs: ["surface.slang"]}.to_json)
+        programs = ["surface.slang"]
+        if source = result.canvas_slang
+          File.write(File.join(dir, "canvas.slang"), source)
+          programs << "canvas.slang"
+        end
+        File.write(File.join(dir, "shaders.json"), {namespace: "Garnet::MaterialPreview", crystal: "bindings", programs: programs}.to_json)
         output = IO::Memory.new
         status = Process.run(tool, ["build", dir, "--include", File.join(home, "graphics/shaders")], output: output, error: output)
         unless status.success?
           failure(result, output.to_s.strip)
           return
         end
-        install(result, registry, File.join(dir, "generated/surface"))
+        install(result, registry, File.join(dir, "generated"))
         result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, true, "Generated") })
       rescue error : IO::Error | ArgumentError | KeyError | JSON::ParseException | SceneData::Error
         failure(result, error.message || "Failed to read compiler output")
@@ -54,17 +59,19 @@ module Garnet::Editor
     end
 
     private def self.failure(result, message)
-      line = message.match(/surface\.slang[:(](\d+)/).try(&.[1].to_i)
-      node = line.try { |number| result.node_lines.select { |_, start| start <= number }.max_by? { |_, start| start }.try(&.first) }
+      match = message.match(/(surface|canvas)\.slang[:(](\d+)/)
+      line = match.try(&.[2].to_i)
+      lines = match.try(&.[1]) == "canvas" ? result.canvas_lines : result.node_lines
+      node = line.try { |number| lines.select { |_, start| start <= number }.max_by? { |_, start| start }.try(&.first) }
       diagnostic = C::CompileDiagnostic.new("error", message, line: line, node_id: node, code: "native_compile")
       result.diagnostics << diagnostic
       result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, false, "Build failed", [diagnostic]) })
     end
 
-    private def self.install(result, registry, dir)
-      entry = result.entry_point
+    private def self.read_stage(root, name, entry, binding)
+      dir = File.join(root, name)
       raise ArgumentError.new("Expected a fragment entry point") unless entry.matches?(/\A[a-zA-Z_]\w*\z/)
-      manifest = JSON.parse(File.read(File.join(dir, "surface.json")))
+      manifest = JSON.parse(File.read(File.join(dir, "#{name}.json")))
       unless manifest["entries"].as_a.any? { |item| item["name"].as_s == entry && item["stage"].as_s == "fragment" }
         raise ArgumentError.new("No fragment entry named #{entry}")
       end
@@ -76,7 +83,7 @@ module Garnet::Editor
       fields = [] of G::ShaderField
       size = 0
       manifest["resources"].as_a.each do |resource|
-        next unless resource["binding"].as_i == 9
+        next unless resource["binding"].as_i == binding
         block = manifest["blocks"].as_a.find! { |item| item["name"] == resource["block"] }
         size = block["size"].as_i
         block["fields"].as_a.each do |field|
@@ -84,6 +91,25 @@ module Garnet::Editor
           attrs = field["attributes"]?.try { |a| G::ShaderField::Attributes.from_json(a.to_json) } || G::ShaderField::Attributes.new
           fields << G::ShaderField.new(name, field["type"].as_s, field["offset"].as_i, field["count"]?.try(&.as_i?), attrs)
         end
+      end
+      {stage, size, fields}
+    end
+
+    # Draw2D reflection can omit inspector annotations. Only the packed
+    # layout must match. Keep the mesh annotations on both programs.
+    private def self.layout_key(fields)
+      fields.map { |field| {field.name, field.type, field.offset, field.count} }
+    end
+
+    private def self.install(result, registry, dir)
+      stage, size, fields = read_stage(dir, "surface", result.entry_point, 9)
+      if result.canvas_slang
+        fragment, bytes, layout = read_stage(dir, "canvas", result.entry_point + "Canvas", 4)
+        tail = layout.pop?
+        unless bytes == size + 16 && tail && tail.name == "mgCanvasState" && tail.offset == size && layout_key(layout) == layout_key(fields)
+          raise ArgumentError.new("Canvas and mesh parameter layouts disagree for #{result.id}")
+        end
+        canvas = G::Fragment2D.new(fragment, bytes, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
       program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       schema = SceneData::MaterialAssets::PREFIX + result.id
@@ -95,7 +121,7 @@ module Garnet::Editor
       end
       SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields, render_defaults: result.render_defaults)
       registry.material_samplers[schema] = result.textures
-      registry.material_programs[schema] = {program, defaults}
+      registry.install_material_program(schema, {program, defaults}, canvas)
     end
   end
 end

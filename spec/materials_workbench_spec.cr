@@ -585,6 +585,50 @@ end
 
 {% if flag?(:material_native) %}
   describe "Materials native workflow" do
+    it "publishes the canvas preview after the worker finishes and switches back to mesh lighting" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        path = File.join(root, "assets", "materials", "moss.matgraph.json")
+        File.write(path, Garnet::SceneData::MaterialGraphDocument.blank("sprite").to_json)
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          frame = -> { editor.frame(1280_f32, 840_f32) }
+          frame.call
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          now = Time::Span.zero
+          mode.clock = -> { now }
+          mode.open_asset("matgraph.moss")
+          frame.call
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          view = frame.call
+          view.accessibility.compact_map(&.test_id).should contain("materials-sprite")
+          view.accessibility.compact_map(&.test_id).should_not contain("materials-lighting:studio")
+          mode.toggle_generated
+          source = frame.call.accessibility.find! { |item| item.test_id == "materials-generated-slang" }
+          source.label.not_nil!.should contain("import garnet.draw2d;")
+          mode.preview_shape = :sphere
+          view = frame.call
+          view.accessibility.find! { |item| item.test_id == "materials-generated-slang" }.label.not_nil!.should contain("import garnet.lighting;")
+          view.accessibility.compact_map(&.test_id).should contain("materials-lighting:studio")
+          router = Garnet::UI::Router.new
+          router.present(view)
+          router.activate(view.accessibility.find! { |item| item.test_id == "materials-shape:canvas" }.entity).should be_true
+          frame.call.accessibility.compact_map(&.test_id).should contain("materials-chart")
+          mode.bake_current.should eq("program.matgraph.moss")
+          MaterialsWorkbenchFixture.wait_import(editor, session)
+          project.validate_material_bakes(session.database)
+        ensure
+          editor.close
+        end
+      end
+    end
+
     it "builds after idle, bakes the graph and opens the result outside the editor" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         project = Garnet::Editor::Project.open(root)

@@ -147,6 +147,8 @@ module Garnet::SceneData
       getter id : String
       getter domain : String
       getter slang : String
+      getter canvas_slang : String?
+      getter canvas_lines : Hash(String, Int32)
       getter entry_point : String
       getter uniforms : Array(ReflectedUniform)
       getter textures : Array(ReflectedTexture)
@@ -161,7 +163,8 @@ module Garnet::SceneData
                      @stats : ShaderStats, @diagnostics : Array(CompileDiagnostic),
                      @backends : Array(BackendResult),
                      @node_lines : Hash(String, Int32) = {} of String => Int32,
-                     @render_defaults : MaterialRenderDefaults? = nil)
+                     @render_defaults : MaterialRenderDefaults? = nil,
+                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32)
       end
 
       def ok? : Bool
@@ -185,6 +188,7 @@ module Garnet::SceneData
           json.field "ok", ok?
           json.field "entry_point", @entry_point
           json.field "slang", @slang
+          json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
           json.field "uniforms", @uniforms
           json.field "textures", @textures
@@ -220,6 +224,8 @@ module Garnet::SceneData
     private class Compiler
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
+      @canvas = false
+      @canvas_lines = {} of String => Int32
       @helpers = Set(String).new
       @uniforms = [] of ReflectedUniform
       @textures = [] of ReflectedTexture
@@ -245,9 +251,13 @@ module Garnet::SceneData
         end
         entry = "#{camel_id(@id)}Fragment"
         slang = @diagnostics.any?(&.error?) ? "" : emit_slang(order, entry)
+        if !slang.empty? && @doc.settings.domain.in?("sprite", "post") && canvas_supported?(order)
+          @canvas = true
+          canvas = emit_slang(order, entry + "Canvas")
+        end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines)
       end
 
       private def check_graph_validity : Nil
@@ -387,6 +397,61 @@ module Garnet::SceneData
         {alu, tex}
       end
 
+      # Keep existing mesh bakes usable, but never approximate missing mesh
+      # inputs (depth, lighting, normals) on a canvas.
+      private def canvas_supported?(order) : Bool
+        unsupported = order.find do |id|
+          node = @doc.nodes[id]
+          node.type.in?("normal_sample", "triplanar_sample", "uv_parallax", "world_pos", "object_pos", "view_pos",
+            "world_normal", "view_dir", "facing", "depth_fade", "fresnel") ||
+            (node.type == "sprite_output" && has_edge?(id, "normal"))
+        end
+        if unsupported || @textures.size > 1
+          reason = unsupported ? "#{@doc.nodes[unsupported].type} needs mesh inputs" : "Canvas supports one auxiliary texture"
+          @diagnostics << CompileDiagnostic.new("warning", "Mesh preview only. #{reason}", node_id: unsupported, code: "canvas_unsupported")
+          return false
+        end
+        true
+      end
+
+      private def emit_canvas_header(lines, entry)
+        lines << "import garnet.draw2d;"
+        emit_parameter_struct(lines)
+        emit_helpers(lines)
+        lines << "float garnetTime() { return parameters.mgCanvasState.x; }"
+        lines << "float4 mg_straight(float4 c, bool premul) {"
+        lines << "    if (premul && c.a > 0.0) c.rgb /= c.a;"
+        lines << "    return c;"
+        lines << "}"
+        lines << "float4 mg_image(float2 uv) {"
+        lines << "    float2 local = rotated() ? float2(1.0 - uv.y, uv.x) : uv;"
+        lines << "    return mg_straight(sampleImage(draw.region.xy + local * draw.region.zw), premultiplied());"
+        lines << "}"
+        lines << "[shader(\"fragment\")]"
+        lines << "float4 #{entry}(Varyings input) : SV_Target {"
+        lines << "    float2 baseUV = input.maskcoord;"
+      end
+
+      private def canvas_output(node)
+        rgb = inp_expr(node, "color", "Vec3")
+        alpha = inp_expr(node, "alpha", "Float")
+        # Unconnected ports preserve the image. Explicit graph connections
+        # replace the corresponding channel, including sampled alpha.
+        rgb = "sourcePixel.rgb * #{rgb}" unless has_edge?(node.id, "color")
+        alpha = "sourcePixel.a * #{alpha}" unless has_edge?(node.id, "alpha")
+        rgb = "(#{rgb}) + #{inp_expr(node, "emission", "Vec3")}" if node.type == "sprite_output"
+        [
+          "float4 sourcePixel = mg_image(baseUV);",
+          "float alpha = saturate(#{alpha});",
+          "float mode = parameters.mgCanvasState.y;",
+          # A fullscreen pass can reuse an uncleared render target. Always
+          # write a pixel, even for a hole in a cutout.
+          "if (mode == 1.0 && alpha < parameters.mgCanvasState.z) return float4(0.0);",
+          "if (mode < 2.0) alpha = 1.0;",
+          "return finishDraw(float4((#{rgb}) * alpha, alpha), input);",
+        ]
+      end
+
       private def emit_slang(order : Array(String), entry : String) : String
         dom = @doc.node_registry.domain(@doc.settings.domain)
         body_lines = [] of String
@@ -396,11 +461,31 @@ module Garnet::SceneData
           emit_node_code(node, body_lines)
         end
         out_node = @doc.nodes.values.find! { |node| node.type == dom.output_node }
-        out_lines = emit_domain_output(dom, out_node)
+        out_lines = @canvas ? canvas_output(out_node) : emit_domain_output(dom, out_node)
+        source_lines = @canvas ? @canvas_lines : @node_lines
 
         lines = [] of String
         lines << "// Generated deterministically by Garnet MaterialGraphCompiler for #{@id}"
         lines << "// Domain: #{dom.id} | Blend: #{@doc.settings.blend} | Double-sided: #{@doc.settings.double_sided?}"
+        if @canvas
+          emit_canvas_header(lines, entry)
+        else
+          emit_mesh_header(lines, dom, entry)
+        end
+        body_lines.each do |line|
+          if line.starts_with?("// @node:")
+            source_lines[line.lchop("// @node:")] = lines.size + 1
+          else
+            lines << "    #{line}"
+          end
+        end
+        source_lines[out_node.id] = lines.size + 1
+        out_lines.each { |line| lines << "    #{line}" }
+        lines << "}"
+        lines.join("\n") + "\n"
+      end
+
+      private def emit_mesh_header(lines, dom, entry)
         dom.imports.each { |imp| lines << "import #{imp};" }
         lines << ""
         emit_parameter_struct(lines)
@@ -413,21 +498,10 @@ module Garnet::SceneData
         lines << "    if (!front) worldN = -worldN;"
         lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
         lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
-        body_lines.each do |line|
-          if line.starts_with?("// @node:")
-            @node_lines[line.lchop("// @node:")] = lines.size + 1
-          else
-            lines << "    #{line}"
-          end
-        end
-        @node_lines[out_node.id] = lines.size + 1
-        out_lines.each { |line| lines << "    #{line}" }
-        lines << "}"
-        lines.join("\n") + "\n"
       end
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
-        return if @uniforms.empty?
+        return if @uniforms.empty? && !@canvas
         struct_name = "#{pascal_id(@id)}Parameters"
         lines << "struct #{struct_name} {"
         @uniforms.each do |uniform|
@@ -441,8 +515,9 @@ module Garnet::SceneData
           prefix = attrs.empty? ? "" : "#{attrs.join(" ")} "
           lines << "    #{prefix}#{uniform.slang_type} #{uniform.name};"
         end
+        lines << "    float4 mgCanvasState;" if @canvas
         lines << "};"
-        lines << "[[vk::binding(9, 0)]] ConstantBuffer<#{struct_name}> parameters;"
+        lines << "[[vk::binding(#{@canvas ? 4 : 9}, 0)]] ConstantBuffer<#{struct_name}> parameters;"
         lines << ""
       end
 
@@ -675,7 +750,17 @@ module Garnet::SceneData
         case node.type
         when "texture_sample"
           tex = texture_name_for(node)
-          lines << "float4 #{v}_rgba = #{tex}.Sample(#{uv_expr(node)});"
+          uv = uv_expr(node)
+          sample = if @canvas
+                     if @tex_by_node.has_key?(node.id) || has_edge?(node.id, "texture")
+                       "mg_straight(sampleAux(#{uv}), parameters.mgCanvasState.w > 0.0)"
+                     else
+                       "mg_image(#{uv})"
+                     end
+                   else
+                     "#{tex}.Sample(#{uv})"
+                   end
+          lines << "float4 #{v}_rgba = #{sample};"
           lines << "float3 #{v}_rgb = #{v}_rgba.rgb;"
           lines << "float #{v}_r = #{v}_rgba.r; float #{v}_g = #{v}_rgba.g; float #{v}_b = #{v}_rgba.b; float #{v}_a = #{v}_rgba.a;"
         when "normal_sample"
@@ -736,6 +821,14 @@ module Garnet::SceneData
       }
 
       private def emit_scene_noise_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
+        if @canvas && node.type == "screen_uv"
+          lines << "float2 #{v}_uv = input.maskcoord;"
+          return true
+        end
+        if @canvas && node.type == "vertex_color"
+          lines << "float4 #{v}_rgba = input.lightColor; float3 #{v}_rgb = #{v}_rgba.rgb; float #{v}_a = #{v}_rgba.a;"
+          return true
+        end
         if tmpl = SCENE_CONST_NODES[node.type]?
           lines << tmpl.gsub("$v", v)
           return true
@@ -749,8 +842,10 @@ module Garnet::SceneData
           n = has_edge?(node.id, "normal") ? inp_expr(node, "normal", "Vec3") : "worldN"
           vd = has_edge?(node.id, "view") ? inp_expr(node, "view", "Vec3") : "viewDir"
           lines << "float #{v}_out = pow(1.0 - saturate(dot(normalize(#{n}), normalize(#{vd}))), #{inp_expr(node, "power", "Float")});"
-        when "depth_fade"  then lines << "float #{v}_out = garnetSoftFade(input.position.xy, worldPos, #{inp_expr(node, "distance", "Float")});"
-        when "scene_color" then lines << "float3 #{v}_rgb = base.Sample(#{uv_expr(node)}).rgb;"
+        when "depth_fade" then lines << "float #{v}_out = garnetSoftFade(input.position.xy, worldPos, #{inp_expr(node, "distance", "Float")});"
+        when "scene_color"
+          sample = @canvas ? "mg_image" : "base.Sample"
+          lines << "float3 #{v}_rgb = #{sample}(#{uv_expr(node)}).rgb;"
         when "quality_branch"
           tier = node.inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high"
           lines << "float4 #{v}_out = #{inp_expr(node, tier, "Vec4")};"

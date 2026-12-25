@@ -5,6 +5,99 @@ module Garnet::Editor
     @stage : Entity?
     @zoom = 1_f32
 
+    @canvas_schema : String?
+    @canvas_preview = true
+    @canvas_time = 0_f32
+    @canvas_region : G::TextureRegion?
+    @canvas_chart : G::TextureRegion?
+
+    private def canvas_preview? : Bool
+      @canvas_preview && !@canvas_schema.nil?
+    end
+
+    private def sync_canvas_preview(file) : Nil
+      @canvas_schema = nil
+      return unless file && (session = context.session)
+      schema = case file.kind
+               when D::MaterialGraphDocument::KIND then D::MaterialAssets::PREFIX + file.reference
+               when D::MaterialAssets::KIND        then file.as(DataFile).document.schema.id
+               else                                     return
+               end
+      @canvas_schema = schema if session.registry.material_canvases.has_key?(schema)
+    end
+
+    private def add_canvas_controls(panel) : Nil
+      row = make_row(wrap: true)
+      row << make_small_button("Test image", marked: @canvas_region.nil?, test_id: "materials-chart") do
+        @canvas_region = nil
+        @preview_panel_key = nil
+        invalidate
+      end
+      row << make_small_button("Selected sprite", marked: !@canvas_region.nil?, test_id: "materials-sprite") do
+        if (id = context.workspace.selection) && (entity = context.workspace.document.preview[id]?) && (sprite = entity[G::Components::Sprite]?)
+          @canvas_region = sprite.region
+          @preview_panel_key = nil
+          invalidate
+        else
+          context.log("Select a sprite in Scenes to preview its texture")
+        end
+      end
+      panel << row
+      target = U::ProcTarget(Float32).new(revision: -> { nil.as(UInt64?) }, read: -> { @canvas_time },
+        write: ->(value : Float32) {
+          @canvas_time = value
+          if session = context.session
+            paint_canvas_preview(session, @last_resolved)
+          end
+          nil
+        })
+      U.build(panel, context.font) do |gui|
+        gui.row(shrink: 0, gap: 6) do
+          gui.label(shrink: 0) { "Time #{@canvas_time.round(2)} s" }
+          gui.slider(@canvas_time, U::Semantics.new(:slider, "Preview time in seconds", test_id: "materials-canvas-time"),
+            minimum: 0, maximum: 10, step: 0.01, grow: 1, height: 18, bind: target)
+        end
+      end
+    end
+
+    # A linear RGB ramp with an alpha gradient and alternating blue bands,
+    # so channel, transparency and UV changes are visible without an asset.
+    private def canvas_chart
+      @canvas_chart ||= begin
+        pixels = Bytes.new(128 * 128 * 4)
+        128.times do |y|
+          128.times do |x|
+            i = (128 * y + x) * 4
+            pixels[i] = (2 * x).to_u8
+            pixels[i + 1] = (2 * y).to_u8
+            pixels[i + 2] = ((x // 16 + y // 16).even? ? 242 : 36).to_u8
+            pixels[i + 3] = (x + y).to_u8
+          end
+        end
+        G::TextureRegion.new(G::Texture.new(G::Image.new(128, 128, pixels, color_space: G::ColorSpace::Linear)))
+      end
+    end
+
+    private def paint_canvas_preview(session, values)
+      picture = @picture || return
+      schema = @canvas_schema || return
+      region = @canvas_region || canvas_chart
+      draw = D::MaterialAssets.canvas_draw(session.registry, schema, values, G::Drawing::QUAD, region, time: @canvas_time)
+      primitive = G::MeshPrimitive.new(draw)
+      picture << U::ContentPaint.new do |canvas, width, height|
+        scale = {width / region.width, height / region.height}.min
+        w, h = region.width * scale, region.height * scale
+        canvas.save do
+          canvas.translate((width - w) / 2, (height - h) / 2)
+          canvas.scale(w, h)
+          canvas.draw(primitive)
+        end
+      end
+    rescue error : ArgumentError
+      picture << U::ContentPaint.new { |_, _, _| nil } if picture
+      context.report(error)
+    end
+
     private def build_stage(center : Entity) : Nil
       tools = make_row(wrap: true)
       tools << make_label("Live preview", size: 13_f32)

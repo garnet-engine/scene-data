@@ -101,25 +101,53 @@ module Garnet::Editor
         @preview_panel_key = nil
         return
       end
-      key = {@preview_shape, @preview_lighting, @preview_debug_view, @plugin_shapes.keys.sort!}
+      key = {@preview_shape, @preview_lighting, @preview_debug_view, @plugin_shapes.keys.sort!, @canvas_schema, canvas_preview?}
       return if key == @preview_panel_key
       @preview_panel_key = key
       clear_children(panel)
       @rendered = nil
 
       shapes_row = make_row(wrap: true)
+      if @canvas_schema
+        shapes_row << make_small_button("Canvas", marked: canvas_preview?, test_id: "materials-shape:canvas") do
+          @canvas_preview = true
+          invalidate
+        end
+      end
       {:sphere => "Sphere", :cube => "Cube", :plane => "Plane", :quad => "Quad", :cylinder => "Cyl"}.each do |sym, label|
-        shapes_row << make_small_button(label, marked: @preview_shape == sym, test_id: "materials-shape:#{sym}") do
+        shapes_row << make_small_button(label, marked: !canvas_preview? && @preview_shape == sym, test_id: "materials-shape:#{sym}") do
           self.preview_shape = sym
         end
       end
       @plugin_shapes.each_value do |entry|
-        shapes_row << make_small_button(entry.label, marked: @preview_shape == entry.id, test_id: "materials-shape:#{entry.id}") do
+        shapes_row << make_small_button(entry.label, marked: !canvas_preview? && @preview_shape == entry.id, test_id: "materials-shape:#{entry.id}") do
           self.preview_shape = entry.id
         end
       end
       panel << shapes_row
 
+      if canvas_preview?
+        add_canvas_controls(panel)
+      else
+        add_mesh_controls(panel)
+      end
+
+      size_f = PREVIEW_SIZE.to_f32
+      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
+      picture = U::Widgets.picture(nil, preview_style)
+      picture << U::Semantics.new(:image, "Material preview (#{canvas_preview? ? :canvas : @preview_shape})", test_id: "materials-preview")
+      unless canvas_preview?
+        picture << U::Interactive.new
+        wire_orbit_drag(picture)
+      end
+      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(justify: :center, align: :center, shrink: 0_f32, padding: 6_f32)))
+      holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
+      holder << picture
+      panel << holder
+      @picture = picture
+    end
+
+    private def add_mesh_controls(panel)
       rig_row = make_row(wrap: true)
       {:studio => "Studio", :outdoor_sun => "Sun", :dusk => "Dusk", :unlit => "Unlit"}.each do |rig, label|
         rig_row << make_small_button(label, marked: @preview_lighting == rig, test_id: "materials-lighting:#{rig}") do
@@ -136,18 +164,6 @@ module Garnet::Editor
         end
       end
       panel << dbg_row
-
-      size_f = PREVIEW_SIZE.to_f32
-      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
-      picture = U::Widgets.picture(nil, preview_style)
-      picture << U::Semantics.new(:image, "Material preview (#{@preview_shape})", test_id: "materials-preview")
-      picture << U::Interactive.new
-      wire_orbit_drag(picture)
-      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(justify: :center, align: :center, shrink: 0_f32, padding: 6_f32)))
-      holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
-      holder << picture
-      panel << holder
-      @picture = picture
     end
 
     private def wire_orbit_drag(picture : Entity) : Nil
@@ -239,6 +255,7 @@ module Garnet::Editor
         build_material_center(center)
       end
       update_stage
+      paint_canvas_preview(session, resolved) if canvas_preview?
       ikey = {file.reference, schema_id, resolved.reject { |key, _| session.registry.data_schema(schema_id).fields.any? { |field| field.key == key && (field.kind.number? || field.kind.boolean?) } }.hash}
       unless ikey == @inspected
         @inspected = ikey
@@ -465,8 +482,12 @@ module Garnet::Editor
       schema = D::MaterialAssets::PREFIX + ref
       if session.registry.material_programs.has_key?(schema)
         @material = D::MaterialAssets.build(session.registry, schema, D::Registry::Values.new)
-        @stage = @picture
-        update_stage
+        if canvas_preview?
+          paint_canvas_preview(session, D::Registry::Values.new)
+        else
+          @stage = @picture
+          update_stage
+        end
       elsif fallback
         @material = fallback
       else
@@ -821,11 +842,16 @@ module Garnet::Editor
         end
       end
 
+      show_generated_source(panel, compiled)
+    end
+
+    private def show_generated_source(panel, compiled)
       if @show_generated && !compiled.slang.empty?
         code_box = U::Widgets.scroll_view(L::Style.new(height: L::Length.points(140_f32), padding: 6_f32, gap: 2_f32, shrink: 0_f32))
         code_box << U::BoxStyle.new(fill: CARD_BG, radius: 4_f32, border: U::Border.new(1_f32, :border))
-        code_box << U::Semantics.new(:text, compiled.slang, test_id: "materials-generated-slang")
-        compiled.slang.each_line do |line|
+        source = canvas_preview? ? (compiled.canvas_slang || compiled.slang) : compiled.slang
+        code_box << U::Semantics.new(:text, source, test_id: "materials-generated-slang")
+        source.each_line do |line|
           code_box << make_label(line, size: 11_f32)
         end
         panel << code_box
