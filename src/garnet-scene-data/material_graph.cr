@@ -26,6 +26,11 @@ module Garnet::SceneData
       @label = label || @name.tr("_", " ").capitalize
     end
 
+    def with_default(value : JSON::Any) : self
+      self.class.new(@name, @node, @port, @data_type, value.clone, minimum: @minimum, maximum: @maximum,
+        group: @group, label: @label, toggle: @toggle, color: @color)
+    end
+
     def to_json(json : JSON::Builder) : Nil
       json.object do
         json.field "name", @name
@@ -567,6 +572,12 @@ module Garnet::SceneData
       else
         node.inputs[port] = val.clone
       end
+      # Exposed inputs read from the parameter block. An inspector edit must
+      # change the inherited default as well as the value shown on the node.
+      if index = @parameters.index { |param| param.node == node_id && param.port == port }
+        default = node.inputs[port]? || @node_registry.node(node.type).defaults[port]? || JSON::Any.new(0.0)
+        @parameters[index] = @parameters[index].with_default(default)
+      end
     end
 
     private def op_expose_parameter(obj : Hash(String, JSON::Any)) : Nil
@@ -577,6 +588,7 @@ module Garnet::SceneData
       spec = @node_registry.node(node.type)
       dtype = resolved_param_type(obj, node, spec, port)
       default = obj["default"]? || node.inputs[port]? || spec.defaults[port]? || JSON::Any.new(0.0)
+      node.inputs[port] = default.clone if obj.has_key?("default")
       lo, hi = parse_range_field(obj["range"]?)
       @parameters.reject! { |param| param.name == name || (param.node == node_id && param.port == port) }
       @parameters << MaterialParameter.new(name, node_id, port, dtype, default.clone,

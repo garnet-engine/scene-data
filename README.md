@@ -427,10 +427,27 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
 
 Save changes, then choose **Bake for game**. This writes a tracked
 `.matprog.json` asset alongside the source. It contains the compiled
-stages, reflected layout, texture bindings and default parameters. Bake
-again after changing a shader, graph or referenced function. Editing a
-material instance alone requires no bake. Create an instance and assign
-that material to a mesh. The game loads the program without invoking Slang.
+stages, reflected layout, texture bindings, default parameters and a key
+for the expanded source. Create an instance and assign that material to a
+mesh. The game loads the program without invoking Slang.
+
+Click an exposed parameter to frame its node. Editing that input changes
+the default for instances that inherit it. Local overrides stay in place.
+The status below the graph or shader compares the current edit with the
+last bake. Changing a default, texture binding, shader or inlined function
+can require a new bake. Moving nodes and editing instance overrides do not.
+
+Use **Check saved bakes** in the library to open the first source that
+needs attention. Save edits and choose **Bake for game** to update it.
+Workshop builds, Play, Releases and `garnet scene validate` / `scene build`
+check saved project assets. They report `missing_bake` for a graph or shader
+used by an instance without a program and `stale_bake` for a mismatched or
+unversioned bake beside its source. Unused drafts need no program. Standalone
+programs without authoring sources remain usable. The check covers expanded
+project shaders and reflected values. Rebuild after changing the compiler
+or engine shader libraries. For standalone CLI packaging, run
+`garnet scene validate` first.
+
 When staging a manifest explicitly, include the baked asset with kind
 `material_program`, its materials, and their textures.
 

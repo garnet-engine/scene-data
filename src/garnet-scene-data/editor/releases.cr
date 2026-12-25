@@ -172,6 +172,7 @@ module Garnet::Editor
     # build with *profiling*) on a job, after saving its unsaved edits.
     def build(id : String, *, validate : Bool = false, profiling : Bool = false) : Run
       save_profile(id)
+      @session.project.validate_material_bakes(@session.database)
       build_id = CLI::BuildRecord.new_id(id)
       arguments = ["build", "--project", project.dir, "--profile", id, "--build-id", build_id, "--json"]
       arguments << "--validate" if validate
@@ -191,6 +192,7 @@ module Garnet::Editor
     # session until the player exits; the run's `session` names the file.
     def run_with_profiling(id : String) : Run
       save_profile(id)
+      @session.project.validate_material_bakes(@session.database)
       build_id = CLI::BuildRecord.new_id(id)
       session = File.join(project.dir, ".garnet", "profiles", "#{id}-#{Time.local.to_s("%Y%m%d-%H%M%S")}.gprof")
       arguments = ["run", "--project", project.dir, "--profile", id, "--profiling", "--session", session, "--build-id", build_id]

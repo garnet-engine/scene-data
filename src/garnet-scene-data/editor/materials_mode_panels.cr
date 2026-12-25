@@ -55,6 +55,7 @@ module Garnet::Editor
       creators << make_button("+ Slang", test_id: "materials-new:shader") { create_new_shader }
       panel << creators
 
+      panel << make_small_button("Check saved bakes", test_id: "materials-check-bakes") { check_bakes }
       list = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, gap: 4_f32, shrink: 0_f32)))
       panel << list
       @library_list = list
@@ -578,8 +579,8 @@ module Garnet::Editor
       end
       doc.parameters.each do |param|
         row = make_row(wrap: true)
-        row << make_label("#{param.name} (#{param.data_type}) = #{param.default.to_json}", size: 11_f32,
-          test_id: "materials-param:#{param.name}")
+        row << make_small_button("#{param.name} (#{param.data_type}) = #{param.default.to_json}",
+          test_id: "materials-param:#{param.name}") { focus_graph_node(param.node) }
         row << make_small_button("Unexpose", test_id: "materials-unexpose:#{param.name}") do
           apply_graph_ops([JSON::Any.new({"op" => JSON::Any.new("unexpose_parameter"), "name" => JSON::Any.new(param.name)})], "Unexpose #{param.name}")
         end
@@ -594,20 +595,9 @@ module Garnet::Editor
       spec = @node_registry.node?(node.type)
       keys = (node.inputs.keys + (spec.try(&.defaults.keys) || [] of String)).uniq!
       keys.each do |port|
-        val = node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
-        row = make_row(wrap: true)
-        row << make_label("#{port}: #{val.to_json}", size: 11_f32)
-        if doc.is_a?(D::MaterialGraphDocument) && spec.try(&.input?(port))
-          row << make_small_button("Expose", test_id: "materials-expose:#{node.id}:#{port}") do
-            apply_graph_ops([JSON::Any.new({
-              "op"   => JSON::Any.new("expose_parameter"),
-              "node" => JSON::Any.new(node.id),
-              "port" => JSON::Any.new(port),
-              "name" => JSON::Any.new("#{node.id}_#{port}"),
-            })], "Expose #{node.id}.#{port}")
-          end
-        end
-        panel << row
+        param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
+        val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
+        add_input_label(panel, doc, node, spec, port, param, val)
         if doc.edges.any? { |edge| edge.to_node == nid && edge.to_port == port }
           panel << make_label("Driven by connection", muted: true)
         else
@@ -616,6 +606,24 @@ module Garnet::Editor
           end
         end
       end
+    end
+
+    private def add_input_label(panel, doc, node, spec, port, param, val) : Nil
+      row = make_row(wrap: true)
+      row << make_label("#{port}: #{val.to_json}", size: 11_f32)
+      if param
+        row << make_label("Default for #{param.name}", size: 11_f32, muted: true)
+      elsif doc.is_a?(D::MaterialGraphDocument) && spec.try(&.input?(port))
+        row << make_small_button("Expose", test_id: "materials-expose:#{node.id}:#{port}") do
+          apply_graph_ops([JSON::Any.new({
+            "op"   => JSON::Any.new("expose_parameter"),
+            "node" => JSON::Any.new(node.id),
+            "port" => JSON::Any.new(port),
+            "name" => JSON::Any.new("#{node.id}_#{port}"),
+          })], "Expose #{node.id}.#{port}")
+        end
+      end
+      panel << row
     end
 
     private def validate_input(value : JSON::Any, parsed : JSON::Any) : Nil
@@ -674,6 +682,14 @@ module Garnet::Editor
 
     # Bottom strip: live Shader Stats bar + toggleable Generated Slang viewer +
     # clickable Diagnostics list.
+    private def bake_status(compiled) : String
+      session = context.session || return "No project"
+      bakes = session.registry.material_bakes
+      return "Not baked" unless bakes.has_key?(compiled.id)
+      return "Bake needs review" unless compiled.ok?
+      bakes[compiled.id] == D::MaterialProgram.source_key(compiled) ? "Bake current" : "Rebake required"
+    end
+
     private def rebuild_bottom_panel : Nil
       panel = @bottom_panel || return
       clear_children(panel)
@@ -681,6 +697,7 @@ module Garnet::Editor
 
       bar = make_row(wrap: true)
       if compiled
+        bar << make_label(bake_status(compiled), size: 11_f32, test_id: "materials-bake-status")
         s = compiled.stats
         warn = s.over_budget? ? " [OVER BUDGET]" : ""
         bar << make_label("Estimated ALU: #{s.alu_estimate} · Tex: #{s.texture_samples} · Uniforms: #{s.uniform_bytes} B · Variants: #{s.variant_count}/#{s.variant_budget}#{warn}",

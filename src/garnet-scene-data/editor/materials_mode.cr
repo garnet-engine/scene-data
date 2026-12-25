@@ -150,6 +150,8 @@ module Garnet::Editor
       c.register("materials.undo", "Undo Material Edit", category: "Materials", mode: m) { history(true) }
       c.register("materials.redo", "Redo Material Edit", category: "Materials", mode: m) { history(false) }
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
+      c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
+      c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
       c.register("materials.create_instance", "Create Material Instance", category: "Materials", mode: m) { create_instance }
       c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
       c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
@@ -455,6 +457,18 @@ module Garnet::Editor
       nil
     end
 
+    # Take the designer directly to the first source that blocks a build.
+    private def check_bakes : Nil
+      session = context.session || return
+      session.project.validate_material_bakes(session.database)
+      context.log("All required material bakes match the saved sources.")
+    rescue error : D::Error
+      if error.domain == D::MaterialProgram::KIND && (path = error.path)
+        open_asset(path)
+      end
+      context.report(error)
+    end
+
     # Persist the same program the live renderer uses for compiler-free playback.
     def bake_current : String
       session = context.session || raise ArgumentError.new("Open a project first")
@@ -469,7 +483,7 @@ module Garnet::Editor
         raise ArgumentError.new("A successful native shader build is required to bake #{ref}")
       end
       program, defaults = session.registry.material_programs[D::MaterialAssets::PREFIX + ref]
-      content = D::MaterialProgram.dump(ref, program, defaults, result.textures)
+      content = D::MaterialProgram.dump(ref, program, defaults, result.textures, source_key: D::MaterialProgram.source_key(result))
       path = entry.path + D::MaterialProgram::EXTENSION
       id = "program.#{ref}"
       if existing = session.database.entry?(id)
@@ -607,13 +621,18 @@ module Garnet::Editor
       parts.size
     end
 
+    private def focus_graph_node(nid : String) : Nil
+      ed = @graph_editor || return
+      @selected_node_id = nid
+      ed.selection.replace(nodes: [nid])
+      ed.frame_selection
+      invalidate
+    end
+
     # Jumps to the offending node (for graphs) or line (for `.slang`) of a diagnostic.
     def select_diagnostic(diag : D::MaterialGraphCompiler::CompileDiagnostic) : Nil
-      if (nid = diag.node_id) && (ed = @graph_editor)
-        @selected_node_id = nid
-        ed.selection.replace(nodes: [nid])
-        ed.frame_selection
-        invalidate
+      if nid = diag.node_id
+        focus_graph_node(nid)
       elsif (line = diag.line) && (pane = @shader_code_pane) && (buf = pane.active_buffer)
         offset = line_start_byte(buf.text, line)
         buf.set_cursor(offset)
@@ -761,7 +780,7 @@ module Garnet::Editor
                   else
                     [] of UInt64
                   end
-      {@open_reference, @open_kind, file.try(&.asset_document.revision) || 0_u64, file.try(&.dirty?) || false,
+      {@open_reference, @open_kind, session.try(&.registry.object_id), file.try(&.asset_document.revision) || 0_u64, file.try(&.dirty?) || false,
        @preview_shape, @preview_lighting, @preview_debug_view, @show_generated, @show_palette,
        @show_node_previews, @search_query, @palette_query, @selected_node_id,
        entries.map(&.reference), revisions}.hash

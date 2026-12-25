@@ -54,6 +54,10 @@ module Garnet::Editor
       project = Project.open(project_dir)
       case verb
       when "build"
+        registry = registry_factory.call(project)
+        database = project.database(registry, documents.importers(registry), documents)
+        database.scan
+        project.validate_material_bakes(database)
         build(project, argument || raise(ArgumentError.new(USAGE)), output, error)
       when "schema"
         output.puts(schema(argument, project, registry_factory).to_pretty_json)
@@ -457,6 +461,7 @@ module Garnet::Editor
 
     # Opens every scene, which imports and validates it against the registry.
     def self.validate(project : Project, session : ProjectSession)
+      project.validate_material_bakes(session.database)
       scenes = session.database.entries("scene").map(&.reference)
       scenes.each { |id| session.activate(id) }
       {project: project.name, scenes: scenes, status: "valid"}

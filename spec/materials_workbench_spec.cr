@@ -8,6 +8,7 @@ require "harfbuzz/testing"
 require "garnet-ui/testing"
 require "garnet-ui-graph/testing"
 require "../src/garnet-scene-data/editor/workspace"
+require "../src/garnet-scene-data/editor/headless"
 
 module MaterialsWorkbenchFixture
   alias E = Garnet::Editor
@@ -162,6 +163,36 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "checks the saved shader before a headless build and permits unused drafts" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      registry = factory.call(project)
+      database = project.database(registry)
+      database.scan
+      project.validate_material_bakes(database)
+
+      shader = "shader.glow"
+      path = project.local_asset_path(database.entry(shader).path)
+      source = File.read(path)
+      result = Garnet::SceneData::MaterialGraphCompiler.compile_slang(source, id: shader)
+      key = Garnet::SceneData::MaterialProgram.source_key(result)
+      program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
+      File.write(path + ".matprog.json", Garnet::SceneData::MaterialProgram.dump(shader, program, defaults, source_key: key))
+      database.scan
+      database.entries("material_program").size.should eq(1)
+      File.write(path, source.gsub("\n", "\r\n") + "\r\n")
+      project.validate_material_bakes(database)
+
+      File.write(path, source.sub("0.6", "0.4"))
+      error = IO::Memory.new
+      Garnet::Editor::Headless.run(["build", "desktop"], root, factory, IO::Memory.new, error).should eq(1)
+      issue = JSON.parse(error.to_s)
+      issue["domain_code"].as_s.should eq("stale_bake")
+      issue["path"].as_s.should eq(database.entry(shader).path)
+      issue["message"].as_s.should contain("Bake for game")
+    end
+  end
+
   it "resolves nested material destinations inside the asset root only" do
     MaterialsWorkbenchFixture.with_project do |root, _factory|
       project = Garnet::Editor::Project.open(root)
@@ -262,6 +293,12 @@ describe "Materials & Shaders Workbench Mode" do
           gids.should contain(tid)
         end
 
+        router.activate(frame.accessibility.find! { |item| item.test_id == "materials-param:moss_scale" }.entity).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        frame.accessibility.compact_map(&.test_id).should contain("materials-input:n:scale")
+        frame.accessibility.compact_map(&.test_id).should_not contain("materials-expose:n:scale")
+
         # Click "+ Add Node" palette via UI router, filter palette, and add a `fresnel` node interactively.
         router.activate(frame.accessibility.find! { |item| item.test_id == "materials-palette-toggle" }.entity).should be_true
         mode.palette_query = "fresnel"
@@ -309,6 +346,12 @@ describe "Materials & Shaders Workbench Mode" do
         inst_id = mode.create_instance("matgraph.moss") || fail "No instance created"
         MaterialsWorkbenchFixture.wait_import(editor, session)
         File.file?(File.join(project.asset_root, session.asset_path(inst_id))).should be_true
+        missing = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(session.database) }
+        missing.domain_code.should eq("missing_bake")
+        missing.path.should eq("materials/moss.matgraph.json")
+        mode.open_asset("shader.glow")
+        editor.run_command("materials.check_bakes")
+        mode.open_reference.should eq("matgraph.moss")
         inst_doc = session.data(inst_id).document
         inst_doc.schema.id.should eq("garnet.material_asset.matgraph.moss")
         inst_doc.schema.field?("moss_scale").should_not be_nil
@@ -433,12 +476,29 @@ end
           editor.frame(1280_f32, 840_f32)
           mode.last_compile.not_nil!.backends.all?(&.ok).should be_true
           mode.bake_current.should eq("program.matgraph.moss")
+          MaterialsWorkbenchFixture.wait_import(editor, session)
+          project.validate_material_bakes(session.database)
+          frame = editor.frame(1280_f32, 840_f32)
+          frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Bake current")
+          graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+          graph.apply_json(JSON.parse(%([{"op":"set_input","node":"n","port":"scale","value":6.0}])).as_a)
+          frame = editor.frame(1280_f32, 840_f32)
+          frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Rebake required")
+          mode.save.should be_true
+          expect_raises(Garnet::SceneData::Error, /out of date/) { project.validate_material_bakes(session.database) }
+          mode.bake_current.should eq("program.matgraph.moss")
+          MaterialsWorkbenchFixture.wait_import(editor, session)
+          project.validate_material_bakes(session.database)
           registry = factory.call(project)
           database = project.database(registry)
           project.prepare(database, registry)
           surface = Garnet::SceneData::MaterialAssets.build(registry, "garnet.material_asset.matgraph.moss",
             {"moss_scale" => JSON::Any.new(3.0)})
-          surface.program.not_nil!.parameter_field?("moss_scale").should_not be_nil
+          field = surface.program.not_nil!.parameter_field?("moss_scale").not_nil!
+          inherited = Garnet::SceneData::MaterialAssets.build(registry, "garnet.material_asset.matgraph.moss",
+            Garnet::SceneData::Registry::Values.new)
+          Garnet::SceneData::ShaderMaterials.encode(field, inherited.parameters.not_nil!).as_f.should be_close(6.0, 0.001)
+          Garnet::SceneData::ShaderMaterials.encode(field, surface.parameters.not_nil!).as_f.should be_close(3.0, 0.001)
         ensure
           editor.close
         end
