@@ -137,6 +137,36 @@
       world.try &.close
     end
 
+    def self.check_output(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("surface")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"color","id":"paint","inputs":{"value":[1,0,0,1]}},
+          {"op":"add_node","type":"bool","id":"mask","inputs":{"value":false}},
+          {"op":"add_node","type":"function_call","id":"unfinished"}
+        ]
+        JSON
+      targets = {
+        {"paint", "rgb", nil}  => [255, 0, 0],
+        {"paint", "a", nil}    => [255, 255, 255],
+        {"mask", "value", nil} => [0, 0, 0],
+        {"paint", "rgba", 0}   => [255, 255, 255],
+        {"paint", "rgba", 1}   => [0, 0, 0],
+        {"paint", "rgba", 3}   => [255, 255, 255],
+      }
+      targets.each do |socket, expected|
+        thumbnail = SD::MaterialGraphPreview.render_node(doc, socket[0], port: socket[1], size: 1, channel: socket[2])
+        Array(Int32).new(3) { |i| thumbnail.pixels[i].to_i }.should eq(expected)
+        result = SD::MaterialGraphCompiler.compile_output(doc, socket[0], socket[1], channel: socket[2])
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
+      end
+    end
+
     def self.check_switch(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -209,6 +239,7 @@
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
+            MaterialPixelSpec.check_output(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure
             metal.close

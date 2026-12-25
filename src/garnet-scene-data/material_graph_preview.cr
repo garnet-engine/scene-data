@@ -17,8 +17,9 @@ module Garnet::SceneData
     # when previewing the standalone function.
     def self.render_node(doc : MaterialGraphDocument | MaterialFunctionDocument, node_id : String, *,
                          size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0,
-                         functions : Functions = Functions.new) : G::Image
-      render_with(Evaluator.new(doc, time, functions), node_id, size, port)
+                         functions : Functions = Functions.new, channel : Int32? = nil) : G::Image
+      raise ArgumentError.new("Invalid channel") if channel && !channel.in?(0..3)
+      render_with(Evaluator.new(doc, time, functions), node_id, size, port, channel)
     end
 
     # Builds a `Graphics::Drawing` suitable for `UIGraph::GraphEditor#node_preview`.
@@ -49,7 +50,7 @@ module Garnet::SceneData
         casts_shadow: doc.settings.casts_shadow?, physical: phys)
     end
 
-    private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?) : G::Image
+    private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?, channel : Int32?) : G::Image
       pixels = Bytes.new(size * size * 4)
       inv = size > 1 ? 1.0 / (size - 1) : 1.0
       size.times do |y|
@@ -57,6 +58,7 @@ module Garnet::SceneData
         size.times do |x|
           u = x * inv
           s = evaluator.eval_node(node_id, port, u, v, 0)
+          s = Sample.new(s[channel]) if channel
           off = (y * size + x) * 4
           pixels[off] = to_u8(s[0])
           pixels[off + 1] = to_u8(s[1])

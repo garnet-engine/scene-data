@@ -922,6 +922,71 @@ end
       end
     end
 
+    it "pins a socket across selection and edits without publishing the preview program" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        router = Garnet::UI::Router.new
+        begin
+          frame = -> { editor.frame(1280_f32, 840_f32) }
+          click = ->(id : String) do
+            view = frame.call
+            router.present(view)
+            router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+            frame.call
+          end
+          frame.call
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          now = Time::Span.zero
+          mode.clock = -> { now }
+          mode.open_asset("matgraph.moss")
+          frame.call
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          frame.call
+          source = session.document("matgraph.moss").asset_document
+          revision = source.revision
+          programs = session.registry.material_programs.dup
+          mode.find_graph_node("col").should eq("col")
+          click.call("materials-preview-output:col:rgb")
+          now += 1.second
+          frame.call
+          click.call("materials-preview-output:col:rgba")
+          click.call("materials-channel:A")
+          mode.preview_channel.should eq(3)
+          editor.job_runner.wait.should be_true
+          mode.preview_output.should eq({"col", "rgba"})
+          mode.find_graph_node("moss_scale").should eq("n")
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          view = frame.call
+          view.accessibility.find! { |item| item.test_id == "materials-preview-status" }.label.should eq("Unlit · 0 texture samples")
+          click.call("materials-preview-focus")
+          mode.selected_node_id.should eq("col")
+          source.revision.should eq(revision)
+          mode.last_compile.try(&.domain).should eq("surface")
+          session.registry.material_programs.should eq(programs)
+          mode.apply_graph_ops([JSON.parse(%({"op":"set_input","node":"col","port":"value","value":[0,1,0,0]}))])
+          frame.call.accessibility.find! { |item| item.test_id == "materials-preview-status" }.label.should eq("Compiling…")
+          click.call("materials-preview-final")
+          mode.preview_output.should be_nil
+          click.call("materials-preview-output:col:rgb")
+          mode.apply_graph_ops([JSON.parse(%({"op":"remove_node","id":"col"}))])
+          frame.call
+          mode.preview_output.should be_nil
+        ensure
+          router.close
+          editor.close
+        end
+      end
+    end
+
     it "builds after idle, bakes the graph and opens the result outside the editor" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         project = Garnet::Editor::Project.open(root)
