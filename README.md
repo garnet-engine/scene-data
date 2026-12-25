@@ -514,16 +514,33 @@ Use the draw for a textured quad or apply the chain with
 a Float32. Reuse the draw or pass while its inputs are unchanged. The draw
 applies instance tint and blend mode. The chain uses its own compositing
 and receives the shader parameters and alpha settings. Rebuild earlier
-sprite and post bakes to get the canvas stage. The scene inspector's
-material assignment still targets meshes.
+sprite and post bakes to get the canvas stage.
+
+With `Standard2D.register`, choose a baked Sprite or Post-Process instance
+in **Materials & Shaders**. **Apply to selection** shades the selected sprite
+while preserving its atlas frame and multiplying its tint. You can also
+drop the instance on an unlocked sprite in the 2D view or its hierarchy row.
+**Apply to subtree** filters a node and all its children as one image, after
+the node's built-in effects and before masking. Each action is independently
+undoable. In the inspector, change or remove **Sprite Material**
+(`garnet.material2d`) and **Post Process 2D** (`garnet.post_process2d`)
+independently. Both use the `material` asset field.
+
+Workshop and the player supply a `Scene::MaterialLibrary2D` as the fourth
+argument to `MaterialAssets.publish`. It shares inherited instances across
+draws. Static graphs reuse the same pass. Graphs that read time sample it
+once per instance per simulation step when drawn, including manual steps
+in paused Preview. Older canvas bakes without the animation flag are
+treated as animated until rebuilt.
 
 ### Shipping a graph or shader
 
 Save changes, then choose **Bake for game**. This writes a tracked
 `.matprog.json` asset alongside the source. It contains the compiled
 stages, reflected layout, texture bindings, render defaults, parameters and a key
-for the expanded source. Create an instance and assign that material to a
-mesh. The game loads the program without invoking Slang.
+for the expanded source. Create an instance and assign it to a mesh or, for
+a canvas bake, to a sprite or subtree. The game loads the program without
+invoking Slang.
 
 Click an exposed parameter to frame its node. Editing that input changes
 the default for instances that inherit it. Local overrides stay in place.

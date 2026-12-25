@@ -585,6 +585,99 @@ end
 
 {% if flag?(:material_native) %}
   describe "Materials native workflow" do
+    it "assigns a canvas instance to a sprite and a subtree as independent undo steps" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        graph = Garnet::SceneData::MaterialGraphDocument.blank("sprite")
+        source = File.join(root, "assets", "materials", "moss.matgraph.json")
+        File.write(source, graph.to_json)
+        result = Garnet::SceneData::MaterialGraphCompiler.compile(graph, id: "matgraph.moss")
+        live = Garnet::SceneData::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+        File.write(source + ".matprog.json", Garnet::SceneData::MaterialProgram.dump(result, live))
+        File.write(File.join(root, "assets", "materials", "wood_dark.material.json"),
+          %({"version":1,"schema":"garnet.material_asset.matgraph.moss","schema_version":1,"value":{}}))
+        File.write(File.join(root, "assets", "level.json"), <<-JSON)
+          {"version":1,"root":{"id":"level","children":[{"id":"hero","components":[
+            {"type":"garnet.transform2d","version":1,"values":{}},
+            {"type":"garnet.sprite2d","version":1,"values":{"width":16,"height":16}}]}]}}
+          JSON
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        make_registry = ->(proj : Garnet::Editor::Project) {
+          registry = factory.call(proj)
+          Garnet::SceneData::Standard2D.register(registry)
+          registry
+        }
+        session = Garnet::Editor::ProjectSession.new(project, make_registry, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          frame = -> { editor.frame(1280_f32, 840_f32) }
+          frame.call
+          editor.select_node("hero")
+          editor.set_view_2d
+          editor.viewport.set_camera_2d(0_f32, 0_f32, 4_f32)
+          frame.call
+          bounds = editor.viewport.scene_bounds || fail "No scene viewport"
+          x = bounds.x + bounds.width / 2
+          y = bounds.y + bounds.height / 2
+          editor.viewport.material_target(x, y).should eq("hero")
+          editor.toggle_locked
+          editor.viewport.material_target(x, y).should be_nil
+          editor.toggle_locked
+          expect_raises(ArgumentError, /compiled Sprite/) { editor.assign_material("hero", "mat.wood") }
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          mode.open_asset("mat.wood_dark")
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            view = frame.call
+            router.present(view)
+            router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+            frame.call
+          end
+          click.call("materials-assign")
+          doc = editor.document
+          doc.preview["hero"][Garnet::Scene::Components::MaterialRef2D].material.should eq("mat.wood_dark")
+          original = editor.canvas_library["mat.wood_dark"]?.not_nil!.pass
+          editor.canvas_library.advance(1)
+          editor.canvas_library["mat.wood_dark"]?.not_nil!.pass.should be(original)
+          editor.select_node("level")
+          click.call("materials-assign-post")
+          doc.preview["level"][Garnet::Scene::Components::PostProcessRef2D].material.should eq("mat.wood_dark")
+          editor.run_command("workspace.mode.scenes")
+          frame.call
+          choices = frame.call.accessibility.compact_map(&.test_id)
+          choices.should contain("asset-option:level:garnet.post_process2d:material:mat.wood_dark")
+          choices.should_not contain("asset-option:level:garnet.post_process2d:material:mat.wood")
+          editor.viewport.play(session.registry)
+          frame.call
+          times = [] of Float32
+          editor.canvas_library.animate("clock") do |time|
+            times << time
+            Garnet::Scene::Material2D.new(original)
+          end
+          editor.viewport.advance(20.milliseconds)
+          editor.canvas_library["clock"]?
+          editor.viewport.paused = true
+          editor.viewport.advance(20.milliseconds)
+          editor.canvas_library["clock"]?
+          times.size.should eq(1)
+          editor.viewport.step
+          editor.canvas_library["clock"]?
+          times[1].should be > times[0]
+          editor.viewport.stop
+          doc.undo.should be_true
+          doc.component_types("level").should_not contain("garnet.post_process2d")
+          doc.component_types("hero").should contain("garnet.material2d")
+          doc.undo.should be_true
+          doc.component_types("hero").should_not contain("garnet.material2d")
+        ensure
+          editor.close
+        end
+      end
+    end
+
     it "publishes the canvas preview after the worker finishes and switches back to mesh lighting" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         path = File.join(root, "assets", "materials", "moss.matgraph.json")

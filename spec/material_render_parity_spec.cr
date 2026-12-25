@@ -106,6 +106,35 @@
         pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
         pixel.should eq([0, 64, 0, 64])
       end
+      check_scene(gl, metal, player, schema)
+    end
+
+    def self.check_scene(gl, metal, player, schema)
+      SD::Standard2D.register(player)
+      player.asset("foam", "texture")
+      world = Garnet::World.new
+      library = world.resource(Garnet::Scene::MaterialLibrary2D) { Garnet::Scene::MaterialLibrary2D.new }
+      sources = {"glow" => {version: 1, schema: schema, schema_version: 1, value: {tint: [1, 1, 1, 0.5]}}.to_json}
+      failures = SD::MaterialAssets.publish(player, sources, Garnet::Scene::MaterialLibrary3D.new, library)
+      failures.should be_empty
+      instance = player.build(<<-JSON)
+        {"version":1,"root":{"id":"hero","components":[
+          {"type":"garnet.sprite2d","version":1,"values":{"width":8,"height":8,"anchor_x":0,"anchor_y":0}},
+          {"type":"garnet.material2d","version":1,"values":{"material":"glow"}}]}}
+        JSON
+      world.adopt(instance.root)
+      scene = Garnet::Scene.new
+      [32, 64].each do |expected|
+        library.advance(0.25)
+        drawing = scene.extract(instance.root)
+        {gl, metal}.each do |renderer|
+          image = renderer.readback(renderer.render(drawing, G::RenderTarget.new(8, 8), samples: 1))
+          pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
+          pixel.should eq([0, expected, 0, expected])
+        end
+      end
+    ensure
+      world.try &.close
     end
 
     def self.sample(renderer, material)

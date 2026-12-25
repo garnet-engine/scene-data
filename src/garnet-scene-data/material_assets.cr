@@ -188,17 +188,23 @@ module Garnet::SceneData
 
     # Fills *library* with every material in *sources* (material ID to its
     # document JSON). Materials that fail to resolve are left out and
-    # returned with their errors.
-    def self.publish(registry : Registry, sources : Hash(String, String), library : Garnet::Scene::MaterialLibrary3D) : Hash(String, Error)
+    # returned with their errors. A missing auxiliary canvas texture only
+    # disables the 2D pass. The mesh can still use its own texture.
+    def self.publish(registry : Registry, sources : Hash(String, String), library : Garnet::Scene::MaterialLibrary3D,
+                     canvas : Garnet::Scene::MaterialLibrary2D? = nil) : Hash(String, Error)
       # Bases are checked as material assets; know every published one.
       sources.each_key { |id| registry.asset(id, KIND) unless registry.asset_kind?(id) }
       resolver = Resolver.new(registry, sources)
       failures = {} of String => Error
       library.ids.each { |id| library.delete(id) unless sources.has_key?(id) }
+      canvas.try { |target| target.ids.each { |id| target.delete(id) unless sources.has_key?(id) } }
       sources.each_key do |id|
-        library[id] = resolver.material(id)
+        schema, resolved = resolver.resolve(id)
+        library[id] = build(registry, schema, resolved)
+        publish_canvas(registry, canvas, id, schema, resolved, failures) if canvas
       rescue error : Error
         library.delete(id)
+        canvas.try(&.delete(id))
         failures[id] = error
       end
       failures
@@ -215,8 +221,13 @@ module Garnet::SceneData
 
       # The material *id*.
       def material(id : String) : G::Material3D
-        schema, values = values(id, Set(String).new)
-        MaterialAssets.build(@registry, schema, @registry.data_values(schema, values, id))
+        schema, resolved = resolve(id)
+        MaterialAssets.build(@registry, schema, resolved)
+      end
+
+      def resolve(id : String) : Tuple(String, Registry::Values)
+        schema, explicit = values(id, Set(String).new)
+        {schema, @registry.data_values(schema, explicit, id)}
       end
 
       # Returns `[id, parent, ...]` following `base` links from most specific to root.
@@ -321,6 +332,27 @@ module Garnet::SceneData
 
     private record CanvasBlock, bytes : Bytes
 
+    # Resolve textures and decode instance parameters once, including for
+    # animated shaders. Only the time word changes between simulation steps.
+    private def self.publish_canvas(registry, library, id, schema, values, failures)
+      library.delete(id)
+      return unless registry.material_canvases.has_key?(schema)
+      material = canvas_material(registry, schema, values)
+      unless registry.animated_canvases.includes?(schema)
+        library[id] = material
+        return
+      end
+      pass = material.pass
+      library.animate(id) do |seconds|
+        bytes = pass.parameter_bytes
+        IO::ByteFormat::SystemEndian.encode(seconds, bytes[bytes.size - 16, 4])
+        sampled = G::CanvasShaderPass.new(pass.fragment, G::ShaderParameters.new(CanvasBlock.new(bytes)), aux: pass.aux)
+        Garnet::Scene::Material2D.new(sampled, material.tint, material.blend)
+      end
+    rescue error : ArgumentError
+      failures[id] = Error.new(error.message || "Cannot resolve canvas material", path: id)
+    end
+
     # Pass to an EffectChain for post-processing or use canvas_draw to also
     # apply the material instance's tint and blend mode to a sprite.
     def self.canvas_pass(registry : Registry, schema : String, values : Registry::Values, *, time : Float32 = 0_f32) : G::CanvasShaderPass
@@ -350,13 +382,15 @@ module Garnet::SceneData
     def self.canvas_draw(registry : Registry, schema : String, values : Registry::Values, mesh : G::Mesh, region : G::TextureRegion,
                          *, time : Float32 = 0_f32, transform = Garnet::Math::Mat4.identity, mask : G::CoverageMask? = nil,
                          sampler = G::Sampler.new) : G::Draw
+      canvas = canvas_material(registry, schema, values, time: time)
+      material = G::Material.new(region, sampler, canvas.tint, mask: mask, effect: canvas.pass)
+      G::Draw.new(mesh, material, transform, canvas.blend)
+    end
+
+    private def self.canvas_material(registry, schema, values, *, time = 0_f32)
       effect = canvas_pass(registry, schema, values, time: time)
-      material = G::Material.new(region, sampler, color_value(values["tint"]?, Garnet::Color::WHITE), mask: mask, effect: effect)
-      blend = case canvas_alpha(registry, schema, values)
-              when .additive? then G::DirectBlend::Additive
-              else                 G::DirectBlend::SourceOver
-              end
-      G::Draw.new(mesh, material, transform, blend)
+      blend = canvas_alpha(registry, schema, values).additive? ? G::DirectBlend::Additive : G::DirectBlend::SourceOver
+      Garnet::Scene::Material2D.new(effect, color_value(values["tint"]?, Garnet::Color::WHITE), blend)
     end
 
     private def self.build_physical(registry : Registry, values : Registry::Values) : G::PhysicalMaterial3D
@@ -883,7 +917,11 @@ module Garnet::SceneData
 
     getter material_canvases = {} of String => Graphics::Fragment2D
 
-    def install_material_program(schema, program, canvas) : Nil
+    getter animated_canvases = Set(String).new
+
+    def install_material_program(schema, program, canvas, *, animated = true) : Nil
+      animated_canvases.delete(schema)
+      animated_canvases.add(schema) if canvas && animated
       material_programs[schema] = program
       if canvas
         material_canvases[schema] = canvas

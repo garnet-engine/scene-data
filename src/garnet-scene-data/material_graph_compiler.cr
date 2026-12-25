@@ -148,6 +148,7 @@ module Garnet::SceneData
       getter domain : String
       getter slang : String
       getter canvas_slang : String?
+      getter? canvas_animated : Bool
       getter canvas_lines : Hash(String, Int32)
       getter entry_point : String
       getter uniforms : Array(ReflectedUniform)
@@ -164,7 +165,7 @@ module Garnet::SceneData
                      @backends : Array(BackendResult),
                      @node_lines : Hash(String, Int32) = {} of String => Int32,
                      @render_defaults : MaterialRenderDefaults? = nil,
-                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32)
+                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false)
       end
 
       def ok? : Bool
@@ -225,6 +226,7 @@ module Garnet::SceneData
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
       @canvas = false
+      @canvas_animated = false
       @canvas_lines = {} of String => Int32
       @helpers = Set(String).new
       @uniforms = [] of ReflectedUniform
@@ -257,7 +259,7 @@ module Garnet::SceneData
         end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated)
       end
 
       private def check_graph_validity : Nil
@@ -468,6 +470,8 @@ module Garnet::SceneData
         lines << "// Generated deterministically by Garnet MaterialGraphCompiler for #{@id}"
         lines << "// Domain: #{dom.id} | Blend: #{@doc.settings.blend} | Double-sided: #{@doc.settings.double_sided?}"
         if @canvas
+          # Include time reads introduced by functions and custom nodes.
+          @canvas_animated = body_lines.any?(&.matches?(/\bgarnetTime\s*\(/))
           emit_canvas_header(lines, entry)
         else
           emit_mesh_header(lines, dom, entry)

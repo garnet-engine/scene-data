@@ -2673,7 +2673,7 @@ class Garnet::Editor::Workspace
         min_width: L::Length.points(48_f32), padding: 3_f32))
       row << asset_lbl
       hooks.show = ->(_value : JSON::Any?) { @inspector_dirty = true; nil }
-      assets = @registry.asset_ids(asset_type)
+      assets = inspector_asset_ids(type, asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
       if assets.size > 6
         row << button(@open_asset_picker == picker_key ? "Close" : "Choose", variant: :quiet) do
@@ -2681,7 +2681,7 @@ class Garnet::Editor::Workspace
           @inspector_dirty = true
         end
       end
-      browse_asset(row, id, type, info, asset_type)
+      browse_asset(row, id, type, info, asset_type) unless canvas_field?(type)
       show_in_project(row, current.try(&.as_s?), "show-asset:#{type}:#{info.key}")
       asset_drop_zone(row, asset_type) { |asset| submit_property(property, JSON::Any.new(asset)) }
       wire_reference_drop(row, property, asset_type)
@@ -2779,12 +2779,12 @@ class Garnet::Editor::Workspace
       end
     end
     if asset_type
-      assets = @registry.asset_ids(asset_type)
+      assets = inspector_asset_ids(type, asset_type)
       picker_key = "#{id}:#{type}:#{info.key}"
       if assets.size <= 6
         holder, options = wrapping_row(padding: 4_f32, gap: 5_f32)
         assets.each do |asset|
-          options << button(asset, marked: current.try(&.as_s?) == asset) do
+          options << button(asset, marked: current.try(&.as_s?) == asset, test_id: "asset-option:#{picker_key}:#{asset}") do
             submit_property(property, JSON::Any.new(asset))
           end
         end
@@ -3103,7 +3103,23 @@ class Garnet::Editor::Workspace
     row << button("Show", variant: :quiet, test_id: test_id) { reveal_asset(reference) }
   end
 
+  # A project-wide material search also includes mesh-only programs. Use
+  # the resolved library for both the short list and the searchable picker.
+  private def canvas_field?(type : String) : Bool
+    !@project_session.nil? && type.in?(D::Standard2D::SpriteMaterial::ID, D::Standard2D::PostProcess::ID)
+  end
+
+  private def inspector_asset_ids(type, kind)
+    ids = @registry.asset_ids(kind)
+    canvas_field?(type) ? ids & @canvas_library.ids : ids
+  end
+
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
+    if canvas_field?(property.component) && (reference = value.as_s?.try(&.presence)) && !@canvas_library.ids.includes?(reference)
+      log("Choose a compiled Sprite or Post-Process material for 2D")
+      @inspector_dirty = true
+      return
+    end
     viewport.cancel
     property.submit(value)
   end

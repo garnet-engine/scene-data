@@ -22,20 +22,42 @@ class Garnet::Editor::Workspace
     kinds
   end
 
-  # Assign to every draw, clearing per-draw overrides in the same undo step.
-  def assign_material(node : String, reference : String) : Nil
+  # A sprite keeps its animated atlas frame. A mesh assignment replaces all
+  # per-draw slots in the same undo step. Subtree effects are always explicit.
+  def assign_material(node : String, reference : String, *, post_process : Bool = false) : Nil
     entry = asset_session.database.entry(reference)
     raise ArgumentError.new("Select a material asset") unless entry.kind == D::MaterialAssets::KIND
-    raise ArgumentError.new("Select a mesh in the active scene") if foreign_node(node) || Workspace.mesh_materials(document.preview[node]).empty?
-    type = D::MaterialAssets::MaterialComponent::ID
+    raise ArgumentError.new("Select a node in the active scene") if foreign_node(node) || !document.preview[node]?
+    type = material_target_type(node, entry.reference, post_process)
     value = JSON::Any.new(entry.reference)
     if document.component_types(node).includes?(type)
-      document.apply([D::Operation.set(node, type, "material", value),
-                      D::Operation.set(node, type, "slots", JSON::Any.new([] of JSON::Any))])
+      ops = [D::Operation.set(node, type, "material", value)]
+      if type == D::MaterialAssets::MaterialComponent::ID
+        ops << D::Operation.set(node, type, "slots", JSON::Any.new([] of JSON::Any))
+      end
+      document.apply(ops)
     else
       document.apply(D::Operation.add_component(node, type, {"material" => value}))
     end
     log("Applied #{entry.reference} to #{node}")
+  end
+
+  private def material_target_type(node, reference, post_process)
+    entity = document.preview[node]
+    unless post_process
+      sprite = entity[G::Components::Sprite]?
+      if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
+        return D::MaterialAssets::MaterialComponent::ID
+      end
+      raise ArgumentError.new("Select a sprite or mesh in the active scene") unless sprite
+    end
+    sync_materials
+    unless @canvas_library.ids.includes?(reference)
+      raise ArgumentError.new("Choose a compiled Sprite or Post-Process material for 2D")
+    end
+    type = post_process ? D::Standard2D::PostProcess::ID : D::Standard2D::SpriteMaterial::ID
+    raise ArgumentError.new("This project has no #{type} component") unless @registry.schema?(type)
+    type
   end
 
   # Places the assets *payload* drags under node *parent* (the scene root
@@ -116,7 +138,7 @@ class Garnet::Editor::Workspace
         if target = viewport.material_target(event.x, event.y)
           event.defer { command { assign_material(target, entries.first.reference) } }
         else
-          log("Drop the material on an unlocked mesh")
+          log("Drop the material on an unlocked sprite or mesh")
         end
         next
       end

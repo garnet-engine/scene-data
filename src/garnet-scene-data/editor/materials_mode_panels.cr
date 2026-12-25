@@ -248,7 +248,7 @@ module Garnet::Editor
 
       status = file.dirty? ? "unsaved" : "saved"
       @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      ckey = {file.reference, file.kind, @last_chain, false, false, ""}
+      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, false, ""}
       unless ckey == @center_key
         @center_key = ckey
         clear_children(center)
@@ -275,10 +275,21 @@ module Garnet::Editor
         if (target = context.workspace.selection) && (ref = @open_reference)
           context.workspace.assign_material(target, ref)
         else
-          context.log("Select a mesh in Scenes first")
+          context.log("Select a sprite or mesh in Scenes first")
         end
       rescue error : ArgumentError | D::Error
         context.report(error)
+      end
+      if @canvas_schema
+        actions << make_button("Apply to subtree", test_id: "materials-assign-post") do
+          if (target = context.workspace.selection) && (ref = @open_reference)
+            context.workspace.assign_material(target, ref, post_process: true)
+          else
+            context.log("Select a 2D subtree in Scenes first")
+          end
+        rescue error : ArgumentError | D::Error
+          context.report(error)
+        end
       end
       center << actions
 

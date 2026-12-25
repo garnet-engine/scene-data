@@ -364,9 +364,7 @@ module Garnet::SceneData
       end.to_h
     end
 
-    # Publishes the project's material assets into the world's
-    # `Scene::MaterialLibrary3D`, which `garnet.material3d` components draw
-    # with. Materials that don't resolve are logged and left out.
+    # Publish inherited materials to the world's mesh and canvas libraries.
     def publish_materials : Nil
       if catalog = @catalog
         publish_materials(catalog.materials)
@@ -381,10 +379,10 @@ module Garnet::SceneData
     end
 
     private def publish_materials(sources : Hash(String, String)) : Nil
-      return if sources.empty?
+      canvas = @world.resource(Garnet::Scene::MaterialLibrary2D) { Garnet::Scene::MaterialLibrary2D.new }
       library = @world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
-      MaterialAssets.publish(@registry, sources, library).each do |id, error|
-        Log.error { "Material #{id} was left out: #{error.message}" }
+      MaterialAssets.publish(@registry, sources, library, canvas).each do |id, error|
+        Log.error { "Material #{id}: #{error.message}" }
       end
     end
 

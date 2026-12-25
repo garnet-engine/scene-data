@@ -148,12 +148,40 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.material2d", version: 1, label: "Sprite Material", category: "Rendering",
+      description: "Shade this sprite with a baked canvas material, keeping its texture region and tint")]
+    struct SpriteMaterial
+      include Authored
+      ID = "garnet.material2d"
+
+      @[Property(label: "Material", asset: "material")]
+      getter material : String? = nil
+
+      def initialize(@material = nil)
+      end
+    end
+
+    @[Component(id: "garnet.post_process2d", version: 1, label: "Post Process 2D", category: "Rendering",
+      description: "Filter this node and its children together, after existing effects and before masking")]
+    struct PostProcess
+      include Authored
+      ID = "garnet.post_process2d"
+
+      @[Property(label: "Material", asset: "material")]
+      getter material : String? = nil
+
+      def initialize(@material = nil)
+      end
+    end
+
     # Registers the standard 2D schemas. *texture_resolver* finds a sprite's
     # texture asset; without one (or for an unknown id) sprites draw white.
     def self.register(registry : Registry, *, texture_resolver : Proc(String, G::Texture?)? = nil) : Nil
       registry.register(Transform2D.scene_binding, S::Transform, live: true,
         read_back: ->(live : S::Transform) { Transform2D.from(live) }) { |value| value.component }
       registry.register(Sprite2D, G::Components::Sprite, live: true) { |value| value.component(texture_resolver) }
+      registry.register(SpriteMaterial, S::MaterialRef2D, live: true) { |value| S::MaterialRef2D.new(value.material || "") }
+      registry.register(PostProcess, S::PostProcessRef2D, live: true) { |value| S::PostProcessRef2D.new(value.material || "") }
       registry.register(Camera2D, S::Camera2D, live: true) { |value| value.component }
     end
   end
