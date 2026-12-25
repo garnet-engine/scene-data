@@ -1386,6 +1386,13 @@ module Garnet::SceneData
       ShaderDocument::EXTENSIONS
     end
 
+    # A plain .slang file can be a compute kernel, a vertex stage, or a
+    # shared include. Only opt-in material sources get automatic sidecars.
+    # Existing assets explicitly tracked as "shader" bypass discovery.
+    def claims?(path : String, absolute_path : String) : Bool
+      path.downcase.ends_with?(".material.slang")
+    end
+
     def import(source : Content::Source, settings : JSON::Any, output : IO) : Nil
       text = source.open(&.gets_to_end)
       doc = ShaderDocument.new(text)

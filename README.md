@@ -398,7 +398,10 @@ editable on instances. **Collapse Fn** extracts selected nodes into a
 reusable function (`.matfn.json`). Save edits before creating or extracting
 assets so the project can refresh its database. The compiler expands
 nested calls and reports missing functions and recursion. **Slang** opens
-a fragment source file in the code editor. Use the mesh shader interface
+a fragment source file in the code editor. Automatic discovery uses
+`.material.slang`. Plain `.slang` files need an explicit `shader` sidecar
+so compute kernels and includes stay out of the material library.
+Use the mesh shader interface
 in `garnet.lighting` and binding 9 for the parameter block.
 
 The editor analyzes edits immediately. When the engine's shader compiler

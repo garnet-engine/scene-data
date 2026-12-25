@@ -546,7 +546,7 @@ module Garnet::Editor
       session = context.session || return
       slug = sanitize_slug(name)
       id = unique_asset_id(session, "shader.#{slug}")
-      path = unique_asset_path(session, "materials/shaders/#{slug}", ".slang")
+      path = unique_asset_path(session, "materials/shaders/#{slug}", ".material.slang")
       session.create_document(id, D::ShaderDocument::KIND, path)
       @pending_open = id
       context.log("Created shader #{id}")

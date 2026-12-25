@@ -162,6 +162,21 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "leaves standalone shader stages untouched and imports opted-in material sources" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      database = project.database(factory.call(project))
+      compute = File.join(root, "assets", "ocean.slang")
+      File.write(compute, "[shader(\"compute\")] void simulate() {}")
+      File.write(File.join(root, "assets", "wood.material.slang"), Garnet::SceneData::ShaderDocument::DEFAULT_SOURCE)
+      database.scan
+      File.exists?(compute + Garnet::Content::AssetDatabase::SIDECAR).should be_false
+      database.entry?("ocean.slang").should be_nil
+      database.entry("wood.material.slang").kind.should eq("shader")
+      database.entry("shader.glow").kind.should eq("shader")
+    end
+  end
+
   it "browses categorized library with Used-by counts, edits graphs interactively via UI, creates instances, and edits .slang" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
