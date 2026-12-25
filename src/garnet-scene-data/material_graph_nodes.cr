@@ -66,6 +66,16 @@ module Garnet::SceneData
       end
     end
 
+    def self.preview_channels(data_type : String) : Array(String)
+      case data_type
+      when "Vec2"  then %w[X Y]
+      when "Vec3"  then %w[X Y Z]
+      when "Vec4"  then %w[X Y Z W]
+      when "Color" then %w[R G B A]
+      else              [] of String
+      end
+    end
+
     # Builds the Material Graph `UIGraph::TypeSystem` with implicit scalar/vector
     # promotions and conversions matching Slang/HLSL semantics.
     def self.type_system : UIGraph::TypeSystem

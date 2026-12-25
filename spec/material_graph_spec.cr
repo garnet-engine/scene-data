@@ -431,6 +431,46 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     expect_raises(ArgumentError, /No canvas program/) { SD::MaterialAssets.canvas_pass(registry, schema, values) }
   end
 
+  it "displays a vector component as grayscale and rejects missing channels" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json([JSON.parse(%({"op":"add_node","type":"vec2","id":"coords","inputs":{"value":[0,1]}}))])
+    second = SD::MaterialGraphCompiler.compile_output(doc, "coords", "value", channel: 1)
+    second.ok?.should be_true
+    second.slang.should contain("_src.y")
+    pixel = SD::MaterialGraphPreview.render_node(doc, "coords", port: "value", size: 1, channel: 1)
+    pixel.bytes.should eq(Bytes[255, 255, 255, 255])
+    expect_raises(SD::Error, /Unknown channel/) do
+      SD::MaterialGraphCompiler.compile_output(doc, "coords", "value", channel: 2)
+    end
+  end
+
+  it "isolates an output from unrelated errors, parameters and texture bindings" do
+    doc = SD::MaterialGraphDocument.blank("surface")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"noise_value","id":"preview_sink"},
+        {"op":"expose_parameter","node":"preview_sink","port":"scale","name":"frequency"},
+        {"op":"add_node","type":"one_minus","id":"mask"},
+        {"op":"connect","from":["preview_sink","out"],"to":["mask","x"]},
+        {"op":"add_node","type":"texture_sample","id":"base","inputs":{"texture":"base.png"}},
+        {"op":"add_node","type":"function_call","id":"unfinished"},
+        {"op":"expose_parameter","node":"out","port":"roughness","name":"finish"}
+      ]
+      JSON
+    original = doc.to_json
+    revision = doc.revision
+    SD::MaterialGraphCompiler.compile(doc).ok?.should be_false
+    result = SD::MaterialGraphCompiler.compile_output(doc, "mask", "out")
+    result.ok?.should be_true
+    result.domain.should eq("unlit")
+    result.uniforms.map(&.name).should eq(["frequency"])
+    result.textures.should be_empty
+    result.node_lines.keys.sort!.should eq(%w[mask preview_sink preview_sink_])
+    expect_raises(SD::Error, /Unknown output/) { SD::MaterialGraphCompiler.compile_output(doc, "mask", "missing") }
+    doc.to_json.should eq(original)
+    doc.revision.should eq(revision)
+  end
+
   it "bakes the saved branch and skips inactive inputs without losing shared dependencies" do
     doc = SD::MaterialGraphDocument.blank("sprite")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

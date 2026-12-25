@@ -285,11 +285,13 @@ module Garnet::Editor
       unless signature == @seen
         @seen = signature
         rebuild_assets_panel
+        sync_output_preview(file)
         sync_canvas_preview(file)
         rebuild_preview_panel
         rebuild_active_workspace(file)
         rebuild_bottom_panel
       end
+      schedule_output_preview
       schedule_build
       update_preview
     end
@@ -358,6 +360,7 @@ module Garnet::Editor
       entry = session.database.entry(reference)
       file = session.document(entry.reference)
       remember_graph
+      select_output(nil) if @preview_output
       @callers.clear unless follow_call
       @find_field = nil
       @graph_snapshot = nil
@@ -928,3 +931,4 @@ end
 require "./material_graph_navigation"
 require "./materials_mode_panels"
 require "./material_stage"
+require "./material_output_preview"

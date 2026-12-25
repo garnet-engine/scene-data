@@ -463,6 +463,28 @@ the declared defaults. Thumbnails sample at time zero. Missing or recursive
 calls contribute zero in software previews. Check compiler diagnostics before
 baking.
 
+### Inspecting one output
+
+Select a node in a material graph and choose a socket under **Preview** in
+the inspector. The main preview stays on that output as you select and edit
+other nodes. Click the displayed node and socket name to jump back, or
+choose **Final** to return to the complete material. Closing the graph or
+removing the node also clears the preview.
+
+The preview shows scalar values and Boolean masks in grayscale. For a
+vector or color, choose a single component to inspect it in grayscale,
+including alpha, or **All** to see the first three components as RGB.
+For example, select **RGBA** on a texture sample and switch between
+**R**, **G**, **B** and **A** to check packed maps. Use the sample node
+for this, since the texture parameter itself only identifies an asset.
+
+With the shader tool installed, the editor compiles the chosen output and
+its dependencies into a temporary unlit mesh preview. You can inspect a
+disconnected branch even while another branch has an error. Without the
+tool, the preview is a flat software approximation with placeholder textures.
+The final graph still drives diagnostics, generated source, instances and
+**Bake for game**. Previewing adds no edits to undo.
+
 ### Organizing a graph or function
 
 Box-select nodes and choose **Group**. Drag the frame header to move the

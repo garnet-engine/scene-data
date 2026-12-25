@@ -17,6 +17,7 @@ module Garnet::Editor
 
     private def sync_canvas_preview(file) : Nil
       @canvas_schema = nil
+      return if @preview_output
       return unless file && (session = context.session)
       schema = case file.kind
                when D::MaterialGraphDocument::KIND then D::MaterialAssets::PREFIX + file.reference
@@ -144,7 +145,7 @@ module Garnet::Editor
       eye = center + V3.new(::Math.sin(@preview_yaw)*horizontal, ::Math.sin(@preview_pitch), ::Math.cos(@preview_yaw)*horizontal) * distance
       view = M4.look_at(eye, center)
       rig = stage_environment
-      debug = case @preview_debug_view
+      debug = case @preview_output ? :lit : @preview_debug_view
               when :albedo  then G::DebugView3D::Albedo
               when :normals then G::DebugView3D::Normals
               else               G::DebugView3D::Lit

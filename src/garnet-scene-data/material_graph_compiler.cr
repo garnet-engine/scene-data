@@ -215,6 +215,60 @@ module Garnet::SceneData
         ShaderStats.new(0, 0, 0, 0, doc.settings.variant_budget), diagnostics, BACKENDS.map { |name| BackendResult.new(name, false, "Function error", diagnostics) })
     end
 
+    # A temporary unlit graph lets the editor inspect a disconnected socket
+    # even if other parts of the material do not compile. Never register this
+    # program in the project registry or include it in the material bake.
+    def self.compile_output(doc : MaterialGraphDocument, node_id : String, port : String, *, channel : Int32? = nil,
+                            functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
+      node = doc.nodes[node_id]? || raise Error.new("Unknown preview node #{node_id}", path: node_id)
+      socket = doc.node_registry.node(node.type).output?(port) || raise Error.new("Unknown output #{port}", path: node_id)
+      graph = MaterialGraphDocument.blank("unlit", doc.node_registry)
+      graph.nodes.clear
+      graph.settings.variant_budget = doc.settings.variant_budget
+      graph.settings.double_sided = true
+      copy_dependencies(doc, graph, node_id)
+      sink = "preview_sink"
+      while graph.nodes.has_key?(sink) || graph.nodes.has_key?("#{sink}_scalar")
+        sink += "_"
+      end
+      graph.nodes[sink] = MaterialGraphNode.new(sink, "unlit_output")
+      scalar = "#{sink}_scalar"
+      if channel
+        unless 0 <= channel < MaterialGraphNodes.preview_channels(socket.data_type).size
+          raise Error.new("Unknown channel #{channel} for #{port}", path: node_id)
+        end
+        graph.nodes[scalar] = MaterialGraphNode.new(scalar, "split_vec")
+        graph.edges << MaterialGraphEdge.new(node_id, port, scalar, "in")
+        graph.edges << MaterialGraphEdge.new(scalar, %w[x y z w][channel], sink, "color")
+      elsif socket.data_type == "Bool"
+        graph.nodes[scalar] = MaterialGraphNode.new(scalar, "saturate")
+        graph.edges << MaterialGraphEdge.new(node_id, port, scalar, "x")
+        graph.edges << MaterialGraphEdge.new(scalar, "out", sink, "color")
+      else
+        graph.edges << MaterialGraphEdge.new(node_id, port, sink, "color")
+      end
+      compile(graph, id: "output_preview", functions: functions)
+    end
+
+    private def self.copy_dependencies(doc, graph, node_id)
+      incoming = doc.edges.group_by(&.to_node)
+      pending = [node_id]
+      while id = pending.pop?
+        next if graph.nodes.has_key?(id)
+        node = doc.nodes[id]? || next
+        graph.nodes[id] = node.dup
+        branch = node.branch_port
+        incoming[id]?.try &.each do |edge|
+          next if branch && edge.to_port != branch
+          graph.edges << edge
+          pending << edge.from_node
+        end
+      end
+      doc.parameters.each do |param|
+        graph.parameters << param if graph.nodes.has_key?(param.node)
+      end
+    end
+
     # Static analysis, reflection parsing, and 4-backend check of hand-written
     # `.slang` shader source code.
     def self.compile_slang(source : String, *, id : String = "custom_shader", domain : String = "surface") : CompileResult

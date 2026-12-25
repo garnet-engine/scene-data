@@ -107,6 +107,32 @@ module Garnet::Editor
       clear_children(panel)
       @rendered = nil
 
+      flat = @output_preview.try(&.image)
+      add_shape_controls(panel) unless flat
+      if target = @preview_output
+        add_output_controls(panel, target)
+      elsif canvas_preview?
+        add_canvas_controls(panel)
+      else
+        add_mesh_controls(panel)
+      end
+
+      size_f = PREVIEW_SIZE.to_f32
+      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
+      picture = U::Widgets.picture(nil, preview_style)
+      picture << U::Semantics.new(:image, "Material preview (#{canvas_preview? ? :canvas : @preview_shape})", test_id: "materials-preview")
+      unless canvas_preview? || flat
+        picture << U::Interactive.new
+        wire_orbit_drag(picture)
+      end
+      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(justify: :center, align: :center, shrink: 0_f32, padding: 6_f32)))
+      holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
+      holder << picture
+      panel << holder
+      @picture = picture
+    end
+
+    private def add_shape_controls(panel)
       shapes_row = make_row(wrap: true)
       if @canvas_schema
         shapes_row << make_small_button("Canvas", marked: canvas_preview?, test_id: "materials-shape:canvas") do
@@ -125,26 +151,6 @@ module Garnet::Editor
         end
       end
       panel << shapes_row
-
-      if canvas_preview?
-        add_canvas_controls(panel)
-      else
-        add_mesh_controls(panel)
-      end
-
-      size_f = PREVIEW_SIZE.to_f32
-      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
-      picture = U::Widgets.picture(nil, preview_style)
-      picture << U::Semantics.new(:image, "Material preview (#{canvas_preview? ? :canvas : @preview_shape})", test_id: "materials-preview")
-      unless canvas_preview?
-        picture << U::Interactive.new
-        wire_orbit_drag(picture)
-      end
-      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(justify: :center, align: :center, shrink: 0_f32, padding: 6_f32)))
-      holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
-      holder << picture
-      panel << holder
-      @picture = picture
     end
 
     private def add_mesh_controls(panel)
@@ -320,8 +326,12 @@ module Garnet::Editor
       doc = file.asset_document.as(D::MaterialGraphDocument)
       compiled = context.workspace.compile_material_asset(file.reference, native: false)
       @last_compile = compiled
-      sync_preview_functions(doc)
-      show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions))
+      if preview = @output_preview
+        show_output_preview(session, preview)
+      else
+        sync_preview_functions(doc)
+        show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions))
+      end
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
 
@@ -714,6 +724,7 @@ module Garnet::Editor
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
+      add_output_picker(panel, node, spec) if doc.is_a?(D::MaterialGraphDocument)
       inspector_ports(panel, doc, node, spec).each do |port|
         param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
         val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
