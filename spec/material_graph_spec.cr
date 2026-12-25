@@ -5,7 +5,48 @@ require "../src/garnet-scene-data/editor/material_view"
 private alias SD = Garnet::SceneData
 private alias G = Garnet::Graphics
 
+private def check_material_frames(doc : T) forall T
+  id = doc.nodes.keys.first
+  x = doc.nodes[id].x
+  edits = [
+    Garnet::UIGraph::AddGroup.new("water", "Water", [id], rect: Garnet::UIGraph::Rect.new(30.0, 40.0, 300.0, 220.0)),
+    Garnet::UIGraph::AddComment.new("note", "Foam", Garnet::UIGraph::Rect.new(20.0, 10.0, 140.0, 70.0)),
+  ] of Garnet::UIGraph::Operation
+  doc.apply_json(SD::MaterialGraphOps.ui_operations_to_json(edits))
+  doc.to_ui_graph.group?("water").should_not be_nil
+  move = Garnet::UIGraph::MoveNodes.new([id], 50.0, 30.0, groups: ["water"], comments: ["note"])
+  doc.apply_json(SD::MaterialGraphOps.ui_operations_to_json([move] of Garnet::UIGraph::Operation))
+  doc.nodes[id].x.should eq(x + 50)
+  (doc.to_ui_graph.group?("water") || fail "Missing annotation").rect.x.should eq(80)
+  (doc.to_ui_graph.comment?("note") || fail "Missing annotation").rect.y.should eq(40)
+  doc.undo.should be_true
+  (doc.to_ui_graph.group?("water") || fail "Missing annotation").rect.x.should eq(30)
+  doc.nodes[id].x.should eq(x)
+  doc.redo.should be_true
+  copy = T.new(doc.to_json)
+  (copy.to_ui_graph.comment?("note") || fail "Missing annotation").text.should eq("Foam")
+  (copy.to_ui_graph.group?("water") || fail "Missing annotation").nodes.should eq([id])
+  before = doc.tree
+  expect_raises(SD::Error) do
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"update_comment","id":"note","text":"Changed"},
+       {"op":"update_group","id":"water","nodes":["missing"]}]
+      JSON
+  end
+  doc.tree.should eq(before)
+  copy.apply_json([JSON.parse({op: "remove_node", id: id}.to_json)])
+  (copy.to_ui_graph.group?("water") || fail "Missing annotation").nodes.should be_empty
+end
+
 describe "PBR Standard Material Schema and Multi-Shape Previews" do
+  it "round trips graph and function frames and notes without changing shader inputs" do
+    graph = SD::MaterialGraphDocument.blank
+    key = SD::MaterialProgram.source_key(SD::MaterialGraphCompiler.compile(graph))
+    check_material_frames(graph)
+    check_material_frames(SD::MaterialFunctionDocument.stock("wind_sway"))
+    SD::MaterialProgram.source_key(SD::MaterialGraphCompiler.compile(graph)).should eq(key)
+  end
+
   it "marks canvas shaders animated only when the output reads time" do
     graph = SD::MaterialGraphDocument.blank("sprite")
     SD::MaterialGraphCompiler.compile(graph).canvas_animated?.should be_false

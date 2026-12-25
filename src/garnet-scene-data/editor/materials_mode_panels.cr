@@ -340,7 +340,7 @@ module Garnet::Editor
         @inspected = ikey
         @gestures.clear
         clear_children(inspector)
-        build_graph_inspector(inspector, doc, compiled)
+        build_graph_inspector(inspector, doc, compiled) unless frame_inspector(inspector)
       end
     end
 
@@ -367,7 +367,7 @@ module Garnet::Editor
         @inspected = ikey
         @gestures.clear
         clear_children(inspector)
-        build_function_inspector(inspector, doc)
+        build_function_inspector(inspector, doc) unless frame_inspector(inspector)
       end
     end
 

@@ -284,14 +284,9 @@ module Garnet::SceneData
           out << JSON::Any.new(payload)
         when UIGraph::RemoveNode
           out << JSON::Any.new({"op" => JSON::Any.new("remove_node"), "id" => JSON::Any.new(op.id)})
-        when UIGraph::MoveNodes
-          unless op.nodes.empty?
-            out << JSON::Any.new({
-              "op"    => JSON::Any.new("move_nodes"),
-              "nodes" => JSON::Any.new(op.nodes.map { |id| JSON::Any.new(id) }),
-              "delta" => JSON::Any.new([JSON::Any.new(op.dx), JSON::Any.new(op.dy)]),
-            })
-          end
+        when UIGraph::MoveNodes, UIGraph::SetTitle, UIGraph::AddGroup, UIGraph::UpdateGroup,
+             UIGraph::Ungroup, UIGraph::AddComment, UIGraph::UpdateComment, UIGraph::RemoveComment
+          out << JSON.parse(op.to_json)
         when UIGraph::Connect
           out << JSON::Any.new({
             "op"   => JSON::Any.new("connect"),
@@ -316,6 +311,89 @@ module Garnet::SceneData
     end
   end
 
+  # Graphs and reusable functions share the canvas editor's layout model.
+  # Keep its optional annotations outside shader inputs and compiled assets.
+  module MaterialCanvas
+    ANNOTATION_OPS = %w[group ungroup update_group add_comment update_comment remove_comment set_title]
+
+    @groups = {} of String => UIGraph::Group
+    @comments = {} of String => UIGraph::Comment
+
+    def to_ui_graph : UIGraph::Graph
+      nodes = @nodes.transform_values do |node|
+        entry = {"type" => JSON::Any.new(node.type), "position" => JSON::Any.new([JSON::Any.new(node.x), JSON::Any.new(node.y)])}
+        node.title.try { |title| entry["title"] = JSON::Any.new(title) }
+        entry["properties"] = JSON::Any.new(node.inputs) unless node.inputs.empty?
+        JSON::Any.new(entry)
+      end
+      edges = @edges.map do |edge|
+        JSON::Any.new({
+          "from" => JSON::Any.new([JSON::Any.new(edge.from_node), JSON::Any.new(edge.from_port)]),
+          "to"   => JSON::Any.new([JSON::Any.new(edge.to_node), JSON::Any.new(edge.to_port)]),
+        })
+      end
+      data = {"nodes" => JSON::Any.new(nodes), "edges" => JSON::Any.new(edges)}
+      data["groups"] = JSON.parse(@groups.to_json) unless @groups.empty?
+      data["comments"] = JSON.parse(@comments.to_json) unless @comments.empty?
+      UIGraph::Graph.parse(@node_registry.to_ui_registry, JSON::Any.new(data))
+    end
+
+    private def write_annotations(json)
+      json.field "groups", @groups unless @groups.empty?
+      json.field "comments", @comments unless @comments.empty?
+    end
+
+    private def read_annotations(obj)
+      @groups.clear
+      @comments.clear
+      return unless obj.has_key?("groups") || obj.has_key?("comments")
+      graph = UIGraph::Graph.parse(@node_registry.to_ui_registry, JSON::Any.new(obj.select("groups", "comments")))
+      capture_annotations(graph)
+      validate_annotations
+    rescue error : UIGraph::Error
+      raise Error.new(error.message || error.code, code: "invalid_value", path: error.path)
+    end
+
+    private def capture_annotations(graph)
+      @groups = graph.groups.sort_by!(&.id).to_h { |item| {item.id, item} }
+      @comments = graph.comments.sort_by!(&.id).to_h { |item| {item.id, item} }
+    end
+
+    private def validate_annotations
+      @groups.each_value do |group|
+        if @nodes.has_key?(group.id) || @comments.has_key?(group.id)
+          raise Error.new("Duplicate group id #{group.id}", code: "duplicate", path: "groups.#{group.id}")
+        end
+        group.nodes.each do |id|
+          raise Error.new("Unknown group member #{id}", code: "unknown_entity", path: "groups.#{group.id}") unless @nodes.has_key?(id)
+        end
+      end
+      @comments.each_key do |id|
+        raise Error.new("Duplicate note id #{id}", code: "duplicate", path: "comments.#{id}") if @nodes.has_key?(id)
+      end
+    end
+
+    private def apply_canvas_edit(op, obj, item) : Bool
+      return false unless ANNOTATION_OPS.includes?(op) || (op == "move_nodes" && (obj.has_key?("groups") || obj.has_key?("comments")))
+      graph = to_ui_graph
+      edit = UIGraph::Operation.from_json(item)
+      graph.apply([edit])
+      case edit
+      when UIGraph::MoveNodes
+        edit.nodes.each do |id|
+          target = graph.node(id)
+          @nodes[id].x, @nodes[id].y = target.x, target.y
+        end
+      when UIGraph::SetTitle
+        @nodes[edit.node].title = edit.title
+      end
+      capture_annotations(graph)
+      true
+    rescue error : UIGraph::Error
+      raise Error.new(error.message || error.code, code: "invalid_value", path: error.path)
+    end
+  end
+
   # Editable `.matgraph.json` Material Graph asset document (`kind: "material_graph"`).
   #
   # Implements the full operation set from `docs/editor-modes/materials.md` §7:
@@ -323,11 +401,13 @@ module Garnet::SceneData
   # `expose_parameter`, `rename_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
   # `add_static_switch`, `replace_document`.
   class MaterialGraphDocument < SnapshotAssetDocument
+    include MaterialCanvas
+
     KIND       = "material_graph"
     EXTENSIONS = [".matgraph.json"]
     OPERATIONS = %w[add_node remove_node move_nodes connect disconnect set_input
       expose_parameter rename_parameter unexpose_parameter set_domain collapse_to_function
-      add_static_switch replace_document]
+      add_static_switch replace_document] + MaterialCanvas::ANNOTATION_OPS
 
     DOMAIN_ERRORS = {
       "unknown_node"      => "A node id that does not exist in the graph",
@@ -404,34 +484,6 @@ module Garnet::SceneData
       count >= 20 ? 1_048_576 : (1 << count)
     end
 
-    # Builds a live `UIGraph::Graph` synchronized with this document for `UIGraph::GraphEditor`.
-    def to_ui_graph : UIGraph::Graph
-      ui_reg = @node_registry.to_ui_registry
-      graph_obj = {} of String => JSON::Any
-      nodes_map = {} of String => JSON::Any
-      @nodes.keys.sort!.each do |id|
-        node = @nodes[id]
-        entry = {
-          "type"     => JSON::Any.new(node.type),
-          "position" => JSON::Any.new([JSON::Any.new(node.x), JSON::Any.new(node.y)]),
-        }
-        if title = node.title
-          entry["title"] = JSON::Any.new(title)
-        end
-        entry["properties"] = JSON::Any.new(node.inputs) unless node.inputs.empty?
-        nodes_map[id] = JSON::Any.new(entry)
-      end
-      edges_arr = @edges.map do |e|
-        JSON::Any.new({
-          "from" => JSON::Any.new([JSON::Any.new(e.from_node), JSON::Any.new(e.from_port)]),
-          "to"   => JSON::Any.new([JSON::Any.new(e.to_node), JSON::Any.new(e.to_port)]),
-        })
-      end
-      graph_obj["nodes"] = JSON::Any.new(nodes_map)
-      graph_obj["edges"] = JSON::Any.new(edges_arr)
-      UIGraph::Graph.parse(ui_reg, JSON::Any.new(graph_obj))
-    end
-
     private def validate_parameter_names : Nil
       taken = Set(String).new
       @parameters.each_with_index do |param, index|
@@ -465,6 +517,7 @@ module Garnet::SceneData
       before = tree
       begin
         operations.each { |item| apply_one(item) }
+        validate_annotations
         validate
       rescue error
         restore(before)
@@ -479,6 +532,7 @@ module Garnet::SceneData
       restore_settings(obj["settings"]?)
       @nodes = MaterialGraphOps.parse_nodes(obj["nodes"]?)
       @edges = MaterialGraphOps.parse_edges(obj["edges"]?)
+      read_annotations(obj)
       @parameters = (obj["parameters"]?.try(&.as_a?) || [] of JSON::Any).map_with_index do |param, idx|
         MaterialParameter.from_json_any(param, "parameters[#{idx}]")
       end
@@ -511,7 +565,7 @@ module Garnet::SceneData
       obj = AnimationFields.object(item)
       check_operation_revision(obj)
       op = AnimationFields.string(obj, "op")
-      apply_graph_op(op, obj) || apply_meta_op(op, obj) ||
+      apply_canvas_edit(op, obj, item) || apply_graph_op(op, obj) || apply_meta_op(op, obj) ||
         raise Error.new("Unknown material_graph operation #{op}", code: "invalid_value", path: "op")
     end
 
@@ -557,6 +611,7 @@ module Garnet::SceneData
     private def op_remove_node(obj : Hash(String, JSON::Any)) : Nil
       id = AnimationFields.string(obj, "id")
       raise Error.new("Unknown node #{id}", code: "unknown_entity", path: "id", domain: KIND, domain_code: "unknown_node") unless @nodes.delete(id)
+      @groups.each_value(&.nodes.delete(id))
       @edges.reject!(&.touches?(id))
       @parameters.reject! { |param| param.node == id }
       @switches.reject! { |entry| entry.id == id }
@@ -731,6 +786,11 @@ module Garnet::SceneData
       fn_doc, in_edges, out_edges, cx, cy = build_collapsed_function(selected, fn_name, call_id)
       @collapsed_functions[path] = fn_doc.tree
 
+      @groups.each_value do |group|
+        if group.nodes.any? { |id| selected.includes?(id) }
+          group.nodes = group.nodes.reject { |id| selected.includes?(id) } + [call_id]
+        end
+      end
       selected.each { |id| @nodes.delete(id) }
       @edges.reject! { |e| selected.includes?(e.from_node) || selected.includes?(e.to_node) }
       @parameters.reject! { |param| selected.includes?(param.node) }
@@ -858,6 +918,7 @@ module Garnet::SceneData
       JSON.build do |json|
         json.object do
           json.field "version", 1
+          write_annotations(json)
           json.field "settings", @settings
           json.field "nodes" do
             json.object do
@@ -899,10 +960,12 @@ module Garnet::SceneData
   # Ships with 5 stock built-in templates (`wind_sway`, `detail_blend`,
   # `height_blend`, `parallax_pom`, `stochastic_anti_tile`).
   class MaterialFunctionDocument < SnapshotAssetDocument
+    include MaterialCanvas
+
     KIND       = "material_function"
     EXTENSIONS = [".matfn.json"]
     OPERATIONS = %w[add_node remove_node move_nodes connect disconnect set_input
-      set_meta add_input remove_input add_output remove_output replace_document]
+      set_meta add_input remove_input add_output remove_output replace_document] + MaterialCanvas::ANNOTATION_OPS
 
     STOCK_TEMPLATES = %w[wind_sway detail_blend height_blend parallax_pom stochastic_anti_tile]
 
@@ -1102,27 +1165,6 @@ module Garnet::SceneData
       }
     end
 
-    def to_ui_graph : UIGraph::Graph
-      ui_reg = @node_registry.to_ui_registry
-      nodes_map = {} of String => JSON::Any
-      @nodes.keys.sort!.each do |id|
-        node = @nodes[id]
-        entry = {"type" => JSON::Any.new(node.type), "position" => JSON::Any.new([JSON::Any.new(node.x), JSON::Any.new(node.y)])}
-        if title = node.title
-          entry["title"] = JSON::Any.new(title)
-        end
-        entry["properties"] = JSON::Any.new(node.inputs) unless node.inputs.empty?
-        nodes_map[id] = JSON::Any.new(entry)
-      end
-      edges_arr = @edges.map do |e|
-        JSON::Any.new({
-          "from" => JSON::Any.new([JSON::Any.new(e.from_node), JSON::Any.new(e.from_port)]),
-          "to"   => JSON::Any.new([JSON::Any.new(e.to_node), JSON::Any.new(e.to_port)]),
-        })
-      end
-      UIGraph::Graph.parse(ui_reg, JSON::Any.new({"nodes" => JSON::Any.new(nodes_map), "edges" => JSON::Any.new(edges_arr)}))
-    end
-
     def validate : Nil
       @nodes.each_value { |node| @node_registry.node(node.type) }
     end
@@ -1132,6 +1174,7 @@ module Garnet::SceneData
       before = tree
       begin
         operations.each { |item| apply_one(item) }
+        validate_annotations
         validate
       rescue error
         restore(before)
@@ -1150,13 +1193,14 @@ module Garnet::SceneData
       @outputs = (obj["outputs"]?.try(&.as_a?) || [] of JSON::Any).map { |port| MaterialFunctionPort.from_json_any(port) }
       @nodes = MaterialGraphOps.parse_nodes(obj["nodes"]?)
       @edges = MaterialGraphOps.parse_edges(obj["edges"]?)
+      read_annotations(obj)
     end
 
     private def apply_one(item : JSON::Any) : Nil
       obj = AnimationFields.object(item)
       check_operation_revision(obj)
       op = AnimationFields.string(obj, "op")
-      apply_graph_op(op, obj) || apply_meta_op(op, obj) ||
+      apply_canvas_edit(op, obj, item) || apply_graph_op(op, obj) || apply_meta_op(op, obj) ||
         raise Error.new("Unknown material_function operation #{op}", code: "invalid_value", path: "op")
     end
 
@@ -1212,6 +1256,7 @@ module Garnet::SceneData
     private def op_remove_node(obj : Hash(String, JSON::Any)) : Nil
       id = AnimationFields.string(obj, "id")
       raise Error.new("Unknown node #{id}", code: "unknown_entity", path: "id") unless @nodes.delete(id)
+      @groups.each_value(&.nodes.delete(id))
       @edges.reject!(&.touches?(id))
     end
 
@@ -1281,6 +1326,7 @@ module Garnet::SceneData
             json.object { @nodes.keys.sort!.each { |id| json.field id, @nodes[id] } }
           end
           json.field "edges", @edges
+          write_annotations(json)
         end
       end
     end
@@ -1501,6 +1547,8 @@ module Garnet::SceneData
           "settings"   => {"type" => "object"},
           "nodes"      => {"type" => "object"},
           "edges"      => {"type" => "array"},
+          "groups"     => {"type" => "object"},
+          "comments"   => {"type" => "object"},
           "parameters" => {"type" => "array"},
           "switches"   => {"type" => "array"},
         },
@@ -1543,10 +1591,11 @@ module Garnet::SceneData
 
     def document_schema(registry : Registry, subschema : String? = nil) : JSON::Any
       JSON.parse({
-        "$schema"  => "https://json-schema.org/draft/2020-12/schema",
-        "title"    => "Garnet Material Function",
-        "type"     => "object",
-        "required" => %w[version name inputs outputs nodes edges],
+        "$schema"    => "https://json-schema.org/draft/2020-12/schema",
+        "title"      => "Garnet Material Function",
+        "type"       => "object",
+        "required"   => %w[version name inputs outputs nodes edges],
+        "properties" => {"groups" => {"type" => "object"}, "comments" => {"type" => "object"}},
       }.to_json)
     end
 

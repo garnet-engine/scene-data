@@ -12,6 +12,7 @@ module Garnet::Editor
     def positions(editor : Canvas) : Hash(String, Point)
       boxes = editor.boxes
       graph = editor.graph
+      gap = graph.groups.empty? ? Y_GAP : Y_GAP + Canvas::GROUP_HEADER + 12.0
       outgoing = graph.edges.group_by(&.from.node)
       depth = {} of String => Int32
       graph.topological_order.reverse_each do |id|
@@ -35,10 +36,10 @@ module Garnet::Editor
         end
         width = column.max_of { |id| boxes[id].rect.width }
         x -= width
-        y = -(column.sum { |id| heights[id] } + Y_GAP * (column.size - 1)) / 2
+        y = -(column.sum { |id| heights[id] } + gap * (column.size - 1)) / 2
         column.each do |id|
           placed[id] = {x, y}
-          y += heights[id] + Y_GAP
+          y += heights[id] + gap
         end
         x -= X_GAP
       end
@@ -49,22 +50,49 @@ module Garnet::Editor
       placed.transform_values { |point| {point[0] - left, point[1] - top} }
     end
 
+    # Fit around the actual boxes, including space for hidden previews.
+    def fit(editor : Canvas, group : UIGraph::Group, positions = nil) : UIGraph::UpdateGroup?
+      rect = member_bounds(editor, group.nodes, positions) || return
+      UIGraph::UpdateGroup.new(group.id, rect: rect) unless rect == group.rect
+    end
+
+    def member_bounds(editor : Canvas, members, positions = nil) : UIGraph::Rect?
+      rects = members.compact_map do |id|
+        rect = editor.boxes[id]?.try(&.rect) || next
+        x, y = positions.try(&.[id]?) || {rect.x, rect.y}
+        UIGraph::Rect.new(x, y, rect.width, rect.height + MaterialsMode::NODE_PREVIEW_H - editor.preview_height)
+      end
+      bounds = UIGraph::EditorGeometry.union(rects) || return
+      padding = UIGraph::AddGroup::GROUP_PADDING
+      top = Canvas::GROUP_HEADER + padding / 2
+      UIGraph::Rect.new(bounds.x - padding, bounds.y - top, bounds.width + padding * 2, bounds.height + top + padding)
+    end
+
     # Prefer an open spot near the center of the current viewport. If that
     # area is full, the last candidate is clear of the entire graph.
     def insertion(editor : Canvas, spec : SceneData::MaterialGraphNodes::NodeSpec) : Point
       style = editor.style
       rows = {spec.inputs.size, spec.outputs.size, 1}.max
       height = style.header_height + style.row_height * rows + MaterialsMode::NODE_PREVIEW_H + style.footer
+      free_space(editor, spec.width, height)
+    end
+
+    def free_space(editor : Canvas, width : Float64, height : Float64) : Point
       cx, cy = editor.to_graph(editor.viewport_width / 2, editor.viewport_height / 2)
-      x = (cx - spec.width / 2).round
+      x = (cx - width / 2).round
       y = (cy - height / 2).round
       rects = editor.boxes.values.map(&.rect)
+      rects.concat(editor.graph.comments.map(&.rect))
+      editor.graph.groups.each do |group|
+        box = group.rect
+        rects << UIGraph::Rect.new(box.x, box.y, box.width, Canvas::GROUP_HEADER)
+      end
       extra = MaterialsMode::NODE_PREVIEW_H - editor.preview_height
       [0, 1, -1, 2, -2].each do |column|
         [0, 1, -1, 2, -2].each do |row|
-          left = x + column * (spec.width + X_GAP)
+          left = x + column * (width + X_GAP)
           top = y + row * (height + Y_GAP)
-          slot = UIGraph::Rect.new(left - 12, top - extra - 12, spec.width + 24, height + extra + 24)
+          slot = UIGraph::Rect.new(left - 12, top - extra - 12, width + 24, height + extra + 24)
           return {left, top} if rects.none?(&.intersects?(slot))
         end
       end
@@ -73,14 +101,15 @@ module Garnet::Editor
   end
 
   class MaterialsMode
-    private record GraphView, x : Float64, y : Float64, zoom : Float64, nodes : Array(String), edges : Array(UIGraph::Edge) do
+    private record GraphView, x : Float64, y : Float64, zoom : Float64, nodes : Array(String), edges : Array(UIGraph::Edge),
+      groups : Array(String), comments : Array(String) do
       def self.capture(editor : UIGraph::GraphEditor) : self
-        new(editor.origin_x, editor.origin_y, editor.zoom, editor.selection.nodes.to_a, editor.selection.edges.to_a)
+        new(editor.origin_x, editor.origin_y, editor.zoom, editor.selection.nodes.to_a, editor.selection.edges.to_a, editor.selection.groups.to_a, editor.selection.comments.to_a)
       end
 
       def restore(editor : UIGraph::GraphEditor) : Nil
         editor.set_view(x, y, zoom)
-        editor.select_items(nodes, edges: edges)
+        editor.select_items(nodes, groups, comments, edges)
       end
     end
 
@@ -153,6 +182,109 @@ module Garnet::Editor
       end
     end
 
+    private def group_nodes : Nil
+      editor = @graph_editor || return
+      unless editor.group_selection("Group")
+        context.log("Select nodes to group first.")
+      end
+      sync_graph_selection
+    end
+
+    private def add_note : Nil
+      editor = @graph_editor || return
+      id = editor.graph.unique_id("note")
+      width, height = UIGraph::GraphEditor::COMMENT_DEFAULT
+      x, y = MaterialGraphLayout.free_space(editor, width, height)
+      editor.emit([UIGraph::AddComment.new(id, "Note", UIGraph::Rect.new(x, y, width, height))] of UIGraph::Operation)
+      editor.select_items(comments: [id])
+      sx, sy = editor.to_screen(x, y)
+      editor.frame_selection unless sx >= 0 && sy >= 0 && sx + width * editor.zoom <= editor.viewport_width && sy + height * editor.zoom <= editor.viewport_height
+      sync_graph_selection
+    end
+
+    private def membership_inspector(panel, editor) : Bool
+      selected = editor.selection
+      return false if selected.groups.size != 1 || selected.nodes.empty?
+      group = editor.graph.group?(selected.groups.first) || return false
+      nodes = selected.nodes.to_a
+      panel << make_label(group.title, size: 13_f32)
+      panel << make_label("#{nodes.size} selected · #{group.nodes.size} in group", muted: true)
+      actions = make_row(wrap: true)
+      {"Add" => group.nodes | nodes, "Remove" => group.nodes - nodes}.each do |name, members|
+        next if members == group.nodes
+        actions << make_small_button(name == "Add" ? "Add to group" : "Remove from group", test_id: "materials-members:#{name}") do
+          rect = MaterialGraphLayout.member_bounds(editor, members)
+          editor.emit([UIGraph::UpdateGroup.new(group.id, nodes: members, rect: rect)] of UIGraph::Operation)
+          editor.select_items(groups: [group.id])
+          sync_graph_selection
+        end
+      end
+      panel << actions
+      true
+    end
+
+    private def frame_inspector(panel : Entity) : Bool
+      editor = @graph_editor || return false
+      selected = editor.selection
+      return membership_inspector(panel, editor) unless selected.size == 1
+      group = selected.groups.first?.try { |id| editor.graph.group?(id) }
+      note = selected.comments.first?.try { |id| editor.graph.comment?(id) }
+      item = group || note || return false
+      heading = group ? "Node group" : "Note"
+      panel << make_label(heading, size: 13_f32, test_id: "materials-annotation")
+      frame_title(panel, item.is_a?(UIGraph::Group) ? item.title : item.text, heading) do |value|
+        change_frame(item, text: value)
+      end
+      colors = make_row(wrap: true)
+      {"Default" => "", "Blue" => "#63BFFF38", "Green" => "#63D6A438", "Amber" => "#FFB65738", "Rose" => "#FF859838"}.each do |name, color|
+        colors << make_small_button(name, marked: (item.color || "") == color, test_id: "materials-color:#{name}") do
+          change_frame(item, color: color)
+        end
+      end
+      panel << colors
+      actions = make_row(wrap: true)
+      if group
+        actions << make_small_button("Select nodes (#{group.nodes.size})", test_id: "materials-select-members") do
+          editor.select_items(group.nodes)
+          editor.frame_selection
+          sync_graph_selection
+        end
+        actions << make_small_button("Fit", test_id: "materials-fit-group") do
+          if edit = MaterialGraphLayout.fit(editor, group)
+            editor.emit([edit] of UIGraph::Operation)
+          end
+        end
+        actions << make_small_button("Ungroup", test_id: "materials-ungroup") { editor.emit([UIGraph::Ungroup.new(group.id)] of UIGraph::Operation) }
+      elsif note
+        actions << make_small_button("Delete note", test_id: "materials-delete-note") { editor.emit([UIGraph::RemoveComment.new(note.id)] of UIGraph::Operation) }
+      end
+      panel << actions
+      true
+    end
+
+    private def frame_title(panel, current, heading, &update : String ->) : Nil
+      submit = ->(value : String) do
+        text = value.strip
+        update.call(text) unless text.empty? || text == current
+      end
+      row = make_row
+      field, input = AnimationInspector.text_input(context.font, current, grow: 1_f32, name: heading,
+        test_id: "materials-annotation-text") { |text| submit.call(text) }
+      input << U::SubmitOnEnter.new { submit.call(field.buffer.text) }
+      row << input
+      row << make_small_button("Apply", test_id: "materials-annotation-apply") { submit.call(field.buffer.text) }
+      panel << row
+    end
+
+    private def change_frame(item, *, text : String? = nil, color : String? = nil) : Nil
+      edit = if item.is_a?(UIGraph::Group)
+               UIGraph::UpdateGroup.new(item.id, title: text, color: color)
+             else
+               UIGraph::UpdateComment.new(item.id, text: text, color: color)
+             end
+      apply_graph_ops([JSON.parse(edit.to_json)], "Edit graph annotation")
+    end
+
     def arrange_graph : Nil
       editor = @graph_editor || return
       positions = MaterialGraphLayout.positions(editor)
@@ -162,8 +294,13 @@ module Garnet::Editor
         {node.x, node.y} != point
       end
       if changed
-        op = JSON.parse({op: "move_nodes", positions: positions}.to_json)
-        apply_graph_ops([op], "Arrange material nodes")
+        ops = [JSON.parse({op: "move_nodes", positions: positions}.to_json)]
+        editor.graph.groups.each do |group|
+          if edit = MaterialGraphLayout.fit(editor, group, positions)
+            ops << JSON.parse(edit.to_json)
+          end
+        end
+        apply_graph_ops(ops, "Arrange material nodes")
       end
       editor.frame_all
     rescue error : UIGraph::Error
@@ -192,16 +329,32 @@ module Garnet::Editor
       matches = editor.graph.nodes.select do |node|
         names.includes?(node.id) || [node.id, node.type, editor.node_title(node), node.properties["function"]?.try(&.as_s?)].compact.any?(&.downcase.includes?(needle))
       end.sort_by! { |node| {node.x, node.y, node.id} }
-      if matches.empty?
+      ids = matches.map(&.id)
+      ids.concat(editor.graph.groups.select(&.title.downcase.includes?(needle)).map(&.id))
+      ids.concat(editor.graph.comments.select(&.text.downcase.includes?(needle)).map(&.id))
+      if ids.empty?
         show_find_status("No matches")
         return
       end
-      index = matches.index { |node| node.id == editor.selection.nodes.first? }
-      next_index = index ? (index + (reverse ? -1 : 1)) % matches.size : (reverse ? matches.size - 1 : 0)
-      id = matches[next_index].id
-      focus_graph_node(id)
-      show_find_status("#{next_index + 1} / #{matches.size}")
+      selection = editor.selection
+      index = ids.index(selection.nodes.first? || selection.groups.first? || selection.comments.first?)
+      next_index = index ? (index + (reverse ? -1 : 1)) % ids.size : (reverse ? ids.size - 1 : 0)
+      id = ids[next_index]
+      focus_match(editor, id)
+      show_find_status("#{next_index + 1} / #{ids.size}")
       id
+    end
+
+    private def focus_match(editor, id)
+      if editor.graph.group?(id)
+        editor.select_items(groups: [id])
+      elsif editor.graph.comment?(id)
+        editor.select_items(comments: [id])
+      else
+        editor.select_items([id])
+      end
+      editor.frame_selection
+      sync_graph_selection
     end
 
     private def show_find_status(text : String) : Nil
@@ -217,6 +370,8 @@ module Garnet::Editor
       end
       row << make_small_button("Frame all", test_id: "materials-frame-all") { @graph_editor.try(&.frame_all) }
       row << make_small_button("Arrange", test_id: "materials-arrange") { arrange_graph }
+      row << make_small_button("Group", test_id: "materials-group") { group_nodes }
+      row << make_small_button("+ Note", test_id: "materials-note") { add_note }
       row << AnimationInspector.divider
       row << make_label("Find", size: 11_f32, muted: true)
       field, input = AnimationInspector.text_input(context.font, @find_field.try(&.buffer.text) || "",

@@ -326,6 +326,84 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "edits, searches and restores groups and notes on the graph canvas" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+          frame.call
+        end
+        frame.call
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        canvas.select_items(["n", "col"])
+        click.call("materials-group")
+        group = canvas.selection.groups.first
+        (canvas.graph.group?(group) || fail "Missing annotation").nodes.sort.should eq(["col", "n"])
+        field = frame.call.accessibility.find! { |item| item.test_id == "materials-annotation-text" }.entity
+        field[Garnet::UI::Editable].field.buffer.replace_all("Pebbles")
+        click.call("materials-annotation-apply")
+        click.call("materials-color:Blue")
+        (canvas.graph.group?(group) || fail "Missing annotation").color.should eq("#63BFFF38")
+        canvas.select_items(["out"], groups: [group])
+        click.call("materials-members:Add")
+        (canvas.graph.group?(group) || fail "Missing group").nodes.should contain("out")
+        canvas.select_items(["out"], groups: [group])
+        click.call("materials-members:Remove")
+        (canvas.graph.group?(group) || fail "Missing group").nodes.should_not contain("out")
+        old = canvas.graph.node("n").x
+        canvas.nudge(16.0, 0.0).should be_true
+        canvas.graph.node("n").x.should eq(old + 16)
+        before = canvas.graph.tree
+        click.call("materials-arrange")
+        rect = (canvas.graph.group?(group) || fail "Missing group").rect
+        {"col", "n"}.each do |member|
+          box = canvas.boxes[member].rect
+          rect.contains?(box.x, box.y).should be_true
+          rect.contains?(box.x + box.width, box.y + box.height).should be_true
+        end
+        mode.history(true)
+        canvas.graph.tree.should eq(before)
+        click.call("materials-note")
+        note = canvas.selection.comments.first
+        field = frame.call.accessibility.find! { |item| item.test_id == "materials-annotation-text" }.entity
+        field[Garnet::UI::Editable].field.buffer.replace_all("Dry sand")
+        click.call("materials-annotation-apply")
+        canvas.clear_selection
+        mode.find_graph_node("dry sand").should eq(note)
+        canvas.selection.comments.should eq(Set{note})
+        canvas.duplicate_selection.should be_true
+        canvas.graph.comments.size.should eq(2)
+        mode.history(true)
+        canvas.graph.comments.size.should eq(1)
+        mode.find_graph_node("pebbles").should eq(group)
+        click.call("materials-select-members")
+        canvas.selection.nodes.should eq(Set{"col", "n"})
+        mode.find_graph_node("pebbles")
+        click.call("materials-ungroup")
+        canvas.graph.groups.should be_empty
+        canvas.graph.node?("n").should_not be_nil
+        mode.history(true)
+        (canvas.graph.group?(group) || fail "Missing annotation").title.should eq("Pebbles")
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "preserves the canvas across edits and function visits and traces connections" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

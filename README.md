@@ -426,7 +426,8 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
 ### Navigating material graphs and functions
 
 **Find** searches the open canvas by title, node ID, type, function reference
-or exposed parameter name and label. **Prev** and **Next** cycle through the
+or exposed parameter name and label. It also finds group titles and notes.
+**Prev** and **Next** cycle through the
 matches. The palette searches for nodes to add. New nodes appear in an open
 spot near the center of the view and become selected.
 
@@ -446,6 +447,34 @@ At each call site, connected values take precedence over local overrides, then
 the declared defaults. Thumbnails sample at time zero. Missing or recursive
 calls contribute zero in software previews. Check compiler diagnostics before
 baking.
+
+### Organizing a graph or function
+
+Box-select nodes and choose **Group**. Drag the frame header to move the
+members together. Individual nodes can still move independently. Select
+the frame and choose **Fit** to enclose its members again. **Select nodes**
+selects the members for tracing or editing. Shift-click a group header and
+the nodes to add or remove, then choose **Add to group** or **Remove from
+group** in the inspector. **Ungroup** removes only the
+frame. **Arrange** fits frames to rearranged members in the same undo step.
+
+Use **+ Note** to place a separate text annotation in open space. Select
+a note or frame to edit its text in the inspector. Press Enter or choose
+**Apply**. Pick a color to distinguish sections, and drag the lower-right
+corner to resize. Notes support copy, paste and duplicate. Group membership
+is explicit. Dragging a node across a frame boundary leaves membership alone.
+
+The document operations are `group`, `update_group`, `ungroup`,
+`add_comment`, `update_comment` and `remove_comment`. Rectangles use graph
+coordinates in the order x, y, width, height. Annotations are optional in
+both file types and don't affect the compiled program or require rebaking.
+
+```json
+[
+  {"op":"group","id":"foam","title":"Foam mask","nodes":["noise","threshold"]},
+  {"op":"add_comment","id":"tip","text":"Keep the edge soft","rect":[40,360,220,80]}
+]
+```
 
 ### Renaming exposed parameters
 
