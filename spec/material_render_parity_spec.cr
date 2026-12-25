@@ -1,6 +1,7 @@
 # Requires a macOS session with OpenGL and Metal plus a built shader tool.
 {% if flag?(:material_gpu) && flag?(:darwin) %}
   require "spec"
+  require "garnet-graphics-testing"
   require "garnet-renderer-metal"
   require "garnet-renderer-gl"
   require "garnet-platform-glfw"
@@ -32,11 +33,79 @@
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
       fail result.diagnostics.to_json unless result.ok?
-      program, defaults = live.material_programs[SD::MaterialAssets::PREFIX + result.id]
-      packed = SD::MaterialProgram.dump(result, program, defaults)
+      packed = SD::MaterialProgram.dump(result, live)
       player = SD::Registry.new
       schema = SD::MaterialProgram.load(packed, player)
       {player, schema}
+    end
+
+    def self.check_canvas(gl, metal, domain)
+      doc = SD::MaterialGraphDocument.blank(domain)
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_domain","blend":"blend"},
+          {"op":"add_node","type":"scene_color","id":"source"},
+          {"op":"connect","from":["source","rgb"],"to":["out","color"]},
+          {"op":"expose_parameter","node":"out","port":"alpha","name":"opacity"}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "canvas_#{domain}")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      texture = G::Texture.new(G::Image.new(1, 1, Bytes[255, 0, 0, 128]))
+      {gl, metal}.each do |renderer|
+        {"blend" => 64, "cutout" => 0, "opaque" => 255}.each do |mode, expected|
+          values = JSON.parse({opacity: 0.5, alpha: mode}.to_json).as_h
+          target = G::RenderTarget.new(8, 8)
+          region = G::TextureRegion.new(texture)
+          if domain == "post"
+            pass = SD::MaterialAssets.canvas_pass(player, schema, values)
+            drawing = G::Drawing.record do |canvas|
+              canvas.effects(G::EffectChain.new([pass] of G::ImageEffect)) { canvas.draw_image(region, 8, 8) }
+            end
+            image = renderer.readback(renderer.render(drawing, target, samples: 1))
+          else
+            draw = SD::MaterialAssets.canvas_draw(player, schema, values, G::Testing.quad, region)
+            image = renderer.readback(renderer.render([draw], target))
+          end
+          pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
+          target = [expected, 0, 0, expected]
+          unless pixel.zip(target).all? { |pair| (pair[0] - pair[1]).abs <= 1 }
+            fail "#{renderer.class} #{domain} #{mode} expected #{target}, got #{pixel}"
+          end
+        end
+      end
+    end
+
+    def self.check_aux(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"texture_sample","id":"t"},
+          {"op":"expose_parameter","node":"t","port":"texture","name":"overlay","default":"foam"},
+          {"op":"connect","from":["t","rgb"],"to":["out","color"]},
+          {"op":"add_node","type":"time","id":"clock"},
+          {"op":"connect","from":["clock","time"],"to":["out","alpha"]}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      green = G::Texture.new(G::Image.new(1, 1, Bytes[0, 128, 0, 128], color_space: G::ColorSpace::Linear, alpha_mode: G::AlphaMode::Premultiplied))
+      player.material_textures = ->(id : String) { green if id == "foam" }
+      values = JSON.parse(%({"tint":[1,1,1,0.5]})).as_h
+      draw = SD::MaterialAssets.canvas_draw(player, schema, values, G::Testing.quad, G::TextureRegion.new(G::Drawing.white), time: 0.5_f32)
+      {gl, metal}.each do |renderer|
+        image = renderer.readback(renderer.render([draw], G::RenderTarget.new(8, 8)))
+        pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
+        pixel.should eq([0, 64, 0, 64])
+      end
     end
 
     def self.sample(renderer, material)
@@ -75,12 +144,14 @@
   end
 
   describe "Baked material render state" do
-    it "draws each graph as a mesh with cutout, opaque, blend and additive on OpenGL and Metal" do
+    it "checks mesh, sprite and post-chain output on OpenGL and Metal" do
       Garnet::Platform::GLFWHost.open(32, 32, "Material parity", visible: false) do |_host|
         gl = Garnet::OpenGL::Renderer.new
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
+            MaterialPixelSpec.check_aux(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure
             metal.close

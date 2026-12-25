@@ -478,6 +478,45 @@ contribution by opacity. Instance tint multiplies the graph color and alpha.
 Graph outputs use straight color. Hand-written shaders must supply the
 premultiplied output expected by the blend pipeline themselves.
 
+### Previewing sprite and post-process graphs
+
+After a successful native build, **Canvas** previews the 2D program. Use
+**Test image** for a color and transparency ramp, or select a sprite in
+Scenes and choose **Selected sprite** to use its texture region. Scrub
+**Time** to sample animations from 0 to 10 seconds without changing the
+graph. Choose a mesh shape to compare the 3D version. **Show Generated
+Slang** follows the active preview.
+
+A new sprite or post graph defaults to alpha blending. An unconnected
+Color or Alpha port multiplies the input image by its value. Connect a
+port to replace that channel. **Scene Color** and an unassigned texture
+sample read the input image. One named texture can be sampled alongside
+it. UVs are local to the input region. The canvas shader handles atlas
+rotation, image row orientation, alpha conversion, tint and coverage.
+Mesh inputs such as world position, lighting normals or depth, and graphs
+using multiple named textures, produce a mesh-only bake with a warning.
+
+**Bake for game** stores both programs together. After loading the bake,
+use the resolved instance schema and values with the drawing API. For
+example, with `SD = Garnet::SceneData` and `G = Garnet::Graphics` as
+Crystal aliases, a sprite draw and a post-process pass can be built as
+follows.
+
+```crystal
+draw = SD::MaterialAssets.canvas_draw(registry, schema, values,
+  G::Drawing::QUAD, region, transform: transform, time: seconds)
+pass = SD::MaterialAssets.canvas_pass(registry, schema, values, time: seconds)
+chain = G::EffectChain.new([pass] of G::ImageEffect)
+```
+
+Use the draw for a textured quad or apply the chain with
+`canvas.effects(chain) { canvas.draw(content) }`. Pass time in seconds as
+a Float32. Reuse the draw or pass while its inputs are unchanged. The draw
+applies instance tint and blend mode. The chain uses its own compositing
+and receives the shader parameters and alpha settings. Rebuild earlier
+sprite and post bakes to get the canvas stage. The scene inspector's
+material assignment still targets meshes.
+
 ### Shipping a graph or shader
 
 Save changes, then choose **Bake for game**. This writes a tracked
@@ -517,10 +556,11 @@ player loading.
 
 On macOS, `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
 Run from this shard with the workspace compiler and the Metal, OpenGL and
-GLFW shards on the Crystal search path. The test compiles and reloads a
+GLFW and graphics-testing shards on the Crystal search path. The test compiles and reloads a
 program for each built-in graph domain, draws four instances on both backends
-and checks the center pixel against the expected color. It tests the mesh
-shader interface, not dedicated 2D, post-processing or terrain renderers.
+and checks the center pixel against the expected color. It also renders a
+sprite, a post-processing effect chain and an animated sprite with an
+auxiliary texture. Terrain and decal coverage uses the mesh interface.
 
 ## Loading scenes in a game
 

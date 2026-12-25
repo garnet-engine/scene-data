@@ -340,6 +340,45 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "emits a canvas entry for sprite and post graphs and warns when a graph needs mesh inputs" do
+    %w[sprite post].each do |domain|
+      doc = SD::MaterialGraphDocument.blank(domain)
+      doc.settings.blend.should eq("blend")
+      result = SD::MaterialGraphCompiler.compile(doc)
+      canvas = result.canvas_slang || fail "Missing canvas entry"
+      canvas.should contain("import garnet.draw2d;")
+      canvas.should contain("vk::binding(4, 0)")
+      canvas.should contain("finishDraw(")
+      result.canvas_lines["out"].should be > 0
+      result.slang.should contain("import garnet.lighting;")
+      doc.apply_json(JSON.parse(%([{"op":"add_node","type":"world_pos","id":"position"},{"op":"connect","from":["position","xyz"],"to":["out","color"]}])).as_a)
+      mesh = SD::MaterialGraphCompiler.compile(doc)
+      mesh.ok?.should be_true
+      mesh.canvas_slang.should be_nil
+      mesh.diagnostics.find!(&.code.==("canvas_unsupported")).node_id.should eq("position")
+    end
+    SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.blank("surface")).canvas_slang.should be_nil
+  end
+
+  it "removes stale canvas stages on mesh-only reload and preserves the last valid program on malformed input" do
+    registry = SD::Registry.new
+    SD::Standard3D.register(registry)
+    program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
+    canvas = G::Fragment2D.custom("canvas", spirv: program.spirv, parameter_size: program.parameter_size + 16)
+    packed = SD::MaterialProgram.dump("mixed", program, defaults, canvas: canvas)
+    schema = SD::MaterialProgram.load(packed, registry)
+    values = SD::Registry::Values.new
+    pass = SD::MaterialAssets.canvas_pass(registry, schema, values, time: 3.25_f32)
+    pass.parameter_bytes.size.should eq(program.parameter_size + 16)
+    IO::ByteFormat::SystemEndian.decode(Float32, pass.parameter_bytes[-16, 4]).should eq(3.25_f32)
+    invalid = JSON.parse(packed)
+    invalid["canvas"].as_h["spirv"] = JSON::Any.new("AAAA")
+    expect_raises(ArgumentError, /Invalid SPIR-V/) { SD::MaterialProgram.load(invalid.to_json, registry) }
+    registry.material_canvases[schema].should be(pass.fragment)
+    SD::MaterialProgram.load(SD::MaterialProgram.dump("mixed", program, defaults), registry)
+    expect_raises(ArgumentError, /No canvas program/) { SD::MaterialAssets.canvas_pass(registry, schema, values) }
+  end
+
   it "deterministically compiles MaterialGraphDocument to Slang with reflection, stats, and 4 backends" do
     doc = SD::MaterialGraphDocument.blank("surface")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

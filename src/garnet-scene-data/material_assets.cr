@@ -319,6 +319,46 @@ module Garnet::SceneData
         physical: physical, uv_set: uv_set(values["uv_set"]?))
     end
 
+    private record CanvasBlock, bytes : Bytes
+
+    # Pass to an EffectChain for post-processing or use canvas_draw to also
+    # apply the material instance's tint and blend mode to a sprite.
+    def self.canvas_pass(registry : Registry, schema : String, values : Registry::Values, *, time : Float32 = 0_f32) : G::CanvasShaderPass
+      fragment = registry.material_canvases[schema]? || raise ArgumentError.new("No canvas program for #{schema}")
+      _, params = program_parameters(registry, schema, values)
+      bytes = Bytes.new(fragment.parameter_size)
+      params.try(&.with_bytes { |base| bytes.copy_from(base) })
+      if tex = registry.material_samplers[schema]?.try(&.first?)
+        source = values[tex.name]? || JSON::Any.new(tex.default_asset)
+        aux = resolve_texture(registry, source) || raise ArgumentError.new("Missing canvas texture #{tex.name}")
+      end
+      alpha = canvas_alpha(registry, schema, values)
+      cutoff = float_value(values["cutoff"]?, 0.5).clamp(0.0, 1.0).to_f32
+      premul = aux.try(&.resource.info.alpha_mode.premultiplied?) ? 1_f32 : 0_f32
+      state = StaticArray[time, alpha.value.to_f32, cutoff, premul]
+      state.each_with_index do |value, index|
+        IO::ByteFormat::SystemEndian.encode(value, bytes[bytes.size - 16 + index * 4, 4])
+      end
+      G::CanvasShaderPass.new(fragment, G::ShaderParameters.new(CanvasBlock.new(bytes)), aux: aux)
+    end
+
+    private def self.canvas_alpha(registry, schema, values)
+      mode = values["alpha"]?.try(&.as_s?) || registry.material_render_defaults[schema]?.try(&.alpha) || "blend"
+      ALPHA[mode]? || G::Alpha3D::Blend
+    end
+
+    def self.canvas_draw(registry : Registry, schema : String, values : Registry::Values, mesh : G::Mesh, region : G::TextureRegion,
+                         *, time : Float32 = 0_f32, transform = Garnet::Math::Mat4.identity, mask : G::CoverageMask? = nil,
+                         sampler = G::Sampler.new) : G::Draw
+      effect = canvas_pass(registry, schema, values, time: time)
+      material = G::Material.new(region, sampler, color_value(values["tint"]?, Garnet::Color::WHITE), mask: mask, effect: effect)
+      blend = case canvas_alpha(registry, schema, values)
+              when .additive? then G::DirectBlend::Additive
+              else                 G::DirectBlend::SourceOver
+              end
+      G::Draw.new(mesh, material, transform, blend)
+    end
+
     private def self.build_physical(registry : Registry, values : Registry::Values) : G::PhysicalMaterial3D
       metallic = float_value(values["metallic"]?, 0.0).clamp(0.0, 1.0)
       roughness = float_value(values["roughness"]?, 0.5).clamp(0.0, 1.0)
@@ -840,6 +880,17 @@ module Garnet::SceneData
     getter graph_schemas = Set(String).new
     getter material_render_defaults = {} of String => MaterialRenderDefaults
     getter material_programs = {} of String => Tuple(Graphics::Fragment3D, Graphics::ShaderParameters?)
+
+    getter material_canvases = {} of String => Graphics::Fragment2D
+
+    def install_material_program(schema, program, canvas) : Nil
+      material_programs[schema] = program
+      if canvas
+        material_canvases[schema] = canvas
+      else
+        material_canvases.delete(schema)
+      end
+    end
 
     # Registers or replaces a data schema (used by live Material Graphs and
     # `.slang` shaders as exposed parameters change).

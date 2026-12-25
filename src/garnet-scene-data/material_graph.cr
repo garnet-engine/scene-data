@@ -359,7 +359,7 @@ module Garnet::SceneData
         "version"  => 1,
         "settings" => {
           "domain"         => dom.id,
-          "blend"          => "opaque",
+          "blend"          => dom.id.in?("sprite", "post") ? "blend" : "opaque",
           "double_sided"   => false,
           "casts_shadow"   => true,
           "variant_budget" => 32,

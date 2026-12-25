@@ -342,16 +342,17 @@ class Garnet::Editor::Workspace
     job = job_runner.submit("Compile #{ref}", category: "materials") do |_progress|
       scratch = D::Registry.new
       MaterialBuild.compile(result, scratch, home)
-      scratch.material_programs[schema]?
+      {scratch.material_programs[schema]?, scratch.material_canvases[schema]?}
     end
-    job.on_success do |program|
+    job.on_success do |built|
+      program, canvas = built
       next unless session.same?(@project_session) && registry.same?(session.registry)
       next unless session.open_document?(ref).try(&.asset_document.same?(doc)) && revision == doc.revision
       next unless @material_builds[ref]?.try(&.[2].same?(snapshot))
       if program
         D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields, render_defaults: result.render_defaults)
         registry.material_samplers[schema] = result.textures
-        registry.material_programs[schema] = program
+        registry.install_material_program(schema, program, canvas)
       end
       @material_builds[ref] = {doc.object_id, revision, result}
       @material_build_revision &+= 1

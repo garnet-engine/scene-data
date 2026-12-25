@@ -110,7 +110,7 @@ module Garnet::Editor
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
     @center_key : Tuple(String, String, Array(String), Bool, Bool, String)?
-    @preview_panel_key : Tuple(Symbol, Symbol, Symbol, Array(Symbol))?
+    @preview_panel_key : Tuple(Symbol, Symbol, Symbol, Array(Symbol), String?, Bool)?
     @header = ""
     @picture : Entity?
     @material : G::Material3D?
@@ -176,6 +176,7 @@ module Garnet::Editor
 
     def preview_shape=(shape : Symbol) : Symbol
       return @preview_shape unless valid_shape?(shape)
+      @canvas_preview = false
       @custom_preview_mesh = nil
       @preview_shape = shape
       invalidate
@@ -282,6 +283,7 @@ module Garnet::Editor
       unless signature == @seen
         @seen = signature
         rebuild_assets_panel
+        sync_canvas_preview(file)
         rebuild_preview_panel
         rebuild_active_workspace(file)
         rebuild_bottom_panel
@@ -363,6 +365,8 @@ module Garnet::Editor
       @center_key = nil
       @inspected = nil
       @preview_panel_key = nil
+      @canvas_preview = true
+      @canvas_region = nil
       @open_reference = file.reference
       @open_kind = file.kind
       @selected_node_id = nil
@@ -492,8 +496,7 @@ module Garnet::Editor
       unless result && result.ok? && result.backends.all?(&.ok)
         raise ArgumentError.new("A successful native shader build is required to bake #{ref}")
       end
-      program, defaults = session.registry.material_programs[D::MaterialAssets::PREFIX + ref]
-      content = D::MaterialProgram.dump(result, program, defaults)
+      content = D::MaterialProgram.dump(result, session.registry)
       path = entry.path + D::MaterialProgram::EXTENSION
       id = "program.#{ref}"
       if existing = session.database.entry?(id)
@@ -817,7 +820,7 @@ module Garnet::Editor
 
     private def update_preview : Nil
       material = @material || return
-      return if material.program && @stage == @picture
+      return if canvas_preview? || (material.program && @stage == @picture)
       dragging = dragging?
       return if preview_up_to_date?(dragging)
       now = @clock.call
