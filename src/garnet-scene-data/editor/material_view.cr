@@ -323,7 +323,7 @@ class Garnet::Editor::Workspace
 
   private def publish_analysis(doc, ref, result, registry)
     if result.ok? && !registry.material_programs.has_key?(D::MaterialAssets::PREFIX + ref)
-      D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields)
+      D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields, render_defaults: result.render_defaults)
     end
     @material_build_revision &+= 1
     @material_builds[ref] = {doc.object_id, doc.revision, result}
@@ -349,7 +349,7 @@ class Garnet::Editor::Workspace
       next unless session.open_document?(ref).try(&.asset_document.same?(doc)) && revision == doc.revision
       next unless @material_builds[ref]?.try(&.[2].same?(snapshot))
       if program
-        D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields)
+        D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields, render_defaults: result.render_defaults)
         registry.material_samplers[schema] = result.textures
         registry.material_programs[schema] = program
       end

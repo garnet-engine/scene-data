@@ -493,7 +493,7 @@ module Garnet::Editor
         raise ArgumentError.new("A successful native shader build is required to bake #{ref}")
       end
       program, defaults = session.registry.material_programs[D::MaterialAssets::PREFIX + ref]
-      content = D::MaterialProgram.dump(ref, program, defaults, result.textures, source_key: D::MaterialProgram.source_key(result))
+      content = D::MaterialProgram.dump(result, program, defaults)
       path = entry.path + D::MaterialProgram::EXTENSION
       id = "program.#{ref}"
       if existing = session.database.entry?(id)
@@ -682,11 +682,8 @@ module Garnet::Editor
       when D::MaterialGraphDocument::KIND, D::ShaderDocument::KIND
         compiled = context.workspace.compile_material_asset(entry.reference, native: false)
         raise ArgumentError.new("Resolve shader errors before creating an instance") unless compiled.ok?
-        if graph = session.document(entry.reference).asset_document.as?(D::MaterialGraphDocument)
-          values["alpha"] = JSON::Any.new(graph.settings.blend)
-          values["casts_shadow"] = JSON::Any.new(graph.settings.casts_shadow?)
-          values["double_sided"] = JSON::Any.new(graph.settings.double_sided?)
-        end
+        # Only explicit edits belong to the instance. A copied graph setting
+        # would mask all future changes to that setting in the source graph.
         schema_id = D::MaterialAssets::PREFIX + entry.reference
         {schema_id, values}
       else

@@ -73,7 +73,7 @@ module Garnet::SceneData
     end
 
     # The settings every material schema has, including full `PhysicalMaterial3D` PBR fields.
-    def self.common_fields : Array(Field)
+    def self.common_fields(render : MaterialRenderDefaults = MaterialRenderDefaults.new) : Array(Field)
       max_uv = (G::Mesh3D::MAX_UV_SETS - 1).to_f64
       [
         Field.asset("base", KIND, required: false, label: "Base material"),
@@ -82,11 +82,11 @@ module Garnet::SceneData
         Field.new("uv_set", :number, false, 0.0, max_uv, default: JSON::Any.new(0_i64),
           label: "Texture UV set").describe(step: 1,
           doc: "The mesh UV set the texture samples: 0 for the primary UVs, 1-3 for TEXCOORD_1-3. Meshes without it use set 0."),
-        Field.choice("alpha", ALPHA.keys, required: false, default: JSON::Any.new("opaque"), label: "Alpha"),
+        Field.choice("alpha", ALPHA.keys, required: false, default: JSON::Any.new(render.alpha), label: "Alpha"),
         Field.new("cutoff", :number, false, 0.0, 1.0, default: JSON::Any.new(0.5), label: "Alpha cutoff"),
-        Field.new("unlit", :boolean, false, default: JSON::Any.new(false), label: "Unlit"),
-        Field.new("double_sided", :boolean, false, default: JSON::Any.new(true), label: "Double sided"),
-        Field.new("casts_shadow", :boolean, false, default: JSON::Any.new(true), label: "Casts shadows"),
+        Field.new("unlit", :boolean, false, default: JSON::Any.new(render.unlit), label: "Unlit"),
+        Field.new("double_sided", :boolean, false, default: JSON::Any.new(render.double_sided), label: "Double sided"),
+        Field.new("casts_shadow", :boolean, false, default: JSON::Any.new(render.casts_shadow), label: "Casts shadows"),
       ] + pbr_fields(max_uv)
     end
 
@@ -156,18 +156,22 @@ module Garnet::SceneData
     # reflected/graph parameters so `.material.json` instances inherit them
     # identically to code-registered programs.
     def self.register_graph_schema(registry : Registry, id : String, fields : Array(Field), *,
+                                   render_defaults : MaterialRenderDefaults? = nil,
                                    label : String? = nil, description : String? = nil) : String
       schema_id = PREFIX + id
       if registry.data_schema?(schema_id) && !registry.graph_schemas.includes?(schema_id)
         raise ArgumentError.new("Material #{id} conflicts with a registered program")
       end
-      common = common_fields
+      render = render_defaults || MaterialRenderDefaults.new
+      raise ArgumentError.new("Unknown material alpha mode #{render.alpha}") unless ALPHA.has_key?(render.alpha)
+      common = common_fields(render)
       common_keys = common.map(&.key).to_set
       extra = fields.reject { |field| common_keys.includes?(field.key) }
       schema = Schema.new(schema_id, 1, common + extra, label: label || "#{id} Material",
         category: "Materials", description: description || "A shared 3D material backed by graph #{id}")
       registry.register_or_replace_data(schema)
       registry.graph_schemas << schema_id
+      registry.material_render_defaults[schema_id] = render
       schema_id
     end
 
@@ -304,12 +308,14 @@ module Garnet::SceneData
       end
       tint = color_value(values["tint"]?, Garnet::Color::WHITE)
       texture = resolve_texture(registry, values["texture"]?)
-      alpha = ALPHA[values["alpha"]?.try(&.as_s?) || "opaque"]? || G::Alpha3D::Opaque
+      render = registry.material_render_defaults[schema]? || MaterialRenderDefaults.new
+      alpha = ALPHA[values["alpha"]?.try(&.as_s?) || render.alpha]? || G::Alpha3D::Opaque
       program, parameters = program_parameters(registry, schema, values)
       physical = build_physical(registry, values)
       G::Material3D.new(tint, texture, alpha: alpha, cutoff: float_value(values["cutoff"]?, 0.5),
-        unlit: values["unlit"]?.try(&.as_bool?) || false, double_sided: values["double_sided"]?.try(&.as_bool?) != false,
-        casts_shadow: values["casts_shadow"]?.try(&.as_bool?) != false, program: program, parameters: parameters,
+        unlit: bool_value(values["unlit"]?, render.unlit),
+        double_sided: bool_value(values["double_sided"]?, render.double_sided),
+        casts_shadow: bool_value(values["casts_shadow"]?, render.casts_shadow), program: program, parameters: parameters,
         physical: physical, uv_set: uv_set(values["uv_set"]?))
     end
 
@@ -360,6 +366,11 @@ module Garnet::SceneData
           mipmaps: res.mipmaps?, layout: res.layout))
       end
       texture
+    end
+
+    private def self.bool_value(value : JSON::Any?, default : Bool) : Bool
+      flag = value.try(&.as_bool?)
+      flag.nil? ? default : flag
     end
 
     private def self.float_value(value : JSON::Any?, default : Float64) : Float64
@@ -827,6 +838,7 @@ module Garnet::SceneData
     # Fragment programs of material schemas, with their default parameters.
     getter material_samplers = {} of String => Array(MaterialGraphCompiler::ReflectedTexture)
     getter graph_schemas = Set(String).new
+    getter material_render_defaults = {} of String => MaterialRenderDefaults
     getter material_programs = {} of String => Tuple(Graphics::Fragment3D, Graphics::ShaderParameters?)
 
     # Registers or replaces a data schema (used by live Material Graphs and

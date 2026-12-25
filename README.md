@@ -465,11 +465,24 @@ The label is optional. The new name must be an identifier and cannot reuse
 another parameter's name or saved key. Removing an exposure is a separate
 operation and does not preserve the binding for a future exposure.
 
+### Graph render settings
+
+New instances inherit the graph's alpha mode, double-sided rendering and
+shadow casting. Change a property on an instance to override it, or choose
+**Reset** to inherit again. Older instances may have explicit values copied
+from the graph when they were created. Those values stay in place until reset.
+
+The mesh renderer uses the effective alpha mode for each draw. Opaque and
+surviving cutout pixels are solid. Blend and additive outputs scale the RGB
+contribution by opacity. Instance tint multiplies the graph color and alpha.
+Graph outputs use straight color. Hand-written shaders must supply the
+premultiplied output expected by the blend pipeline themselves.
+
 ### Shipping a graph or shader
 
 Save changes, then choose **Bake for game**. This writes a tracked
 `.matprog.json` asset alongside the source. It contains the compiled
-stages, reflected layout, texture bindings, default parameters and a key
+stages, reflected layout, texture bindings, render defaults, parameters and a key
 for the expanded source. Create an instance and assign that material to a
 mesh. The game loads the program without invoking Slang.
 
@@ -477,7 +490,11 @@ Click an exposed parameter to frame its node. Editing that input changes
 the default for instances that inherit it. Local overrides stay in place.
 The status below the graph or shader compares the current edit with the
 last bake. Changing a default, texture binding, shader or inlined function
-can require a new bake. Moving nodes and editing instance overrides do not.
+can require a new bake. Changes to inherited render settings also require a
+new bake, including shadow changes that leave the shader text untouched.
+Moving nodes and editing instance overrides do not. Rebuild earlier graph
+bakes for these changes. Standalone legacy programs still load with their
+original defaults.
 
 Use **Check saved bakes** in the library to open the first source that
 needs attention. Save edits and choose **Bake for game** to update it.
@@ -497,6 +514,13 @@ The standard spec run exercises document editing, program round trips and
 error handling. With the shader compiler installed, set `GARNET_HOME` and
 add `-Dmaterial_native` to the spec command to exercise native builds and
 player loading.
+
+On macOS, `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
+Run from this shard with the workspace compiler and the Metal, OpenGL and
+GLFW shards on the Crystal search path. The test compiles and reloads a
+program for each built-in graph domain, draws four instances on both backends
+and checks the center pixel against the expected color. It tests the mesh
+shader interface, not dedicated 2D, post-processing or terrain renderers.
 
 ## Loading scenes in a game
 

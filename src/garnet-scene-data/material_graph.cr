@@ -152,6 +152,13 @@ module Garnet::SceneData
     end
   end
 
+  # Mesh state lives outside the shader stages. Capture it by value so a
+  # background build cannot pick up settings from a later edit.
+  record MaterialRenderDefaults, alpha : String = "opaque", double_sided : Bool = true,
+    casts_shadow : Bool = true, unlit : Bool = false do
+    include JSON::Serializable
+  end
+
   # Output domain & pipeline settings of a `MaterialGraphDocument`.
   struct MaterialGraphSettings
     BLEND_MODES = %w[opaque cutout blend additive]
@@ -161,6 +168,10 @@ module Garnet::SceneData
     property? double_sided : Bool
     property? casts_shadow : Bool
     property variant_budget : Int32
+
+    def render_defaults : MaterialRenderDefaults
+      MaterialRenderDefaults.new(@blend, @double_sided, @casts_shadow, @domain.in?("unlit", "post"))
+    end
 
     def initialize(@domain : String = "surface", @blend : String = "opaque",
                    @double_sided : Bool = false, @casts_shadow : Bool = true,

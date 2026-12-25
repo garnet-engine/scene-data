@@ -93,7 +93,7 @@ module Garnet::Editor
         properties = SceneData::Properties.new(values, {} of String => Garnet::Entity, registry, schema)
         defaults = SceneData::ShaderMaterials.decode(program, defaults, properties)
       end
-      SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields)
+      SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields, render_defaults: result.render_defaults)
       registry.material_samplers[schema] = result.textures
       registry.material_programs[schema] = {program, defaults}
     end
