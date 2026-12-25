@@ -1,0 +1,101 @@
+require "file_utils"
+require "random/secure"
+
+module Garnet::Editor
+  # Run the same Slang compiler used by the CLI. Keep its config and output
+  # private to this build, never execute a tool supplied by an asset.
+  module MaterialBuild
+    private alias C = SceneData::MaterialGraphCompiler
+    private alias G = Garnet::Graphics
+    private record Stage, name : String, stage : Symbol, spirv : Bytes, metal : String,
+      metal_ios : String, metal_function : String, glsl : String, essl : String, hlsl : String
+
+    # Use the installed engine or this checkout. Never search the game directory.
+    def self.home : String?
+      root = ENV["GARNET_HOME"]? || File.expand_path("../../../..", __DIR__)
+      root if File::Info.executable?(compiler(root))
+    end
+
+    private def self.compiler(home : String) : String
+      tool = File.join(home, ".garnet/tools/garnet-shader-compiler/garnet-shaders")
+      {% if flag?(:win32) %}tool += ".exe"{% end %}
+      tool
+    end
+
+    def self.compile(result : C::CompileResult, registry : SceneData::Registry, home : String) : Nil
+      return unless result.ok?
+      tool = compiler(home)
+      unless File::Info.executable?(tool)
+        failure(result, "Build the shader tool with garnet shaders build and set GARNET_HOME to the engine workspace")
+        return
+      end
+      if result.textures.any? { |tex| !SceneData::MaterialAssets::SAMPLERS.has_key?(tex.binding) }
+        failure(result, "Use a standard mesh sampler for shader textures")
+        return
+      end
+      dir = File.join(Dir.tempdir, "garnet-material-#{Random::Secure.hex(12)}")
+      Dir.mkdir(dir, 0o700)
+      begin
+        File.write(File.join(dir, "surface.slang"), result.slang)
+        File.write(File.join(dir, "shaders.json"), {namespace: "Garnet::MaterialPreview", crystal: "bindings", programs: ["surface.slang"]}.to_json)
+        output = IO::Memory.new
+        status = Process.run(tool, ["build", dir, "--include", File.join(home, "graphics/shaders")], output: output, error: output)
+        unless status.success?
+          failure(result, output.to_s.strip)
+          return
+        end
+        install(result, registry, File.join(dir, "generated/surface"))
+        result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, true, "Generated") })
+      rescue error : IO::Error | ArgumentError | KeyError | JSON::ParseException | SceneData::Error
+        failure(result, error.message || "Failed to read compiler output")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    private def self.failure(result, message)
+      line = message.match(/surface\.slang[:(](\d+)/).try(&.[1].to_i)
+      node = line.try { |number| result.node_lines.select { |_, start| start <= number }.max_by? { |_, start| start }.try(&.first) }
+      diagnostic = C::CompileDiagnostic.new("error", message, line: line, node_id: node, code: "native_compile")
+      result.diagnostics << diagnostic
+      result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, false, "Build failed", [diagnostic]) })
+    end
+
+    private def self.install(result, registry, dir)
+      entry = result.entry_point
+      raise ArgumentError.new("Expected a fragment entry point") unless entry.matches?(/\A[a-zA-Z_]\w*\z/)
+      manifest = JSON.parse(File.read(File.join(dir, "surface.json")))
+      unless manifest["entries"].as_a.any? { |item| item["name"].as_s == entry && item["stage"].as_s == "fragment" }
+        raise ArgumentError.new("No fragment entry named #{entry}")
+      end
+      base = File.join(dir, entry)
+      metal = File.read(base + ".metal")
+      function = metal.match(/fragment\s+\w+\s+(\w+)\s*\(/).try(&.[1]) || entry
+      stage = Stage.new(entry, :fragment, File.read(base + ".spv").to_slice, metal, File.read(base + ".ios.metal"), function,
+        File.read(base + ".glsl"), File.read(base + ".essl"), File.read(base + ".hlsl"))
+      fields = [] of G::ShaderField
+      size = 0
+      manifest["resources"].as_a.each do |resource|
+        next unless resource["binding"].as_i == 9
+        block = manifest["blocks"].as_a.find! { |item| item["name"] == resource["block"] }
+        size = block["size"].as_i
+        block["fields"].as_a.each do |field|
+          name = field["name"].as_s
+          attrs = field["attributes"]?.try { |a| G::ShaderField::Attributes.from_json(a.to_json) } || G::ShaderField::Attributes.new
+          fields << G::ShaderField.new(name, field["type"].as_s, field["offset"].as_i, field["count"]?.try(&.as_i?), attrs)
+        end
+      end
+      program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
+      schema = SceneData::MaterialAssets::PREFIX + result.id
+      defaults = program.default_parameters
+      if defaults
+        values = result.uniforms.to_h { |uniform| {uniform.name, uniform.default} }
+        properties = SceneData::Properties.new(values, {} of String => Garnet::Entity, registry, schema)
+        defaults = SceneData::ShaderMaterials.decode(program, defaults, properties)
+      end
+      SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields)
+      registry.material_samplers[schema] = result.textures
+      registry.material_programs[schema] = {program, defaults}
+    end
+  end
+end
