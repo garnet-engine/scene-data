@@ -26,6 +26,9 @@ module Garnet::SceneData
     end
 
     def register(registry : Registry) : Nil
+      @manifest.ids(MaterialProgram::KIND).each do |id|
+        MaterialProgram.load(read(id), registry)
+      end
       @manifest.assets.each do |entry|
         kind = entry.kind || next
         id = entry.id

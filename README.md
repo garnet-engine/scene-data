@@ -340,12 +340,17 @@ adopting a scene.
 
 Shared 3D materials are assets of kind `material`: a data document (see
 [data assets](#data-assets-and-tables)) of a material schema, edited like
-any data asset (Data mode, `get_data`, `apply_operations`).
+any data asset through **Materials & Shaders**, `get_data` or
+`apply_document_operations`.
+
 - `garnet.material_asset` is the standard material: tint, texture, the UV
   set the texture samples (`uv_set`, 0-3: 0 for the primary UVs, 1-3 for
   `TEXCOORD_1`-`TEXCOORD_3`; a mesh without the set uses 0), alpha
   (`opaque`, `cutout`, `blend`, `additive`), cutoff, unlit, double sided and
-  casts shadows. Materials mode steps `uv_set` through whole sets.
+  casts shadows. The lighting controls include metallic, roughness, emission
+  color and strength, normal scale and occlusion strength. Bind normal,
+  packed ORM, occlusion and emissive maps independently and choose their
+  UV sets. The inspector steps `uv_set` through whole sets.
 - `garnet.material_asset.<program>` adds a fragment program's reflected
   Slang parameters (see `ShaderMaterials`). The built-in programs are
   registered by `Standard3D`; register your own with
@@ -376,6 +381,63 @@ In the editor, **Extract Materials** on a node with loaded meshes (also the
 `extract_materials` MCP tool) writes one material asset per distinct mesh
 material and, once they are imported, gives the node a `garnet.material3d`
 whose slots use them.
+
+### Materials & Shaders in Workshop
+
+Open a material from Assets or search by name or path in **Materials &
+Shaders**. Drag the large preview to orbit. **Selection** uses the first
+mesh of the selected scene node. Switch shapes to return to a primitive.
+Use **Create Instance** for a variant, edit its properties and use **Reset**
+to resume inheriting a value. **Apply to selection** assigns the material to
+all draws of a node. Dropping a material onto the scene or hierarchy does
+the same. Undo restores any previous per-draw assignments.
+
+A **Graph** (`.matgraph.json`) describes a shader. Connect typed ports,
+select a node to change its inputs, and expose inputs that should be
+editable on instances. **Collapse Fn** extracts selected nodes into a
+reusable function (`.matfn.json`). Save edits before creating or extracting
+assets so the project can refresh its database. The compiler expands
+nested calls and reports missing functions and recursion. **Slang** opens
+a fragment source file in the code editor. Automatic discovery uses
+`.material.slang`. Plain `.slang` files need an explicit `shader` sidecar
+so compute kernels and includes stay out of the material library.
+Use the mesh shader interface
+in `garnet.lighting` and binding 9 for the parameter block.
+
+The editor analyzes edits immediately. When the engine's shader compiler
+is installed, it builds after a short idle interval. **Compile** requests
+a build immediately. To install the compiler, run
+`scripts/garnet shaders build graphics/shaders` from the engine workspace.
+Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
+
+- **Show Generated Slang** displays the source. Select a diagnostic to locate
+  its node or line. ALU and variant counts are estimates, not GPU timings.
+  The MCP tool `compile_material` reports each backend separately. A null
+  backend result means the target was never built. A successful build
+  verifies code generation. Hardware testing is a separate step.
+- Failed builds keep the last usable program. The mesh viewport runs the
+  compiled fragment shader. Graph thumbnails and the PNG returned by
+  `render_material_preview` use a software approximation. Raw Slang needs
+  the GPU viewport.
+- Graph textures use the renderer's two color and three linear mesh
+  samplers. A graph that exhausts them reports a diagnostic. A shader
+  requiring additional descriptors needs renderer support.
+
+### Shipping a graph or shader
+
+Save changes, then choose **Bake for game**. This writes a tracked
+`.matprog.json` asset alongside the source. It contains the compiled
+stages, reflected layout, texture bindings and default parameters. Bake
+again after changing a shader, graph or referenced function. Editing a
+material instance alone requires no bake. Create an instance and assign
+that material to a mesh. The game loads the program without invoking Slang.
+When staging a manifest explicitly, include the baked asset with kind
+`material_program`, its materials, and their textures.
+
+The standard spec run exercises document editing, program round trips and
+error handling. With the shader compiler installed, set `GARNET_HOME` and
+add `-Dmaterial_native` to the spec command to exercise native builds and
+player loading.
 
 ## Loading scenes in a game
 

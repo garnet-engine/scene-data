@@ -1,3 +1,4 @@
+require "./material_build"
 require "./workspace"
 
 # Material assets in the editor: they are edited as data assets (Data
@@ -124,9 +125,10 @@ class Garnet::Editor::Workspace
     @world.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
     viewport.game.try(&.root.world).try &.resource(Garnet::Scene::MaterialLibrary3D) { @material_library }
     session = @project_session || return
+    sync_material_graph_schemas(session)
     ids = session.database.entries(D::MaterialAssets::KIND).map(&.reference)
     open = session.data_ids
-    key = {ids, ids.map { |id| open.includes?(id) ? session.data(id).document.revision : 0_u64 },
+    key = {@material_build_revision, ids, ids.map { |id| open.includes?(id) ? session.data(id).document.revision : 0_u64 },
            ids.map { |id| session.artifact(id).revision }}.hash
     return if key == @materials_seen && session.registry.same?(@materials_registry)
     @materials_seen = key
@@ -217,6 +219,171 @@ class Garnet::Editor::Workspace
     values["double_sided"] = JSON::Any.new(false) unless material.double_sided?
     values["casts_shadow"] = JSON::Any.new(false) unless material.casts_shadow?
     values["uv_set"] = JSON::Any.new(material.uv_set.to_i64) unless material.uv_set == 0
+    if phys = material.physical
+      write_physical_values(values, phys)
+    end
     values
+  end
+
+  private def self.write_physical_values(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
+    values["metallic"] = JSON::Any.new(phys.metallic.to_f64.round(4)) unless phys.metallic == 0_f32
+    values["roughness"] = JSON::Any.new(phys.roughness.to_f64.round(4)) unless phys.roughness == 0.5_f32
+    write_emission_values(values, phys.emission)
+    values["normal_scale"] = JSON::Any.new(phys.normal_scale.to_f64.round(4)) unless phys.normal_scale == 1_f32
+    values["occlusion_strength"] = JSON::Any.new(phys.occlusion_strength.to_f64.round(4)) unless phys.occlusion_strength == 1_f32
+    write_map_uv_sets(values, phys)
+  end
+
+  private def self.write_emission_values(values : D::Registry::Values, em : Garnet::Color) : Nil
+    return unless em.red > 0_f32 || em.green > 0_f32 || em.blue > 0_f32
+    max_c = {em.red, em.green, em.blue}.max
+    scale = max_c > 1_f32 ? max_c : 1_f32
+    values["emission"] = JSON::Any.new([em.red / scale, em.green / scale, em.blue / scale, 1_f32].map { |channel| JSON::Any.new(channel.to_f64.round(4)) })
+    values["emission_strength"] = JSON::Any.new(max_c.to_f64.round(4)) if max_c > 1_f32
+  end
+
+  private def self.write_map_uv_sets(values : D::Registry::Values, phys : Garnet::Graphics::PhysicalMaterial3D) : Nil
+    {
+      {"normal_uv_set", phys.normal_map},
+      {"orm_uv_set", phys.metallic_roughness_map},
+      {"occlusion_uv_set", phys.occlusion_map},
+      {"emissive_uv_set", phys.emissive_map},
+    }.each do |(key, map)|
+      map.try { |entry| values[key] = JSON::Any.new(entry.uv_set.to_i64) unless entry.uv_set == 0 }
+    end
+  end
+
+  @material_function_stamp : UInt64?
+  @material_build_revision = 0_u64
+  @material_sources_seen = {} of String => Tuple(UInt64, UInt64)
+  @material_builds = {} of String => Tuple(UInt64, UInt64, D::MaterialGraphCompiler::CompileResult)
+
+  protected def sync_material_graph_schemas(session : ProjectSession) : Nil
+    stamp = session.database.entries(D::MaterialFunctionDocument::KIND).map do |entry|
+      {entry.reference, entry.revision, session.open_document?(entry.reference).try(&.asset_document.revision)}
+    end.hash
+    if @material_function_stamp != stamp || !session.registry.same?(@materials_registry)
+      @material_function_stamp = stamp
+      @material_sources_seen.clear
+      @material_builds.clear
+    end
+    {D::MaterialGraphDocument::KIND, D::ShaderDocument::KIND}.each do |kind|
+      session.database.entries(kind).each do |entry|
+        doc = session.open_document?(entry.reference).try(&.asset_document) || next
+        key = {doc.object_id, doc.revision}
+        next if @material_sources_seen[entry.reference]? == key
+        @material_sources_seen[entry.reference] = key
+        compile_material_asset(entry.reference, native: false)
+      end
+    end
+  end
+
+  # Compiles a `.matgraph.json`, `.slang`, or `.material.json` asset for MCP
+  # (`compile_material`) and the editor UI.
+  def compile_material_asset(asset : String, *, native : Bool = true) : D::MaterialGraphCompiler::CompileResult
+    session = asset_session
+    entry = session.database.entry(asset)
+    ref = entry.reference
+    doc = session.document(ref).asset_document
+    if doc.is_a?(D::DataDocument)
+      target = doc.schema.id.lchop(D::MaterialAssets::PREFIX)
+      source = session.database.entry?(target)
+      unless source && source.kind.in?(D::MaterialGraphDocument::KIND, D::ShaderDocument::KIND)
+        raise ArgumentError.new("This material uses a built-in program")
+      end
+      return compile_material_asset(target, native: native)
+    end
+    if !native && (cached = @material_builds[ref]?) && cached[0] == doc.object_id && cached[1] == doc.revision
+      return cached[2]
+    end
+    result = analyze_material(doc, ref)
+    if native && (home = MaterialBuild.home)
+      Garnet::Editor::MaterialBuild.compile(result, session.registry, home)
+    end
+    if result.ok? && !session.registry.material_programs.has_key?(D::MaterialAssets::PREFIX + ref)
+      D::MaterialAssets.register_graph_schema(session.registry, ref, result.schema_fields)
+    end
+    @material_build_revision &+= 1
+    @material_builds[ref] = {doc.object_id, doc.revision, result}
+    result
+  end
+
+  # The worker owns a fresh result and registry. Only the main thread can
+  # publish them, and only while the source snapshot is still current.
+  def queue_material_build(ref : String, snapshot : D::MaterialGraphCompiler::CompileResult, home : String, &done : ->) : Nil
+    session = asset_session
+    registry = session.registry
+    doc = session.document(ref).asset_document
+    revision = doc.revision
+    result = analyze_material(doc, ref)
+    schema = D::MaterialAssets::PREFIX + ref
+    job = job_runner.submit("Compile #{ref}", category: "materials") do |_progress|
+      scratch = D::Registry.new
+      MaterialBuild.compile(result, scratch, home)
+      scratch.material_programs[schema]?
+    end
+    job.on_success do |program|
+      next unless session.same?(@project_session) && registry.same?(session.registry)
+      next unless session.open_document?(ref).try(&.asset_document.same?(doc)) && revision == doc.revision
+      next unless @material_builds[ref]?.try(&.[2].same?(snapshot))
+      if program
+        D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields)
+        registry.material_samplers[schema] = result.textures
+        registry.material_programs[schema] = program
+      end
+      @material_builds[ref] = {doc.object_id, revision, result}
+      @material_build_revision &+= 1
+    end
+    job.on_failure { |error| report(error) }
+    job.on_finish { done.call }
+  end
+
+  private def analyze_material(doc, ref)
+    case doc
+    when D::MaterialGraphDocument
+      functions = {} of String => D::MaterialFunctionDocument
+      if doc.nodes.values.any?(&.type.==("function_call"))
+        session = asset_session
+        session.database.entries(D::MaterialFunctionDocument::KIND).each do |entry|
+          fn = session.document(entry.reference).asset_document.as(D::MaterialFunctionDocument)
+          functions[entry.path] = functions[entry.reference] = fn
+        end
+      end
+      D::MaterialGraphCompiler.compile(doc, id: ref, functions: functions)
+    when D::ShaderDocument
+      D::MaterialGraphCompiler.compile_slang(doc.source, id: ref, domain: doc.domain)
+    else
+      raise ArgumentError.new("Choose a graph or a shader")
+    end
+  end
+
+  # Renders a material or material graph preview to PNG bytes and its image
+  # dimensions for MCP (`render_material_preview`).
+  def render_material_preview_asset(asset : String, *, shape : Symbol = :sphere,
+                                    lighting : Symbol = :studio, debug_view : Symbol = :lit,
+                                    size : Int32 = 160) : Tuple(Bytes, Int32, Int32)
+    session = asset_session
+    entry = session.database.entry(asset)
+    alu = 18
+    material = case entry.kind
+               when D::MaterialAssets::KIND
+                 sync_materials
+                 @material_library[entry.reference]? || begin
+                   file = session.data(entry.reference)
+                   D::MaterialAssets.build(session.registry, file.document.schema.id, file.document.resolved)
+                 end
+               when D::MaterialGraphDocument::KIND
+                 doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
+                 alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference).stats.alu_estimate
+                 D::MaterialGraphPreview.preview_material(doc)
+               when D::ShaderDocument::KIND
+                 raise ArgumentError.new("Slang previews require the editor GPU viewport")
+               else
+                 raise ArgumentError.new("#{asset} (kind #{entry.kind}) cannot be previewed as a material")
+               end
+    clamped = size.clamp(16, 1024)
+    image = D::MaterialAssets.preview(material, shape: shape, size: clamped,
+      lighting: lighting, debug_view: debug_view, alu_estimate: alu)
+    {D::MaterialAssets.encode_png(image), image.width, image.height}
   end
 end

@@ -565,6 +565,17 @@ class Garnet::Editor::WorkshopViewport
     project.ray(local_x, local_y).on_plane(V.new, V.new(0_f32, 1_f32, 0_f32))
   end
 
+  # Use the presented frame and the same locked-node rules as scene picking.
+  def material_target(x : Float32, y : Float32) : String?
+    return if view2d? || !inside_scene?(x, y)
+    frame = @presented || return
+    view = frame.scene
+    return unless view && view.instance.same?(@document.preview)
+    inverse = frame.window_to_scene || return
+    point = inverse.transform(x, y)
+    view.projection.pick(view.draws.reject { |(owner, _)| locked_ids.includes?(owner) }, *point)
+  end
+
   def drop_point(x : Float32, y : Float32) : V?
     return unless inside_scene?(x, y) && (inverse = @presented.try(&.window_to_scene))
     lx, ly = inverse.transform(x, y)

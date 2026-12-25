@@ -115,6 +115,10 @@ module Garnet::Editor
       database.register(SceneData::SceneImporter.new(registry))
       database.register(SceneData::DataImporter.new(registry))
       database.register(SceneData::MaterialImporter.new(registry))
+      database.register(SceneData::MaterialProgramImporter.new)
+      {SceneData::MaterialGraphImporter.new(registry), SceneData::MaterialFunctionImporter.new(registry), SceneData::ShaderImporter.new(registry)}.each do |imp|
+        database.register(imp) unless importers.any? { |importer| importer.kind == imp.kind }
+      end
       # Data imports check typed asset fields against this database.
       registry.asset_database = database
       importers.each { |importer| database.register(importer) }
@@ -159,6 +163,7 @@ module Garnet::Editor
     def prepare(database : Content::AssetDatabase, registry : SceneData::Registry? = nil) : Hash(String, Artifact)
       register_project_files(registry) if registry
       database.scan
+      register_material_graph_schemas(registry, database) if registry
       entries = database.entries
       entries.each do |entry|
         local_path(Path.new(asset_root).join(entry.path).relative_to(root).to_posix.to_s)
@@ -191,7 +196,45 @@ module Garnet::Editor
         registry.scene_asset(entry.reference, File.read(artifacts[entry.reference].path))
       end
       registry.asset_database = database
+      register_material_graph_schemas(registry, database)
       register_project_files(registry)
+    end
+
+    # Registers dynamic `garnet.material_asset.<ref>` schemas for tracked
+    # `.matgraph.json` and `.slang` assets so `.material.json` instances of
+    # them validate and inherit reflected parameters.
+    private def register_material_graph_schemas(registry : SceneData::Registry, database : Content::AssetDatabase) : Nil
+      database.entries(SceneData::MaterialProgram::KIND).each do |entry|
+        begin
+          path = local_path(Path.new(asset_root).join(entry.path).relative_to(root).to_posix.to_s)
+          SceneData::MaterialProgram.load(File.read(path), registry)
+        rescue error
+          raise ImportFailure.new("Could not load #{entry.reference}: #{error.message}", entry, cause: error)
+        end
+      end
+      functions = {} of String => SceneData::MaterialFunctionDocument
+      database.entries(SceneData::MaterialFunctionDocument::KIND).each do |entry|
+        doc = SceneData::MaterialFunctionDocument.new(File.read(File.join(asset_root, entry.path)))
+        functions[entry.path] = functions[entry.reference] = doc
+      rescue SceneData::Error | IO::Error
+      end
+      database.entries(SceneData::MaterialGraphDocument::KIND).each do |entry|
+        path = File.join(asset_root, entry.path)
+        next unless File.file?(path)
+        doc = SceneData::MaterialGraphDocument.new(File.read(path))
+        compiled = SceneData::MaterialGraphCompiler.compile(doc, id: entry.reference, functions: functions)
+        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
+          label: "#{entry.reference} Material")
+      rescue SceneData::Error | IO::Error
+      end
+      database.entries(SceneData::ShaderDocument::KIND).each do |entry|
+        path = File.join(asset_root, entry.path)
+        next unless File.file?(path)
+        compiled = SceneData::MaterialGraphCompiler.compile_slang(File.read(path), id: entry.reference)
+        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
+          label: "#{entry.reference} Shader Material")
+      rescue SceneData::Error | IO::Error
+      end
     end
 
     # Every regular file under *dir*, recursively, not following symlinks.
@@ -318,6 +361,13 @@ module Garnet::Editor
         raise IO::Error.new("Project path must not use a symlink: #{relative}") if File.symlink?(path)
       end
       path.to_s
+    end
+
+    # Resolve a portable asset name before creating a file. Validate the name
+    # separately from the configured root so it cannot escape into the project.
+    def local_asset_path(relative : String) : String
+      name = Content::Pak.normalize_path(Path[relative].to_posix(mappings: false).to_s)
+      local_path(Path[asset_root].join(name).relative_to(root).to_posix(mappings: false).to_s)
     end
 
     # Checks whether *reference* resolves to an existing asset file inside the

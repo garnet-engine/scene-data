@@ -22,10 +22,30 @@ class Garnet::Editor::Workspace
     kinds
   end
 
+  # Assign to every draw, clearing per-draw overrides in the same undo step.
+  def assign_material(node : String, reference : String) : Nil
+    entry = asset_session.database.entry(reference)
+    raise ArgumentError.new("Select a material asset") unless entry.kind == D::MaterialAssets::KIND
+    raise ArgumentError.new("Select a mesh in the active scene") if foreign_node(node) || Workspace.mesh_materials(document.preview[node]).empty?
+    type = D::MaterialAssets::MaterialComponent::ID
+    value = JSON::Any.new(entry.reference)
+    if document.component_types(node).includes?(type)
+      document.apply([D::Operation.set(node, type, "material", value),
+                      D::Operation.set(node, type, "slots", JSON::Any.new([] of JSON::Any))])
+    else
+      document.apply(D::Operation.add_component(node, type, {"material" => value}))
+    end
+    log("Applied #{entry.reference} to #{node}")
+  end
+
   # Places the assets *payload* drags under node *parent* (the scene root
   # when nil) at *point*, as one undoable edit. Returns the new node ids.
   def drop_assets(payload : U::DragPayload, parent : String? = nil, point : V = V.new) : Array(String)
     entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+    if parent && entries.size == 1 && entries.first.kind == D::MaterialAssets::KIND
+      assign_material(parent, entries.first.reference)
+      return [parent]
+    end
     kinds = placeable_kinds
     entries.select! { |entry| kinds.includes?(entry.kind) }
     return [] of String if entries.empty?
@@ -60,6 +80,9 @@ class Garnet::Editor::Workspace
     return false if row.header || foreign_node(row.key)
     kinds = placeable_kinds
     entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+    if entries.size == 1 && entries.first.kind == D::MaterialAssets::KIND
+      return !Workspace.mesh_materials(document.preview[row.key]).empty?
+    end
     !entries.empty? && entries.all? { |entry| kinds.includes?(entry.kind) }
   end
 
@@ -82,11 +105,21 @@ class Garnet::Editor::Workspace
     panel << U::Droppable.new([E::AssetDrag::ASSETS], ->(payload : U::DragPayload) {
       kinds = placeable_kinds
       entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+      (entries.size == 1 && entries.first.kind == D::MaterialAssets::KIND) ||
       !entries.empty? && entries.all? { |entry| kinds.includes?(entry.kind) }
     })
     panel << U::Interactive.new unless panel[U::Interactive]?
     panel[U::Interactive].state.on(:drop) do |event|
       payload = event.payload || next
+      entries = E::AssetDrag.entries(@project_session.try(&.database), payload)
+      if entries.size == 1 && entries.first.kind == D::MaterialAssets::KIND
+        if target = viewport.material_target(event.x, event.y)
+          event.defer { command { assign_material(target, entries.first.reference) } }
+        else
+          log("Drop the material on an unlocked mesh")
+        end
+        next
+      end
       point = viewport.drop_point(event.x, event.y) || V.new
       event.defer { command { drop_assets(payload, nil, point) } }
     end

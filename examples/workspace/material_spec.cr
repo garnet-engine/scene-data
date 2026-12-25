@@ -117,6 +117,11 @@ describe "material assets in the editor" do
       session.database.entry("crate.1").kind.should eq("material")
       editor.document.property?("crate", "garnet.material3d", "slots").should eq(JSON.parse(%(["crate.1"])))
       editor.material_library["crate.1"]?.try(&.tint).should eq(crate)
+      editor.assign_material("crate", "crate.1")
+      editor.document.property?("crate", "garnet.material3d", "material").should eq(JSON::Any.new("crate.1"))
+      editor.document.property?("crate", "garnet.material3d", "slots").should eq(JSON.parse("[]"))
+      editor.document.undo
+      editor.document.property?("crate", "garnet.material3d", "slots").should eq(JSON.parse(%(["crate.1"])))
     end
   end
 end

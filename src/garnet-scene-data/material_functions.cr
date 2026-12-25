@@ -1,0 +1,81 @@
+module Garnet::SceneData::MaterialGraphCompiler
+  # Inline function bodies into a private graph before type checking and
+  # scheduling. The authoring document and its undo history stay untouched.
+  class Expansion
+    def initialize(@functions : Hash(String, MaterialFunctionDocument))
+    end
+
+    def expand(source : MaterialGraphDocument) : MaterialGraphDocument
+      return source unless source.nodes.values.any?(&.type.==("function_call"))
+      graph = MaterialGraphDocument.new(source.tree, source.node_registry)
+      graph.nodes.values.each do |node|
+        inline(graph, node, [] of String) if node.type == "function_call"
+      end
+      graph
+    end
+
+    private def inline(graph, call, stack : Array(String)) : Nil
+      path = call.inputs["function"]?.try(&.as_s?) || ""
+      raise Error.new("Recursive or deeply nested function #{path}", path: call.id) if stack.includes?(path) || stack.size >= 32
+      fn = @functions[path]? || raise Error.new("Missing material function #{path}", path: call.id)
+      raise Error.new("Expanded material exceeds 4096 nodes", path: call.id) if graph.nodes.size + fn.nodes.size > 4096
+      inputs = graph.edges.select(&.to_node.==(call.id)).to_h { |edge| {edge.to_port, {edge.from_node, edge.from_port}} }
+      outputs = graph.edges.select(&.from_node.==(call.id))
+      graph.edges.reject!(&.touches?(call.id))
+      graph.nodes.delete(call.id)
+      remap = {} of String => String
+      fn.nodes.each_value do |child|
+        next if child.type.in?("function_input", "function_output")
+        id = "#{call.id}__#{child.id}"
+        raise Error.new("Duplicate expanded id #{id}", path: call.id) if graph.nodes.has_key?(id)
+        graph.nodes[id] = MaterialGraphNode.new(id, child.type, inputs: child.inputs)
+        remap[child.id] = id
+      end
+      wire(graph, fn, call, remap, inputs, outputs)
+      remap.each_value do |id|
+        child = graph.nodes[id]
+        inline(graph, child, stack + [path]) if child.type == "function_call"
+      end
+    end
+
+    private def wire(graph, fn, call, remap, inputs, outputs)
+      wired = Set(String).new
+      fn.edges.each do |edge|
+        from = fn.nodes[edge.from_node]
+        to = fn.nodes[edge.to_node]
+        value = if from.type == "function_input"
+                  index = port_index(fn.inputs, from)
+                  name = "in_#{index}"
+                  inputs[name]? || call.inputs[name]? || fn.inputs[index].default
+                else
+                  {remap[from.id], edge.from_port}
+                end
+        if to.type == "function_output"
+          name = "out_#{port_index(fn.outputs, to)}"
+          wired << name
+          outputs.each do |target|
+            connect(graph, value, target.to_node, target.to_port) if target.from_port == name
+          end
+        else
+          connect(graph, value, remap[to.id], edge.to_port)
+        end
+      end
+      if missing = outputs.find { |edge| !wired.includes?(edge.from_port) }
+        raise Error.new("Unconnected function output #{missing.from_port}", path: call.id)
+      end
+    end
+
+    private def port_index(ports, node)
+      name = node.inputs["name"]?.try(&.as_s?) || node.id
+      ports.index(&.name.==(name)) || raise Error.new("Unknown function port #{name}", path: node.id)
+    end
+
+    private def connect(graph, value, node, port)
+      if value.is_a?(JSON::Any)
+        graph.nodes[node].inputs[port] = value
+      else
+        graph.edges << MaterialGraphEdge.new(value[0], value[1], node, port)
+      end
+    end
+  end
+end
