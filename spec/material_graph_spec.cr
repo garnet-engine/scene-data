@@ -510,6 +510,21 @@ describe Garnet::Editor::MaterialBuild do
   end
 
   {% if flag?(:material_native) %}
+    it "builds every mesh output with per-instance cutout" do
+      SD::MaterialGraphNodes.builtin_domains.each do |domain|
+        doc = SD::MaterialGraphDocument.blank(domain.id)
+        compiled = SD::MaterialGraphCompiler.compile(doc, id: "check_#{domain.id}")
+        compiled.slang.should contain("draw.material.x == 1.0")
+        registry = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(compiled, registry, ENV["GARNET_HOME"])
+        fail compiled.diagnostics.to_json unless compiled.ok?
+        compiled.backends.all?(&.ok).should be_true
+        material = SD::MaterialAssets.build(registry, SD::MaterialAssets::PREFIX + compiled.id, SD::Registry::Values.new)
+        material.double_sided?.should be_false
+        material.unlit?.should eq(domain.id.in?("unlit", "post"))
+      end
+    end
+
     it "builds an exposed graph, loads generated stages and retains them on Slang errors" do
       registry = SD::Registry.new
       SD::Standard3D.register(registry)
@@ -576,15 +591,61 @@ describe SD::MaterialGraphCompiler::Expansion do
 end
 
 describe SD::MaterialProgram do
+  it "detects a shadow-only graph edit when validating a saved bake" do
+    graph = SD::MaterialGraphDocument.blank
+    before = SD::MaterialGraphCompiler.compile(graph)
+    key = SD::MaterialProgram.source_key(before)
+    graph.apply_json(JSON.parse(%([{"op":"set_domain","casts_shadow":false}])).as_a)
+    after = SD::MaterialGraphCompiler.compile(graph)
+    after.slang.should eq(before.slang)
+    SD::MaterialProgram.source_key(after).should_not eq(key)
+    SD::MaterialProgram.source_key(before).should eq(key)
+    graph.undo.should be_true
+    SD::MaterialProgram.source_key(SD::MaterialGraphCompiler.compile(graph)).should eq(key)
+  end
+
+  it "uses graph defaults in a player with only a bake and preserves explicit overrides" do
+    origin = SD::Registry.new
+    SD::Standard3D.register(origin)
+    program, defaults = origin.material_programs["garnet.material_asset.stylized_lit"]
+    render = SD::MaterialRenderDefaults.new("additive", double_sided: false, casts_shadow: false, unlit: true)
+    packed = SD::MaterialProgram.dump("glow", program, defaults, render_defaults: render)
+    registry = SD::Registry.new
+    schema = SD::MaterialProgram.load(packed, registry)
+    values = SD::Registry::Values.new
+    [values, registry.data_values(schema, values, "glow")].each do |fields|
+      material = SD::MaterialAssets.build(registry, schema, fields)
+      material.alpha.additive?.should be_true
+      material.double_sided?.should be_false
+      material.casts_shadow?.should be_false
+      material.unlit?.should be_true
+    end
+    custom = JSON.parse(%({"alpha":"opaque","double_sided":true,"casts_shadow":true,"unlit":false})).as_h
+    material = SD::MaterialAssets.build(registry, schema, custom)
+    material.alpha.opaque?.should be_true
+    material.double_sided?.should be_true
+    material.casts_shadow?.should be_true
+    material.unlit?.should be_false
+    invalid = JSON.parse(packed)
+    invalid["render_defaults"].as_h["alpha"] = JSON::Any.new("invalid")
+    expect_raises(ArgumentError, /Unknown material alpha/) { SD::MaterialProgram.load(invalid.to_json, registry) }
+    SD::MaterialAssets.build(registry, schema, values).alpha.additive?.should be_true
+  end
+
   it "loads portable programs with exact stages, reflection and defaults without a compiler" do
     origin = SD::Registry.new
     SD::Standard3D.register(origin)
     program, defaults = origin.material_programs["garnet.material_asset.stylized_lit"]
     packed = SD::MaterialProgram.dump("paint", program, defaults)
     registry = SD::Registry.new
-    schema = SD::MaterialProgram.load(packed, registry)
+    legacy = JSON.parse(packed)
+    legacy.as_h.delete("render_defaults")
+    schema = SD::MaterialProgram.load(legacy.to_json, registry)
     schema.should eq("garnet.material_asset.paint")
     surface = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+    surface.alpha.opaque?.should be_true
+    surface.double_sided?.should be_true
+    surface.casts_shadow?.should be_true
     restored = surface.program || fail "Program was not loaded"
     restored.spirv.should eq(program.spirv)
     restored.metal.should eq(program.metal)

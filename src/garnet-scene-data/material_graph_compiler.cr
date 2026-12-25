@@ -154,12 +154,14 @@ module Garnet::SceneData
       getter diagnostics : Array(CompileDiagnostic)
       getter backends : Array(BackendResult)
       getter node_lines : Hash(String, Int32)
+      getter render_defaults : MaterialRenderDefaults?
 
       def initialize(@id : String, @domain : String, @slang : String, @entry_point : String,
                      @uniforms : Array(ReflectedUniform), @textures : Array(ReflectedTexture),
                      @stats : ShaderStats, @diagnostics : Array(CompileDiagnostic),
                      @backends : Array(BackendResult),
-                     @node_lines : Hash(String, Int32) = {} of String => Int32)
+                     @node_lines : Hash(String, Int32) = {} of String => Int32,
+                     @render_defaults : MaterialRenderDefaults? = nil)
       end
 
       def ok? : Bool
@@ -179,6 +181,7 @@ module Garnet::SceneData
         json.object do
           json.field "id", @id
           json.field "domain", @domain
+          json.field "render_defaults", @render_defaults if @render_defaults
           json.field "ok", ok?
           json.field "entry_point", @entry_point
           json.field "slang", @slang
@@ -244,7 +247,7 @@ module Garnet::SceneData
         slang = @diagnostics.any?(&.error?) ? "" : emit_slang(order, entry)
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults)
       end
 
       private def check_graph_validity : Nil
@@ -402,6 +405,7 @@ module Garnet::SceneData
         lines << ""
         emit_parameter_struct(lines)
         emit_helpers(lines)
+        emit_fragment_output(lines)
         lines << "[shader(\"fragment\")]"
         lines << "float4 #{entry}(Varyings input, bool front : SV_IsFrontFace) : SV_Target {"
         lines << "    float3 worldPos = input.worldPosition;"
@@ -832,35 +836,41 @@ module Garnet::SceneData
         true
       end
 
+      # Mesh blending expects premultiplied RGB. The instance controls the
+      # pipeline, so one bake must handle opaque, cutout, blend and additive.
+      private def emit_fragment_output(lines : Array(String)) : Nil
+        lines << "float4 mg_output(float3 rgb, float opacity) {"
+        lines << "    float alpha = saturate(opacity * draw.tint.a);"
+        lines << "    if (draw.material.x == 1.0 && alpha < draw.material.y) discard;"
+        lines << "    if (draw.material.x < 2.0) alpha = 1.0;"
+        lines << "    return float4(rgb * draw.tint.rgb * alpha, alpha);"
+        lines << "}"
+      end
+
       private def emit_domain_output(dom : MaterialGraphNodes::DomainSpec, out_node : MaterialGraphNode) : Array(String)
         lines = [] of String
         case dom.id
         when "unlit", "post"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
-          lines << "float3 outColor = #{c};"
-          lines << "float outAlpha = saturate(#{a});"
-          lines << "if (outAlpha < draw.material.y) discard;" if @doc.settings.blend == "cutout"
-          lines << "return float4(outColor, outAlpha);"
+          lines << "return mg_output(#{c}, #{a});"
         when "decal"
           c = inp_expr(out_node, "base_color", "Vec3")
           em = inp_expr(out_node, "emission", "Vec3")
           op = inp_expr(out_node, "opacity", "Float")
           lines << "float3 decalAlbedo = #{c};"
           lines << "float3 decalLit = decalAlbedo * garnetIndirect(input) + #{em};"
-          lines << "return float4(decalLit, saturate(#{op}));"
+          lines << "return mg_output(decalLit, #{op});"
         when "sprite"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
           em = inp_expr(out_node, "emission", "Vec3")
-          lines << "float spriteAlpha = saturate(#{a});"
-          lines << "if (spriteAlpha < draw.material.y) discard;" if @doc.settings.blend == "cutout"
-          lines << "return float4(#{c} * garnetIndirect(input) + #{em}, spriteAlpha);"
+          lines << "return mg_output(#{c} * garnetIndirect(input) + #{em}, #{a});"
         when "terrain_layer"
           c = inp_expr(out_node, "base_color", "Vec3")
           ao = inp_expr(out_node, "ao", "Float")
           lines << "float3 terrainColor = #{c} * saturate(#{ao}) * (garnetIndirect(input) + 0.5);"
-          lines << "return float4(terrainColor, 1.0);"
+          lines << "return mg_output(terrainColor, 1.0);"
         else # surface
           c = inp_expr(out_node, "base_color", "Vec3")
           m = inp_expr(out_node, "metallic", "Float")
@@ -876,7 +886,7 @@ module Garnet::SceneData
           lines << "float roughness = saturate(#{r});"
           lines << "float ao = saturate(#{ao});"
           lines << "float alpha = saturate(#{a});"
-          lines << "if (alpha < draw.material.y) discard;" if @doc.settings.blend == "cutout"
+          lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
           lines << "float3 direct = float3(0.0, 0.0, 0.0);"
           lines << "int lightCount = garnetLightCount();"
           lines << "for (int i = 0; i < lightCount; i++) {"
@@ -886,7 +896,7 @@ module Garnet::SceneData
           lines << "    direct += brdf * radiance;"
           lines << "}"
           lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
-          lines << "return float4(lit, alpha);"
+          lines << "return mg_output(lit, alpha);"
         end
         lines
       end

@@ -216,7 +216,7 @@ module Garnet::Editor
       material_sources(database).each do |entry|
         compiled = analyze_material_source(entry, functions)
         label = entry.kind == SceneData::ShaderDocument::KIND ? "Shader Material" : "Material"
-        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields,
+        SceneData::MaterialAssets.register_graph_schema(registry, entry.reference, compiled.schema_fields, render_defaults: compiled.render_defaults,
           label: "#{entry.reference} #{label}")
       rescue SceneData::Error | IO::Error
       end

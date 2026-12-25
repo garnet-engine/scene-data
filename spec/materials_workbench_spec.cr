@@ -460,6 +460,7 @@ describe "Materials & Shaders Workbench Mode" do
         slang_node = frame.accessibility.find! { |item| item.test_id == "materials-generated-slang" }
         slang_node.label.to_s.should contain("import garnet.lighting;")
 
+        mode.apply_graph_ops(JSON.parse(%([{"op":"set_domain","blend":"blend","casts_shadow":false}])).as_a)
         # Save dirty graph so create_instance can import a new material asset.
         mode.save.should be_true
         inst_id = mode.create_instance("matgraph.moss") || fail "No instance created"
@@ -474,6 +475,16 @@ describe "Materials & Shaders Workbench Mode" do
         inst_doc = session.data(inst_id).document
         inst_doc.schema.id.should eq("garnet.material_asset.matgraph.moss")
         inst_doc.schema.field?("moss_scale").should_not be_nil
+        inst_doc.values.should be_empty
+        inst_doc.resolved["alpha"].as_s.should eq("blend")
+        inst_doc.resolved["casts_shadow"].as_bool.should be_false
+        mode.apply_graph_ops(JSON.parse(%([{"op":"set_domain","blend":"additive","casts_shadow":true}])).as_a)
+        editor.frame(1280_f32, 840_f32)
+        inst_doc.resolved["alpha"].as_s.should eq("additive")
+        inst_doc.resolved["casts_shadow"].as_bool.should be_true
+        mode.history(true)
+        editor.frame(1280_f32, 840_f32)
+        inst_doc.resolved["alpha"].as_s.should eq("blend")
 
         # Open Material Function and verify inspector.
         mode.open_asset("matfn.wind")
@@ -604,6 +615,7 @@ end
           frame = editor.frame(1280_f32, 840_f32)
           frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Bake current")
           graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+          graph.apply_json(JSON.parse(%([{"op":"set_domain","blend":"cutout","casts_shadow":false,"double_sided":true}])).as_a)
           graph.apply_json(JSON.parse(%([{"op":"rename_parameter","name":"moss_scale","to":"patch_size"}])).as_a)
           frame = editor.frame(1280_f32, 840_f32)
           frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Rebake required")
@@ -620,6 +632,9 @@ end
           project.prepare(database, registry)
           surface = Garnet::SceneData::MaterialAssets.build(registry, "garnet.material_asset.matgraph.moss",
             {"moss_scale" => JSON::Any.new(3.0)})
+          surface.alpha.cutout?.should be_true
+          surface.double_sided?.should be_true
+          surface.casts_shadow?.should be_false
           schema = registry.data_schema("garnet.material_asset.matgraph.moss")
           (schema.field?("moss_scale") || fail "Missing saved binding").label.should eq("Patch size")
           field = surface.program.not_nil!.parameter_field?("moss_scale").not_nil!

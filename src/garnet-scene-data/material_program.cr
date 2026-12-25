@@ -17,15 +17,23 @@ module Garnet::SceneData
     # may never appear in Slang. Node positions and driver results are irrelevant.
     def self.source_key(result : MaterialGraphCompiler::CompileResult) : String
       source = result.slang.gsub("\r\n", "\n").rstrip
-      Digest::SHA256.hexdigest({result.id, result.domain, result.entry_point, source, result.uniforms, result.textures}.to_json)
+      inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.textures}
+      # Keep the existing key for hand-written shaders.
+      Digest::SHA256.hexdigest(result.render_defaults ? {inputs, result.render_defaults}.to_json : inputs.to_json)
+    end
+
+    # Bake the same metadata used to register the live program.
+    def self.dump(result : MaterialGraphCompiler::CompileResult, program : G::Fragment3D, defaults : G::ShaderParameters?) : String
+      dump(result.id, program, defaults, result.textures,
+        source_key: source_key(result), render_defaults: result.render_defaults)
     end
 
     def self.dump(id : String, program : G::Fragment3D, defaults : G::ShaderParameters?, textures = [] of MaterialGraphCompiler::ReflectedTexture,
-                  *, source_key : String? = nil) : String
+                  *, source_key : String? = nil, render_defaults : MaterialRenderDefaults? = nil) : String
       fields = program.parameter_fields.map do |field|
         {name: field.name, type: field.type, offset: field.offset, count: field.count, attributes: field.attributes}
       end
-      {version: 1, id: id, source_key: source_key, name: program.name, spirv: Base64.strict_encode(program.spirv),
+      {version: 1, id: id, source_key: source_key, render_defaults: render_defaults, name: program.name, spirv: Base64.strict_encode(program.spirv),
        metal: program.metal, metal_ios: program.metal_ios, metal_function: program.metal_function,
        glsl: program.glsl, essl: program.essl, hlsl: program.hlsl, size: program.parameter_size,
        textures: textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}.to_json
@@ -61,7 +69,10 @@ module Garnet::SceneData
         raise ArgumentError.new("Unsupported sampler #{binding}") unless MaterialAssets::SAMPLERS.has_key?(binding)
         MaterialGraphCompiler::ReflectedTexture.new(tex["name"].as_s, binding, tex["default_asset"].as_s, tex["label"].as_s)
       end
-      MaterialAssets.register_graph_schema(registry, id, params + textures.map(&.to_field))
+      if raw = data["render_defaults"]?
+        render = MaterialRenderDefaults.from_json(raw.to_json) unless raw.raw.nil?
+      end
+      MaterialAssets.register_graph_schema(registry, id, params + textures.map(&.to_field), render_defaults: render)
       registry.material_samplers[schema] = textures
       registry.material_programs[schema] = {program, defaults}
       registry.material_bakes[id] = data["source_key"]?.try(&.as_s?)
