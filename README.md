@@ -563,8 +563,39 @@ project shaders and reflected values. Rebuild after changing the compiler
 or engine shader libraries. For standalone CLI packaging, run
 `garnet scene validate` first.
 
+The same check resolves saved material instances and their parent chains,
+including projects that ship only compiled programs. It checks references
+on sprites, post-process subtrees, mesh slots and prefab overrides or
+additions. A mesh-only program on a sprite or subtree reports
+`missing_canvas`. A broken reference reports the scene path and node.
+These checks use saved assets even when a live preview still works.
+
+### Checking a staged package
+
 When staging a manifest explicitly, include the baked asset with kind
-`material_program`, its materials, and their textures.
+`material_program`, its materials, and their textures. Run this from the
+project directory after staging.
+
+```sh
+garnet scene validate --materials-manifest build/assets/manifest.json
+```
+
+The manifest path is relative to the project. Asset paths are relative to
+the manifest's directory. Validation checks the project first, then resolves
+materials in the staged files independently. The manifest may describe a
+subset of the project. List the scenes to check as `scene` entries. Loose
+project files cannot supply a missing instance, parent, program or texture.
+The check uses the player's file and digest checks. It does not decode
+images or exercise a GPU driver.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `missing_program` | Include the program for the instance schema, or register it in code. |
+| `duplicate_program` | Keep one baked file per program ID. |
+| `stale_package` | Restage the current project bake. The source keys differ. |
+| `invalid_instance` | Check the named material's base, overrides and typed texture references. |
+| `missing_material` | Include the instance named by the scene node or mesh slot. |
+| `missing_dependency` | Check the manifest paths, dependencies and recorded digests. |
 
 The standard spec run exercises document editing, program round trips and
 error handling. With the shader compiler installed, set `GARNET_HOME` and

@@ -1179,7 +1179,7 @@ class Garnet::Editor::Workspace
     end
     profile = session.project.profile(@profile.not_nil!)
     session.save_all unless play
-    session.project.validate_material_bakes(session.database)
+    session.project.validate_material_bakes(session.database, session.registry)
     @build = E::BuildJob.new(session.project, profile)
     @play_request = {session.active_id, document.to_json} if play
     @player_started = false

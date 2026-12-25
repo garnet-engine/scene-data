@@ -39,7 +39,7 @@ module Garnet::Editor
   # Every command takes `--scene ID` to open a scene other than the startup
   # scene.
   module Headless
-    USAGE = "usage: (list | validate | apply FILE [--dry-run] | build PROFILE | schema scene|operations) [--scene ID]"
+    USAGE = "usage: (list | validate [--materials-manifest FILE] | apply FILE [--dry-run] | build PROFILE | schema scene|operations) [--scene ID]"
 
     # Runs the command in *args* against the project at *project_dir*,
     # building registries with *registry_factory*, and returns the exit status.
@@ -57,7 +57,7 @@ module Garnet::Editor
         registry = registry_factory.call(project)
         database = project.database(registry, documents.importers(registry), documents)
         database.scan
-        project.validate_material_bakes(database)
+        project.validate_material_bakes(database, registry)
         build(project, argument || raise(ArgumentError.new(USAGE)), output, error)
       when "schema"
         output.puts(schema(argument, project, registry_factory).to_pretty_json)
@@ -67,7 +67,7 @@ module Garnet::Editor
         begin
           case verb
           when "list"     then output.puts(list(project, session).to_json)
-          when "validate" then output.puts(validate(project, session).to_json)
+          when "validate" then output.puts(validate(project, session, argument).to_json)
           else                 output.puts(apply(session, File.read(argument || raise(ArgumentError.new(USAGE))), dry_run).to_json)
           end
           0
@@ -423,8 +423,10 @@ module Garnet::Editor
       verb = args.first? || raise ArgumentError.new(USAGE)
       scene = nil.as(String?)
       dry_run = false
+      manifest = nil.as(String?)
       positional = [] of String
       OptionParser.parse(args[1..]) do |parser|
+        parser.on("--materials-manifest FILE", "Also check staged material dependencies") { |file| manifest = file }
         parser.on("--scene ID", "Open this scene by asset ID") { |id| scene = id }
         parser.on("--dry-run", "Validate and print edits without writing them") { dry_run = true }
         parser.invalid_option { |flag| raise ArgumentError.new("Unknown option #{flag}. #{USAGE}") }
@@ -435,7 +437,8 @@ module Garnet::Editor
       raise ArgumentError.new("Unknown command #{verb}. #{USAGE}") unless verb.in?("list", "validate", "apply", "build", "schema")
       raise ArgumentError.new("#{verb} takes #{expected} argument#{expected == 1 ? "" : "s"}. #{USAGE}") unless positional.size == expected
       raise ArgumentError.new("--dry-run only applies to apply") if dry_run && verb != "apply"
-      {verb, positional.first?, scene, dry_run}
+      raise ArgumentError.new("--materials-manifest only applies to validate") if manifest && verb != "validate"
+      {verb, manifest || positional.first?, scene, dry_run}
     end
 
     # The JSON Schema of this project's scene documents (`scene`), built from
@@ -460,8 +463,8 @@ module Garnet::Editor
     end
 
     # Opens every scene, which imports and validates it against the registry.
-    def self.validate(project : Project, session : ProjectSession)
-      project.validate_material_bakes(session.database)
+    def self.validate(project : Project, session : ProjectSession, manifest : String? = nil)
+      project.validate_material_bakes(session.database, session.registry, manifest: manifest)
       scenes = session.database.entries("scene").map(&.reference)
       scenes.each { |id| session.activate(id) }
       {project: project.name, scenes: scenes, status: "valid"}

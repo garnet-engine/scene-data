@@ -5,6 +5,7 @@ require "../../garnet-scene-data"
 require "../material_assets"
 require "../scene_thumbnail"
 require "./file_commit"
+require "./material_preflight"
 
 module Garnet::Editor
   # Asset kinds stored as data documents (see `SceneData::DataDocument`).
@@ -250,18 +251,25 @@ module Garnet::Editor
 
     # Check saved sources, never the live preview registry. An unused draft
     # needs no bake. A standalone compiled program needs no source checkout.
-    def validate_material_bakes(database : Content::AssetDatabase) : Nil
+    def validate_material_bakes(database : Content::AssetDatabase, registry : SceneData::Registry? = nil, *, manifest : String? = nil) : Nil
       sources = material_sources(database)
-      return if sources.empty?
-      programs = SceneData::Registry.new
-      database.entries(SceneData::MaterialProgram::KIND).each do |entry|
-        SceneData::MaterialProgram.load(File.read(local_asset_path(entry.path)), programs)
-      rescue error : ArgumentError | JSON::Error | TypeCastError | KeyError | IO::Error
-        raise ImportFailure.new("Could not load #{entry.reference}: #{error.message}", entry, cause: error)
+      check = MaterialPreflight.new(registry)
+      programs = check.registry
+      programs.asset_database = database
+      materials = database.entries(SceneData::MaterialAssets::KIND)
+      unless materials.empty?
+        register_project_files(programs)
+        registry.try &.asset_ids("texture").each do |id|
+          programs.asset(id, "texture") unless programs.asset_kind?(id)
+        end
       end
-      schemas = database.entries(SceneData::MaterialAssets::KIND).map do |entry|
-        SceneData::DataEnvelope.parse(File.read(local_asset_path(entry.path))).schema
-      end.to_set
+      database.entries(SceneData::MaterialProgram::KIND).each do |entry|
+        check.program(entry.path, File.read(local_asset_path(entry.path)))
+      end
+      materials.each do |entry|
+        check.material(entry.reference, entry.path, File.read(local_asset_path(entry.path)))
+      end
+      schemas = check.schemas
       functions = material_functions(database)
       sources.each do |entry|
         id = entry.reference
@@ -278,6 +286,11 @@ module Garnet::Editor
         raise SceneData::Error.new("The game shader for #{id} is #{reason}. Open #{entry.path} in Materials & Shaders and choose Bake for game.",
           code: "invalid_value", domain: SceneData::MaterialProgram::KIND, domain_code: code, path: entry.path)
       end
+      check.validate_instances
+      database.entries("scene").each do |entry|
+        check.scene(entry.path, File.read(local_asset_path(entry.path)))
+      end
+      MaterialPreflight.new(registry).validate_package(File.expand_path(manifest, root), programs) if manifest
     end
 
     # Every regular file under *dir*, recursively, not following symlinks.

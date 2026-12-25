@@ -474,7 +474,7 @@ module Garnet::Editor
     # Take the designer directly to the first source that blocks a build.
     private def check_bakes : Nil
       session = context.session || return
-      session.project.validate_material_bakes(session.database)
+      session.project.validate_material_bakes(session.database, session.registry)
       context.log("All required material bakes match the saved sources.")
     rescue error : D::Error
       if error.domain == D::MaterialProgram::KIND && (path = error.path)
