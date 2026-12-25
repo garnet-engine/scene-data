@@ -457,6 +457,28 @@ input or output in the inspector to locate the corresponding node. **Back to
 caller** restores the calling graph's selection, pan and zoom. Views are
 remembered separately for each graph during the editing session.
 
+### Editing a material function and its callers
+
+A call node shows the referenced function's named inputs and outputs.
+Select the call to see which values are **Inherited**. Enter a value and
+press Enter to override that input for this call. **Reset** follows the
+function's current default again. A connected input shows **From** and
+the source socket. Click it to locate the source. Disconnecting restores
+the previous override or inherited value.
+
+Choose **Open function** and select an input to edit its name or default.
+For a scalar enter a number, for a toggle use `true` or `false`, and for
+a vector or color use an array such as `[1, 0.5, 0, 1]`. Output names are
+editable too. Renaming keeps the port's position, so existing connections
+and overrides still refer to the same slot. Return with **Back to caller**
+to see the change. Save the function and rebake affected graphs for play.
+
+Document operations use `set_input` with port `name` or `default` on the
+function's interface node. On a call use `in_0`, `in_1`, etc. and set
+`value` to `null` to reset. If a different function no longer declares a
+previous input, the compiler reports it on the call. **Clear missing input**
+removes the stale override and incoming connection in one undoable edit.
+
 Standalone function thumbnails use the input defaults shown in the inspector.
 At each call site, connected values take precedence over local overrides, then
 the declared defaults. Thumbnails sample at time zero. Missing or recursive

@@ -114,7 +114,7 @@ module Garnet::Editor
     end
 
     @graph_views = {} of String => GraphView
-    @graph_snapshot : Tuple(UInt64, UInt64)?
+    @graph_snapshot : Tuple(UInt64, UInt64, UInt64?)?
     @callers = [] of String
     @find_field : U::TextField?
     @find_status : Entity?
@@ -143,9 +143,9 @@ module Garnet::Editor
     end
 
     private def bind_graph(editor, doc) : Nil
-      @node_preview_cache.clear unless @graph_snapshot == {doc.object_id, doc.revision}
+      @node_preview_cache.clear unless @graph_snapshot == {doc.object_id, doc.revision, @preview_function_stamp}
       @graph_editor = editor
-      @graph_snapshot = {doc.object_id, doc.revision}
+      @graph_snapshot = {doc.object_id, doc.revision, @preview_function_stamp}
       @graph_selection_rev = 0_u64
       if ref = @open_reference
         @graph_views[ref]?.try(&.restore(editor))

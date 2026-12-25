@@ -877,10 +877,11 @@ module Garnet::Editor
       file = current_editable || return
       doc = file.asset_document
       return unless doc.is_a?(D::MaterialGraphDocument) || doc.is_a?(D::MaterialFunctionDocument)
-      key = {doc.object_id, doc.revision}
+      sync_preview_functions(doc)
+      key = {doc.object_id, doc.revision, @preview_function_stamp}
       return if @graph_snapshot == key
       view = GraphView.capture(ed)
-      ed.graph = doc.to_ui_graph
+      ed.graph = doc.to_ui_graph(@preview_functions)
       view.restore(ed)
       @graph_snapshot = key
       @node_preview_cache.clear
@@ -932,3 +933,4 @@ require "./material_graph_navigation"
 require "./materials_mode_panels"
 require "./material_stage"
 require "./material_output_preview"
+require "./material_function_inspector"

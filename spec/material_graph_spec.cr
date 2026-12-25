@@ -636,6 +636,58 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     sample.call(peak).should be_close(0.8, 0.0001)
   end
 
+  it "rejects malformed defaults and stale call slots without overwriting the function" do
+    fn = SD::MaterialFunctionDocument.stock("wind_sway")
+    original = fn.to_json
+    expect_raises(SD::Error, /already exists/) do
+      fn.apply_json([JSON.parse(%({"op":"set_input","node":"in_amp","port":"name","value":"frequency"}))])
+    end
+    expect_raises(SD::Error, /Expected Float/) do
+      fn.apply_json([JSON.parse(%({"op":"set_input","node":"in_amp","port":"default","value":"bad"}))])
+    end
+    fn.to_json.should eq(original)
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"function_call","id":"call","inputs":{"function":"wind","in_3":1}}))])
+    result = SD::MaterialGraphCompiler.compile(graph, functions: {"wind" => fn})
+    result.ok?.should be_false
+    result.diagnostics.first.node_id.should eq("call")
+    result.diagnostics.first.message.should contain("in_3")
+  end
+
+  it "edits the declared default and preserves call bindings across function port renames" do
+    fn = SD::MaterialFunctionDocument.blank("Intensity")
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"function_call","id":"curve","inputs":{"function":"fn"}},
+        {"op":"connect","from":["curve","out_0"],"to":["out","roughness"]}
+      ]
+      JSON
+    functions = {"fn" => fn}
+    compile = -> { SD::MaterialGraphCompiler.compile(graph, functions: functions) }
+    before = compile.call.slang
+    fn.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"set_input","node":"in_0","port":"default","value":0.625},
+        {"op":"set_input","node":"in_0","port":"name","value":"gain"},
+        {"op":"set_input","node":"out_0","port":"name","value":"amount"}
+      ]
+      JSON
+    fn.inputs.first.default.as_f.should eq(0.625)
+    saved = SD::MaterialFunctionDocument.new(fn.to_json)
+    saved.inputs.first.name.should eq("gain")
+    saved.outputs.first.name.should eq("amount")
+    compile.call.ok?.should be_true
+    compile.call.slang.should contain("0.625")
+    fn.undo.should be_true
+    compile.call.slang.should eq(before)
+    fn.redo.should be_true
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"curve","port":"in_0","value":0.875}))])
+    compile.call.slang.should contain("0.875")
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"curve","port":"in_0","value":null}))])
+    compile.call.slang.should contain("0.625")
+  end
+
   it "keeps repeated calls independent and terminates recursive previews" do
     leaf = SD::MaterialFunctionDocument.blank("Leaf")
     wrapper = SD::MaterialFunctionDocument.blank("Wrapper")

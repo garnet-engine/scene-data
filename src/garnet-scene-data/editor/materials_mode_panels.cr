@@ -399,7 +399,7 @@ module Garnet::Editor
         body << build_node_palette(doc)
       end
       center << graph_navigation
-      editor = UIGraph::GraphEditor.new(doc.to_ui_graph, context.font, graph_style)
+      editor = UIGraph::GraphEditor.new(doc.to_ui_graph(@preview_functions), context.font, graph_style)
       editor.preview_height = @show_node_previews ? NODE_PREVIEW_H : 0.0
       editor.on_edit = ->(ops : Array(UIGraph::Operation)) { apply_graph_ops(D::MaterialGraphOps.ui_operations_to_json(ops)); nil }
       editor.on_undo = -> { history(true); nil }
@@ -477,7 +477,10 @@ module Garnet::Editor
     private def sync_preview_functions(doc) : Nil
       @preview_functions = context.workspace.material_functions(doc)
       stamp = @preview_functions.map { |key, function| {key, function.object_id, function.revision} }.hash
-      @node_preview_cache.clear if stamp != @preview_function_stamp
+      if stamp != @preview_function_stamp
+        @node_preview_cache.clear
+        @inspected = nil
+      end
       @preview_function_stamp = stamp
     end
 
@@ -600,6 +603,7 @@ module Garnet::Editor
 
     private def build_graph_inspector(inspector : Entity, doc : D::MaterialGraphDocument,
                                       compiled : D::MaterialGraphCompiler::CompileResult) : Nil
+      add_selected_node_section(inspector, doc)
       inspector << make_label("Graph Settings", size: 13_f32)
       dom_row = make_row(wrap: true)
       @node_registry.domains.each do |dom|
@@ -629,7 +633,6 @@ module Garnet::Editor
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
       add_backend_badges(inspector, compiled)
       add_exposed_params_section(inspector, doc)
-      add_selected_node_section(inspector, doc)
     end
 
     private def variant_budget_row(stats) : Entity
@@ -725,6 +728,12 @@ module Garnet::Editor
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
       add_output_picker(panel, node, spec) if doc.is_a?(D::MaterialGraphDocument)
+      return if function_fields(panel, doc, node)
+      add_node_fields(panel, doc, node, spec)
+    end
+
+    private def add_node_fields(panel, doc, node, spec)
+      nid = node.id
       inspector_ports(panel, doc, node, spec).each do |port|
         param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
         val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)

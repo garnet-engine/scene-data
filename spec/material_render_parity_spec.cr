@@ -137,6 +137,34 @@
       world.try &.close
     end
 
+    def self.check_function_inputs(gl, metal)
+      fn = SD::MaterialFunctionDocument.blank("Brightness")
+      fn.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_input","node":"in_0","port":"name","value":"intensity"},
+          {"op":"set_input","node":"in_0","port":"default","value":1.0}
+        ]
+        JSON
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"function_call","id":"brightness","inputs":{"function":"gain"}},
+          {"op":"connect","from":["brightness","out_0"],"to":["out","color"]}
+        ]
+        JSON
+      [0.0, nil].each do |value|
+        doc.apply_json([JSON.parse({op: "set_input", node: "brightness", port: "in_0", value: value}.to_json)])
+        result = SD::MaterialGraphCompiler.compile(doc, functions: {"gain" => fn})
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
+        expected = value.nil? ? [255, 255, 255] : [0, 0, 0]
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
+      end
+    end
+
     def self.check_output(gl, metal)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -240,6 +268,7 @@
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
+            MaterialPixelSpec.check_function_inputs(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure
             metal.close
