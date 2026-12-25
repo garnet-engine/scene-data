@@ -95,6 +95,12 @@ module Garnet::Editor
     # drag-to-orbit 3D preview image.
     private def rebuild_preview_panel : Nil
       panel = @preview_panel || return
+      if @open_kind == D::MaterialFunctionDocument::KIND
+        clear_children(panel) if @picture
+        @picture = nil
+        @preview_panel_key = nil
+        return
+      end
       key = {@preview_shape, @preview_lighting, @preview_debug_view, @plugin_shapes.keys.sort!}
       return if key == @preview_panel_key
       @preview_panel_key = key
@@ -286,14 +292,16 @@ module Garnet::Editor
       doc = file.asset_document.as(D::MaterialGraphDocument)
       compiled = context.workspace.compile_material_asset(file.reference, native: false)
       @last_compile = compiled
-      show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc))
+      sync_preview_functions(doc)
+      show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions))
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
 
       ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
-      if ckey == @center_key
+      if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
+        remember_graph
         @center_key = ckey
         clear_children(center)
         build_graph_center(center, doc, is_function: false)
@@ -310,15 +318,17 @@ module Garnet::Editor
 
     private def show_function_workspace(center : Entity, inspector : Entity, _session : ProjectSession, file : EditableFile) : Nil
       doc = file.asset_document.as(D::MaterialFunctionDocument)
+      sync_preview_functions(doc)
       @last_compile = nil
       clear_preview
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view}.hash
       @header = "#{file.reference} (function: #{doc.name} · rev #{doc.revision})"
 
       ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
-      if ckey == @center_key
+      if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
+        remember_graph
         @center_key = ckey
         clear_children(center)
         build_graph_center(center, doc, is_function: true)
@@ -335,7 +345,7 @@ module Garnet::Editor
 
     private def build_graph_center(center : Entity, doc : D::MaterialGraphDocument | D::MaterialFunctionDocument, *, is_function : Bool) : Nil
       toolbar = make_row(wrap: true)
-      toolbar << make_label(@header, size: 13_f32)
+      toolbar << make_label(@open_reference || @header, size: 13_f32)
       toolbar << make_small_button(@show_palette ? "Hide Nodes" : "+ Add Node", marked: @show_palette, test_id: "materials-palette-toggle") { toggle_palette }
       toolbar << make_small_button(@show_node_previews ? "Previews: On" : "Previews: Off", marked: @show_node_previews, test_id: "materials-node-previews") { toggle_node_previews }
       unless is_function
@@ -350,14 +360,15 @@ module Garnet::Editor
       if @show_palette
         body << build_node_palette(doc)
       end
-      editor = UIGraph::GraphEditor.new(doc.to_ui_graph, context.font)
+      center << graph_navigation
+      editor = UIGraph::GraphEditor.new(doc.to_ui_graph, context.font, graph_style)
       editor.preview_height = @show_node_previews ? NODE_PREVIEW_H : 0.0
       editor.on_edit = ->(ops : Array(UIGraph::Operation)) { apply_graph_ops(D::MaterialGraphOps.ui_operations_to_json(ops)); nil }
       editor.on_undo = -> { history(true); nil }
       editor.on_redo = -> { history(false); nil }
       editor.node_preview = ->(node : UIGraph::Node) { cached_node_preview(doc, node.id) }
       editor.node_highlight = ->(node : UIGraph::Node) { node_diagnostic_highlight(node.id) }
-      @graph_editor = editor
+      bind_graph(editor, doc)
       body << editor.entity
       center << body
     end
@@ -401,8 +412,8 @@ module Garnet::Editor
         idx += 1
         nid = "n#{idx}"
       end
-      x = 120.0 + (idx % 4) * 90.0
-      y = 80.0 + (idx % 5) * 65.0
+      editor = @graph_editor || return
+      x, y = MaterialGraphLayout.insertion(editor, @node_registry.node(type_id))
       op = JSON::Any.new({
         "op"       => JSON::Any.new("add_node"),
         "id"       => JSON::Any.new(nid),
@@ -414,14 +425,32 @@ module Garnet::Editor
         op.as_h["title"] = JSON::Any.new(function)
       end
       apply_graph_ops([op], "Add #{type_id} node")
+      return unless box = editor.boxes[nid]?
+      editor.select_items([nid])
+      sync_graph_selection
+      rect = box.rect
+      viewport = UIGraph::Rect.new(editor.origin_x, editor.origin_y, editor.viewport_width / editor.zoom, editor.viewport_height / editor.zoom)
+      editor.frame_selection unless viewport.contains?(rect.x, rect.y) && viewport.contains?(rect.x + rect.width, rect.y + rect.height)
+    end
+
+    @preview_functions = D::MaterialGraphPreview::Functions.new
+    @preview_function_stamp : UInt64?
+
+    private def sync_preview_functions(doc) : Nil
+      @preview_functions = context.workspace.material_functions(doc)
+      stamp = @preview_functions.map { |key, function| {key, function.object_id, function.revision} }.hash
+      @node_preview_cache.clear if stamp != @preview_function_stamp
+      @preview_function_stamp = stamp
     end
 
     private def cached_node_preview(doc : D::MaterialGraphDocument | D::MaterialFunctionDocument, node_id : String) : G::Drawing?
       return unless @show_node_previews
-      key = {node_id, doc.revision}
-      @node_preview_cache[key] ||= begin
-        @node_preview_cache.clear if @node_preview_cache.size > 128
-        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24)
+      editor = @graph_editor || return
+      box = editor.boxes[node_id]? || return
+      viewport = UIGraph::Rect.new(editor.origin_x, editor.origin_y, editor.viewport_width / editor.zoom, editor.viewport_height / editor.zoom)
+      return unless viewport.intersects?(box.rect)
+      @node_preview_cache[node_id] ||= begin
+        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24, functions: @preview_functions)
         D::MaterialGraphPreview.node_drawing(img, 148_f32, NODE_PREVIEW_H.to_f32)
       end
     end
@@ -565,7 +594,8 @@ module Garnet::Editor
       row = make_row(wrap: true)
       compiled.backends.each do |backend|
         badge = make_label("#{backend.backend}: #{backend.ok.nil? ? "—" : (backend.ok ? "OK" : "ERR")}", size: 11_f32, test_id: "materials-backend:#{backend.backend}")
-        badge << U::BoxStyle.new(fill: backend.ok.nil? ? CARD_BG : (backend.ok ? SUCCESS : DANGER), radius: 4_f32)
+        color = backend.ok.nil? ? MUTED : (backend.ok ? SUCCESS : DANGER)
+        badge << U::BoxStyle.new(fill: color.with_alpha(0.16_f32), radius: 4_f32)
         row << badge
       end
       panel << row
@@ -592,6 +622,7 @@ module Garnet::Editor
       nid = @selected_node_id || return
       node = doc.nodes[nid]? || return
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
+      panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
       keys = (node.inputs.keys + (spec.try(&.defaults.keys) || [] of String)).uniq!
       keys.each do |port|
@@ -606,6 +637,16 @@ module Garnet::Editor
           end
         end
       end
+    end
+
+    private def graph_node_actions(node) : Entity
+      row = make_row(wrap: true)
+      if node.type == "function_call"
+        row << make_small_button("Open function", test_id: "materials-open-function") { activate_graph_node(node.id) }
+      end
+      row << make_small_button("Trace inputs", test_id: "materials-upstream") { trace_graph(node.id, true) }
+      row << make_small_button("Trace uses", test_id: "materials-downstream") { trace_graph(node.id, false) }
+      row
     end
 
     private def add_input_label(panel, doc, node, spec, port, param, val) : Nil
@@ -649,10 +690,23 @@ module Garnet::Editor
     private def build_function_inspector(inspector : Entity, doc : D::MaterialFunctionDocument) : Nil
       inspector << make_label("Material Function: #{doc.name}", size: 13_f32)
       inspector << make_label("Category: #{doc.category}", size: 11_f32, muted: true)
-      inspector << make_label("Inputs (#{doc.inputs.size})", size: 12_f32)
-      doc.inputs.each { |port| inspector << make_label("• #{port.name} : #{port.data_type}", size: 11_f32) }
-      inspector << make_label("Outputs (#{doc.outputs.size})", size: 12_f32)
-      doc.outputs.each { |port| inspector << make_label("• #{port.name} : #{port.data_type}", size: 11_f32) }
+      {"function_input" => doc.inputs, "function_output" => doc.outputs}.each do |kind, ports|
+        input = kind == "function_input"
+        heading = input ? "Inputs" : "Outputs"
+        inspector << make_label("#{heading} (#{ports.size})", size: 12_f32)
+        ports.each do |port|
+          label = "#{port.name} · #{port.data_type}"
+          label += " = #{port.default.to_json}" if input
+          node = doc.nodes.values.find do |candidate|
+            candidate.type == kind && (candidate.inputs["name"]?.try(&.as_s?) || candidate.id) == port.name
+          end
+          if node
+            inspector << make_small_button(label, test_id: "materials-#{kind}:#{port.name}") { focus_graph_node(node.id) }
+          else
+            inspector << make_label(label, size: 11_f32, muted: true)
+          end
+        end
+      end
       add_selected_node_section(inspector, doc)
       inspector << make_label("Stock Templates", size: 12_f32)
       row = make_row(wrap: true)
@@ -706,6 +760,9 @@ module Garnet::Editor
           marked: @show_generated, test_id: "materials-toggle-generated") { toggle_generated }
         diag_count = compiled.diagnostics.size
         bar << make_label("Diagnostics: #{diag_count}", size: 11_f32, muted: diag_count == 0, test_id: "materials-diag-count")
+      elsif @open_kind == D::MaterialFunctionDocument::KIND
+        bar << make_label("Select an input or output in the inspector to find its node",
+          size: 11_f32, muted: true, test_id: "materials-stats")
       else
         bar << make_label("Drag to orbit   ·   Use Selection to preview a scene mesh",
           size: 11_f32, muted: true, test_id: "materials-stats")

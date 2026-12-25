@@ -293,15 +293,37 @@ class Garnet::Editor::Workspace
       end
       return compile_material_asset(target, native: native)
     end
-    if !native && (cached = @material_builds[ref]?) && cached[0] == doc.object_id && cached[1] == doc.revision
-      return cached[2]
-    end
+    return analyze_for_preview(doc, ref, session.registry) unless native
     result = analyze_material(doc, ref)
-    if native && (home = MaterialBuild.home)
+    if home = MaterialBuild.home
       Garnet::Editor::MaterialBuild.compile(result, session.registry, home)
     end
-    if result.ok? && !session.registry.material_programs.has_key?(D::MaterialAssets::PREFIX + ref)
-      D::MaterialAssets.register_graph_schema(session.registry, ref, result.schema_fields)
+    publish_analysis(doc, ref, result, session.registry)
+  end
+
+  private def analyze_for_preview(doc, ref, registry)
+    cached = @material_builds[ref]?
+    return cached[2] if cached && cached[0] == doc.object_id && cached[1] == doc.revision
+    result = analyze_material(doc, ref)
+    # A layout edit has a new document revision but identical shader inputs.
+    # Keep fresh diagnostics without running Slang or republishing instances.
+    if cached && cached[0] == doc.object_id && reusable_program?(cached[2], result, registry)
+      result.backends.replace(cached[2].backends)
+      @material_builds[ref] = {doc.object_id, doc.revision, result}
+      return result
+    end
+    publish_analysis(doc, ref, result, registry)
+  end
+
+  private def reusable_program?(previous, result, registry) : Bool
+    result.ok? && previous.ok? && previous.backends.all?(&.ok) &&
+      registry.material_programs.has_key?(D::MaterialAssets::PREFIX + result.id) &&
+      D::MaterialProgram.source_key(previous) == D::MaterialProgram.source_key(result)
+  end
+
+  private def publish_analysis(doc, ref, result, registry)
+    if result.ok? && !registry.material_programs.has_key?(D::MaterialAssets::PREFIX + ref)
+      D::MaterialAssets.register_graph_schema(registry, ref, result.schema_fields)
     end
     @material_build_revision &+= 1
     @material_builds[ref] = {doc.object_id, doc.revision, result}
@@ -338,18 +360,22 @@ class Garnet::Editor::Workspace
     job.on_finish { done.call }
   end
 
+  # Compilation, thumbnails and MCP previews must see the same live documents.
+  def material_functions(doc) : D::MaterialGraphPreview::Functions
+    functions = D::MaterialGraphPreview::Functions.new
+    return functions unless doc.nodes.values.any?(&.type.==("function_call"))
+    session = asset_session
+    session.database.entries(D::MaterialFunctionDocument::KIND).each do |entry|
+      fn = session.document(entry.reference).asset_document.as(D::MaterialFunctionDocument)
+      functions[entry.path] = functions[entry.reference] = fn
+    end
+    functions
+  end
+
   private def analyze_material(doc, ref)
     case doc
     when D::MaterialGraphDocument
-      functions = {} of String => D::MaterialFunctionDocument
-      if doc.nodes.values.any?(&.type.==("function_call"))
-        session = asset_session
-        session.database.entries(D::MaterialFunctionDocument::KIND).each do |entry|
-          fn = session.document(entry.reference).asset_document.as(D::MaterialFunctionDocument)
-          functions[entry.path] = functions[entry.reference] = fn
-        end
-      end
-      D::MaterialGraphCompiler.compile(doc, id: ref, functions: functions)
+      D::MaterialGraphCompiler.compile(doc, id: ref, functions: material_functions(doc))
     when D::ShaderDocument
       D::MaterialGraphCompiler.compile_slang(doc.source, id: ref, domain: doc.domain)
     else
@@ -374,8 +400,9 @@ class Garnet::Editor::Workspace
                  end
                when D::MaterialGraphDocument::KIND
                  doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
-                 alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference).stats.alu_estimate
-                 D::MaterialGraphPreview.preview_material(doc)
+                 functions = material_functions(doc)
+                 alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference, functions: functions).stats.alu_estimate
+                 D::MaterialGraphPreview.preview_material(doc, functions: functions)
                when D::ShaderDocument::KIND
                  raise ArgumentError.new("Slang previews require the editor GPU viewport")
                else

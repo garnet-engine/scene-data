@@ -120,7 +120,7 @@ module Garnet::Editor
     @gestures = [] of -> Bool
     @orbit_dragging = false
     @orbit_last : Tuple(Float32, Float32)? = nil
-    @node_preview_cache = {} of Tuple(String, UInt64) => G::Drawing
+    @node_preview_cache = {} of String => G::Drawing
     @plugin_shapes = {} of Symbol => PreviewShape::Entry
     @graph_selection_rev = 0_u64
     @shader_synced_rev = 0_u64
@@ -149,6 +149,8 @@ module Garnet::Editor
       c.register("materials.save", "Save Material Assets", category: "Materials", mode: m) { save }
       c.register("materials.undo", "Undo Material Edit", category: "Materials", mode: m) { history(true) }
       c.register("materials.redo", "Redo Material Edit", category: "Materials", mode: m) { history(false) }
+      c.register("materials.arrange", "Arrange Material Nodes", category: "Materials", mode: m) { arrange_graph }
+      c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { @graph_editor.try(&.frame_all) }
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
@@ -346,11 +348,15 @@ module Garnet::Editor
       open_asset(reference)
     end
 
-    def open_asset(reference : String) : Nil
+    def open_asset(reference : String, *, follow_call : Bool = false) : Nil
       session = context.session || return
       sync_shader_buffer_edits
       entry = session.database.entry(reference)
       file = session.document(entry.reference)
+      remember_graph
+      @callers.clear unless follow_call
+      @find_field = nil
+      @graph_snapshot = nil
       @stage = nil
       @node_preview_cache.clear
       @graph_editor = nil
@@ -623,8 +629,8 @@ module Garnet::Editor
 
     private def focus_graph_node(nid : String) : Nil
       ed = @graph_editor || return
-      @selected_node_id = nid
-      ed.selection.replace(nodes: [nid])
+      ed.select_items([nid])
+      sync_graph_selection
       ed.frame_selection
       invalidate
     end
@@ -859,10 +865,16 @@ module Garnet::Editor
     private def sync_graph_editor_from_doc : Nil
       ed = @graph_editor || return
       file = current_editable || return
-      case doc = file.asset_document
-      when D::MaterialGraphDocument    then ed.graph = doc.to_ui_graph
-      when D::MaterialFunctionDocument then ed.graph = doc.to_ui_graph
-      end
+      doc = file.asset_document
+      return unless doc.is_a?(D::MaterialGraphDocument) || doc.is_a?(D::MaterialFunctionDocument)
+      key = {doc.object_id, doc.revision}
+      return if @graph_snapshot == key
+      view = GraphView.capture(ed)
+      ed.graph = doc.to_ui_graph
+      view.restore(ed)
+      @graph_snapshot = key
+      @node_preview_cache.clear
+      sync_graph_selection
     end
 
     private def sync_shader_buffer_edits : Nil
@@ -906,5 +918,6 @@ module Garnet::Editor
   end
 end
 
+require "./material_graph_navigation"
 require "./materials_mode_panels"
 require "./material_stage"

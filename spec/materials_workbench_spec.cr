@@ -225,6 +225,108 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "preserves the canvas across edits and function visits and traces connections" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+          frame.call
+        end
+        frame.call
+        mode.find_graph_node("MoSS_SCALE").should eq("n")
+        mode.find_graph_node("no such node").should be_nil
+        click.call("materials-downstream")
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        canvas.selection.nodes.should eq(Set{"n", "out"})
+        mode.find_graph_node("surface output").should eq("out")
+        click.call("materials-upstream")
+        canvas.selection.nodes.should eq(Set{"col", "n", "out"})
+        canvas.set_view(90.0, -160.0, 0.8)
+        click.call("materials-palette-toggle")
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        canvas.selection.nodes.should eq(Set{"col", "n", "out"})
+        {canvas.origin_x, canvas.origin_y, canvas.zoom}.should eq({90.0, -160.0, 0.8})
+        click.call("materials-call:matfn.wind")
+        id = canvas.selection.nodes.first
+        canvas.graph.node(id).type.should eq("function_call")
+        rect = canvas.boxes[id].rect
+        canvas.boxes.each { |key, box| rect.intersects?(box.rect).should be_false unless key == id }
+        canvas.set_view(-85.0, 230.0, 0.65)
+        click.call("materials-open-function")
+        mode.open_reference.should eq("matfn.wind")
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-preview")
+        click.call("materials-function_input:amplitude")
+        mode.graph_editor.try(&.selection.nodes).should eq(Set{"in_amp"})
+        click.call("materials-function_output:offset")
+        mode.graph_editor.try(&.selection.nodes).should eq(Set{"out_0"})
+        click.call("materials-back")
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-preview")
+        mode.open_reference.should eq("matgraph.moss")
+        canvas = mode.graph_editor || fail "Missing graph canvas"
+        canvas.selection.nodes.should eq(Set{id})
+        {canvas.origin_x, canvas.origin_y, canvas.zoom}.should eq({-85.0, 230.0, 0.65})
+
+        graph = session.document("matgraph.moss").asset_document
+        before = graph.to_json
+        click.call("materials-arrange")
+        canvas.selection.nodes.should eq(Set{id})
+        canvas.graph.node("n").x.should be < canvas.graph.node("out").x
+        canvas.graph.node("col").y.should be < canvas.graph.node("n").y
+        graph.to_json.should_not eq(before)
+        revision = graph.revision
+        mode.arrange_graph
+        graph.revision.should eq(revision)
+        mode.history(true)
+        graph.to_json.should eq(before)
+        canvas.selection.nodes.should eq(Set{id})
+        canvas.delete_selection
+        frame.call
+        canvas.graph.node?(id).should be_nil
+        canvas.selection.nodes.should be_empty
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
+  it "arranges a large branched graph with space for thumbnails even when they are hidden" do
+    doc = Garnet::SceneData::MaterialGraphDocument.blank
+    ops = [] of JSON::Any
+    150.times do |i|
+      ops << JSON.parse({op: "add_node", id: "source_#{i}", type: "float"}.to_json)
+      ops << JSON.parse({op: "add_node", id: "math_#{i}", type: "add"}.to_json)
+      ops << JSON.parse({op: "connect", from: ["source_#{i}", "value"], to: ["math_#{i}", "a"]}.to_json)
+    end
+    doc.apply_json(ops)
+    editor = Garnet::UIGraph::GraphEditor.new(doc.to_ui_graph, MaterialsWorkbenchFixture.font)
+    editor.node_preview = ->(_node : Garnet::UIGraph::Node) { nil.as(Garnet::Graphics::Drawing?) }
+    positions = Garnet::Editor::MaterialGraphLayout.positions(editor)
+    positions.size.should eq(301)
+    positions.values.min_of(&.[0]).should eq(40.0)
+    positions.values.min_of(&.[1]).should eq(40.0)
+    editor.preview_height = Garnet::Editor::MaterialsMode::NODE_PREVIEW_H
+    positions.should eq(Garnet::Editor::MaterialGraphLayout.positions(editor))
+    boxes = editor.boxes.map do |id, box|
+      x, y = positions[id]
+      Garnet::UIGraph::Rect.new(x, y, box.rect.width, box.rect.height)
+    end
+    boxes.each_combination(2) { |pair| fail "overlapping nodes" if pair[0].intersects?(pair[1]) }
+  end
+
   it "browses categorized library with Used-by counts, edits graphs interactively via UI, creates instances, and edits .slang" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -475,6 +577,10 @@ end
           editor.job_runner.wait.should be_true
           editor.frame(1280_f32, 840_f32)
           mode.last_compile.not_nil!.backends.all?(&.ok).should be_true
+          mode.arrange_graph
+          editor.frame(1280_f32, 840_f32)
+          mode.last_compile.not_nil!.backends.all?(&.ok).should be_true
+          mode.save.should be_true
           mode.bake_current.should eq("program.matgraph.moss")
           MaterialsWorkbenchFixture.wait_import(editor, session)
           project.validate_material_bakes(session.database)

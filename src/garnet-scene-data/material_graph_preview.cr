@@ -11,18 +11,14 @@ module Garnet::SceneData
 
     private alias Sample = StaticArray(Float64, 4)
 
-    # Renders a 2D UV preview thumbnail for *node_id* in *doc*.
-    def self.render_node(doc : MaterialGraphDocument, node_id : String, *,
-                         size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0) : G::Image
-      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
-      render_with(evaluator, node_id, size, port)
-    end
+    alias Functions = Hash(String, MaterialFunctionDocument)
 
-    # Renders a 2D UV preview thumbnail for *node_id* in a `MaterialFunctionDocument`.
-    def self.render_node(doc : MaterialFunctionDocument, node_id : String, *,
-                         size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0) : G::Image
-      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
-      render_with(evaluator, node_id, size, port)
+    # Resolve function inputs from the caller, or their declared defaults
+    # when previewing the standalone function.
+    def self.render_node(doc : MaterialGraphDocument | MaterialFunctionDocument, node_id : String, *,
+                         size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0,
+                         functions : Functions = Functions.new) : G::Image
+      render_with(Evaluator.new(doc, time, functions), node_id, size, port)
     end
 
     # Builds a `Graphics::Drawing` suitable for `UIGraph::GraphEditor#node_preview`.
@@ -33,8 +29,8 @@ module Garnet::SceneData
 
     # Evaluates the domain output node of *doc* at the center UV `(0.5, 0.5)` to
     # produce a representative `Graphics::Material3D` for live 3D previews.
-    def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0) : G::Material3D
-      evaluator = Evaluator.new(doc.nodes, doc.edges, doc.node_registry, time)
+    def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0, functions : Functions = Functions.new) : G::Material3D
+      evaluator = Evaluator.new(doc, time, functions)
       out_node = doc.nodes.values.find(&.type.ends_with?("_output"))
       return G::Material3D.new unless out_node
       color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
@@ -81,13 +77,48 @@ module Garnet::SceneData
       MAX_DEPTH = 32
       @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
 
-      def initialize(@nodes : Hash(String, MaterialGraphNode), edges : Array(MaterialGraphEdge),
-                     @registry : MaterialGraphNodes::Registry, @time : Float64)
-        edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
+      @nodes : Hash(String, MaterialGraphNode)
+      @registry : MaterialGraphNodes::Registry
+      @samples = {} of Tuple(String, String?) => Sample
+      @uv : Tuple(Float64, Float64)?
+      @calls = {} of String => Evaluator
+      @inputs = {} of String => Tuple(String, JSON::Any)
+      getter outputs = {} of String => String
+
+      def initialize(doc : MaterialGraphDocument | MaterialFunctionDocument, @time : Float64, @functions : Functions,
+                     @caller : Evaluator? = nil, @call : MaterialGraphNode? = nil)
+        @nodes = doc.nodes
+        @registry = doc.node_registry
+        doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
+        if doc.is_a?(MaterialFunctionDocument)
+          doc.nodes.each_value do |node|
+            name = node.inputs["name"]?.try(&.as_s?) || node.id
+            case node.type
+            when "function_input"
+              if index = doc.inputs.index(&.name.==(name))
+                @inputs[node.id] = {"in_#{index}", doc.inputs[index].default}
+              end
+            when "function_output"
+              if index = doc.outputs.index(&.name.==(name))
+                @outputs["out_#{index}"] = node.id
+              end
+            end
+          end
+        end
       end
 
       def eval_node(node_id : String, port : String?, u : Float64, v : Float64, depth : Int32) : Sample
         return vec(0.0) if depth > MAX_DEPTH
+        # Fan-out can revisit the same input exponentially often. Share only
+        # within a sample and this specific call site (each has its own inputs).
+        if @uv != {u, v}
+          @uv = {u, v}
+          @samples.clear
+        end
+        @samples[{node_id, port}] ||= sample_node(node_id, port, u, v, depth)
+      end
+
+      private def sample_node(node_id, port, u, v, depth) : Sample
         node = @nodes[node_id]? || return vec(0.0)
         eval_const(node, port, u, v, depth) ||
           eval_math(node, u, v, depth) ||
@@ -97,12 +128,12 @@ module Garnet::SceneData
           eval_output(node, u, v, depth)
       end
 
-      def eval_input(node : MaterialGraphNode, port : String, u : Float64, v : Float64, depth : Int32) : Sample
+      def eval_input(node : MaterialGraphNode, port : String, u : Float64, v : Float64, depth : Int32, fallback : JSON::Any? = nil) : Sample
         if edge = @edge_by_to[{node.id, port}]?
           return eval_node(edge.from_node, edge.from_port, u, v, depth + 1)
         end
         spec = @registry.node?(node.type)
-        raw = node.inputs[port]? || spec.try(&.defaults[port]?)
+        raw = node.inputs[port]? || fallback || spec.try(&.defaults[port]?)
         json_to_sample(raw)
       end
 
@@ -115,16 +146,38 @@ module Garnet::SceneData
         when "static_switch"
           eval_input(node, (node.inputs["default"]?.try(&.as_bool?) || false) ? "true_val" : "false_val", u, v, depth)
         when "texture_param" then checker_sample(u, v, 4.0, 4.0)
-        else                      eval_fn_node(node, u, v, depth)
+        else                      eval_fn_node(node, port, u, v, depth)
         end
       end
 
-      private def eval_fn_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_fn_node(node, port, u, v, depth) : Sample?
         case node.type
-        when "function_input"  then json_to_sample(node.inputs["default"]?)
-        when "function_output" then eval_input(node, "value", u, v, depth)
-        when "function_call"   then eval_input(node, "in_0", u, v, depth)
+        when "function_input"
+          binding = @inputs[node.id]? || return json_to_sample(node.inputs["default"]?)
+          if (caller = @caller) && (call = @call)
+            return caller.eval_input(call, binding[0], u, v, depth, binding[1])
+          end
+          json_to_sample(binding[1])
+        when "function_output"
+          eval_input(node, "value", u, v, depth)
+        when "function_call"
+          child = resolve_call(node) || return vec(0.0)
+          output = child.outputs[port || "out_0"]? || return vec(0.0)
+          child.eval_node(output, nil, u, v, depth + 1)
         end
+      end
+
+      private def resolve_call(node) : Evaluator?
+        if child = @calls[node.id]?
+          return child
+        end
+        fn = @functions[node.inputs["function"]?.try(&.as_s?) || ""]? || return
+        return if visiting?(fn)
+        @calls[node.id] = Evaluator.new(fn, @time, @functions, self, node)
+      end
+
+      protected def visiting?(fn : MaterialFunctionDocument) : Bool
+        @nodes.same?(fn.nodes) || !!@caller.try(&.visiting?(fn))
       end
 
       private def eval_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
@@ -170,9 +223,9 @@ module Garnet::SceneData
 
       private def eval_unary_math_b(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
         case node.type
-        when "sin"       then unary(node, "x", u, v, depth) { |val| ::Math.sin(val) * 0.5 + 0.5 }
-        when "cos"       then unary(node, "x", u, v, depth) { |val| ::Math.cos(val) * 0.5 + 0.5 }
-        when "tan"       then unary(node, "x", u, v, depth) { |val| ::Math.tan(val).clamp(-1.0, 1.0) * 0.5 + 0.5 }
+        when "sin"       then unary(node, "x", u, v, depth) { |val| ::Math.sin(val) }
+        when "cos"       then unary(node, "x", u, v, depth) { |val| ::Math.cos(val) }
+        when "tan"       then unary(node, "x", u, v, depth) { |val| ::Math.tan(val) }
         when "saturate"  then unary(node, "x", u, v, depth, &.clamp(0.0, 1.0))
         when "one_minus" then unary(node, "x", u, v, depth) { |val| 1.0 - val }
         when "exp"       then unary(node, "x", u, v, depth) { |val| ::Math.exp(val.clamp(-10.0, 10.0)) }
@@ -312,9 +365,9 @@ module Garnet::SceneData
 
       private def eval_time_port(port : String?) : Sample
         val = case port
-              when "sin_time" then ::Math.sin(@time) * 0.5 + 0.5
-              when "cos_time" then ::Math.cos(@time) * 0.5 + 0.5
-              else                 @time % 1.0
+              when "sin_time" then ::Math.sin(@time)
+              when "cos_time" then ::Math.cos(@time)
+              else                 @time
               end
         vec(val)
       end
