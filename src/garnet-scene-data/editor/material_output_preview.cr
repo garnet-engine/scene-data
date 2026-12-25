@@ -34,23 +34,14 @@ module Garnet::Editor
       invalidate
     end
 
-    private def output_name(node, port) : String?
-      return if port.data_type.in?("Texture2D", "Sampler")
-      return port.label unless node.type == "function_call"
-      path = node.inputs["function"]?.try(&.as_s?) || return
-      fn = @preview_functions[path]? || return
-      fn.outputs[port.name.lchop("out_").to_i]?.try(&.name)
-    end
-
-    private def add_output_picker(panel, node, spec) : Nil
-      return unless spec
+    private def add_output_picker(panel, node) : Nil
       row = make_row(wrap: true)
       row << make_label("Preview", size: 11_f32)
       count = 0
-      spec.outputs.each do |port|
-        name = output_name(node, port) || next
+      node.output_ports(@node_registry, @preview_functions).each do |port|
+        next if port.data_type.in?("Texture2D", "Sampler")
         target = {node.id, port.name}
-        row << make_small_button(name, marked: target == @preview_output, test_id: "materials-preview-output:#{node.id}:#{port.name}") do
+        row << make_small_button(port.label, marked: target == @preview_output, test_id: "materials-preview-output:#{node.id}:#{port.name}") do
           select_output(target == @preview_output ? nil : target)
         end
         count += 1
@@ -87,8 +78,8 @@ module Garnet::Editor
       stamp = {doc.object_id, doc.revision, @preview_function_stamp}
       return if stamp == @output_stamp
       @output_stamp = stamp
-      port = doc.node_registry.node(node.type).output?(target[1])
-      return select_output(nil) unless port && output_name(node, port)
+      port = node.output_ports(doc.node_registry, @preview_functions).find(&.name.==(target[1]))
+      return select_output(nil) if !port || port.data_type.in?("Texture2D", "Sampler")
       @output_channels = D::MaterialGraphNodes.preview_channels(port.data_type)
       @preview_channel = nil if @preview_channel.try { |index| index >= @output_channels.size }
       result = D::MaterialGraphCompiler.compile_output(doc, target[0], target[1], functions: @preview_functions, channel: @preview_channel)

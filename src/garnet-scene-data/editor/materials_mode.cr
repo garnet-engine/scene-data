@@ -375,6 +375,7 @@ module Garnet::Editor
       @open_reference = file.reference
       @open_kind = file.kind
       @selected_node_id = nil
+      @adding_port = nil
       @shader_loaded_ref = nil
       @shader_code_pane = nil
       invalidate

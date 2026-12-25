@@ -46,11 +46,19 @@ module Garnet::SceneData
                      @width : Float64 = 176.0)
       end
 
+      # Document operations also run without a project. Recognize slot
+      # syntax here, then resolve actual arity when inlining the function.
       def input?(name : String) : UIGraph::PortSpec?
+        if @id == "function_call" && name.matches?(/\Ain_(0|[1-9][0-9]*)\z/) && UIGraph::Graph.valid_id?(name)
+          return UIGraph::PortSpec.input(name, "any")
+        end
         @inputs.find { |port| port.name == name }
       end
 
       def output?(name : String) : UIGraph::PortSpec?
+        if @id == "function_call" && name.matches?(/\Aout_(0|[1-9][0-9]*)\z/) && UIGraph::Graph.valid_id?(name)
+          return UIGraph::PortSpec.output(name, "any")
+        end
         @outputs.find { |port| port.name == name }
       end
 
@@ -696,15 +704,13 @@ module Garnet::SceneData
       [
         NodeSpec.new("function_input", "Function Input", "Functions",
           outputs: [out("value", "any", "Value")],
-          defaults: {"name" => j("in"), "data_type" => j("Float"), "default" => j(0.0)},
+          defaults: {"name" => j("in"), "data_type" => j("Float")},
           keywords: %w[matfn parameter input], alu_cost: 0),
         NodeSpec.new("function_output", "Function Output", "Functions",
           inputs: [inp("value", "any", "Value")],
           defaults: {"name" => j("out"), "data_type" => j("Float")},
           keywords: %w[matfn result output], alu_cost: 0),
         NodeSpec.new("function_call", "Material Function", "Functions",
-          inputs: [inp("in_0", "any", "In 0"), inp("in_1", "any", "In 1"), inp("in_2", "any", "In 2"), inp("in_3", "any", "In 3")],
-          outputs: [out("out_0", "any", "Out 0"), out("out_1", "any", "Out 1")],
           defaults: {"function" => j("")},
           keywords: %w[subgraph matfn call reuse], alu_cost: 8, width: 192.0),
       ]

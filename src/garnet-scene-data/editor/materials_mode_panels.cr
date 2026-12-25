@@ -451,7 +451,8 @@ module Garnet::Editor
         nid = "n#{idx}"
       end
       editor = @graph_editor || return
-      x, y = MaterialGraphLayout.insertion(editor, @node_registry.node(type_id))
+      signature = context.session.try(&.document(function).asset_document.as?(D::MaterialFunctionDocument)).try(&.call_type) if function
+      x, y = MaterialGraphLayout.insertion(editor, signature || @node_registry.node(type_id))
       op = JSON::Any.new({
         "op"       => JSON::Any.new("add_node"),
         "id"       => JSON::Any.new(nid),
@@ -463,6 +464,10 @@ module Garnet::Editor
         op.as_h["title"] = JSON::Any.new(function)
       end
       apply_graph_ops([op], "Add #{type_id} node")
+      reveal_new_node(editor, nid)
+    end
+
+    private def reveal_new_node(editor, nid)
       return unless box = editor.boxes[nid]?
       editor.select_items([nid])
       sync_graph_selection
@@ -727,7 +732,7 @@ module Garnet::Editor
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
-      add_output_picker(panel, node, spec) if doc.is_a?(D::MaterialGraphDocument)
+      add_output_picker(panel, node) if doc.is_a?(D::MaterialGraphDocument)
       return if function_fields(panel, doc, node)
       add_node_fields(panel, doc, node, spec)
     end
@@ -832,6 +837,8 @@ module Garnet::Editor
     private def build_function_inspector(inspector : Entity, doc : D::MaterialFunctionDocument) : Nil
       inspector << make_label("Material Function: #{doc.name}", size: 13_f32)
       inspector << make_label("Category: #{doc.category}", size: 11_f32, muted: true)
+      add_port_controls(inspector, doc)
+      add_selected_node_section(inspector, doc)
       {"function_input" => doc.inputs, "function_output" => doc.outputs}.each do |kind, ports|
         input = kind == "function_input"
         heading = input ? "Inputs" : "Outputs"
@@ -845,11 +852,12 @@ module Garnet::Editor
           if node
             inspector << make_small_button(label, test_id: "materials-#{kind}:#{port.name}") { focus_graph_node(node.id) }
           else
-            inspector << make_label(label, size: 11_f32, muted: true)
+            inspector << make_small_button("Restore #{port.name}", test_id: "materials-restore:#{kind}:#{port.name}") do
+              insert_port_node(kind, port)
+            end
           end
         end
       end
-      add_selected_node_section(inspector, doc)
       inspector << make_label("Stock Templates", size: 12_f32)
       row = make_row(wrap: true)
       D::MaterialFunctionDocument::STOCK_TEMPLATES.each do |tpl|

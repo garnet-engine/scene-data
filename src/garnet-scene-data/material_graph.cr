@@ -109,6 +109,12 @@ module Garnet::SceneData
       end
     end
 
+    def output_ports(registry, functions) : Array(UIGraph::PortSpec)
+      return registry.node(@type).outputs unless @type == "function_call"
+      path = @inputs["function"]?.try(&.as_s?) || ""
+      functions[path]?.try(&.call_type.outputs) || [] of UIGraph::PortSpec
+    end
+
     def to_json(json : JSON::Builder) : Nil
       json.object do
         json.field "id", @id
@@ -330,24 +336,46 @@ module Garnet::SceneData
     # Each call can have a different signature. Keep the stable function_call
     # type for editing and clipboard operations, resolving its pins per node.
     private class FunctionGraph < UIGraph::Graph
-      @calls = {} of String => UIGraph::NodeType
+      @interfaces = {} of String => UIGraph::NodeType
 
-      def initialize(registry, data, functions)
+      def initialize(registry, data, functions, owner)
         super(registry)
         load(data)
+        calls = {} of String => UIGraph::NodeType
+        missing = {} of String => Array(String)
         nodes.each do |node|
+          if owner.is_a?(MaterialFunctionDocument) && node.type.in?("function_input", "function_output")
+            if port = owner.declaration(owner.nodes[node.id])
+              @interfaces[node.id] = port.interface_type(node.type)
+            end
+          end
           next unless node.type == "function_call"
-          path = node.properties["function"]?.try(&.as_s?) || next
-          fn = functions[path]? || next
-          @calls[path] ||= fn.call_type
+          path = node.properties["function"]?.try(&.as_s?) || ""
+          if fn = functions[path]?
+            @interfaces[node.id] = calls[path] ||= fn.call_type
+          else
+            missing[node.id] = node.properties.keys
+          end
+        end
+        restore_call_pins(owner, missing) unless missing.empty?
+      end
+
+      # An unresolved asset has no signature. Keep just the sockets used by
+      # wires or overrides, even for sparse slots on a damaged reference.
+      private def restore_call_pins(owner, missing)
+        owner.edges.each do |edge|
+          missing[edge.from_node]?.try(&.push(edge.from_port))
+          missing[edge.to_node]?.try(&.push(edge.to_port))
+        end
+        spec = owner.node_registry.node("function_call")
+        missing.each do |id, keys|
+          pins = keys.uniq!.sort_by! { |key| {key.size, key} }.compact_map { |key| spec.input?(key) || spec.output?(key) }
+          @interfaces[id] = UIGraph::NodeType.new(spec.id, spec.title, pins, width: spec.width)
         end
       end
 
       def node_type?(node : UIGraph::Node) : UIGraph::NodeType?
-        if node.type == "function_call" && (path = node.properties["function"]?.try(&.as_s?))
-          return @calls[path]? || super
-        end
-        super
+        @interfaces[node.id]? || super
       end
     end
 
@@ -367,7 +395,7 @@ module Garnet::SceneData
       data = {"nodes" => JSON::Any.new(nodes), "edges" => JSON::Any.new(edges)}
       data["groups"] = JSON.parse(@groups.to_json) unless @groups.empty?
       data["comments"] = JSON.parse(@comments.to_json) unless @comments.empty?
-      FunctionGraph.new(@node_registry.to_ui_registry, data, functions)
+      FunctionGraph.new(@node_registry.to_ui_registry, data, functions, self)
     end
 
     private def write_annotations(json)
@@ -829,6 +857,7 @@ module Garnet::SceneData
       end
 
       call_id = obj["id"]?.try(&.as_s?) || next_node_id("fn")
+      raise Error.new("Node #{call_id} already exists", code: "duplicate", path: "id") if @nodes.has_key?(call_id)
       fn_name = obj["name"]?.try(&.as_s?) || File.basename(path, ".matfn.json")
       fn_doc, in_edges, out_edges, cx, cy = build_collapsed_function(selected, fn_name, call_id)
       @collapsed_functions[path] = fn_doc.tree
@@ -855,9 +884,6 @@ module Garnet::SceneData
       incoming = @edges.select { |e| !selected.includes?(e.from_node) && selected.includes?(e.to_node) }
       outgoing = @edges.select { |e| selected.includes?(e.from_node) && !selected.includes?(e.to_node) }
 
-      if incoming.size > 4 || outgoing.size > 2
-        raise Error.new("A function supports up to four inputs and two outputs", path: "nodes")
-      end
       fn_nodes = {} of String => MaterialGraphNode
       sub_nodes.each { |node| fn_nodes[node.id] = node }
       fn_edges = internal_edges.dup
@@ -866,39 +892,48 @@ module Garnet::SceneData
       rewired_in = [] of MaterialGraphEdge
       rewired_out = [] of MaterialGraphEdge
 
-      incoming.each_with_index do |edge, idx|
+      # A fan-out is one socket, regardless of how many wires cross the
+      # boundary. Sort by source so a saved graph and a live draft agree.
+      left = sub_nodes.min_of(&.x) - 280.0
+      right = sub_nodes.max_of(&.x) + 280.0
+      boundary_sources(incoming).each_with_index do |(source, wires), idx|
         slot = "in_#{idx}"
-        in_node_id = "fn_in_#{idx}"
-        dtype = port_type_of(edge.to_node, edge.to_port, input: true)
-        fn_inputs << MaterialFunctionPort.new(slot, dtype, JSON::Any.new(0.0))
-        fn_nodes[in_node_id] = MaterialGraphNode.new(in_node_id, "function_input", cx - 240.0, cy + idx * 60.0, slot,
-          {"name" => JSON::Any.new(slot), "data_type" => JSON::Any.new(dtype)})
-        fn_edges << MaterialGraphEdge.new(in_node_id, "value", edge.to_node, edge.to_port)
-        rewired_in << MaterialGraphEdge.new(edge.from_node, edge.from_port, call_id, slot) if idx < 4
+        dtype = source_type(source)
+        id = add_boundary_node(fn_nodes, "input", slot, dtype, left, cy + idx * 156.0)
+        fn_inputs << MaterialFunctionPort.new(slot, dtype, MaterialFunctionPort.initial_value(dtype))
+        wires.each { |edge| fn_edges << MaterialGraphEdge.new(id, "value", edge.to_node, edge.to_port) }
+        rewired_in << MaterialGraphEdge.new(source[0], source[1], call_id, slot)
       end
 
-      outgoing.each_with_index do |edge, idx|
+      boundary_sources(outgoing).each_with_index do |(source, wires), idx|
         slot = "out_#{idx}"
-        out_node_id = "fn_out_#{idx}"
-        dtype = port_type_of(edge.from_node, edge.from_port, input: false)
-        fn_outputs << MaterialFunctionPort.new(slot, dtype, JSON::Any.new(0.0))
-        fn_nodes[out_node_id] = MaterialGraphNode.new(out_node_id, "function_output", cx + 240.0, cy + idx * 60.0, slot,
-          {"name" => JSON::Any.new(slot), "data_type" => JSON::Any.new(dtype)})
-        fn_edges << MaterialGraphEdge.new(edge.from_node, edge.from_port, out_node_id, "value")
-        rewired_out << MaterialGraphEdge.new(call_id, slot, edge.to_node, edge.to_port) if idx < 2
+        dtype = source_type(source)
+        id = add_boundary_node(fn_nodes, "output", slot, dtype, right, cy + idx * 156.0)
+        fn_outputs << MaterialFunctionPort.new(slot, dtype, MaterialFunctionPort.initial_value(dtype))
+        fn_edges << MaterialGraphEdge.new(source[0], source[1], id, "value")
+        wires.each { |edge| rewired_out << MaterialGraphEdge.new(call_id, slot, edge.to_node, edge.to_port) }
       end
 
       fn_doc = MaterialFunctionDocument.from_parts(name, "Custom", fn_inputs, fn_outputs, fn_nodes, fn_edges, @node_registry)
       {fn_doc, rewired_in, rewired_out, cx, cy}
     end
 
-    private def port_type_of(node_id : String, port : String, *, input : Bool) : String
-      node = @nodes[node_id]?
-      return "Float" unless node
-      spec = @node_registry.node?(node.type)
-      return "Float" unless spec
-      ps = input ? spec.input?(port) : spec.output?(port)
-      ps.try(&.data_type) || "Float"
+    private def boundary_sources(edges)
+      edges.group_by { |edge| {edge.from_node, edge.from_port} }.to_a.sort_by!(&.first)
+    end
+
+    private def source_type(source)
+      @node_registry.node(@nodes[source[0]].type).output?(source[1]).try(&.data_type) || "any"
+    end
+
+    private def add_boundary_node(nodes, kind, slot, dtype, x, y)
+      id = "fn_#{slot}"
+      while nodes.has_key?(id)
+        id += "_"
+      end
+      nodes[id] = MaterialGraphNode.new(id, "function_#{kind}", x, y, slot,
+        {"name" => JSON::Any.new(slot), "data_type" => JSON::Any.new(dtype)})
+      id
     end
 
     private def next_node_id(prefix : String) : String
@@ -992,6 +1027,24 @@ module Garnet::SceneData
         json.field "type", @data_type
         json.field "default", @default
       end
+    end
+
+    def interface_type(kind)
+      pin = if kind == "function_input"
+              UIGraph::PortSpec.output("value", data_type, label: data_type)
+            else
+              UIGraph::PortSpec.input("value", data_type, label: data_type)
+            end
+      UIGraph::NodeType.new(kind, name, [pin], width: 176.0)
+    end
+
+    def self.initial_value(type : String) : JSON::Any
+      return JSON::Any.new(false) if type == "Bool"
+      return JSON::Any.new("") if type.in?("Texture2D", "Sampler")
+      if vector = MaterialGraphNodes::VECTOR_DEFAULTS[type]?
+        return JSON::Any.new(vector[1].map { |part| JSON::Any.new(part) })
+      end
+      JSON::Any.new(0.0)
     end
 
     def check_value(value : JSON::Any) : Nil
@@ -1297,9 +1350,9 @@ module Garnet::SceneData
     private def apply_meta_op(op : String, obj : Hash(String, JSON::Any)) : Bool
       case op
       when "set_meta"         then op_set_meta(obj)
-      when "add_input"        then @inputs << parse_fn_port(obj)
+      when "add_input"        then append_port(@inputs, obj)
       when "remove_input"     then @inputs.reject! { |port| port.name == AnimationFields.string(obj, "name") }
-      when "add_output"       then @outputs << parse_fn_port(obj)
+      when "add_output"       then append_port(@outputs, obj)
       when "remove_output"    then @outputs.reject! { |port| port.name == AnimationFields.string(obj, "name") }
       when "replace_document" then restore(obj["value"]? || raise Error.new("Missing value", code: "missing_property", path: "value"))
       else                         return false
@@ -1313,9 +1366,15 @@ module Garnet::SceneData
       @description = obj["description"].as_s if obj["description"]?.try(&.as_s?)
     end
 
-    private def parse_fn_port(obj : Hash(String, JSON::Any)) : MaterialFunctionPort
-      MaterialFunctionPort.new(AnimationFields.string(obj, "name"),
-        obj["type"]?.try(&.as_s?) || "Float", obj["default"]? || JSON::Any.new(0.0))
+    private def append_port(ports, obj) : Nil
+      name = AnimationFields.string(obj, "name").strip
+      raise Error.new("Enter a port name", code: "invalid_value", path: "name") if name.empty?
+      raise Error.new("Port #{name} already exists", code: "duplicate", path: "name") if ports.any?(&.name.==(name))
+      type = obj["type"]?.try(&.as_s?) || "Float"
+      raise Error.new("Unknown port type", code: "invalid_value", path: "type") unless MaterialGraphNodes::PORT_TYPES.includes?(type)
+      port = MaterialFunctionPort.new(name, type, obj["default"]? || MaterialFunctionPort.initial_value(type))
+      port.check_value(port.default)
+      ports << port
     end
 
     private def op_add_node(obj : Hash(String, JSON::Any)) : Nil

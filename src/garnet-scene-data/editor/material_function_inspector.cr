@@ -1,5 +1,50 @@
 module Garnet::Editor
   class MaterialsMode
+    @adding_port : String?
+
+    private def add_port_controls(panel, doc) : Nil
+      row = make_row(wrap: true)
+      {"function_input" => "+ Input", "function_output" => "+ Output"}.each do |kind, label|
+        row << make_small_button(label, marked: @adding_port == kind, test_id: "materials-add:#{kind}") do
+          @adding_port = @adding_port == kind ? nil : kind
+          @inspected = nil
+          invalidate
+        end
+      end
+      panel << row
+      direction = @adding_port || return
+      types = make_row(wrap: true)
+      %w[Float Vec2 Vec3 Vec4 Color Bool].each do |type|
+        types << make_small_button(type, test_id: "materials-port:#{type}") do
+          append_function_port(doc, direction, type)
+        end
+      end
+      panel << types
+    end
+
+    private def append_function_port(doc, kind, type)
+      direction = kind.lchop("function_")
+      ports = direction == "input" ? doc.inputs : doc.outputs
+      index = ports.size + 1
+      while ports.any?(&.name.==("#{direction}_#{index}"))
+        index += 1
+      end
+      port = D::MaterialFunctionPort.new("#{direction}_#{index}", type, D::MaterialFunctionPort.initial_value(type))
+      op = JSON.parse({op: "add_#{direction}", name: port.name, type: type, default: port.default}.to_json)
+      @adding_port = nil
+      insert_port_node(kind, port, [op])
+    end
+
+    private def insert_port_node(kind, port, actions = [] of JSON::Any)
+      editor = @graph_editor || return
+      id = editor.graph.unique_id(kind)
+      position = MaterialGraphLayout.insertion(editor, @node_registry.node(kind))
+      actions << JSON.parse({op: "add_node", type: kind, id: id, position: position, title: port.name,
+                             inputs: {name: port.name, data_type: port.data_type}}.to_json)
+      apply_graph_ops(actions, "Add #{port.name}")
+      reveal_new_node(editor, id)
+    end
+
     private def function_fields(panel, doc, node) : Bool
       if node.type == "function_call"
         path = node.inputs["function"]?.try(&.as_s?) || return false

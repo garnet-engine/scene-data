@@ -404,6 +404,80 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "adds typed ports in one undo step and previews a third output on the caller" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        click.call("materials-palette-toggle")
+        click.call("materials-call:matfn.wind")
+        caller = (mode.graph_editor || fail "Missing graph").selection.nodes.first
+        click.call("materials-open-function")
+        fn = session.document("matfn.wind").asset_document.as(Garnet::SceneData::MaterialFunctionDocument)
+        canvas = mode.graph_editor || fail "Missing function"
+        click.call("materials-add:function_input")
+        click.call("materials-port:Bool")
+        added = canvas.selection.nodes.first
+        fn.inputs.last.default.as_bool.should be_false
+        fn.nodes[added].inputs.has_key?("default").should be_false
+        canvas.boxes[added].outputs.first.data_type.should eq("Bool")
+        mode.history(true)
+        frame.call
+        fn.inputs.size.should eq(2)
+        fn.nodes.has_key?(added).should be_false
+        mode.history(false)
+        frame.call
+        fn.inputs.size.should eq(3)
+        %w[Vec2 Color].each do |type|
+          click.call("materials-add:function_input")
+          click.call("materials-port:#{type}")
+        end
+        source = canvas.selection.nodes.first
+        fn.inputs.last.name.should eq("input_5")
+        %w[Float Color].each do |type|
+          click.call("materials-add:function_output")
+          click.call("materials-port:#{type}")
+        end
+        target = canvas.selection.nodes.first
+        canvas.boxes[target].inputs.first.data_type.should eq("Color")
+        mode.apply_graph_ops([JSON.parse({op: "remove_node", id: target}.to_json)])
+        click.call("materials-restore:function_output:output_3")
+        fn.outputs.size.should eq(3)
+        restored = canvas.selection.nodes.first
+        mode.apply_graph_ops([JSON.parse({op: "connect", from: [source, "value"], to: [restored, "value"]}.to_json)])
+        click.call("materials-back")
+        box = (mode.graph_editor || fail "Missing caller").boxes[caller]
+        box.inputs.size.should eq(5)
+        box.outputs.size.should eq(3)
+        box.inputs.last.data_type.should eq("Color")
+        click.call("materials-preview-output:#{caller}:out_2")
+        click.call("materials-channel:G")
+        mode.preview_channel.should eq(1)
+        mode.preview_output.should eq({caller, "out_2"})
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "edits named function arguments and inherits live defaults without changing call slots" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

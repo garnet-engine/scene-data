@@ -70,7 +70,7 @@ module Garnet::Editor
 
     # Prefer an open spot near the center of the current viewport. If that
     # area is full, the last candidate is clear of the entire graph.
-    def insertion(editor : Canvas, spec : SceneData::MaterialGraphNodes::NodeSpec) : Point
+    def insertion(editor : Canvas, spec : SceneData::MaterialGraphNodes::NodeSpec | UIGraph::NodeType) : Point
       style = editor.style
       rows = {spec.inputs.size, spec.outputs.size, 1}.max
       height = style.header_height + style.row_height * rows + MaterialsMode::NODE_PREVIEW_H + style.footer
