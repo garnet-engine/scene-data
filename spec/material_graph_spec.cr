@@ -171,6 +171,83 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
     SD::MaterialProgram.source_key(SD::MaterialGraphCompiler.compile(graph)).should eq(SD::MaterialProgram.source_key(before))
   end
 
+  it "preserves inherited and overridden values through repeated parameter renames and a reload" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"noise_value","id":"n"},
+        {"op":"expose_parameter","node":"n","port":"scale","name":"grain_scale","default":2.0,"group":"Noise","range":[0.5,8.0]}
+      ]
+      JSON
+    original = graph.to_json
+    graph.apply_json(JSON.parse(%([{"op":"rename_parameter","name":"grain_scale","to":"size"}])).as_a)
+    graph.undo.should be_true
+    graph.to_json.should eq(original)
+    graph.redo.should be_true
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"rename_parameter","name":"size","to":"flake_size"},
+        {"op":"set_input","node":"n","port":"scale","value":4.0}
+      ]
+      JSON
+    loaded = SD::MaterialGraphDocument.new(graph.to_json)
+    loaded.parameters.first.name.should eq("flake_size")
+    compiled = SD::MaterialGraphCompiler.compile(loaded)
+    field = compiled.uniforms.first
+    field.name.should eq("grain_scale")
+    field.label.should eq("Flake size")
+    field.maximum.should eq(8.0)
+    field.group.should eq("Noise")
+    registry = SD::Registry.new
+    SD::Standard3D.register(registry)
+    schema = SD::MaterialAssets.register_graph_schema(registry, "test", compiled.schema_fields)
+    docs = {
+      "parent"   => {version: 1, schema: schema, schema_version: 1, value: {grain_scale: 3.0}}.to_json,
+      "child"    => {version: 1, schema: schema, schema_version: 1, value: {base: "parent"}}.to_json,
+      "override" => {version: 1, schema: schema, schema_version: 1, value: {base: "child", grain_scale: 6.0}}.to_json,
+      "fresh"    => {version: 1, schema: schema, schema_version: 1, value: SD::Registry::Values.new}.to_json,
+    }
+    resolver = SD::MaterialAssets::Resolver.new(registry, docs)
+    resolver.resolve_with_origins("fresh")[1]["grain_scale"].as_f.should eq(4.0)
+    resolver.resolve_with_origins("child")[1]["grain_scale"].as_f.should eq(3.0)
+    resolver.resolve_with_origins("child")[2]["grain_scale"].should eq("inherited:parent")
+    resolver.resolve_with_origins("override")[1]["grain_scale"].as_f.should eq(6.0)
+  end
+
+  it "protects texture bindings, explicit labels and parameter names against accidental reassignment" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_sample","id":"t"},
+        {"op":"expose_parameter","node":"t","port":"texture","name":"bark_map","label":"Bark surface","default":"textures/oak"},
+        {"op":"expose_parameter","node":"out","port":"roughness","name":"finish"},
+        {"op":"rename_parameter","name":"bark_map","to":"diffuse_map"}
+      ]
+      JSON
+    loaded = SD::MaterialGraphDocument.new(graph.to_json)
+    texture = SD::MaterialGraphCompiler.compile(loaded).textures.first
+    texture.name.should eq("bark_map")
+    texture.label.should eq("Bark surface")
+    texture.default_asset.should eq("textures/oak")
+    before = loaded.to_json
+    rev = loaded.revision
+    ["bark_map", "diffuse_map", "bad name", "0", ""].each do |target|
+      expect_raises(SD::Error) do
+        loaded.apply_json(JSON.parse([{op: "rename_parameter", name: "finish", to: target}].to_json).as_a)
+      end
+      loaded.to_json.should eq(before)
+      loaded.revision.should eq(rev)
+    end
+    expect_raises(SD::Error, /already in use/) do
+      loaded.apply_json(JSON.parse(%([{"op":"expose_parameter","node":"out","port":"metallic","name":"bark_map"}])).as_a)
+    end
+    loaded.to_json.should eq(before)
+    loaded.apply_json(JSON.parse(%([{"op":"rename_parameter","name":"diffuse_map","to":"bark_map","label":"Oak bark"}])).as_a)
+    restored = loaded.tree["parameters"].as_a.find! { |item| item["name"].as_s == "bark_map" }
+    restored["binding"]?.should be_nil
+    restored["label"].as_s.should eq("Oak bark")
+  end
+
   it "supports all invertible MaterialGraphDocument operations with undo/redo, cycle & type checks" do
     doc = SD::MaterialGraphDocument.blank("surface")
     doc.nodes.has_key?("out").should be_true

@@ -401,6 +401,23 @@ describe "Materials & Shaders Workbench Mode" do
         frame.accessibility.compact_map(&.test_id).should contain("materials-input:n:scale")
         frame.accessibility.compact_map(&.test_id).should_not contain("materials-expose:n:scale")
 
+        input = frame.accessibility.find! { |item| item.test_id == "materials-param-name:moss_scale" }.entity
+        input[Garnet::UI::Editable].field.buffer.replace_all("bad name")
+        router.activate(input).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        frame.accessibility.compact_map(&.test_id).should contain("materials-rename-error:moss_scale")
+        router.present(frame)
+        input[Garnet::UI::Editable].field.buffer.replace_all("patch_size")
+        router.activate(frame.accessibility.find! { |item| item.test_id == "materials-rename:moss_scale" }.entity).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        frame.accessibility.find! { |item| item.test_id == "materials-binding:patch_size" }.label.should eq("Saved key · moss_scale")
+        mode.find_graph_node("moss_scale").should eq("n")
+        mode.find_graph_node("patch_size").should eq("n")
+        mode.history(true)
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        frame.accessibility.compact_map(&.test_id).should contain("materials-param:moss_scale")
+
         # Click "+ Add Node" palette via UI router, filter palette, and add a `fresnel` node interactively.
         router.activate(frame.accessibility.find! { |item| item.test_id == "materials-palette-toggle" }.entity).should be_true
         mode.palette_query = "fresnel"
@@ -587,6 +604,9 @@ end
           frame = editor.frame(1280_f32, 840_f32)
           frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Bake current")
           graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+          graph.apply_json(JSON.parse(%([{"op":"rename_parameter","name":"moss_scale","to":"patch_size"}])).as_a)
+          frame = editor.frame(1280_f32, 840_f32)
+          frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Rebake required")
           graph.apply_json(JSON.parse(%([{"op":"set_input","node":"n","port":"scale","value":6.0}])).as_a)
           frame = editor.frame(1280_f32, 840_f32)
           frame.accessibility.find! { |item| item.test_id == "materials-bake-status" }.label.should eq("Rebake required")
@@ -600,6 +620,8 @@ end
           project.prepare(database, registry)
           surface = Garnet::SceneData::MaterialAssets.build(registry, "garnet.material_asset.matgraph.moss",
             {"moss_scale" => JSON::Any.new(3.0)})
+          schema = registry.data_schema("garnet.material_asset.matgraph.moss")
+          (schema.field?("moss_scale") || fail "Missing saved binding").label.should eq("Patch size")
           field = surface.program.not_nil!.parameter_field?("moss_scale").not_nil!
           inherited = Garnet::SceneData::MaterialAssets.build(registry, "garnet.material_asset.matgraph.moss",
             Garnet::SceneData::Registry::Values.new)
