@@ -349,6 +349,52 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     bad.diagnostics.any?(&.message.includes?("Unclosed '{'")).should be_true
   end
 
+  it "previews declared function defaults, caller overrides and connected inputs" do
+    fn = SD::MaterialFunctionDocument.stock("wind_sway")
+    functions = {"wind" => fn}
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"function_call","id":"wind_call","inputs":{"function":"wind"}},
+        {"op":"add_node","type":"float","id":"strength","inputs":{"value":0.8}},
+        {"op":"connect","from":["wind_call","out_0"],"to":["out","roughness"]}
+      ]
+      JSON
+    # At 2 radians per second both peaks should equal the amplitude.
+    peak = Math::PI / 4 + Math::PI
+    amplitude = SD::MaterialGraphPreview.render_node(fn, "in_amp", size: 1)
+    amplitude.bytes[0].should be > 0
+    SD::MaterialGraphPreview.render_node(fn, "out_0", size: 1, time: peak).bytes.should eq(amplitude.bytes)
+    SD::MaterialGraphPreview.render_node(graph, "wind_call", size: 1, time: peak, functions: functions).bytes.should eq(amplitude.bytes)
+    sample = ->(time : Float64) { (SD::MaterialGraphPreview.preview_material(graph, time: time, functions: functions).physical || fail "No physical material").roughness }
+    sample.call(0.0).should eq(0.0_f32)
+    sample.call(peak).should be_close(0.15, 0.0001)
+    graph.apply_json(JSON.parse(%([{"op":"set_input","node":"wind_call","port":"in_0","value":0.4}])).as_a)
+    sample.call(peak).should be_close(0.4, 0.0001)
+    graph.apply_json(JSON.parse(%([{"op":"connect","from":["strength","value"],"to":["wind_call","in_0"]}])).as_a)
+    sample.call(peak).should be_close(0.8, 0.0001)
+  end
+
+  it "keeps repeated calls independent and terminates recursive previews" do
+    leaf = SD::MaterialFunctionDocument.blank("Leaf")
+    wrapper = SD::MaterialFunctionDocument.blank("Wrapper")
+    wrapper.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"function_call","id":"left","inputs":{"function":"leaf","in_0":0.2}},
+        {"op":"add_node","type":"function_call","id":"right","inputs":{"function":"leaf","in_0":0.6}},
+        {"op":"add_node","type":"add","id":"sum"},
+        {"op":"connect","from":["left","out_0"],"to":["sum","a"]},
+        {"op":"connect","from":["right","out_0"],"to":["sum","b"]},
+        {"op":"connect","from":["sum","out"],"to":["out_0","value"]}
+      ]
+      JSON
+    functions = {"leaf" => leaf, "wrapper" => wrapper}
+    pixel = -> { SD::MaterialGraphPreview.render_node(wrapper, "out_0", size: 1, functions: functions).bytes[0] }
+    pixel.call.should eq((Garnet::Color.linear_to_srgb(0.8_f32) * 255).round.to_u8)
+    wrapper.apply_json(JSON.parse(%([{"op":"set_input","node":"left","port":"function","value":"wrapper"}])).as_a)
+    pixel.call.should eq((Garnet::Color.linear_to_srgb(0.6_f32) * 255).round.to_u8)
+  end
+
   it "renders real 2D CPU per-node preview thumbnails for graph nodes" do
     doc = SD::MaterialGraphDocument.blank("surface")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

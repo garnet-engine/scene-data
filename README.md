@@ -423,6 +423,30 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   samplers. A graph that exhausts them reports a diagnostic. A shader
   requiring additional descriptors needs renderer support.
 
+### Navigating material graphs and functions
+
+**Find** searches the open canvas by title, node ID, type, function reference
+or exposed parameter name and label. **Prev** and **Next** cycle through the
+matches. The palette searches for nodes to add. New nodes appear in an open
+spot near the center of the view and become selected.
+
+Select a node and use **Trace inputs** to see what feeds it, or **Trace uses**
+to see everything it affects. **Frame all** returns to the whole graph.
+**Arrange** places connected nodes in columns from inputs to outputs and
+reserves space for thumbnails. Undo restores the previous layout in one step.
+Moving nodes alone reuses the last successful shader build.
+
+Choose **Open function** on a call node to inspect its graph. Select a named
+input or output in the inspector to locate the corresponding node. **Back to
+caller** restores the calling graph's selection, pan and zoom. Views are
+remembered separately for each graph during the editing session.
+
+Standalone function thumbnails use the input defaults shown in the inspector.
+At each call site, connected values take precedence over local overrides, then
+the declared defaults. Thumbnails sample at time zero. Missing or recursive
+calls contribute zero in software previews. Check compiler diagnostics before
+baking.
+
 ### Shipping a graph or shader
 
 Save changes, then choose **Bake for game**. This writes a tracked
