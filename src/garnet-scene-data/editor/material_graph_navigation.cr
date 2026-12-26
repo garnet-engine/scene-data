@@ -323,7 +323,7 @@ module Garnet::Editor
       names = Set(String).new
       if doc.is_a?(D::MaterialGraphDocument)
         doc.parameters.each do |param|
-          names << param.node if [param.name, param.label, param.binding].any?(&.downcase.includes?(needle))
+          names << param.node if [param.name, param.label, param.binding, param.group].any?(&.downcase.includes?(needle))
         end
       end
       matches = editor.graph.nodes.select do |node|

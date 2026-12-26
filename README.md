@@ -450,7 +450,8 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
 ### Navigating material graphs and functions
 
 **Find** searches the open canvas by title, node ID, type, function reference
-or exposed parameter name and label. It also finds group titles and notes.
+or exposed parameter name, label, group and saved key. It also finds graph
+group titles and notes.
 **Prev** and **Next** cycle through the
 matches. The palette searches for nodes to add. New nodes appear in an open
 spot near the center of the view and become selected.
@@ -559,21 +560,36 @@ both file types and don't affect the compiled program or require rebaking.
 ]
 ```
 
-### Renaming exposed parameters
+### Organizing exposed parameters
 
-Select an exposed parameter to focus its node. Edit **Name** for the graph
-and **Label** for instance inspectors, then press Enter or choose **Rename**.
+Select a parameter in **Exposed Parameters** to focus its node. Edit
+**Name** for the graph, **Label** for instance inspectors and **Group**
+to organize related controls. A blank group uses **General**. Click a
+group heading in the graph or instance inspector to collapse or expand it.
+Press Enter or choose **Apply** to commit the fields in one undo step.
 A generated label follows the name. A custom label stays as authored.
-**Find** accepts the new name, label or original saved key.
+
+For a scalar, enter **Min** and **Max** to give instances a slider. Clear
+both fields to restore number entry. The minimum must be below the maximum
+and the interval must include the default. When tightening a range, the
+inspector checks existing material values, including open drafts. If an
+override falls outside the new limits, adjust that instance or widen the
+range before applying.
 
 The saved key stays fixed so existing overrides, inherited values and shader
 bindings keep working. Use that key in material JSON and code. The graph
 stores it as `binding` only when the name differs. Undo and redo affect the
-graph alone. Save and rebake after a label change to update packaged inspectors.
+graph alone. Save and rebake to update packaged inspectors.
 
-For document operations, use
-`{"op":"rename_parameter","name":"moss_scale","to":"patch_size","label":"Patch size"}`.
-The label is optional. The new name must be an identifier and cannot reuse
+Document operations can change any subset of the fields in one edit.
+
+```json
+{"op":"set_parameter","name":"moss_scale","to":"patch_size","label":"Patch size","group":"Vegetation","range":[0.5,16]}
+```
+
+Use `"range":null` to remove the limits. The existing `rename_parameter`
+operation still accepts `name`, `to` and an optional `label`.
+The new name must be an identifier and cannot reuse
 another parameter's name or saved key. Removing an exposure is a separate
 operation and does not preserve the binding for a future exposure.
 

@@ -182,6 +182,48 @@ describe "PBR Standard Material Schema and Multi-Shape Previews" do
 end
 
 describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocument" do
+  it "edits parameter groups and slider limits together without changing instance bindings" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"expose_parameter","node":"out","port":"roughness","name":"finish","default":0.5},
+        {"op":"add_node","type":"texture_sample","id":"image"},
+        {"op":"expose_parameter","node":"image","port":"texture","name":"pattern","group":"Paint"}
+      ]
+      JSON
+    original = graph.to_json
+    graph.apply_json([JSON.parse(%({"op":"set_parameter","name":"finish","to":"grain","label":"Grain size","group":" Paint ","range":[0.1,0.9]}))])
+    edited = graph.to_json
+    loaded = SD::MaterialGraphDocument.new(edited)
+    fields = SD::MaterialGraphCompiler.compile(loaded).schema_fields
+    fields.find!(&.key.==("pattern")).group.should eq("Paint")
+    field = fields.find!(&.key.==("finish"))
+    field.group.should eq("Paint")
+    field.label.should eq("Grain size")
+    field.minimum.should eq(0.1)
+    field.maximum.should eq(0.9)
+    graph.undo.should be_true
+    graph.to_json.should eq(original)
+    graph.redo.should be_true
+    graph.to_json.should eq(edited)
+    revision = graph.revision
+    ["[1,0]", "[0,0]", "[0.6,1]", "[0]", "[0,1,2]", %(["0",1])].each do |range|
+      expect_raises(SD::Error) do
+        graph.apply_json([JSON.parse(%({"op":"set_parameter","name":"grain","group":"Broken","range":#{range}}))])
+      end
+    end
+    expect_raises(SD::Error) do
+      graph.apply_json([JSON.parse(%({"op":"set_input","node":"out","port":"roughness","value":1.0}))])
+    end
+    graph.revision.should eq(revision)
+    graph.to_json.should eq(edited)
+    graph.apply_json([JSON.parse(%({"op":"set_parameter","name":"grain","group":"","range":null}))])
+    parameter = graph.parameters.find!(&.binding.==("finish"))
+    parameter.group.should eq("General")
+    parameter.minimum.should be_nil
+    parameter.maximum.should be_nil
+  end
+
   it "registers 60+ core built-in material nodes across all categories and domains" do
     reg = SD::MaterialGraphNodes::Registry.default
     reg.size.should be >= 60
@@ -774,10 +816,11 @@ describe Garnet::Editor::MaterialBuild do
       registry = SD::Registry.new
       SD::Standard3D.register(registry)
       doc = SD::MaterialGraphDocument.blank
-      doc.apply_json(JSON.parse(%([{"op":"expose_parameter","node":"out","port":"roughness","name":"finish","range":[0.0,1.0]}])).as_a)
+      doc.apply_json(JSON.parse(%([{"op":"expose_parameter","node":"out","port":"roughness","name":"finish","group":"Surface detail","range":[0.0,1.0]}])).as_a)
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
           {"op":"add_node","id":"bark","type":"texture_sample","position":[0,0],"inputs":{"texture":{"asset":"bark.png"}}},
+          {"op":"expose_parameter","node":"bark","port":"texture","name":"grain_map","group":"Surface detail"},
           {"op":"connect","from":["bark","rgb"],"to":["out","base_color"]}
         ]
         JSON
@@ -790,6 +833,16 @@ describe Garnet::Editor::MaterialBuild do
       fail graph.diagnostics.to_json unless graph.ok?
       graph.backends.all?(&.ok).should be_true
       schema = "garnet.material_asset.paint"
+      player = SD::Registry.new
+      SD::MaterialProgram.load(SD::MaterialProgram.dump(graph, registry), player).should eq(schema)
+      [registry, player].each do |loaded|
+        fields = loaded.data_schema(schema).fields
+        finish = fields.find!(&.key.==("finish"))
+        finish.group.should eq("Surface detail")
+        finish.minimum.should eq(0.0)
+        finish.maximum.should eq(1.0)
+        fields.find!(&.key.==("grain_map")).group.should eq("Surface detail")
+      end
       mat = SD::MaterialAssets.build(registry, schema, {"finish" => JSON::Any.new(0.75)})
       mat.texture.should eq(G::Drawing.white)
       program = mat.program.not_nil!

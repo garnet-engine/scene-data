@@ -40,12 +40,23 @@ module Garnet::SceneData
         group: @group, label: @label, toggle: @toggle, color: @color, binding: @binding)
     end
 
-    def renamed(name : String, label : String? = nil) : self
+    def renamed(name : String, label : String? = nil, *, group = @group, minimum = @minimum, maximum = @maximum) : self
       # Preserve an intentionally authored inspector label. Let the default
       # label follow the name, including when undo restores the first name.
       label ||= @label unless @label == @name.tr("_", " ").capitalize
-      self.class.new(name, @node, @port, @data_type, @default, minimum: @minimum, maximum: @maximum,
-        group: @group, label: label, toggle: @toggle, color: @color, binding: @binding)
+      self.class.new(name, @node, @port, @data_type, @default, minimum: minimum, maximum: maximum,
+        group: group, label: label, toggle: @toggle, color: @color, binding: @binding)
+    end
+
+    def check_range : Nil
+      return unless @data_type == "Float" && (lo = @minimum) && (hi = @maximum)
+      unless lo < hi
+        raise Error.new("Minimum must be less than maximum", code: "invalid_value", path: "range")
+      end
+      value = AnimationFields.number(@default, @name)
+      unless value.in?(lo..hi)
+        raise Error.new("Default for #{@name} must be between #{lo} and #{hi}", code: "out_of_range", path: "range")
+      end
     end
 
     def to_json(json : JSON::Builder) : Nil
@@ -463,7 +474,7 @@ module Garnet::SceneData
   #
   # Implements the full operation set from `docs/editor-modes/materials.md` §7:
   # `add_node`, `remove_node`, `move_nodes`, `connect`, `disconnect`, `set_input`,
-  # `expose_parameter`, `rename_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
+  # `expose_parameter`, `set_parameter`, `rename_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
   # `add_static_switch`, `replace_document`.
   class MaterialGraphDocument < SnapshotAssetDocument
     include MaterialCanvas
@@ -471,7 +482,7 @@ module Garnet::SceneData
     KIND       = "material_graph"
     EXTENSIONS = [".matgraph.json"]
     OPERATIONS = %w[add_node remove_node move_nodes connect disconnect set_input
-      expose_parameter rename_parameter unexpose_parameter set_domain collapse_to_function
+      expose_parameter set_parameter rename_parameter unexpose_parameter set_domain collapse_to_function
       add_static_switch replace_document] + MaterialCanvas::ANNOTATION_OPS
 
     DOMAIN_ERRORS = {
@@ -665,7 +676,8 @@ module Garnet::SceneData
     private def apply_meta_op(op : String, obj : Hash(String, JSON::Any)) : Bool
       case op
       when "expose_parameter"     then op_expose_parameter(obj)
-      when "rename_parameter"     then op_rename_parameter(obj)
+      when "rename_parameter"     then op_set_parameter(obj, AnimationFields.string(obj, "to").strip)
+      when "set_parameter"        then op_set_parameter(obj)
       when "unexpose_parameter"   then op_unexpose_parameter(obj)
       when "set_domain"           then op_set_domain(obj)
       when "collapse_to_function" then op_collapse_to_function(obj)
@@ -755,6 +767,7 @@ module Garnet::SceneData
       if index = @parameters.index { |param| param.node == node_id && param.port == port }
         default = node.inputs[port]? || @node_registry.node(node.type).defaults[port]? || JSON::Any.new(0.0)
         @parameters[index] = @parameters[index].with_default(default)
+        @parameters[index].check_range
       end
     end
 
@@ -775,6 +788,7 @@ module Garnet::SceneData
         label: obj["label"]?.try(&.as_s?),
         toggle: obj["toggle"]?.try(&.as_bool?) || (dtype == "Bool"),
         color: obj["color"]?.try(&.as_bool?) || (dtype == "Color"), binding: existing.try(&.binding))
+      @parameters.last.check_range
     end
 
     private def resolved_param_type(obj : Hash(String, JSON::Any), node : MaterialGraphNode,
@@ -783,9 +797,9 @@ module Garnet::SceneData
       obj["type"]?.try(&.as_s?) || port_spec.try(&.data_type) || infer_type(node.type, node.inputs[port]?)
     end
 
-    private def op_rename_parameter(obj : Hash(String, JSON::Any)) : Nil
+    private def op_set_parameter(obj : Hash(String, JSON::Any), target : String? = nil) : Nil
       name = AnimationFields.string(obj, "name")
-      target = AnimationFields.string(obj, "to").strip
+      target ||= obj.has_key?("to") ? AnimationFields.string(obj, "to").strip : name
       index = @parameters.index(&.name.==(name)) ||
               raise Error.new("Unknown parameter #{name}", code: "unknown_entity", path: "name")
       unless target.matches?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
@@ -794,7 +808,19 @@ module Garnet::SceneData
       if obj.has_key?("label")
         label = AnimationFields.string(obj, "label").strip.presence || target.tr("_", " ").capitalize
       end
-      @parameters[index] = @parameters[index].renamed(target, label)
+      param = @parameters[index]
+      group = obj.has_key?("group") ? (AnimationFields.string(obj, "group").strip.presence || "General") : param.group
+      lo, hi = parameter_limits(param, obj["range"]?)
+      @parameters[index] = param.renamed(target, label, group: group, minimum: lo, maximum: hi)
+      @parameters[index].check_range if obj.has_key?("range")
+    end
+
+    private def parameter_limits(param, raw)
+      return {param.minimum, param.maximum} unless raw
+      if !raw.raw.nil? && param.data_type != "Float"
+        raise Error.new("Only scalar numbers support a slider", code: "invalid_value", path: "range")
+      end
+      parse_range_field(raw)
     end
 
     private def op_unexpose_parameter(obj : Hash(String, JSON::Any)) : Nil
@@ -1054,9 +1080,12 @@ module Garnet::SceneData
     end
 
     private def parse_range_field(raw : JSON::Any?) : Tuple(Float64?, Float64?)
-      arr = raw.try(&.as_a?)
-      return {nil, nil} unless arr && arr.size == 2
-      {MaterialGraphNodes.extract_float(arr[0]?, 0.0), MaterialGraphNodes.extract_float(arr[1]?, 1.0)}
+      return {nil, nil} if raw.nil? || raw.raw.nil?
+      arr = raw.as_a?
+      unless arr && arr.size == 2
+        raise Error.new("Enter both minimum and maximum", code: "invalid_value", path: "range")
+      end
+      {AnimationFields.number(arr[0], "Minimum"), AnimationFields.number(arr[1], "Maximum")}
     end
 
     private def parse_json(source : String) : JSON::Any

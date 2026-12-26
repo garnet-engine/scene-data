@@ -91,7 +91,7 @@ module Garnet::SceneData
       textures = data["textures"].as_a.map do |tex|
         binding = tex["binding"].as_i
         raise ArgumentError.new("Unsupported sampler #{binding}") unless MaterialAssets::SAMPLERS.has_key?(binding)
-        MaterialGraphCompiler::ReflectedTexture.new(tex["name"].as_s, binding, tex["default_asset"].as_s, tex["label"].as_s)
+        MaterialGraphCompiler::ReflectedTexture.new(tex["name"].as_s, binding, tex["default_asset"].as_s, tex["label"].as_s, tex["group"]?.try(&.as_s?) || "General")
       end
       if raw = data["render_defaults"]?
         render = MaterialRenderDefaults.from_json(raw.to_json) unless raw.raw.nil?

@@ -67,11 +67,12 @@ module Garnet::SceneData
       color : Bool = false do
       def to_field : Field
         kind = field_kind
-        if kind.number? || kind.vector2? || kind.vector3?
-          Field.new(@name, kind, false, @minimum, @maximum, default: @default, label: @label)
-        else
-          Field.new(@name, kind, false, default: @default, label: @label)
-        end
+        field = if kind.number? || kind.vector2? || kind.vector3?
+                  Field.new(@name, kind, false, @minimum, @maximum, default: @default, label: @label)
+                else
+                  Field.new(@name, kind, false, default: @default, label: @label)
+                end
+        field.describe(group: @group)
       end
 
       private def field_kind : FieldKind
@@ -104,9 +105,9 @@ module Garnet::SceneData
     end
 
     # Reflected texture slot from a Material Graph or `.slang` shader.
-    record ReflectedTexture, name : String, binding : Int32, default_asset : String = "", label : String = "" do
+    record ReflectedTexture, name : String, binding : Int32, default_asset : String = "", label : String = "", group : String = "General" do
       def to_field : Field
-        Field.asset(@name, "texture", required: false, default: @default_asset.presence.try { |asset| JSON::Any.new(asset) }, label: @label.empty? ? @name : @label)
+        Field.asset(@name, "texture", required: false, default: @default_asset.presence.try { |asset| JSON::Any.new(asset) }, label: @label.empty? ? @name : @label).describe(group: @group)
       end
 
       def to_json(json : JSON::Builder) : Nil
@@ -114,6 +115,7 @@ module Garnet::SceneData
           json.field "name", @name
           json.field "binding", @binding
           json.field "default_asset", @default_asset
+          json.field "group", @group unless @group == "General"
           json.field "label", @label
         end
       end
@@ -429,7 +431,7 @@ module Garnet::SceneData
         @doc.parameters.sort_by(&.binding).each do |param|
           if param.data_type == "Texture2D"
             asset = extract_asset(param.default)
-            @textures << ReflectedTexture.new(param.binding, tex_binding, asset, param.label)
+            @textures << ReflectedTexture.new(param.binding, tex_binding, asset, param.label, param.group)
             @tex_by_node[param.node] = param.binding
             tex_binding += 1
           else
@@ -613,7 +615,7 @@ module Garnet::SceneData
           slot = normal ? linear.shift? : color.shift?
           if slot
             @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
-            ReflectedTexture.new(tex.name, slot, tex.default_asset, tex.label)
+            ReflectedTexture.new(tex.name, slot, tex.default_asset, tex.label, tex.group)
           else
             @diagnostics << CompileDiagnostic.new("error", "No free #{normal ? "linear" : "color"} sampler for #{tex.name}", node_id: node, code: "texture_budget")
             tex

@@ -262,12 +262,17 @@ module Garnet::Editor
       end
       update_stage
       paint_canvas_preview(session, resolved) if canvas_preview?
-      ikey = {file.reference, schema_id, resolved.reject { |key, _| session.registry.data_schema(schema_id).fields.any? { |field| field.key == key && (field.kind.number? || field.kind.boolean?) } }.hash}
+      schema = session.registry.data_schema(schema_id)
+      fixed = resolved.reject do |key, _|
+        field = schema.field?(key)
+        field && (field.kind.boolean? || (field.kind.number? && field.minimum && field.maximum))
+      end
+      ikey = {file.reference, schema_id, {schema.object_id, fixed}.hash}
       unless ikey == @inspected
         @inspected = ikey
         @gestures.clear
         clear_children(inspector)
-        build_material_inspector(inspector, session, file.reference, session.registry.data_schema(schema_id))
+        build_material_inspector(inspector, session, file.reference, schema)
       end
     end
 
@@ -579,30 +584,47 @@ module Garnet::Editor
       resolution = -> { @resolution }
       U.build(inspector, context.font, text_size: 11, text_color: FOREGROUND) do |gui|
         gui.label("Properties", size: 13, shrink: 0)
-        schema.fields.each do |field|
-          key = field.key
-          case key
-          when "tint"       then gui.label("Surface", size: 13, shrink: 0)
-          when "metallic"   then gui.label("Lighting", size: 13, shrink: 0)
-          when "normal_map" then gui.label("Texture maps", size: 13, shrink: 0)
+        schema.fields.group_by(&.group).each do |group, fields|
+          if group
+            gui.add(parameter_group(group, fields.size))
+            next if @collapsed_parameters.includes?(group)
           end
-          gui.column(gap: 3, shrink: 0, padding: 3, test_id: "materials-row:#{key}") do
-            gui.row(gap: 4, shrink: 0) do
-              gui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 1, shrink: 0,
-                revision: resolution) do
-                value = resolved_value(field)
-                amount = field.kind.number? ? "  #{value.as_f?.try(&.round(3)) || value}" : ""
-                source = origin(key)
-                suffix = source == "default" ? "" : "   ·   #{format_origin(source)}"
-                "#{field.label}#{amount}#{suffix}"
-              end
-              gui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
-                make_small_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
-              end
-            end
-            field_control(gui, session, reference, field)
+          fields.each { |field| material_property(gui, session, reference, field, resolution) }
+        end
+      end
+    end
+
+    private def parameter_group(group, count)
+      marker = @collapsed_parameters.includes?(group) ? "▸" : "▾"
+      make_button("#{marker}  #{group}  (#{count})", test_id: "materials-group:#{group}") do
+        @collapsed_parameters.delete(group) unless @collapsed_parameters.add?(group)
+        @inspected = nil
+        invalidate
+      end
+    end
+
+    private def material_property(gui, session, reference, field, resolution)
+      key = field.key
+      case key
+      when "tint"       then gui.label("Surface", size: 13, shrink: 0)
+      when "metallic"   then gui.label("Lighting", size: 13, shrink: 0)
+      when "normal_map" then gui.label("Texture maps", size: 13, shrink: 0)
+      end
+      gui.column(gap: 3, shrink: 0, padding: 3, test_id: "materials-row:#{key}") do
+        gui.row(gap: 4, shrink: 0) do
+          gui.label(U::Semantics.new(:text, field.label, test_id: "materials-field:#{key}"), padding: 1, shrink: 0,
+            revision: resolution) do
+            value = resolved_value(field)
+            amount = field.kind.number? ? "  #{value.as_f?.try(&.round(3)) || value}" : ""
+            source = origin(key)
+            suffix = source == "default" ? "" : "   ·   #{format_origin(source)}"
+            "#{field.label}#{amount}#{suffix}"
+          end
+          gui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
+            make_small_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
           end
         end
+        field_control(gui, session, reference, field)
       end
     end
 
@@ -678,14 +700,18 @@ module Garnet::Editor
         panel << make_label("No exposed parameters yet", size: 11_f32, muted: true)
         return
       end
-      doc.parameters.each do |param|
-        row = make_row(wrap: true)
-        row << make_small_button("#{param.name} (#{param.data_type}) = #{param.default.to_json}",
-          test_id: "materials-param:#{param.name}") { focus_graph_node(param.node) }
-        row << make_small_button("Unexpose", test_id: "materials-unexpose:#{param.name}") do
-          apply_graph_ops([JSON::Any.new({"op" => JSON::Any.new("unexpose_parameter"), "name" => JSON::Any.new(param.name)})], "Unexpose #{param.name}")
+      doc.parameters.group_by(&.group).each do |group, parameters|
+        panel << parameter_group(group, parameters.size)
+        next if @collapsed_parameters.includes?(group)
+        parameters.each do |param|
+          row = make_row(wrap: true)
+          row << make_small_button("#{param.name} (#{param.data_type}) = #{param.default.to_json}",
+            test_id: "materials-param:#{param.name}") { focus_graph_node(param.node) }
+          row << make_small_button("Unexpose", test_id: "materials-unexpose:#{param.name}") do
+            apply_graph_ops([JSON::Any.new({"op" => JSON::Any.new("unexpose_parameter"), "name" => JSON::Any.new(param.name)})], "Unexpose #{param.name}")
+          end
+          panel << row
         end
-        panel << row
       end
     end
 
@@ -757,33 +783,82 @@ module Garnet::Editor
     private def parameter_editor(panel : Entity, param : D::MaterialParameter) : Nil
       fields = {} of String => U::TextField
       feedback = make_row(wrap: true)
-      commit = -> { submit_parameter_name(param, fields["Name"].buffer.text.strip, fields["Label"].buffer.text.strip, feedback) }
-      {"Name" => param.name, "Label" => param.label}.each do |title, value|
+      commit = -> { submit_parameter(param, fields, feedback) }
+      {"Name" => param.name, "Label" => param.label, "Group" => param.group}.each do |title, value|
         row = make_row
-        row << make_label(title, size: 11_f32)
-        field, input = AnimationInspector.text_input(context.font, value, grow: 1_f32,
-          name: "Parameter #{title}", test_id: "materials-param-#{title.downcase}:#{param.name}") { commit.call }
-        input << U::SubmitOnEnter.new { commit.call }
-        fields[title] = field
-        row << input
+        parameter_field(row, fields, param, title, value, commit)
         panel << row
       end
+      if param.data_type == "Float" && !param.toggle?
+        limits = make_row
+        parameter_field(limits, fields, param, "Min", param.minimum.to_s, commit)
+        parameter_field(limits, fields, param, "Max", param.maximum.to_s, commit)
+        panel << limits
+      end
       row = make_row(wrap: true)
-      row << make_small_button("Rename", test_id: "materials-rename:#{param.name}") { commit.call }
+      row << make_small_button("Apply", test_id: "materials-rename:#{param.name}") { commit.call }
       row << make_label("Saved key · #{param.binding}", size: 11_f32, muted: true, test_id: "materials-binding:#{param.name}")
       panel << row
       panel << feedback
     end
 
-    private def submit_parameter_name(param, target, caption, feedback) : Nil
+    private def parameter_field(row, fields, param, title, value, commit)
+      row << make_label(title, size: 11_f32)
+      field, input = AnimationInspector.text_input(context.font, value, grow: 1_f32,
+        name: "#{param.label} #{title}", test_id: "materials-param-#{title.downcase}:#{param.name}") { commit.call }
+      input << U::SubmitOnEnter.new { commit.call }
+      fields[title] = field
+      row << input
+    end
+
+    private def submit_parameter(param, fields, feedback) : Nil
       clear_children(feedback)
-      return if target == param.name && caption == param.label
-      op = JSON.parse({op: "rename_parameter", name: param.name, to: target}.to_json)
-      op.as_h["label"] = JSON::Any.new(caption) unless caption == param.label
-      transact_graph_ops([op], "Rename #{param.name}")
+      values = fields.transform_values(&.buffer.text.strip)
+      changes = {} of String => JSON::Any
+      changes["to"] = JSON::Any.new(values["Name"]) unless values["Name"] == param.name
+      changes["label"] = JSON::Any.new(values["Label"]) unless values["Label"] == param.label
+      changes["group"] = JSON::Any.new(values["Group"]) unless values["Group"] == param.group
+      if values.has_key?("Min")
+        limits = parameter_range(values["Min"], values["Max"])
+        unless limits == (param.minimum ? [param.minimum, param.maximum] : nil)
+          check_instance_limits(param, limits) if limits && limits.first < limits.last
+          changes["range"] = JSON.parse(limits.to_json)
+        end
+      end
+      return if changes.empty?
+      changes["op"] = JSON::Any.new("set_parameter")
+      changes["name"] = JSON::Any.new(param.name)
+      transact_graph_ops([JSON::Any.new(changes)], "Edit #{param.name}")
     rescue error : D::Error
-      feedback << make_label(error.message || "Rename failed", size: 11_f32,
+      feedback << make_label(error.message || "Invalid parameter", size: 11_f32,
         test_id: "materials-rename-error:#{param.name}")
+    end
+
+    # Only a tighter range can invalidate an existing material. Read open
+    # drafts too, including bases whose values are inherited by other assets.
+    private def check_instance_limits(param, limits)
+      low, high = limits
+      return if (min = param.minimum) && (max = param.maximum) && low <= min && high >= max
+      session = context.session || return
+      schema = D::MaterialAssets::PREFIX + (@open_reference || return)
+      all_material_sources(session).each do |id, source|
+        env = D::DataEnvelope.parse(source)
+        next unless env.schema == schema
+        value = env.value.try(&.[param.binding]?) || next
+        number = D::AnimationFields.number(value, param.name)
+        unless number.in?(low..high)
+          raise D::Error.new("#{id} uses #{number} outside this range", code: "out_of_range", path: id)
+        end
+      end
+    end
+
+    private def parameter_range(low, high)
+      return if low.empty? && high.empty?
+      [low, high].map do |text|
+        value = text.to_f64?
+        raise D::Error.new("Enter two numbers or clear both limits", path: "range") unless value && value.finite?
+        value
+      end
     end
 
     private def graph_node_actions(node) : Entity

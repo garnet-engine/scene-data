@@ -31,7 +31,7 @@ module Garnet::SceneData
                     label : String? = nil, version : Int32 = 1) : Schema
       values = defaults || program.default_parameters
       fields = program.parameter_fields.map do |field|
-        field(field, values.try { |parameters| encode(field, parameters) })
+        field(field, values.try { |parameters| encode(field, parameters) }).describe(group: attribute(field, "Group", 0).as?(String))
       end
       Schema.new(id, version, fields, label: label, category: "Materials",
         description: "Parameters of the #{program.name} fragment program")
