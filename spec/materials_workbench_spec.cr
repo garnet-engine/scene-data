@@ -707,6 +707,18 @@ describe "Materials & Shaders Workbench Mode" do
         mode.history(true)
         document.nodes[relief].occlusion_steps.should eq(16)
         document.nodes[relief].height_channel.should eq(3)
+
+        mode.palette_query = "perlin"
+        click.call("materials-add-node:noise_perlin")
+        grain = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first
+        click.call("materials-branch:#{grain}:tile")
+        click.call("materials-branch:#{grain}:4")
+        document.nodes[grain].noise_pattern.should eq("tile")
+        document.nodes[grain].noise_octaves.should eq(4)
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-input:#{grain}:gain")
+        mode.history(true)
+        document.nodes[grain].noise_octaves.should eq(1)
+        document.nodes[grain].noise_pattern.should eq("tile")
       ensure
         router.close
         editor.close

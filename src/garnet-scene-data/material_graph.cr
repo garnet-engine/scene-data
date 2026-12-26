@@ -125,6 +125,21 @@ module Garnet::SceneData
       end
     end
 
+    # Documents saved before seeded noise have no pattern field. Preserve
+    # the previous shader until the artist explicitly changes that pattern.
+    def noise_pattern : String
+      case @inputs["pattern"]?.try(&.as_s?)
+      when "tile" then "tile"
+      when "free" then "free"
+      else             "legacy"
+      end
+    end
+
+    def noise_octaves : Int32
+      return 1 unless @type.in?("noise_perlin", "noise_value")
+      (@inputs["octaves"]?.try(&.as_i64?) || 1).clamp(1, 6).to_i
+    end
+
     OCCLUSION_STEPS = {"low" => 8, "medium" => 16, "high" => 32}
     HEIGHT_CHANNELS = {"r", "g", "b", "a"}
 
@@ -1359,7 +1374,7 @@ module Garnet::SceneData
       nodes = {
         "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 80.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
         "in_scale" => MaterialGraphNode.new("in_scale", "function_input", 40.0, 180.0, "Scale", {"name" => JSON::Any.new("scale"), "data_type" => JSON::Any.new("Float")}),
-        "vor"      => MaterialGraphNode.new("vor", "noise_voronoi", 240.0, 140.0),
+        "vor"      => MaterialGraphNode.new("vor", "noise_voronoi", 240.0, 140.0, inputs: {"pattern" => JSON::Any.new("free")}),
         "rot"      => MaterialGraphNode.new("rot", "uv_rotate", 460.0, 100.0),
         "out_0"    => MaterialGraphNode.new("out_0", "function_output", 680.0, 100.0, "Varied UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
       }

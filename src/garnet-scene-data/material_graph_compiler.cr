@@ -476,7 +476,7 @@ module Garnet::SceneData
         order.each do |nid|
           node = @doc.nodes[nid]? || next
           spec = @doc.node_registry.node?(node.type) || next
-          alu += spec.alu_cost
+          alu += spec.alu_cost * node.noise_octaves
           tex += spec.texture_samples
           if node.type == "parallax_occlusion"
             tex += node.occlusion_steps
@@ -660,39 +660,7 @@ module Garnet::SceneData
 
       private def emit_helpers(lines : Array(String)) : Nil
         return if @helpers.empty?
-        if @helpers.includes?("noise_value")
-          lines << "float mg_hash21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }"
-          lines << "float mg_value_noise(float2 p) {"
-          lines << "    float2 i = floor(p); float2 f = frac(p); float2 u = f * f * (3.0 - 2.0 * f);"
-          lines << "    return lerp(lerp(mg_hash21(i), mg_hash21(i + float2(1.0, 0.0)), u.x), lerp(mg_hash21(i + float2(0.0, 1.0)), mg_hash21(i + float2(1.0, 1.0)), u.x), u.y);"
-          lines << "}"
-        end
-        if @helpers.includes?("noise_perlin")
-          lines << "float mg_gradient(float2 p, float2 d) {"
-          lines << "    float a = frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453) * 6.2831853;"
-          lines << "    return dot(float2(cos(a), sin(a)), d);"
-          lines << "}"
-          lines << "float mg_perlin(float2 p) {"
-          lines << "    float2 i = floor(p), f = frac(p), x = float2(1,0), y = float2(0,1);"
-          lines << "    float2 u = f*f*f*(f*(f*6.0-15.0)+10.0);"
-          lines << "    float a = lerp(mg_gradient(i, f), mg_gradient(i+x, f-x), u.x);"
-          lines << "    float b = lerp(mg_gradient(i+y, f-y), mg_gradient(i+x+y, f-x-y), u.x);"
-          lines << "    return saturate(0.5 + 0.7071 * lerp(a, b, u.y));"
-          lines << "}"
-        end
-        if @helpers.includes?("noise_voronoi")
-          lines << "float2 mg_voronoi(float2 p, float jitter) {"
-          lines << "    float2 n = floor(p); float2 f = frac(p); float md = 8.0; float cid = 0.0;"
-          lines << "    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {"
-          lines << "        float2 g = float2(float(i), float(j));"
-          lines << "        float h = frac(sin(dot(n + g, float2(127.1, 311.7))) * 43758.5453);"
-          lines << "        float2 o = float2(h, frac(h * 17.3)) * jitter;"
-          lines << "        float d = length(g + o - f);"
-          lines << "        if (d < md) { md = d; cid = h; }"
-          lines << "    }"
-          lines << "    return float2(md, cid);"
-          lines << "}"
-        end
+        emit_noise_helpers(lines) if @helpers.any?(&.starts_with?("noise_"))
         if @helpers.includes?("hsv")
           lines << "float3 mg_hsv_to_rgb(float3 c) {"
           lines << "    float3 p = abs(frac(c.xxx + float3(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);"
@@ -707,6 +675,50 @@ module Garnet::SceneData
           lines << "}"
         end
         lines << ""
+      end
+
+      private def emit_noise_helpers(lines)
+        lines << "float mg_hash21(float2 p, float seed, float period) {"
+        lines << "    if (period < 0.0) return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);"
+        lines << "    if (period > 0.0) p -= floor(p / period) * period;"
+        lines << "    int3 k = int3(clamp(float3(p, floor(seed)), -16777216.0, 16777216.0));"
+        lines << "    uint h = (uint(k.x) * 0x8da6b343u) ^ (uint(k.y) * 0xd8163841u) ^ (uint(k.z) * 0xcb1ab31fu);"
+        lines << "    h = (h ^ (h >> 16)) * 0x7feb352du;"
+        lines << "    h = (h ^ (h >> 15)) * 0x846ca68bu;"
+        lines << "    return float(h >> 8) / 16777216.0;"
+        lines << "}"
+        if @helpers.includes?("noise_value")
+          lines << "float mg_value_noise(float2 p, float seed, float period) {"
+          lines << "    float2 i = floor(p); float2 f = frac(p); float2 u = f * f * (3.0 - 2.0 * f);"
+          lines << "    return lerp(lerp(mg_hash21(i, seed, period), mg_hash21(i + float2(1.0, 0.0), seed, period), u.x), lerp(mg_hash21(i + float2(0.0, 1.0), seed, period), mg_hash21(i + float2(1.0, 1.0), seed, period), u.x), u.y);"
+          lines << "}"
+        end
+        if @helpers.includes?("noise_perlin")
+          lines << "float mg_gradient(float2 p, float2 d, float seed, float period) {"
+          lines << "    float a = mg_hash21(p, seed, period) * 6.2831853;"
+          lines << "    return dot(float2(cos(a), sin(a)), d);"
+          lines << "}"
+          lines << "float mg_perlin(float2 p, float seed, float period) {"
+          lines << "    float2 i = floor(p), f = frac(p), x = float2(1,0), y = float2(0,1);"
+          lines << "    float2 u = f*f*f*(f*(f*6.0-15.0)+10.0);"
+          lines << "    float a = lerp(mg_gradient(i, f, seed, period), mg_gradient(i+x, f-x, seed, period), u.x);"
+          lines << "    float b = lerp(mg_gradient(i+y, f-y, seed, period), mg_gradient(i+x+y, f-x-y, seed, period), u.x);"
+          lines << "    return saturate(0.5 + 0.7071 * lerp(a, b, u.y));"
+          lines << "}"
+        end
+        if @helpers.includes?("noise_voronoi")
+          lines << "float2 mg_voronoi(float2 p, float seed, float period, float jitter) {"
+          lines << "    float2 n = floor(p); float2 f = frac(p); float md = 8.0; float cid = 0.0;"
+          lines << "    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {"
+          lines << "        float2 g = float2(float(i), float(j));"
+          lines << "        float h = mg_hash21(n + g, seed, period);"
+          lines << "        float2 o = float2(h, frac(h * 17.3)) * jitter;"
+          lines << "        float d = length(g + o - f);"
+          lines << "        if (d < md) { md = d; cid = h; }"
+          lines << "    }"
+          lines << "    return float2(md, cid);"
+          lines << "}"
+        end
       end
 
       private def emit_node_code(node : MaterialGraphNode, lines : Array(String)) : Nil
@@ -1030,21 +1042,44 @@ module Garnet::SceneData
         true
       end
 
+      private def emit_lattice_noise(node, v, lines)
+        @helpers << node.type
+        scale = inp_expr(node, "scale", "Float")
+        seed = inp_expr(node, "seed", "Float")
+        if node.noise_pattern == "tile"
+          scale = "clamp(floor(abs(#{scale}) + 0.5), 1.0, 65536.0)"
+          period = scale
+        else
+          period = node.noise_pattern == "legacy" ? "-1.0" : "0.0"
+        end
+        lines << "float2 #{v}_p = (#{uv_expr(node)}) * #{scale};"
+        lines << "float #{v}_period = #{period};"
+        args = "#{v}_p, #{seed}, #{v}_period"
+        if node.type == "noise_voronoi"
+          lines << "float2 #{v}_vor = mg_voronoi(#{args}, #{inp_expr(node, "jitter", "Float")});"
+          lines << "float #{v}_distance = #{v}_vor.x; float #{v}_cell = #{v}_vor.y;"
+          return
+        end
+        fn = node.type == "noise_perlin" ? "mg_perlin" : "mg_value_noise"
+        lines << "float #{v}_out = #{fn}(#{args});"
+        return if node.noise_octaves == 1
+        lines << "float #{v}_weight = 1.0, #{v}_total = 1.0;"
+        lines << "for (int octave = 1; octave < #{node.noise_octaves}; ++octave) {"
+        lines << "    #{v}_p *= 2.0; #{v}_period *= 2.0;"
+        lines << "    #{v}_weight *= saturate(#{inp_expr(node, "gain", "Float")});"
+        lines << "    #{v}_out += #{v}_weight * #{fn}(#{args});"
+        lines << "    #{v}_total += #{v}_weight;"
+        lines << "}"
+        lines << "#{v}_out /= #{v}_total;"
+      end
+
       private def emit_noise_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
         case node.type
-        when "noise_perlin"
-          @helpers << "noise_perlin"
-          lines << "float #{v}_out = mg_perlin((#{uv_expr(node)}) * #{inp_expr(node, "scale", "Float")});"
-        when "noise_value"
-          @helpers << "noise_value"
-          lines << "float #{v}_out = mg_value_noise((#{uv_expr(node)}) * #{inp_expr(node, "scale", "Float")});"
-        when "noise_voronoi"
-          @helpers << "noise_voronoi"
-          lines << "float2 #{v}_vor = mg_voronoi((#{uv_expr(node)}) * #{inp_expr(node, "scale", "Float")}, #{inp_expr(node, "jitter", "Float")});"
-          lines << "float #{v}_distance = #{v}_vor.x; float #{v}_cell = #{v}_vor.y;"
+        when "noise_perlin", "noise_value", "noise_voronoi"
+          emit_lattice_noise(node, v, lines)
         when "checker"
           lines << "float2 #{v}_c = floor((#{uv_expr(node)}) * #{inp_expr(node, "scale", "Vec2")});"
-          lines << "float #{v}_out = fmod(#{v}_c.x + #{v}_c.y, 2.0);"
+          lines << "float #{v}_out = fmod(abs(#{v}_c.x + #{v}_c.y), 2.0);"
         when "gradient_linear"
           ang = inp_expr(node, "angle", "Float")
           lines << "float #{v}_out = saturate(dot(#{uv_expr(node)}, float2(cos(#{ang}), sin(#{ang}))));"

@@ -366,6 +366,45 @@
       end
     end
 
+    def self.check_noise(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"vec2","id":"coords","inputs":{"value":[-0.125,1.375]}},
+          {"op":"add_node","type":"float","id":"variation","inputs":{"value":-17}},
+          {"op":"add_node","type":"noise_value","id":"smooth","inputs":{"scale":3.25,"octaves":3}},
+          {"op":"add_node","type":"noise_perlin","id":"grain","inputs":{"pattern":"tile","scale":3.25,"octaves":4,"gain":0.65}},
+          {"op":"add_node","type":"noise_voronoi","id":"cells","inputs":{"pattern":"tile","scale":5}},
+          {"op":"add_node","type":"make_vec3","id":"result"},
+          {"op":"connect","from":["smooth","out"],"to":["result","x"]},
+          {"op":"connect","from":["grain","out"],"to":["result","y"]},
+          {"op":"connect","from":["cells","distance"],"to":["result","z"]},
+          {"op":"connect","from":["result","out"],"to":["out","color"]}
+        ]
+        JSON
+      %w[smooth grain cells].each do |id|
+        doc.apply_json([
+          JSON.parse({op: "connect", from: ["coords", "value"], to: [id, "uv"]}.to_json),
+          JSON.parse({op: "connect", from: ["variation", "value"], to: [id, "seed"]}.to_json),
+        ])
+      end
+      result = SD::MaterialGraphCompiler.compile(doc, id: "cell_patterns")
+      result.canvas_slang.should_not be_nil
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
+      preview = SD::MaterialGraphPreview.render_node(doc, "result", size: 1).bytes
+      {gl, metal}.each do |renderer|
+        sample(renderer, material).each_with_index do |value, i|
+          linear = Garnet::Color.srgb_to_linear(preview[i] / 255.0)
+          value.should be_close(linear * 255, 2)
+        end
+      end
+    end
+
     def self.check_switch(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -441,6 +480,7 @@
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_occlusion(gl, metal)
+            MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
             MaterialPixelSpec.check_extracted_binding(gl, metal)
             MaterialPixelSpec.check_wide_call(gl, metal)
