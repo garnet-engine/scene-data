@@ -395,10 +395,17 @@ the same. Undo restores any previous per-draw assignments.
 A **Graph** (`.matgraph.json`) describes a shader. Connect typed ports,
 select a node to change its inputs, and expose inputs that should be
 editable on instances. **Collapse Fn** extracts selected nodes into a
-reusable function (`.matfn.json`). Each socket that crosses the selection
-boundary becomes a single port, even when it feeds several destinations.
-Save edits before creating or extracting
-assets so the project can refresh its database. The compiler expands
+reusable function (`.matfn.json`). Wires from one source share a port.
+Exposed inputs get independent ports so disconnecting a wire restores
+each parameter's own value. Existing instances keep their bindings, ranges,
+labels and overrides. Exposed constants stay in the caller and feed the
+new function. If an exposed input has a wire, leave its source outside
+the selection or disconnect it first. Include intermediate nodes when
+a path leaves the selection and comes back, or extraction would create
+a cycle.
+
+Save edits before creating or extracting assets so the project can
+refresh its database. The compiler expands
 nested calls and reports missing functions and recursion. **Slang** opens
 a fragment source file in the code editor. Automatic discovery uses
 `.material.slang`. Plain `.slang` files need an explicit `shader` sidecar
@@ -468,6 +475,12 @@ function's current default again. A connected input shows **From** and
 the source socket. Click it to locate the source. Disconnecting restores
 the previous override or inherited value.
 
+Choose **Expose** beside an unconnected numeric, color or boolean argument
+to make it editable on material instances. Its current value becomes the
+instance default. Edit the name and label on the call, or choose **Unexpose**
+under **Exposed Parameters** to keep the value local to that call. A wire
+takes precedence while connected.
+
 Choose **Open function** to edit the signature. Click **+ Input** or
 **+ Output**, then choose Float, Vec2, Vec3, Vec4, Color or Bool. This adds
 the port and selects its new canvas node in one undoable edit. Connect each
@@ -487,7 +500,8 @@ Document operations use `set_input` with port `name` or `default` on the
 function's interface node. On a call use `in_0`, `in_1`, etc. and set
 `value` to `null` to reset. If a different function no longer declares a
 previous input, the compiler reports it on the call. **Clear missing input**
-removes the stale override and incoming connection in one undoable edit.
+removes the stale override, instance binding and incoming connection in one
+undoable edit.
 
 Standalone function thumbnails use the input defaults shown in the inspector.
 At each call site, connected values take precedence over local overrides, then

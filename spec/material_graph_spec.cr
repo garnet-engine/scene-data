@@ -806,6 +806,113 @@ describe Garnet::Editor::MaterialBuild do
 end
 
 describe SD::MaterialGraphCompiler::Expansion do
+  it "keeps one exposed sampler and the canvas program after extracting a texture sample" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_sample","id":"foam"},
+        {"op":"expose_parameter","node":"foam","port":"texture","name":"overlay","default":"foam.png"},
+        {"op":"connect","from":["foam","rgb"],"to":["out","color"]}
+      ]
+      JSON
+    before = SD::MaterialGraphCompiler.compile(graph)
+    graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["foam"],"path":"sample"}))])
+    functions = {"sample" => SD::MaterialFunctionDocument.new(graph.collapsed_functions["sample"])}
+    result = SD::MaterialGraphCompiler.compile(graph, functions: functions)
+    result.textures.should eq(before.textures)
+    result.ok?.should be_true
+    result.canvas_slang.should_not be_nil
+  end
+
+  it "keeps independent fallbacks when a shared wire feeds exposed inputs" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"float","id":"source","inputs":{"value":0.25}},
+        {"op":"add_node","type":"add","id":"sum"},
+        {"op":"expose_parameter","node":"sum","port":"b","name":"right","default":0.5},
+        {"op":"expose_parameter","node":"sum","port":"a","name":"left","default":0.0},
+        {"op":"connect","from":["source","value"],"to":["sum","a"]},
+        {"op":"connect","from":["source","value"],"to":["sum","b"]},
+        {"op":"connect","from":["sum","out"],"to":["out","color"]}
+      ]
+      JSON
+    original = graph.to_json
+    expect_raises(SD::Error, /outside the selection/) do
+      graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["source","sum"],"path":"bad"}))])
+    end
+    graph.to_json.should eq(original)
+    graph.collapsed_functions.should be_empty
+    graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["sum"],"path":"mix","id":"call"}))])
+    functions = {"mix" => SD::MaterialFunctionDocument.new(graph.collapsed_functions["mix"])}
+    functions["mix"].inputs.map(&.name).should eq(%w[left right])
+    graph.edges.count(&.to_node.==("call")).should eq(2)
+    graph.apply_json([JSON.parse(%({"op":"disconnect","to":["call","in_1"]}))])
+    expanded = SD::MaterialGraphCompiler::Expansion.new(functions).expand(graph)
+    incoming = expanded.edges.select(&.to_node.==("call__sum")).to_h { |edge| {edge.to_port, edge.from_node} }
+    incoming["a"].should eq("source")
+    incoming["b"].should eq(expanded.parameters.find!(&.binding.==("right")).node)
+    pixel = SD::MaterialGraphPreview.render_node(graph, "call", functions: functions, size: 1)
+    pixel.bytes[0].should eq((Garnet::Color.linear_to_srgb(0.75_f32) * 255).round.to_u8)
+  end
+
+  it "preserves exposed defaults, stable instance keys and metadata through extraction and reload" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"float","id":"level","inputs":{"value":0.5}},
+        {"op":"expose_parameter","node":"level","port":"value","name":"level_gain"},
+        {"op":"add_node","type":"mul","id":"fade"},
+        {"op":"connect","from":["level","value"],"to":["fade","a"]},
+        {"op":"expose_parameter","node":"fade","port":"b","name":"gain","default":0.5,"range":[0,1],"label":"Light intensity","group":"Lighting"},
+        {"op":"rename_parameter","name":"gain","to":"intensity"},
+        {"op":"connect","from":["fade","out"],"to":["out","color"]}
+      ]
+      JSON
+    original = graph.to_json
+    before = SD::MaterialGraphCompiler.compile(graph)
+    graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["level","fade"],"path":"scale","id":"call"}))])
+    functions = {"scale" => SD::MaterialFunctionDocument.new(graph.collapsed_functions["scale"])}
+    loaded = SD::MaterialGraphDocument.new(graph.to_json)
+    loaded.parameters.size.should eq(2)
+    loaded.nodes.has_key?("level").should be_true
+    param = loaded.parameters.find!(&.name.==("intensity"))
+    param.node.should eq("call")
+    param.binding.should eq("gain")
+    functions["scale"].inputs[param.port.lchop("in_").to_i].name.should eq("intensity")
+    after = SD::MaterialGraphCompiler.compile(loaded, functions: functions)
+    after.ok?.should be_true
+    after.uniforms.should eq(before.uniforms)
+    after.slang.should contain("parameters.gain")
+    preview = SD::MaterialGraphCompiler.compile_output(loaded, "call", "out_0", functions: functions)
+    preview.uniforms.should eq(before.uniforms)
+    pixel = SD::MaterialGraphPreview.render_node(loaded, "call", functions: functions, size: 1)
+    pixel.bytes[0].should eq((Garnet::Color.linear_to_srgb(0.25_f32) * 255).round.to_u8)
+    graph.undo.should be_true
+    graph.to_json.should eq(original)
+    graph.redo.should be_true
+    graph.to_json.should eq(loaded.to_json)
+  end
+
+  it "rejects a selection that leaves and re-enters the function without publishing it" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"add","id":"first"},
+        {"op":"add_node","type":"add","id":"middle"},
+        {"op":"add_node","type":"add","id":"last"},
+        {"op":"connect","from":["first","out"],"to":["middle","a"]},
+        {"op":"connect","from":["middle","out"],"to":["last","a"]}
+      ]
+      JSON
+    original = graph.to_json
+    expect_raises(SD::Error, /cycle/) do
+      graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["first","last"],"path":"loop"}))])
+    end
+    graph.to_json.should eq(original)
+    graph.collapsed_functions.should be_empty
+  end
+
   it "extracts wide functions with one pin per source and preserves fan-out and existing node IDs" do
     graph = SD::MaterialGraphDocument.blank("surface")
     ops = Array(JSON::Any).new(5) do |i|

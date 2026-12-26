@@ -72,12 +72,19 @@ module Garnet::Editor
     # Let the author repair these explicitly, without deleting data on load.
     private def add_unused_arguments(panel, doc, node, fn)
       incoming = doc.edges.select(&.to_node.==(node.id)).map(&.to_port)
-      keys = (node.inputs.keys + incoming).uniq!
+      keys = node.inputs.keys + incoming
+      if doc.is_a?(D::MaterialGraphDocument)
+        doc.parameters.each { |param| keys << param.port if param.node == node.id }
+      end
+      keys.uniq!
       fn.inputs.each_index { |index| keys.delete("in_#{index}") }
       keys.each do |key|
         next unless key.starts_with?("in_")
         panel << make_small_button("Clear missing input #{key}", test_id: "materials-clear-input:#{node.id}:#{key}") do
           actions = [JSON.parse({op: "set_input", node: node.id, port: key, value: nil}.to_json)]
+          if doc.is_a?(D::MaterialGraphDocument)
+            actions << JSON.parse({op: "unexpose_parameter", node: node.id, port: key}.to_json)
+          end
           actions << JSON.parse({op: "disconnect", to: [node.id, key]}.to_json) if incoming.includes?(key)
           apply_graph_ops(actions, "Clear missing input #{key}")
         end
@@ -93,6 +100,22 @@ module Garnet::Editor
           focus_graph_node(edge.from_node)
         end
         return
+      end
+      if doc.is_a?(D::MaterialGraphDocument)
+        if param = doc.parameters.find { |item| item.node == node.id && item.port == key }
+          row << make_label("Default for #{param.name}", size: 11_f32, muted: true)
+          function_field(panel, node, key, port.name, param.default, port)
+          parameter_editor(panel, param)
+          return
+        end
+        if port.data_type.in?("Float", "Vec2", "Vec3", "Vec4", "Color", "Bool")
+          row << make_small_button("Expose", test_id: "materials-expose:#{node.id}:#{key}") do
+            name = "#{node.id}_#{key}"
+            op = JSON.parse({op: "expose_parameter", node: node.id, port: key, name: name, label: port.name,
+                             type: port.data_type, default: node.inputs[key]? || port.default}.to_json)
+            apply_graph_ops([op], "Expose #{port.name}")
+          end
+        end
       end
       if override = node.inputs[key]?
         row << make_small_button("Reset", test_id: "materials-reset:#{node.id}:#{key}") do

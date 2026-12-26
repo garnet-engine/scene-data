@@ -91,7 +91,13 @@
           {"op":"connect","from":["clock","time"],"to":["out","alpha"]}
         ]
         JSON
-      result = SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite")
+      check_overlay(gl, metal, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite"))
+      doc.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["t"],"path":"layer"}))])
+      functions = {"layer" => SD::MaterialFunctionDocument.new(doc.collapsed_functions["layer"])}
+      check_overlay(gl, metal, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite", functions: functions))
+    end
+
+    def self.check_overlay(gl, metal, result)
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
       fail result.diagnostics.to_json unless result.ok?
@@ -135,6 +141,36 @@
       end
     ensure
       world.try &.close
+    end
+
+    def self.check_extracted_binding(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"mul","id":"brightness"},
+          {"op":"expose_parameter","node":"brightness","port":"a","name":"gain","default":0.0},
+          {"op":"rename_parameter","name":"gain","to":"intensity"},
+          {"op":"connect","from":["brightness","out"],"to":["out","color"]}
+        ]
+        JSON
+      functions = {} of String => SD::MaterialFunctionDocument
+      2.times do |step|
+        if step == 1
+          doc.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["brightness"],"path":"fade"}))])
+          functions["fade"] = SD::MaterialFunctionDocument.new(doc.collapsed_functions["fade"])
+        end
+        result = SD::MaterialGraphCompiler.compile(doc, functions: functions)
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        [0, 255].each do |level|
+          values = SD::Registry::Values.new
+          values["gain"] = JSON::Any.new(1.0) if level == 255
+          material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, values)
+          sample(gl, material).should eq([level, level, level])
+          sample(metal, material).should eq([level, level, level])
+        end
+      end
     end
 
     def self.check_wide_call(gl, metal)
@@ -304,6 +340,7 @@
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
+            MaterialPixelSpec.check_extracted_binding(gl, metal)
             MaterialPixelSpec.check_wide_call(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure

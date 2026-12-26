@@ -35,6 +35,11 @@ module Garnet::SceneData
         group: @group, label: @label, toggle: @toggle, color: @color, binding: @binding)
     end
 
+    def retarget(node : String, port : String) : self
+      self.class.new(@name, node, port, @data_type, @default, minimum: @minimum, maximum: @maximum,
+        group: @group, label: @label, toggle: @toggle, color: @color, binding: @binding)
+    end
+
     def renamed(name : String, label : String? = nil) : self
       # Preserve an intentionally authored inspector label. Let the default
       # label follow the name, including when undo restores the first name.
@@ -845,17 +850,8 @@ module Garnet::SceneData
     end
 
     private def op_collapse_to_function(obj : Hash(String, JSON::Any)) : Nil
-      node_ids = AnimationFields.array(obj, "nodes").map { |v| v.as_s? || raise Error.new("Node id must be string", code: "invalid_value", path: "nodes") }
       path = AnimationFields.string(obj, "path")
-      raise Error.new("Select at least one node to collapse", code: "invalid_value", path: "nodes") if node_ids.empty?
-      selected = node_ids.to_set
-      selected.each do |id|
-        node = fetch_node(id)
-        if node.type.ends_with?("_output")
-          raise Error.new("Cannot collapse domain output node #{id} into a function", code: "invalid_value", path: "nodes")
-        end
-      end
-
+      selected = extraction_selection(obj)
       call_id = obj["id"]?.try(&.as_s?) || next_node_id("fn")
       raise Error.new("Node #{call_id} already exists", code: "duplicate", path: "id") if @nodes.has_key?(call_id)
       fn_name = obj["name"]?.try(&.as_s?) || File.basename(path, ".matfn.json")
@@ -869,11 +865,57 @@ module Garnet::SceneData
       end
       selected.each { |id| @nodes.delete(id) }
       @edges.reject! { |e| selected.includes?(e.from_node) || selected.includes?(e.to_node) }
-      @parameters.reject! { |param| selected.includes?(param.node) }
-      @nodes[call_id] = MaterialGraphNode.new(call_id, "function_call", cx, cy, fn_name,
-        {"function" => JSON::Any.new(path)})
+      values = {"function" => JSON::Any.new(path)}
+      @parameters.each { |param| values[param.port] = param.default.clone if param.node == call_id }
+      @nodes[call_id] = MaterialGraphNode.new(call_id, "function_call", cx, cy, fn_name, values)
       in_edges.each { |e| @edges << e }
       out_edges.each { |e| @edges << e }
+    end
+
+    private def extraction_selection(obj)
+      node_ids = AnimationFields.array(obj, "nodes").map { |v| v.as_s? || raise Error.new("Node id must be string", code: "invalid_value", path: "nodes") }
+      raise Error.new("Select at least one node to collapse", code: "invalid_value", path: "nodes") if node_ids.empty?
+      selected = node_ids.to_set
+      selected.each do |id|
+        node = fetch_node(id)
+        if node.type.ends_with?("_output")
+          raise Error.new("Cannot collapse domain output node #{id} into a function", code: "invalid_value", path: "nodes")
+        end
+      end
+
+      # Keep exposed constants on the caller. Their editable values have no
+      # input socket to connect inside the new function.
+      @parameters.each do |param|
+        next unless selected.includes?(param.node)
+        spec = @node_registry.node(@nodes[param.node].type)
+        selected.delete(param.node) unless spec.input?(param.port)
+      end
+      if selected.empty?
+        raise Error.new("Include a node that uses the exposed value", code: "invalid_value", path: "nodes")
+      end
+      check_extraction_paths(selected)
+      selected
+    end
+
+    # A path leaving and re-entering the selection would wire the new
+    # call to itself. Check before emitting an asset, including during dry runs.
+    private def check_extraction_paths(selected)
+      outgoing = @edges.group_by(&.from_node)
+      pending = [] of String
+      @edges.each do |edge|
+        pending << edge.to_node if selected.includes?(edge.from_node) && !selected.includes?(edge.to_node)
+      end
+      visited = Set(String).new
+      while id = pending.pop?
+        next unless visited.add?(id)
+        outgoing[id]?.try &.each do |edge|
+          if selected.includes?(edge.to_node)
+            raise Error.new("Extraction would create a cycle through #{id}. Include the intervening nodes.",
+              code: "invalid", path: "nodes", domain: KIND, domain_code: "cycle")
+          end
+          pending << edge.to_node
+        end
+      end
     end
 
     private def build_collapsed_function(selected : Set(String), name : String, call_id : String)
@@ -896,11 +938,38 @@ module Garnet::SceneData
       # boundary. Sort by source so a saved graph and a live draft agree.
       left = sub_nodes.min_of(&.x) - 280.0
       right = sub_nodes.max_of(&.x) + 280.0
-      boundary_sources(incoming).each_with_index do |(source, wires), idx|
+      # Exposed inputs get independent sockets even if they temporarily
+      # share a wire. Disconnecting must restore each instance binding.
+      exposed = @parameters.each_index.select { |i| selected.includes?(@parameters[i].node) }.to_a
+      exposed.sort_by! { |i| @parameters[i].binding }
+      local_inputs = internal_edges.map { |e| {e.to_node, e.to_port} }.to_set
+      external_inputs = incoming.to_h { |e| { {e.to_node, e.to_port}, e } }
+      exposed.each_with_index do |index, idx|
+        param = @parameters[index]
+        target = {param.node, param.port}
+        if local_inputs.includes?(target)
+          raise Error.new("Disconnect #{param.name} or leave its source outside the selection", code: "invalid_value", path: "nodes")
+        end
+        slot = "in_#{idx}"
+        id = add_boundary_node(fn_nodes, "input", slot, param.data_type, left, cy + idx * 156.0, param.name)
+        fn_inputs << MaterialFunctionPort.new(param.name, param.data_type, param.default.clone)
+        fn_edges << MaterialGraphEdge.new(id, "value", param.node, param.port)
+        if edge = external_inputs.delete(target)
+          rewired_in << MaterialGraphEdge.new(edge.from_node, edge.from_port, call_id, slot)
+        end
+        @parameters[index] = param.retarget(call_id, slot)
+      end
+      labels = fn_inputs.map(&.name).to_set
+      boundary_sources(external_inputs.values).each do |source, wires|
+        idx = fn_inputs.size
         slot = "in_#{idx}"
         dtype = source_type(source)
-        id = add_boundary_node(fn_nodes, "input", slot, dtype, left, cy + idx * 156.0)
-        fn_inputs << MaterialFunctionPort.new(slot, dtype, MaterialFunctionPort.initial_value(dtype))
+        label = slot
+        while labels.includes?(label)
+          label += "_"
+        end
+        id = add_boundary_node(fn_nodes, "input", slot, dtype, left, cy + idx * 156.0, label)
+        fn_inputs << MaterialFunctionPort.new(label, dtype, MaterialFunctionPort.initial_value(dtype))
         wires.each { |edge| fn_edges << MaterialGraphEdge.new(id, "value", edge.to_node, edge.to_port) }
         rewired_in << MaterialGraphEdge.new(source[0], source[1], call_id, slot)
       end
@@ -926,13 +995,13 @@ module Garnet::SceneData
       @node_registry.node(@nodes[source[0]].type).output?(source[1]).try(&.data_type) || "any"
     end
 
-    private def add_boundary_node(nodes, kind, slot, dtype, x, y)
+    private def add_boundary_node(nodes, kind, slot, dtype, x, y, label = slot)
       id = "fn_#{slot}"
       while nodes.has_key?(id)
         id += "_"
       end
-      nodes[id] = MaterialGraphNode.new(id, "function_#{kind}", x, y, slot,
-        {"name" => JSON::Any.new(slot), "data_type" => JSON::Any.new(dtype)})
+      nodes[id] = MaterialGraphNode.new(id, "function_#{kind}", x, y, label,
+        {"name" => JSON::Any.new(label), "data_type" => JSON::Any.new(dtype)})
       id
     end
 
