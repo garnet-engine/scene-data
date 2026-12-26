@@ -434,6 +434,59 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "traces the first height crossing and selects packed linear channels" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_param","id":"map","inputs":{"texture":"ridge"}},
+        {"op":"add_node","type":"vec2","id":"start","inputs":{"value":[0.625,0.5]}},
+        {"op":"add_node","type":"vec3","id":"eye","inputs":{"value":[1,0,1]}},
+        {"op":"add_node","type":"parallax_occlusion","id":"trace","inputs":{"depth":0.25,"quality":"low"}},
+        {"op":"connect","from":["map","texture"],"to":["trace","texture"]},
+        {"op":"connect","from":["start","value"],"to":["trace","uv"]},
+        {"op":"connect","from":["eye","value"],"to":["trace","view"]},
+        {"op":"connect","from":["trace","out"],"to":["out","color"]}
+      ]
+      JSON
+    # Along this ray the red height rises linearly from 0 to 1.
+    image = G::Image.new(4, 1, Bytes[255, 255, 0, 64, 255, 255, 0, 64, 0, 255, 0, 64, 0, 255, 0, 64])
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) { G::Texture.new(image) if id == "ridge" })
+    render = ->(port : String) { SD::MaterialGraphPreview.render_node(doc, "trace", port: port, textures: textures, size: 1).bytes }
+    render.call("out").should eq(Bytes[188, 188, 0, 255])
+    render.call("hit_depth")[0].should eq(188)
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.ok?.should be_true
+    result.textures.size.should eq(1)
+    result.textures.first.binding.in?(3, 4, 5).should be_true
+    result.stats.texture_samples.should eq(9)
+    result.slang.should contain("SampleGrad")
+    {"g" => 0, "b" => 255, "a" => 224}.each do |channel, expected|
+      doc.apply_json([JSON.parse({op: "set_input", node: "trace", port: "channel", value: channel}.to_json)])
+      render.call("hit_depth")[0].should eq(expected)
+    end
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"trace","port":"depth","value":0}))])
+    render.call("out").should eq(Bytes[207, 188, 0, 255])
+    SD::MaterialGraphPreview.render_node(doc, "trace", size: 1).bytes.should eq(Bytes[207, 188, 0, 255])
+  end
+
+  it "expands the stock occlusion function with a texture argument and reports the trace budget" do
+    fn = SD::MaterialFunctionDocument.stock("parallax_pom")
+    fn.inputs[1].data_type.should eq("Texture2D")
+    doc = SD::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"function_call","id":"relief","inputs":{"function":"stone","in_1":"wall"}},
+        {"op":"connect","from":["relief","out_1"],"to":["out","alpha"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc, functions: {"stone" => fn})
+    result.ok?.should be_true
+    result.textures.first.default_asset.should eq("wall")
+    result.stats.texture_samples.should eq(17)
+    result.canvas_slang.should be_nil
+    result.diagnostics.any?(&.code.==("canvas_unsupported")).should be_true
+  end
+
   it "keeps positions in mesh space and builds one tangent frame for both direction conversions" do
     doc = SD::MaterialGraphDocument.blank("sprite")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

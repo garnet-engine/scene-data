@@ -609,6 +609,30 @@ Leave **World View Dir** disconnected for the camera direction or supply a
 world-space vector to preview a fixed angle. The offset does not trace
 through a height field or simulate occlusion.
 
+Use **Parallax Occlusion** for a height map with overlapping details such
+as the edges of bricks. Choose a texture or wire a **Texture Parameter**
+to **Height Map**. Select the packed height channel (R by default).
+White is the surface, black is the bottom. The shader treats the selected
+channel as linear data. Leave UV and World View Dir disconnected to use
+the base UVs and camera direction.
+
+Connect the **UV** output to the UV inputs of your albedo, normal and
+other texture samples to keep them aligned. **Depth** sets the scale of
+the shift in UV units. The shader limits the offset at grazing angles.
+Inspect **Hit Depth** to see the first intersection, from 0 at the top
+to 1 at the bottom. A missing map leaves UVs unchanged and returns zero.
+This mesh effect changes texture coordinates only. Geometry, silhouettes,
+shadow casters and the depth buffer stay unchanged.
+
+Choose **Low** (8 layers), **Medium** (16) or **High** (32). Each trace
+takes one initial sample and up to one per layer, stopping when it hits
+the height field. The inspector estimates the maximum. Try a lower setting
+or **UV Parallax** for distant or inexpensive materials.
+
+New **Parallax POM** stock functions use this node. Connect UV coordinates
+to the first input, a height texture to the second, and adjust depth on
+the third. Previously saved functions keep their original scalar offset.
+
 Software thumbnails use a flat XY patch facing +Z with the camera above
 its center. Use the compiled mesh preview to see the effect of actual UV
 orientation, tangent handedness and object transforms.

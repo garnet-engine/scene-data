@@ -325,6 +325,47 @@
       end
     end
 
+    def self.check_occlusion(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"vec2","id":"start","inputs":{"value":[0.625,0.5]}},
+          {"op":"add_node","type":"vec3","id":"eye","inputs":{"value":[1,0,1]}},
+          {"op":"add_node","type":"parallax_occlusion","id":"trace","inputs":{"depth":0.25,"channel":"g"}},
+          {"op":"expose_parameter","node":"trace","port":"texture","name":"relief","default":"ridge"},
+          {"op":"connect","from":["start","value"],"to":["trace","uv"]},
+          {"op":"connect","from":["eye","value"],"to":["trace","view"]},
+          {"op":"add_node","type":"make_vec3","id":"result"},
+          {"op":"connect","from":["trace","out"],"to":["result","x"]},
+          {"op":"connect","from":["trace","hit_depth"],"to":["result","y"]},
+          {"op":"connect","from":["result","out"],"to":["out","color"]}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "relief_surface")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      ridge = G::Texture.new(G::Image.new(4, 1, Bytes[0, 255, 0, 255, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]))
+      flat = G::Texture.new(G::Image.new(1, 1, Bytes[0, 64, 0, 255]))
+      player.material_textures = ->(id : String) { {"ridge" => ridge, "flat" => flat}[id]? }
+      plane = G::Mesh3D::PLANE
+      normals = G::Stream(Float32).new([0_f32, 0_f32, 1_f32] * 4)
+      mesh = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, normals)
+      # Red is displaced U. Green is normalized depth. The ramp intersects
+      # at 0.5, while a uniform 64/255 height hits between two layers.
+      {"ridge" => [128, 128, 0], "flat" => [112, 191, 0]}.each do |id, expected|
+        values = SD::Registry::Values.new
+        values["relief"] = JSON::Any.new(id) unless id == "ridge"
+        material = SD::MaterialAssets.build(player, schema, values)
+        {gl, metal}.each do |renderer|
+          rgb = sample(renderer, material, mesh)
+          rgb.zip(expected).each { |actual, target| actual.should be_close(target, 1) }
+        end
+      end
+    end
+
     def self.check_switch(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -399,6 +440,7 @@
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
+            MaterialPixelSpec.check_occlusion(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
             MaterialPixelSpec.check_extracted_binding(gl, metal)
             MaterialPixelSpec.check_wide_call(gl, metal)

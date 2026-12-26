@@ -7,26 +7,31 @@ module Garnet::SceneData::MaterialGraphPreview
     MAX_ENTRIES =  32
     MAX_EDGE    = 256
 
-    @images = {} of Tuple(String, Bool) => TextureSample?
+    @images = {} of Tuple(String, Bool, Bool) => TextureSample?
 
     def initialize(@resolve : Proc(String, Garnet::Graphics::Texture?)?)
     end
 
-    def fetch(asset : String, *, normal = false) : TextureSample?
+    def fetch(asset : String, *, normal = false, data = false) : TextureSample?
       return if asset.empty?
-      key = {asset, normal}
+      key = {asset, normal, data}
       @images.fetch(key) do
         @images.shift if @images.size >= MAX_ENTRIES
-        @images[key] = decode(asset, normal)
+        @images[key] = decode(asset, normal, data)
       end
     end
 
-    private def decode(asset, normal)
+    private def decode(asset, normal, data)
       resource = @resolve.try(&.call(asset)).try(&.resource) || return
       source = resource.source.as?(Garnet::Content::Source) || return
       decoder = resource.decoder || return
       image = source.open { |io| decoder.decode(io) }
-      TextureSample.new(image.downscale(MAX_EDGE, normal_map: normal), normal)
+      # A packed height channel is raw data. Do not apply gamma correction,
+      # unpremultiply it, or normalize its RGB as a direction when shrinking.
+      if data && (image.width > MAX_EDGE || image.height > MAX_EDGE)
+        image = G::Image.new(image.width, image.height, image.pixels, image.row_stride, G::ColorSpace::Linear)
+      end
+      TextureSample.new(image.downscale(MAX_EDGE, normal_map: normal), normal || data)
     rescue ArgumentError | IO::Error | Garnet::Error
       # Unavailable or unsupported source data is a preview miss.
       nil
@@ -43,13 +48,13 @@ module Garnet::SceneData::MaterialGraphPreview
     @srgb : Bool
     @premultiplied : Bool
 
-    def initialize(image : Garnet::Graphics::Image, normal : Bool)
+    def initialize(image : Garnet::Graphics::Image, raw : Bool)
       @bytes = image.bytes
       @stride = image.row_stride
       @width = image.width
       @height = image.height
-      @srgb = !normal && image.color_space.srgb?
-      @premultiplied = !normal && image.alpha_mode.premultiplied?
+      @srgb = !raw && image.color_space.srgb?
+      @premultiplied = !raw && image.alpha_mode.premultiplied?
     end
 
     def sample(u : Float64, v : Float64) : Sample

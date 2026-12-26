@@ -822,6 +822,13 @@ module Garnet::Editor
       case node.type
       when "swizzle"
         swizzle_picker(panel, node)
+      when "parallax_occlusion"
+        ports.delete("channel")
+        ports.delete("quality")
+        channels = D::MaterialGraphNode::HEIGHT_CHANNELS.map { |name| {name.upcase, name, name} }
+        levels = D::MaterialGraphNode::OCCLUSION_STEPS.map { |name, steps| {"#{name.capitalize} · #{steps}", name, name} }
+        panel << branch_picker(node, "channel", channels, "Height", D::MaterialGraphNode::HEIGHT_CHANNELS[node.height_channel])
+        panel << branch_picker(node, "quality", levels, "Layers", D::MaterialGraphNode::OCCLUSION_STEPS.key_for(node.occlusion_steps))
       when "transform_dir"
         ports.delete("space")
         current = node.inputs["space"]?.try(&.as_s?) || "tangent_to_world"

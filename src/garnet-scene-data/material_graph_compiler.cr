@@ -457,7 +457,7 @@ module Garnet::SceneData
         binding = next_binding
         order.sort.each do |nid|
           node = @doc.nodes[nid]
-          next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "texture_param")
+          next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "parallax_occlusion", "texture_param")
           # A connected sampler already owns its texture binding. The local
           # asset is only a fallback if that wire is disconnected.
           next if @tex_by_node.has_key?(nid) || has_edge?(nid, "texture")
@@ -478,6 +478,10 @@ module Garnet::SceneData
           spec = @doc.node_registry.node?(node.type) || next
           alu += spec.alu_cost
           tex += spec.texture_samples
+          if node.type == "parallax_occlusion"
+            tex += node.occlusion_steps
+            alu += node.occlusion_steps * 6
+          end
         end
         {alu, tex}
       end
@@ -487,7 +491,7 @@ module Garnet::SceneData
       private def canvas_supported?(order) : Bool
         unsupported = order.find do |id|
           node = @doc.nodes[id]
-          node.type.in?("normal_sample", "triplanar_sample", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
+          node.type.in?("normal_sample", "triplanar_sample", "parallax_occlusion", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
             "world_normal", "view_dir", "facing", "depth_fade", "fresnel") ||
             (node.type == "sprite_output" && has_edge?(id, "normal"))
         end
@@ -629,18 +633,26 @@ module Garnet::SceneData
 
       # Mesh programs share the standard five texture slots on every backend.
       # Keep color maps in sRGB slots and data maps in linear slots.
+      private def linear_sampler?(id, active)
+        types = {"normal_sample", "parallax_occlusion"}
+        return true if types.includes?(@doc.nodes[id].type)
+        @doc.edges.any? do |edge|
+          edge.from_node == id && edge.to_port == "texture" && active.includes?(edge.to_node) && types.includes?(@doc.nodes[edge.to_node].type)
+        end
+      end
+
       private def assign_samplers(active : Set(String)) : Nil
         color = [0, 6]
         linear = [4, 3, 5]
         @textures.map! do |tex|
           node = @tex_by_node.key_for(tex.name)
-          normal = @doc.nodes[node].type == "normal_sample" || @doc.edges.any? { |edge| edge.from_node == node && active.includes?(edge.to_node) && @doc.nodes[edge.to_node].type == "normal_sample" }
-          slot = normal ? linear.shift? : color.shift?
+          data = linear_sampler?(node, active)
+          slot = data ? linear.shift? : color.shift?
           if slot
             @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
             ReflectedTexture.new(tex.name, slot, tex.default_asset, tex.label, tex.group)
           else
-            @diagnostics << CompileDiagnostic.new("error", "No free #{normal ? "linear" : "color"} sampler for #{tex.name}", node_id: node, code: "texture_budget")
+            @diagnostics << CompileDiagnostic.new("error", "No free #{data ? "linear" : "color"} sampler for #{tex.name}", node_id: node, code: "texture_budget")
             tex
           end
         end
@@ -890,6 +902,8 @@ module Garnet::SceneData
           uv = uv_expr(node)
           lines << "float3 #{v}_raw = #{tex}.Sample(#{uv}).xyz;"
           lines << "float3 #{v}_normal = dot(input.worldTangent.xyz, input.worldTangent.xyz) > 1e-8 ? mappedNormalTangent(worldN, input.worldTangent, #{v}_raw, #{str}) : mappedNormal(worldN, ddx(worldPos), ddy(worldPos), ddx(#{uv}), ddy(#{uv}), #{v}_raw, #{str});"
+        when "parallax_occlusion"
+          emit_occlusion(node, v, lines)
         when "triplanar_sample"
           emit_triplanar(node, v, lines)
         else
@@ -907,6 +921,45 @@ module Garnet::SceneData
         lines << "float3 #{v}_w = pow(abs(#{nrm}), #{bl}); #{v}_w /= max(#{v}_w.x + #{v}_w.y + #{v}_w.z, 1e-5);"
         lines << "float4 #{v}_rgba = #{tex}.Sample((#{pos}).zy * #{sc}) * #{v}_w.x + #{tex}.Sample((#{pos}).xz * #{sc}) * #{v}_w.y + #{tex}.Sample((#{pos}).xy * #{sc}) * #{v}_w.z;"
         lines << "float3 #{v}_rgb = #{v}_rgba.rgb;"
+      end
+
+      # Use explicit gradients from the undisplaced UVs. Neighboring fragments
+      # may leave the march on different iterations, invalidating implicit LOD.
+      private def emit_occlusion(node, v, lines)
+        tex = texture_name_for(node)
+        flag = {"metallicRoughnessMap" => "x", "normalMap" => "y", "occlusionMap" => "z"}[tex]?
+        lines << "float2 #{v}_out = #{uv_expr(node)};"
+        lines << "float #{v}_hit_depth = 0.0;"
+        unless flag
+          @diagnostics << CompileDiagnostic.new("warning", "Choose a height map to displace UVs", node_id: node.id, code: "missing_height_map")
+          return
+        end
+        @helpers << "tangent_frame"
+        view = has_edge?(node.id, "view") ? inp_expr(node, "view", "Vec3") : "viewDir"
+        channel = MaterialGraphNode::HEIGHT_CHANNELS[node.height_channel]
+        steps = node.occlusion_steps
+        lines << "{"
+        lines << "    float3 eye = #{view};"
+        lines << "    eye *= rsqrt(max(dot(eye, eye), 1e-20));"
+        lines << "    float2 ray = float2(dot(eye, mgTangent), dot(eye, mgBitangent)) * (#{inp_expr(node, "depth", "Float")} / max(abs(dot(eye, worldN)), 0.15));"
+        lines << "    float flag = draw.mapFlags.#{flag};"
+        lines << "    float2 startUV = orientedUV(#{v}_out, flag);"
+        lines << "    float2 gradX = ddx(startUV), gradY = ddy(startUV);"
+        lines << "    if (flag != 0.0) {"
+        lines << "        float previous = 1.0 - #{tex}.SampleGrad(startUV, gradX, gradY).#{channel};"
+        lines << "        for (int layer = 1; layer <= #{steps} && previous > 0.0; ++layer) {"
+        lines << "            float t = float(layer) / #{steps}.0;"
+        lines << "            float2 probe = orientedUV(#{v}_out - ray * t, flag);"
+        lines << "            float gap = 1.0 - #{tex}.SampleGrad(probe, gradX, gradY).#{channel} - t;"
+        lines << "            if (gap <= 0.0) {"
+        lines << "                #{v}_hit_depth = (float(layer - 1) + previous / (previous - gap)) / #{steps}.0;"
+        lines << "                break;"
+        lines << "            }"
+        lines << "            previous = gap;"
+        lines << "        }"
+        lines << "        #{v}_out -= ray * #{v}_hit_depth;"
+        lines << "    }"
+        lines << "}"
       end
 
       private def emit_uv_transform_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
