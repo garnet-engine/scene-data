@@ -410,7 +410,7 @@ class Garnet::Editor::Workspace
                  doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
                  functions = material_functions(doc)
                  alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference, functions: functions).stats.alu_estimate
-                 D::MaterialGraphPreview.preview_material(doc, functions: functions)
+                 D::MaterialGraphPreview.preview_material(doc, functions: functions, textures: D::MaterialGraphPreview::TextureCache.new(session.registry.material_textures))
                when D::ShaderDocument::KIND
                  raise ArgumentError.new("Slang previews require the editor GPU viewport")
                else

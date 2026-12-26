@@ -434,6 +434,80 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "samples wired textures at the receiving UV, including individual channels and padded sRGB rows" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_param","id":"map","inputs":{"texture":{"asset":"atlas"}}},
+        {"op":"add_node","type":"texture_sample","id":"image","inputs":{"texture":"unused"}},
+        {"op":"connect","from":["map","texture"],"to":["image","texture"]},
+        {"op":"add_node","type":"uv_tiling_offset","id":"shift","inputs":{"offset":[-0.5,0]}},
+        {"op":"connect","from":["shift","out"],"to":["image","uv"]},
+        {"op":"connect","from":["image","g"],"to":["out","roughness"]}
+      ]
+      JSON
+    loaded = [] of String
+    image = G::Image.new(2, 2, Bytes[10, 20, 30, 0, 40, 50, 60, 128, 0, 0, 0, 0,
+      70, 80, 90, 255, 100, 110, 120, 255, 0, 0, 0, 0], row_stride: 12)
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) {
+      loaded << id
+      G::Texture.new(image) if id == "atlas"
+    })
+    render = ->(port : String) { SD::MaterialGraphPreview.render_node(doc, "image", size: 2, port: port, textures: textures).bytes }
+    render.call("rgba").should eq(Bytes[40, 50, 60, 255, 10, 20, 30, 255, 100, 110, 120, 255, 70, 80, 90, 255])
+    render.call("g")[0, 3].should eq(Bytes[50, 50, 50])
+    render.call("a")[0, 3].should eq(Bytes[188, 188, 188])
+    SD::MaterialGraphPreview.render_node(doc, "image", size: 2, port: "rgba", channel: 2, textures: textures).bytes[0].should eq(60)
+    material = SD::MaterialGraphPreview.preview_material(doc, textures: textures)
+    expected = [20, 50, 80, 110].sum { |x| Garnet::Color.srgb_to_linear(x / 255.0) } / 4
+    material.physical.should_not(be_nil).roughness.should be_close(expected, 0.0001)
+    loaded.should eq(["atlas"])
+  end
+
+  it "previews triplanar projections and decodes normal maps as linear data" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"triplanar_sample","id":"rock","inputs":{"texture":"tile"}},
+        {"op":"add_node","type":"vec3","id":"axis","inputs":{"value":[1,0,0]}},
+        {"op":"add_node","type":"normal_sample","id":"bump","inputs":{"texture":"tile","strength":1}}
+      ]
+      JSON
+    image = G::Image.new(2, 1, Bytes[255, 128, 255, 255, 0, 128, 255, 255])
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) { G::Texture.new(image) if id == "tile" })
+    render = ->(id : String) { SD::MaterialGraphPreview.render_node(graph, id, size: 2, textures: textures).bytes }
+    render.call("rock")[0].should eq(255)
+    graph.apply_json([JSON.parse(%({"op":"connect","from":["axis","value"],"to":["rock","normal"]}))])
+    render.call("rock")[0].should eq(188)
+    normal = render.call("bump")
+    normal[0].should eq(normal[2])
+    normal[1].should be > 0
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"bump","port":"strength","value":0}))])
+    render.call("bump")[0, 3].should eq(Bytes[0, 0, 255])
+  end
+
+  it "follows exposed texture defaults through function extraction and caches missing assets" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"texture_sample","id":"foam","inputs":{"texture":"unused"}},
+        {"op":"expose_parameter","node":"foam","port":"texture","name":"overlay","default":"foam.png"},
+        {"op":"connect","from":["foam","rgb"],"to":["out","base_color"]}
+      ]
+      JSON
+    loaded = [] of String
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) {
+      loaded << id
+      G::Texture.new(G::Image.new(1, 1, Bytes[128, 0, 0, 255], color_space: G::ColorSpace::Linear)) if id == "foam.png"
+    })
+    SD::MaterialGraphPreview.render_node(graph, "foam", size: 1, textures: textures).bytes.should eq(Bytes[188, 0, 0, 255])
+    graph.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["foam"],"path":"sample"}))])
+    functions = {"sample" => SD::MaterialFunctionDocument.new(graph.collapsed_functions["sample"])}
+    SD::MaterialGraphPreview.preview_material(graph, functions: functions, textures: textures).tint.red.should be_close(0.502, 0.001)
+    2.times { textures.fetch("missing").should be_nil }
+    loaded.should eq(["foam.png", "missing"])
+  end
+
   it "emits a canvas entry for sprite and post graphs and warns when a graph needs mesh inputs" do
     %w[sprite post].each do |domain|
       doc = SD::MaterialGraphDocument.blank(domain)

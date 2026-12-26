@@ -691,6 +691,63 @@ describe "Materials & Shaders Workbench Mode" do
     boxes.each_combination(2) { |pair| fail "overlapping nodes" if pair[0].intersects?(pair[1]) }
   end
 
+  it "picks and clears a texture through Assets with undo and cancellation" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      path = File.join(root, "assets", "grain.png")
+      image = Garnet::Graphics::Image.new(1, 1, Bytes[123, 45, 67, 255])
+      File.write(path, Garnet::SceneData::MaterialAssets.encode_png(image))
+      File.write(path + Garnet::Content::AssetDatabase::SIDECAR,
+        {guid: UUID.random.to_s, kind: "texture", id: "grain", settings: {} of String => String}.to_json)
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id} in #{editor.mode} on #{mode.open_reference}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        click.call("materials-palette-toggle")
+        mode.palette_query = "Sample Texture 2D"
+        click.call("materials-add-node:texture_sample")
+        id = (mode.graph_editor || fail "Missing graph").selection.nodes.first
+        graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        revision = graph.revision
+        click.call("materials-texture:#{id}")
+        editor.mode.should eq("assets")
+        mode.context.asset_picker.pending.try(&.kinds).should eq(["texture"])
+        mode.context.cancel_asset_pick
+        frame.call
+        mode.open_reference.should eq("matgraph.moss")
+        mode.selected_node_id.should eq(id)
+        graph.revision.should eq(revision)
+        click.call("materials-texture:#{id}")
+        mode.context.choose_asset("grain").should be_true
+        frame.call
+        editor.mode.should eq("materials")
+        graph.nodes[id].inputs["texture"].as_s.should eq("grain")
+        click.call("materials-clear-texture:#{id}")
+        graph.nodes[id].inputs["texture"].as_s.should eq("")
+        mode.history(true)
+        graph.nodes[id].inputs["texture"].as_s.should eq("grain")
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "compares live bases, isolates overrides and makes instances independent without baking defaults" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

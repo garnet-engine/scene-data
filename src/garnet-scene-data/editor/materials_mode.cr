@@ -175,7 +175,6 @@ module Garnet::Editor
     end
 
     def activated : Nil
-      ensure_default_open
       invalidate
       refresh
     end
@@ -285,6 +284,7 @@ module Garnet::Editor
         @open_reference = nil
         @open_kind = nil
       end
+      sync_texture_cache
       signature = compute_signature(file)
       unless signature == @seen
         @seen = signature
@@ -819,6 +819,21 @@ module Garnet::Editor
         source = open_ids.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)
         {id, source}
       end
+    end
+
+    @preview_textures : D::MaterialGraphPreview::TextureCache?
+    @texture_stamp : UInt64?
+
+    private def sync_texture_cache
+      session = context.session || return
+      stamp = {session.database.object_id, session.database.revision, session.registry.object_id}.hash
+      return if stamp == @texture_stamp
+      @texture_stamp = stamp
+      @preview_textures = D::MaterialGraphPreview::TextureCache.new(session.registry.material_textures)
+      @node_preview_cache.clear
+      @output_stamp = nil
+      @output_preview = nil if @output_preview.try(&.image)
+      invalidate
     end
 
     private def compute_signature(file : EditableFile?) : UInt64

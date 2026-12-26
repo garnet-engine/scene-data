@@ -362,9 +362,9 @@ module Garnet::Editor
         show_output_preview(session, preview)
       else
         sync_preview_functions(doc)
-        show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions))
+        show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions, textures: @preview_textures))
       end
-      @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
+      @material_key = {file.reference, doc.revision, @preview_function_stamp, @texture_stamp, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
 
       ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
@@ -528,7 +528,7 @@ module Garnet::Editor
       viewport = UIGraph::Rect.new(editor.origin_x, editor.origin_y, editor.viewport_width / editor.zoom, editor.viewport_height / editor.zoom)
       return unless viewport.intersects?(box.rect)
       @node_preview_cache[node_id] ||= begin
-        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24, functions: @preview_functions)
+        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24, functions: @preview_functions, textures: @preview_textures)
         D::MaterialGraphPreview.node_drawing(img, 148_f32, NODE_PREVIEW_H.to_f32)
       end
     end
@@ -828,6 +828,7 @@ module Garnet::Editor
         if doc.edges.any? { |edge| edge.to_node == nid && edge.to_port == port }
           panel << make_label("Driven by connection", muted: true)
         else
+          texture_actions(panel, doc, nid, val) if port == "texture"
           panel << value_editor(val, port, "materials-input:#{nid}:#{port}") do |value|
             apply_graph_ops([JSON.parse({op: "set_input", node: nid, port: port, value: value}.to_json)], "Set #{nid}.#{port}")
           end
@@ -927,12 +928,34 @@ module Garnet::Editor
       row
     end
 
+    private def texture_actions(panel, doc, nid, val)
+      row = make_row(wrap: true)
+      revision = doc.revision
+      assign = ->(id : String) do
+        if current_editable.try(&.asset_document.same?(doc)) && doc.revision == revision
+          op = JSON.parse({op: "set_input", node: nid, port: "texture", value: id}.to_json)
+          apply_graph_ops([op], "Set #{nid} texture")
+        else
+          context.log("The graph changed. Choose the texture again.")
+        end
+      end
+      if context.asset_picker.provider
+        row << make_small_button("Choose texture…", test_id: "materials-texture:#{nid}") do
+          context.pick_asset("Material texture", kinds: ["texture"], &assign)
+        end
+      end
+      unless val.as_s? == ""
+        row << make_small_button("Clear", test_id: "materials-clear-texture:#{nid}") { assign.call("") }
+      end
+      panel << row
+    end
+
     private def add_input_label(panel, doc, node, spec, port, param, val) : Nil
       row = make_row(wrap: true)
       row << make_label("#{port}: #{val.to_json}", size: 11_f32)
       if param
         row << make_label("Default for #{param.name}", size: 11_f32, muted: true)
-      elsif doc.is_a?(D::MaterialGraphDocument) && spec.try(&.input?(port))
+      elsif doc.is_a?(D::MaterialGraphDocument) && (spec.try(&.input?(port)) || node.type == "texture_param")
         row << make_small_button("Expose", test_id: "materials-expose:#{node.id}:#{port}") do
           apply_graph_ops([JSON::Any.new({
             "op"   => JSON::Any.new("expose_parameter"),
