@@ -91,7 +91,7 @@ module Garnet::Editor
       if !result.ok?
         preview.status = result.diagnostics.first.message
       elsif !@compiler_home
-        preview.image = D::MaterialGraphPreview.render_node(doc, target[0], port: target[1], size: 96, functions: @preview_functions, channel: @preview_channel)
+        preview.image = D::MaterialGraphPreview.render_node(doc, target[0], port: target[1], size: 96, functions: @preview_functions, channel: @preview_channel, textures: @preview_textures)
         preview.status = "Software approximation · shader tool unavailable"
       end
     end

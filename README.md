@@ -536,12 +536,28 @@ For example, select **RGBA** on a texture sample and switch between
 **R**, **G**, **B** and **A** to check packed maps. Use the sample node
 for this, since the texture parameter itself only identifies an asset.
 
+On a sample or **Texture Parameter** node, click **Choose texture** to
+browse project images in Assets. Selecting one returns to the graph.
+**Clear** removes the local image. Undo restores it. If the texture input is
+wired, edit the source node instead. A single Texture Parameter can supply
+several samples, each with its own UVs.
+
 With the shader tool installed, the editor compiles the chosen output and
 its dependencies into a temporary unlit mesh preview. You can inspect a
-disconnected branch even while another branch has an error. Without the
-tool, the preview is a flat software approximation with placeholder textures.
-The final graph still drives diagnostics, generated source, instances and
-**Bake for game**. Previewing adds no edits to undo.
+disconnected branch even while another branch has an error. The final graph
+still drives diagnostics, generated source, instances and **Bake for game**.
+Previewing adds no edits to undo.
+
+Without the tool, the pinned preview uses the same flat software evaluator
+as the graph thumbnails. It samples project textures with repeating UVs
+and bilinear filtering. The editor caches up to 32 decoded previews with a
+maximum edge of 256 pixels. Color maps respect the image color space.
+Normal maps use linear data. Normal and triplanar nodes assume a flat XY
+surface facing +Z unless the graph supplies projection inputs. Missing or
+GPU-only images show a checkerboard or flat normal. Scene color is a
+placeholder. The software mesh preview and MCP graph preview use the
+graph's center sample as a representative material. Use the compiled
+viewport to check the full surface on actual geometry.
 
 ### Organizing a graph or function
 

@@ -1,5 +1,6 @@
 require "garnet-graphics"
 require "./material_graph"
+require "./material_preview_textures"
 
 module Garnet::SceneData
   # Per-node 2D CPU preview renderer and graph-to-material preview evaluator.
@@ -17,9 +18,10 @@ module Garnet::SceneData
     # when previewing the standalone function.
     def self.render_node(doc : MaterialGraphDocument | MaterialFunctionDocument, node_id : String, *,
                          size : Int32 = DEFAULT_SIZE, port : String? = nil, time : Float64 = 0.0,
-                         functions : Functions = Functions.new, channel : Int32? = nil) : G::Image
+                         functions : Functions = Functions.new, channel : Int32? = nil,
+                         textures : TextureCache? = nil) : G::Image
       raise ArgumentError.new("Invalid channel") if channel && !channel.in?(0..3)
-      render_with(Evaluator.new(doc, time, functions), node_id, size, port, channel)
+      render_with(Evaluator.new(doc, time, functions, textures), node_id, size, port, channel)
     end
 
     # Builds a `Graphics::Drawing` suitable for `UIGraph::GraphEditor#node_preview`.
@@ -30,8 +32,9 @@ module Garnet::SceneData
 
     # Evaluates the domain output node of *doc* at the center UV `(0.5, 0.5)` to
     # produce a representative `Graphics::Material3D` for live 3D previews.
-    def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0, functions : Functions = Functions.new) : G::Material3D
-      evaluator = Evaluator.new(doc, time, functions)
+    def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0, functions : Functions = Functions.new,
+                              textures : TextureCache? = nil) : G::Material3D
+      evaluator = Evaluator.new(doc, time, functions, textures)
       out_node = doc.nodes.values.find(&.type.ends_with?("_output"))
       return G::Material3D.new unless out_node
       color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
@@ -52,11 +55,11 @@ module Garnet::SceneData
 
     private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?, channel : Int32?) : G::Image
       pixels = Bytes.new(size * size * 4)
-      inv = size > 1 ? 1.0 / (size - 1) : 1.0
+      inv = 1.0 / size
       size.times do |y|
-        v = y * inv
+        v = (y + 0.5) * inv
         size.times do |x|
-          u = x * inv
+          u = (x + 0.5) * inv
           s = evaluator.eval_node(node_id, port, u, v, 0)
           s = Sample.new(s[channel]) if channel
           off = (y * size + x) * 4
@@ -83,16 +86,22 @@ module Garnet::SceneData
       @registry : MaterialGraphNodes::Registry
       @samples = {} of Tuple(String, String?) => Sample
       @uv : Tuple(Float64, Float64)?
+      @texture_defaults = {} of Tuple(String, String) => JSON::Any
+      @node_textures = {} of String => TextureSample?
       @calls = {} of String => Evaluator
       @inputs = {} of String => Tuple(String, JSON::Any)
       getter outputs = {} of String => String
 
-      def initialize(doc : MaterialGraphDocument | MaterialFunctionDocument, @time : Float64, @functions : Functions,
+      def initialize(doc : MaterialGraphDocument | MaterialFunctionDocument, @time : Float64, @functions : Functions, @textures : TextureCache?,
                      @caller : Evaluator? = nil, @call : MaterialGraphNode? = nil)
         @nodes = doc.nodes
         @registry = doc.node_registry
         doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
-        if doc.is_a?(MaterialFunctionDocument)
+        if doc.is_a?(MaterialGraphDocument)
+          doc.parameters.each do |param|
+            @texture_defaults[{param.node, param.port}] = param.default if param.data_type == "Texture2D"
+          end
+        else
           doc.nodes.each_value do |node|
             name = node.inputs["name"]?.try(&.as_s?) || node.id
             case node.type
@@ -148,7 +157,7 @@ module Garnet::SceneData
         when "color"
           sample = json_to_sample(node.inputs["value"]?, [1.0, 1.0, 1.0, 1.0])
           port == "a" ? vec(sample[3]) : sample
-        when "texture_param" then checker_sample(u, v, 4.0, 4.0)
+        when "texture_param" then texture_for(node).try(&.sample(u, v)) || checker_sample(u, v, 4.0, 4.0)
         else                      eval_fn_node(node, port, u, v, depth)
         end
       end
@@ -176,7 +185,7 @@ module Garnet::SceneData
         end
         fn = @functions[node.inputs["function"]?.try(&.as_s?) || ""]? || return
         return if visiting?(fn)
-        @calls[node.id] = Evaluator.new(fn, @time, @functions, self, node)
+        @calls[node.id] = Evaluator.new(fn, @time, @functions, @textures, self, node)
       end
 
       protected def visiting?(fn : MaterialFunctionDocument) : Bool
@@ -319,37 +328,108 @@ module Garnet::SceneData
         end
       end
 
+      private def texture_for(node) : TextureSample?
+        textures = @textures || return
+        @node_textures.fetch(node.id) do
+          raw = texture_source(node, "texture", 0)
+          asset = raw.try(&.as_s?) || raw.try(&.as_h?).try(&.["asset"]?).try(&.as_s?)
+          @node_textures[node.id] = asset ? textures.fetch(asset, normal: node.type == "normal_sample") : nil
+        end
+      end
+
+      # Texture wires pass a resource, not the color sampled at the caller's UV.
+      # Follow them before evaluating the UVs at the receiving sample node.
+      protected def texture_source(node, port, depth) : JSON::Any?
+        return if depth > MAX_DEPTH
+        if edge = @edge_by_to[{node.id, port}]?
+          source = @nodes[edge.from_node]? || return
+          if source.type == "function_input" && (binding = @inputs[source.id]?)
+            if (caller = @caller) && (call = @call)
+              return caller.texture_source(call, binding[0], depth + 1) || binding[1]
+            end
+            return binding[1]
+          end
+          return texture_source(source, "texture", depth + 1)
+        end
+        @texture_defaults[{node.id, port}]? || node.inputs[port]?
+      end
+
       private def eval_uv_input(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
         @edge_by_to.has_key?({node.id, "uv"}) ? eval_input(node, "uv", u, v, depth) : Sample[u, v, 0.0, 1.0]
       end
 
       private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_uv_node(node, u, v, depth) || eval_scene_node(node, port, u, v, depth)
+        eval_uv_node(node, port, u, v, depth) || eval_scene_node(node, port, u, v, depth)
       end
 
-      private def eval_uv_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
         case node.type
-        when "uv_coords", "screen_uv", "uv_parallax", "panner"
+        when "uv_coords", "screen_uv", "uv_parallax"
           Sample[u, v, 0.0, 1.0]
+        when "panner"
+          uv = eval_uv_input(node, u, v, depth)
+          speed = eval_input(node, "speed", u, v, depth)
+          t = @edge_by_to.has_key?({node.id, "time"}) ? eval_input(node, "time", u, v, depth)[0] : @time
+          Sample[uv[0] + speed[0] * t, uv[1] + speed[1] * t, 0.0, 1.0]
         when "uv_tiling_offset"
           uv = eval_uv_input(node, u, v, depth)
           t = eval_input(node, "tiling", u, v, depth)
           o = eval_input(node, "offset", u, v, depth)
           nu, nv = uv[0] * t[0] + o[0], uv[1] * t[1] + o[1]
-          Sample[nu - nu.floor, nv - nv.floor, 0.0, 1.0]
+          Sample[nu, nv, 0.0, 1.0]
         when "uv_rotate"
           uv = eval_uv_input(node, u, v, depth)
           ang = eval_input(node, "angle", u, v, depth)[0]
           cen = eval_input(node, "center", u, v, depth)
           dx, dy = uv[0] - cen[0], uv[1] - cen[1]
           ca, sa = ::Math.cos(ang), ::Math.sin(ang)
-          Sample[(dx * ca - dy * sa + cen[0]).clamp(0.0, 1.0), (dx * sa + dy * ca + cen[1]).clamp(0.0, 1.0), 0.0, 1.0]
-        when "texture_sample", "triplanar_sample", "scene_color"
+          Sample[dx * ca - dy * sa + cen[0], dx * sa + dy * ca + cen[1], 0.0, 1.0]
+        else
+          eval_texture(node, port, u, v, depth)
+        end
+      end
+
+      private def eval_texture(node, port, u, v, depth) : Sample?
+        case node.type
+        when "texture_sample"
+          uv = eval_uv_input(node, u, v, depth)
+          color = texture_for(node).try(&.sample(uv[0], uv[1])) || checker_sample(uv[0], uv[1], 6.0, 6.0)
+          channel = {"r", "g", "b", "a"}.index(port)
+          channel ? vec(color[channel]) : color
+        when "scene_color"
           uv = eval_uv_input(node, u, v, depth)
           checker_sample(uv[0], uv[1], 6.0, 6.0)
+        when "triplanar_sample"
+          tex = texture_for(node) || return checker_sample(u, v, 6.0, 6.0)
+          triplanar(node, tex, u, v, depth)
         when "normal_sample"
-          Sample[0.5, 0.5, 1.0, 1.0]
+          tex = texture_for(node) || return Sample[0.0, 0.0, 1.0, 1.0]
+          uv = eval_uv_input(node, u, v, depth)
+          normal_sample(tex.sample(uv[0], uv[1]), eval_input(node, "strength", u, v, depth)[0])
         end
+      end
+
+      # A flat XY patch with a +Z tangent frame stands in for the live mesh.
+      private def normal_sample(raw, strength)
+        x = (raw[0] * 2 - 1) * strength
+        y = (raw[1] * 2 - 1) * strength
+        z = raw[2] * 2 - 1
+        length = ::Math.sqrt(x*x + y*y + z*z)
+        return Sample[0.0, 0.0, 1.0, 1.0] if length < 1e-6
+        Sample[x / length, y / length, z / length, 1.0]
+      end
+
+      private def triplanar(node, tex, u, v, depth)
+        pos = @edge_by_to.has_key?({node.id, "pos"}) ? eval_input(node, "pos", u, v, depth) : Sample[u, v, 0.5, 1.0]
+        normal = @edge_by_to.has_key?({node.id, "normal"}) ? eval_input(node, "normal", u, v, depth) : Sample[0.0, 0.0, 1.0, 1.0]
+        scale = eval_input(node, "scale", u, v, depth)[0]
+        blend = eval_input(node, "blend", u, v, depth)[0]
+        weights = StaticArray(Float64, 3).new { |i| normal[i].abs ** blend }
+        total = {weights.sum, 1e-5}.max
+        x = tex.sample(pos[2] * scale, pos[1] * scale)
+        y = tex.sample(pos[0] * scale, pos[2] * scale)
+        z = tex.sample(pos[0] * scale, pos[1] * scale)
+        Sample.new { |i| (x[i] * weights[0] + y[i] * weights[1] + z[i] * weights[2]) / total }
       end
 
       private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
