@@ -793,7 +793,12 @@ module Garnet::SceneData
           lines << "float4 #{v}_src = #{inp_expr(node, "in", "Vec4")};"
           lines << "float #{v}_x = #{v}_src.x; float #{v}_y = #{v}_src.y; float #{v}_z = #{v}_src.z; float #{v}_w = #{v}_src.w;"
         when "swizzle"
-          mask = sanitize_swizzle(node.inputs["mask"]?.try(&.as_s?) || "xyzw")
+          value = node.inputs["mask"]?
+          mask = MaterialGraphNodes.swizzle_mask(value)
+          if value && !value.as_s?.try(&.matches?(/\A[xyzwrgba]{1,4}\z/i))
+            @diagnostics << CompileDiagnostic.new("warning", "Use 1–4 channels from XYZW or RGBA. Using #{mask}.",
+              node_id: node.id, code: "invalid_swizzle")
+          end
           lines << "float4 #{v}_out = (#{inp_expr(node, "in", "Vec4")}).#{mask};"
         else
           return false
@@ -1120,15 +1125,6 @@ module Garnet::SceneData
             io << (char.ascii_alphanumeric? || char == '_' ? char : '_')
           end
         end
-      end
-
-      private def sanitize_swizzle(mask : String) : String
-        clean = mask.downcase.each_char.select(&.in?('x', 'y', 'z', 'w', 'r', 'g', 'b', 'a')).to_a
-        return "xyzw" if clean.empty?
-        while clean.size < 4
-          clean << clean.last
-        end
-        clean.first(4).join
       end
 
       private def camel_id(name : String) : String

@@ -675,6 +675,17 @@ describe "Materials & Shaders Workbench Mode" do
         document.nodes[quality].branch_port.should eq("low")
         click.call("materials-branch:#{quality}:high")
         document.nodes[quality].branch_port.should eq("high")
+
+        mode.palette_query = "swizzle"
+        click.call("materials-add-node:swizzle")
+        pack = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first
+        click.call("materials-swizzle:#{pack}:0:z")
+        click.call("materials-swizzle:#{pack}:3:x")
+        document.nodes[pack].inputs["mask"].as_s.should eq("zyzx")
+        mode.history(true)
+        document.nodes[pack].inputs["mask"].as_s.should eq("zyzw")
+        mode.history(false)
+        document.nodes[pack].inputs["mask"].as_s.should eq("zyzx")
       ensure
         router.close
         editor.close

@@ -794,9 +794,34 @@ module Garnet::Editor
       row
     end
 
+    private def swizzle_picker(panel, node) : Nil
+      mask = D::MaterialGraphNodes.swizzle_mask(node.inputs["mask"]?)
+      panel << make_label("Output  ←  Source channel", size: 11_f32, muted: true)
+      mask.each_char_with_index do |source, index|
+        output = "RGBA"[index]
+        row = make_row
+        row << make_label("#{output} / #{"XYZW"[index]}", size: 11_f32)
+        "xyzw".each_char_with_index do |channel, input|
+          name = "RGBA"[input]
+          row << make_small_button("#{name} / #{"XYZW"[input]}", marked: channel == source,
+            accessible_name: "Output #{output} from #{name}", test_id: "materials-swizzle:#{node.id}:#{index}:#{channel}") do
+            unless channel == source
+              channels = mask.chars
+              channels[index] = channel
+              op = JSON.parse({op: "set_input", node: node.id, port: "mask", value: channels.join}.to_json)
+              apply_graph_ops([op], "Set #{node.id} output #{output} from #{name}")
+            end
+          end
+        end
+        panel << row
+      end
+    end
+
     private def inspector_ports(panel, doc, node, spec)
       ports = editable_ports(doc, node, spec)
       case node.type
+      when "swizzle"
+        swizzle_picker(panel, node)
       when "static_switch"
         ports.delete("default")
         panel << branch_picker(node, "default", [{"Off", "false_val", false}, {"On", "true_val", true}])
@@ -1260,11 +1285,11 @@ module Garnet::Editor
       gui.add(make_small_button(text, test_id: test_id) { block.call })
     end
 
-    private def make_small_button(text : String, *, marked : Bool = false, test_id : String? = nil, &block : ->) : Entity
+    private def make_small_button(text : String, *, marked : Bool = false, test_id : String? = nil, accessible_name : String? = nil, &block : ->) : Entity
       entity = U::Widgets.button(U::Label.new(text, context.font, 11_f32, FOREGROUND),
         U::Style.new(layout: L::Style.new(height: L::Length.points(21_f32), padding: 3_f32, shrink: 0_f32),
           clip: true, rounded_clip: false))
-      entity << U::Semantics.new(:button, text, test_id: test_id)
+      entity << U::Semantics.new(:button, accessible_name || text, test_id: test_id)
       entity << U::BoxStyle.new(fill: marked ? Garnet::Color.srgb(0.38_f32, 0.28_f32, 0.21_f32) : CARD_BG,
         radius: 4_f32, border: U::Border.new(1_f32, marked ? Garnet::Color.srgb(0.91_f32, 0.65_f32, 0.44_f32) : :border))
       entity << U::Current.new if marked

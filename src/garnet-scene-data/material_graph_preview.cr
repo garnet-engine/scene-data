@@ -80,7 +80,9 @@ module Garnet::SceneData
     # CPU subgraph evaluator at a single `(u, v)` coordinate.
     private class Evaluator
       MAX_DEPTH = 32
-      @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
+      private record Wire, from_node : String, from_port : String, cast : Symbol
+      @edge_by_to = {} of Tuple(String, String) => Wire
+      @swizzles = {} of String => StaticArray(Int32, 4)
 
       @nodes : Hash(String, MaterialGraphNode)
       @registry : MaterialGraphNodes::Registry
@@ -96,7 +98,9 @@ module Garnet::SceneData
                      @caller : Evaluator? = nil, @call : MaterialGraphNode? = nil)
         @nodes = doc.nodes
         @registry = doc.node_registry
-        doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
+        doc.edges.each do |edge|
+          @edge_by_to[{edge.to_node, edge.to_port}] = Wire.new(edge.from_node, edge.from_port, wire_cast(edge))
+        end
         if doc.is_a?(MaterialGraphDocument)
           doc.parameters.each do |param|
             @texture_defaults[{param.node, param.port}] = param.default if param.data_type == "Texture2D"
@@ -139,12 +143,38 @@ module Garnet::SceneData
           eval_output(node, u, v, depth)
       end
 
+      # Resolve conversions once per wire. A Float copied to a Vec4
+      # fills W, while a Float copied to a Color gets opaque alpha.
+      private def wire_cast(edge) : Symbol
+        src = @nodes[edge.from_node]? || return :none
+        dst = @nodes[edge.to_node]? || return :none
+        from = @registry.node?(src.type).try(&.output?(edge.from_port)).try(&.data_type)
+        to = @registry.node?(dst.type).try(&.input?(edge.to_port)).try(&.data_type)
+        return :none if from == to || {from, to}.includes?("any")
+        return :bool if to == "Bool"
+        return :scalar if to == "Float"
+        return :splat if from == "Float" && to == "Vec4"
+        return :scalar if from == "Float"
+        return :xy if {from, to}.includes?("Vec2")
+        return :xyz if {from, to}.includes?("Vec3")
+        :none
+      end
+
       def eval_input(node : MaterialGraphNode, port : String, u : Float64, v : Float64, depth : Int32, fallback : JSON::Any? = nil) : Sample
         if edge = @edge_by_to[{node.id, port}]?
-          return eval_node(edge.from_node, edge.from_port, u, v, depth + 1)
+          s = eval_node(edge.from_node, edge.from_port, u, v, depth + 1)
+          return case edge.cast
+          when :bool   then vec(s[0] > 0.5 ? 1.0 : 0.0)
+          when :scalar then vec(s[0])
+          when :splat  then Sample.new(s[0])
+          when :xy     then Sample[s[0], s[1], 0.0, 1.0]
+          when :xyz    then Sample[s[0], s[1], s[2], 1.0]
+          else              s
+          end
         end
         spec = @registry.node?(node.type)
         raw = node.inputs[port]? || fallback || spec.try(&.defaults[port]?)
+        return Sample.new(1.0) if !raw && spec.try(&.input?(port)).try(&.data_type) == "Color"
         json_to_sample(raw)
       end
 
@@ -204,7 +234,7 @@ module Garnet::SceneData
         when "add" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs + rhs }
         when "sub" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs - rhs }
         when "mul" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs * rhs }
-        when "div" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs / (rhs.abs < 1e-6 ? 1e-6 : rhs) }
+        when "div" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs / {rhs, 1e-6}.max }
         when "pow" then binary(node, "base", "exp", u, v, depth) { |lhs, rhs| {lhs, 0.0}.max ** rhs }
         else            eval_binary_math_ext(node, u, v, depth)
         end
@@ -214,11 +244,11 @@ module Garnet::SceneData
         case node.type
         when "min" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.min }
         when "max" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.max }
-        when "mod" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| rhs.abs < 1e-6 ? 0.0 : lhs % rhs }
+        when "mod" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs.remainder({rhs, 1e-6}.max) }
         when "atan2"
           y_val = eval_input(node, "y", u, v, depth)[0]
           x_val = eval_input(node, "x", u, v, depth)[0]
-          vec(::Math.atan2(y_val, x_val) / (2.0 * ::Math::PI) + 0.5)
+          vec(::Math.atan2(y_val, x_val))
         end
       end
 
@@ -240,7 +270,7 @@ module Garnet::SceneData
         when "tan"       then unary(node, "x", u, v, depth) { |val| ::Math.tan(val) }
         when "saturate"  then unary(node, "x", u, v, depth, &.clamp(0.0, 1.0))
         when "one_minus" then unary(node, "x", u, v, depth) { |val| 1.0 - val }
-        when "exp"       then unary(node, "x", u, v, depth) { |val| ::Math.exp(val.clamp(-10.0, 10.0)) }
+        when "exp"       then unary(node, "x", u, v, depth) { |val| ::Math.exp(val) }
         when "log"       then unary(node, "x", u, v, depth) { |val| ::Math.log({val, 1e-6}.max) }
         end
       end
@@ -273,7 +303,7 @@ module Garnet::SceneData
           i1 = eval_input(node, "in_max", u, v, depth)[0]
           o0 = eval_input(node, "out_min", u, v, depth)[0]
           o1 = eval_input(node, "out_max", u, v, depth)[0]
-          t = (val - i0) / {(i1 - i0).abs, 1e-6}.max
+          t = (val - i0) / {i1 - i0, 1e-6}.max
           vec(o0 + (o1 - o0) * t)
         end
       end
@@ -296,7 +326,12 @@ module Garnet::SceneData
           idx = {"x" => 0, "y" => 1, "z" => 2, "w" => 3}[port || "x"]? || 0
           vec(s[idx])
         when "swizzle"
-          eval_input(node, "in", u, v, depth)
+          source = eval_input(node, "in", u, v, depth)
+          indices = @swizzles[node.id] ||= begin
+            mask = MaterialGraphNodes.swizzle_mask(node.inputs["mask"]?)
+            StaticArray(Int32, 4).new { |i| "xyzw".index!(mask[i]) }
+          end
+          Sample.new { |i| source[indices[i]] }
         end
       end
 
@@ -313,8 +348,8 @@ module Garnet::SceneData
         when "normalize", "transform_dir"
           a = eval_input(node, node.type == "normalize" ? "in" : "dir", u, v, depth)
           l = ::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
-          l = 1.0 if l < 1e-6
-          Sample[a[0] / l * 0.5 + 0.5, a[1] / l * 0.5 + 0.5, a[2] / l * 0.5 + 0.5, 1.0]
+          return vec(0.0) if l.zero?
+          Sample[a[0] / l, a[1] / l, a[2] / l, 1.0]
         when "length"
           a = eval_input(node, "in", u, v, depth)
           vec(::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
@@ -324,8 +359,24 @@ module Garnet::SceneData
           dx, dy, dz = a[0] - b[0], a[1] - b[1], a[2] - b[2]
           vec(::Math.sqrt(dx * dx + dy * dy + dz * dz))
         when "reflect", "refract"
-          eval_input(node, "i", u, v, depth)
+          incident = eval_input(node, "i", u, v, depth)
+          normal = eval_input(node, "n", u, v, depth)
+          eta = eval_input(node, "eta", u, v, depth)[0] if node.type == "refract"
+          ray_direction(incident, normal, eta)
         end
+      end
+
+      private def ray_direction(incident, normal, eta) : Sample
+        dot = incident[0] * normal[0] + incident[1] * normal[1] + incident[2] * normal[2]
+        if eta
+          k = 1.0 - eta * eta * (1.0 - dot * dot)
+          return vec(0.0) if k < 0.0 # total internal reflection
+          scale = eta * dot + ::Math.sqrt(k)
+        else
+          eta = 1.0
+          scale = 2.0 * dot
+        end
+        Sample.new { |i| i == 3 ? 1.0 : eta * incident[i] - scale * normal[i] }
       end
 
       private def texture_for(node) : TextureSample?
@@ -533,7 +584,7 @@ module Garnet::SceneData
           hsv = eval_input(node, "hsv", u, v, depth)
           hsv_to_rgb(hsv[0], hsv[1], hsv[2])
         when "rgb_to_hsv"
-          eval_input(node, "rgb", u, v, depth)
+          rgb_to_hsv(eval_input(node, "rgb", u, v, depth))
         when "layer_blend"
           m = eval_input(node, "mask", u, v, depth)[0]
           if port == "roughness"
@@ -556,12 +607,12 @@ module Garnet::SceneData
       private def binary(node : MaterialGraphNode, pa : String, pb : String, u : Float64, v : Float64, depth : Int32, & : Float64, Float64 -> Float64) : Sample
         a = eval_input(node, pa, u, v, depth)
         b = eval_input(node, pb, u, v, depth)
-        Sample.new { |i| yield a[i], b[i] }
+        vec(yield a[0], b[0])
       end
 
       private def unary(node : MaterialGraphNode, px : String, u : Float64, v : Float64, depth : Int32, & : Float64 -> Float64) : Sample
         x = eval_input(node, px, u, v, depth)
-        Sample.new { |i| yield x[i] }
+        vec(yield x[0])
       end
 
       private def vec(x : Float64) : Sample
@@ -631,7 +682,18 @@ module Garnet::SceneData
         Sample[c, c, c, 1.0]
       end
 
+      # Same channel ordering, tie handling and epsilon as mg_rgb_to_hsv.
+      private def rgb_to_hsv(c : Sample) : Sample
+        r, g, b = c[0], c[1], c[2]
+        high, low, red_offset, other_offset = g >= b ? {g, b, 0.0, -1.0 / 3.0} : {b, g, -1.0, 2.0 / 3.0}
+        value, other, offset = r >= high ? {r, high, red_offset} : {high, r, other_offset}
+        delta = value - {low, other}.min
+        hue = (offset + (other - low) / (6.0 * delta + 1e-6)).abs
+        Sample[hue, delta / (value + 1e-6), value, 1.0]
+      end
+
       private def hsv_to_rgb(h : Float64, s : Float64, v : Float64) : Sample
+        return vec(0.0) unless h.finite?
         hh = (h - h.floor) * 6.0
         sector = hh.floor.to_i % 6
         f = hh - hh.floor

@@ -242,16 +242,27 @@
         [
           {"op":"add_node","type":"color","id":"paint","inputs":{"value":[1,0,0,1]}},
           {"op":"add_node","type":"bool","id":"mask","inputs":{"value":false}},
+          {"op":"add_node","type":"swizzle","id":"reorder","inputs":{"mask":"Bgrw"}},
+          {"op":"connect","from":["paint","rgba"],"to":["reorder","in"]},
+          {"op":"add_node","type":"rgb_to_hsv","id":"encode","inputs":{"rgb":[1,0,0]}},
+          {"op":"add_node","type":"normalize","id":"down","inputs":{"in":[0,-3,0]}},
+          {"op":"add_node","type":"reflect","id":"bounce"},
+          {"op":"connect","from":["down","out"],"to":["bounce","i"]},
+          {"op":"add_node","type":"refract","id":"tir","inputs":{"i":[1,0,0],"eta":1.5}},
           {"op":"add_node","type":"function_call","id":"unfinished"}
         ]
         JSON
       targets = {
-        {"paint", "rgb", nil}  => [255, 0, 0],
-        {"paint", "a", nil}    => [255, 255, 255],
-        {"mask", "value", nil} => [0, 0, 0],
-        {"paint", "rgba", 0}   => [255, 255, 255],
-        {"paint", "rgba", 1}   => [0, 0, 0],
-        {"paint", "rgba", 3}   => [255, 255, 255],
+        {"reorder", "out", nil} => [0, 0, 255],
+        {"encode", "hsv", nil}  => [0, 255, 255],
+        {"bounce", "out", nil}  => [0, 255, 0],
+        {"tir", "out", nil}     => [0, 0, 0],
+        {"paint", "rgb", nil}   => [255, 0, 0],
+        {"paint", "a", nil}     => [255, 255, 255],
+        {"mask", "value", nil}  => [0, 0, 0],
+        {"paint", "rgba", 0}    => [255, 255, 255],
+        {"paint", "rgba", 1}    => [0, 0, 0],
+        {"paint", "rgba", 3}    => [255, 255, 255],
       }
       targets.each do |socket, expected|
         thumbnail = SD::MaterialGraphPreview.render_node(doc, socket[0], port: socket[1], size: 1, channel: socket[2])
