@@ -8,10 +8,36 @@ module Garnet::SceneData::MaterialGraphCompiler
     def expand(source : MaterialGraphDocument) : MaterialGraphDocument
       return source unless source.nodes.values.any?(&.type.==("function_call"))
       graph = MaterialGraphDocument.new(source.tree, source.node_registry)
+      bind_arguments(graph)
       graph.nodes.values.each do |node|
         inline(graph, node, [] of String) if node.type == "function_call"
       end
       graph
+    end
+
+    # Give each exposed argument one source in the compiler's private graph.
+    # Inlining can then fan it out, pass it through nested calls, or drive an
+    # output directly without baking the instance value into a literal.
+    private def bind_arguments(graph)
+      graph.parameters.each_with_index do |param, index|
+        call = graph.nodes[param.node]?
+        next unless call && call.type == "function_call"
+        type = param.data_type
+        node_type = type == "Texture2D" ? "texture_param" : type.downcase
+        unless type.in?("Float", "Vec2", "Vec3", "Vec4", "Bool", "Color", "Texture2D")
+          raise Error.new("Unsupported argument type #{type} for #{param.name}", path: call.id)
+        end
+        id = "mg_parameter_#{index}"
+        while graph.nodes.has_key?(id)
+          id += "_"
+        end
+        field = type == "Texture2D" ? "texture" : "value"
+        output = type == "Color" ? "rgba" : field
+        graph.nodes[id] = MaterialGraphNode.new(id, node_type, inputs: {field => param.default})
+        graph.parameters[index] = param.retarget(id, field)
+        next if graph.edges.any? { |edge| edge.to_node == call.id && edge.to_port == param.port }
+        graph.edges << MaterialGraphEdge.new(id, output, call.id, param.port)
+      end
     end
 
     private def inline(graph, call, stack : Array(String)) : Nil

@@ -452,7 +452,9 @@ module Garnet::SceneData
         order.sort.each do |nid|
           node = @doc.nodes[nid]
           next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "texture_param")
-          next if @tex_by_node.has_key?(nid)
+          # A connected sampler already owns its texture binding. The local
+          # asset is only a fallback if that wire is disconnected.
+          next if @tex_by_node.has_key?(nid) || has_edge?(nid, "texture")
           asset = extract_asset(node.inputs["texture"]?)
           next if asset.empty?
           slot = "tex_#{sanitize(nid)}"
