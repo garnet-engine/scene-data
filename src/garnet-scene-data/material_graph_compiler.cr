@@ -638,23 +638,45 @@ module Garnet::SceneData
         end
       end
 
-      private def emit_vertex(lines, entry, body, output)
-        lines << %([shader("vertex")])
-        lines << "Varyings #{entry}(VertexInput mesh, uint instance : SV_VulkanInstanceID, uint vertexId : SV_VulkanVertexID) {"
-        lines << "    Varyings input = meshVertex(mesh, instance, vertexId);"
+      private def emit_vertex_inputs(lines, body)
         lines << "    float3 worldPos = input.worldPosition;"
         lines << "    float3 worldN = length(input.worldNormal) > 1e-4 ? normalize(input.worldNormal) : float3(0.0, 1.0, 0.0);"
         lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
         lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
         append_nodes(lines, body, @node_lines)
-        lines << "    float3 offset = #{inp_expr(output, "world_offset", "Vec3")};"
+      end
+
+      private def emit_vertex(lines, entry, body, output)
+        # Time and Panner use the same built-in clock. Keep the vertex
+        # expression in one function so node diagnostics point to one source.
+        animated = body.any?(&.includes?("garnetTime()"))
+        offset = inp_expr(output, "world_offset", "Vec3")
+        if animated
+          lines << "float3 mgVertexOffset(Varyings input, float sampleTime) {"
+          emit_vertex_inputs(lines, body.map(&.gsub("garnetTime()", "sampleTime")))
+          lines << "    return #{offset};"
+          lines << "}"
+        end
+        lines << %([shader("vertex")])
+        lines << "Varyings #{entry}(VertexInput mesh, uint instance : SV_VulkanInstanceID, uint vertexId : SV_VulkanVertexID) {"
+        lines << "    Varyings input = meshVertex(mesh, instance, vertexId);"
+        if animated
+          lines << "    float3 offset = mgVertexOffset(input, garnetTime());"
+          lines << "    float3 previousOffset = offset;"
+          lines << "    if (draw.shadow.z == 3.0 && draw.environment[22].w != garnetTime())"
+          lines << "        previousOffset = mgVertexOffset(input, draw.environment[22].w);"
+        else
+          emit_vertex_inputs(lines, body)
+          lines << "    float3 offset = #{offset};"
+        end
         lines << "    input.worldPosition += offset;"
         # Preserve the stock vertex path's skinning, outline and clip convention.
         lines << "    float4 delta = mul(draw.viewProjection, float4(offset, 0.0));"
         lines << "    input.currClip += delta;"
         # Match meshVertex's velocity branch. The previous camera can have
         # a different zoom or orientation, even for a constant world offset.
-        lines << "    input.prevClip += draw.shadow.z == 3.0 ? mul(draw.previousViewProjection, float4(offset, 0.0)) : delta;"
+        prior = animated ? "previousOffset" : "offset"
+        lines << "    input.prevClip += draw.shadow.z == 3.0 ? mul(draw.previousViewProjection, float4(#{prior}, 0.0)) : delta;"
         lines << "#if GARNET_VULKAN"
         lines << "    delta.y = -delta.y;"
         lines << "#endif"
