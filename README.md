@@ -452,7 +452,7 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   backend result means the target was never built. A successful build
   verifies code generation. Hardware testing is a separate step.
 - Failed builds keep the last usable program. The mesh viewport runs the
-  compiled fragment shader. Graph thumbnails and the PNG returned by
+  compiled mesh shaders. Graph thumbnails and the PNG returned by
   `render_material_preview` use a software approximation. Raw Slang needs
   the GPU viewport.
 - Graph textures use the renderer's two color and three linear mesh
@@ -634,6 +634,33 @@ For Value and Perlin, **Octaves** adds up to six layers, each with twice
 the previous frequency. **Gain** controls how much each successive layer
 contributes, from 0 to 1. More layers increase shader cost. Start with
 one and add detail while viewing the material at its intended size.
+
+### Moving mesh vertices
+
+On a **Surface** or **Unlit** output, **World Position Offset** adds a
+three-component vector in world units after morphing, skinning and the model
+transform. Set a constant in the inspector, expose it for instances, or
+connect a node. An unconnected zero offset uses the standard mesh vertex
+program unless exposed.
+
+For a bobbing mesh, connect **Time → Sin Time** to **Make Vec3 → Y**, then
+connect that vector to **World Position Offset**. Use **Multiply** to scale
+the height. Select the lit mesh preview and start playback. For a bend,
+scale the movement by a vertex color channel painted along the mesh.
+Vertex calculations see the original world position. Fragment calculations
+see the displaced position. A node used in both stages runs once per stage.
+
+Use vertex attributes, procedural noise, math and material parameters.
+Texture samples, screen data, facing, tangent-frame operations and custom
+Slang nodes require the fragment stage. A diagnostic identifies an
+unsupported connection. **Show Generated Slang** includes both entry points.
+
+Offsets affect the lit color pass. Shadows, auxiliary buffers, debug views,
+collision and culling bounds still use the original mesh. Normals stay
+unchanged, so large bends can make lighting look wrong. Check silhouettes
+in the compiled mesh preview. Software thumbnails only evaluate colors.
+Bakes with a vertex stage use material program version 2. The player
+continues to load version 1 materials.
 
 ### Working with mesh coordinates
 

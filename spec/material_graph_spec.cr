@@ -434,6 +434,59 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "partitions vertex and fragment chains and counts shared work in both stages" do
+    %w[surface unlit].each do |domain|
+      graph = SD::MaterialGraphDocument.blank(domain)
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"time","id":"wave"},
+          {"op":"add_node","type":"make_vec3","id":"lift"},
+          {"op":"connect","from":["wave","sin_time"],"to":["lift","y"]},
+          {"op":"connect","from":["lift","out"],"to":["out","world_offset"]}
+        ]
+        JSON
+      vertex = SD::MaterialGraphCompiler.compile(graph)
+      vertex.ok?.should be_true
+      before, after = vertex.slang.split("[shader(\"fragment\")]")
+      before.should contain("meshVertex(")
+      before.should contain("n_wave_sin_time")
+      after.should_not contain("n_wave_sin_time")
+      graph.apply_json([JSON.parse({op: "connect", from: ["wave", "time"], to: ["out", "alpha"]}.to_json)])
+      both = SD::MaterialGraphCompiler.compile(graph)
+      both.slang.split("[shader(\"fragment\")]").last.should contain("n_wave_time")
+      both.stats.alu_estimate.should be > vertex.stats.alu_estimate
+      graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
+      SD::MaterialGraphCompiler.compile(graph).slang.should_not contain("meshVertex(")
+    end
+  end
+
+  it "uses the stock vertex stage for a zero offset unless it is exposed" do
+    graph = SD::MaterialGraphDocument.blank
+    compile = -> { SD::MaterialGraphCompiler.compile(graph) }
+    compile.call.vertex_entry.should be_nil
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"out","port":"world_offset","value":[0,2,0]}))])
+    compile.call.slang.should contain("float3 offset = float3(0.0, 2.0, 0.0);")
+    graph.apply_json([JSON.parse(%({"op":"expose_parameter","node":"out","port":"world_offset","name":"shift","default":[0,0,0]}))])
+    exposed = compile.call
+    exposed.vertex_entry.should_not be_nil
+    exposed.slang.should contain("float3 offset = parameters.shift;")
+    graph.apply_json([JSON.parse(%({"op":"set_domain","domain":"sprite"}))])
+    compile.call.vertex_entry.should be_nil
+  end
+
+  it "points at fragment-only nodes used to offset vertices" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"scene_color","id":"screen"},
+        {"op":"connect","from":["screen","rgb"],"to":["out","world_offset"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_false
+    result.diagnostics.any? { |issue| issue.node_id == "screen" && issue.code == "vertex_stage" }.should be_true
+  end
+
   it "maps a connected factor to linear, smooth and constant RGBA stops and saves the ramp" do
     graph = SD::MaterialGraphDocument.blank("sprite")
     graph.apply_json(JSON.parse(<<-JSON).as_a)

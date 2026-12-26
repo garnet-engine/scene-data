@@ -153,6 +153,7 @@ module Garnet::SceneData
       getter? canvas_animated : Bool
       getter canvas_lines : Hash(String, Int32)
       getter entry_point : String
+      getter vertex_entry : String?
       getter uniforms : Array(ReflectedUniform)
       getter textures : Array(ReflectedTexture)
       getter stats : ShaderStats
@@ -167,7 +168,7 @@ module Garnet::SceneData
                      @backends : Array(BackendResult),
                      @node_lines : Hash(String, Int32) = {} of String => Int32,
                      @render_defaults : MaterialRenderDefaults? = nil,
-                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false)
+                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false, @vertex_entry : String? = nil)
       end
 
       def ok? : Bool
@@ -190,6 +191,7 @@ module Garnet::SceneData
           json.field "render_defaults", @render_defaults if @render_defaults
           json.field "ok", ok?
           json.field "entry_point", @entry_point
+          json.field "vertex_entry", @vertex_entry if @vertex_entry
           json.field "slang", @slang
           json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
@@ -281,6 +283,8 @@ module Garnet::SceneData
     private class Compiler
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
+      @vertex_entry : String?
+      @vertex_order = [] of String
       @canvas = false
       @canvas_animated = false
       @canvas_lines = {} of String => Int32
@@ -299,7 +303,8 @@ module Garnet::SceneData
         check_graph_validity
         order = selected_order(topological_order)
         collect_reflection(order)
-        alu, tex_samples = compute_costs(order)
+        fragments = partition_stages(order)
+        alu, tex_samples = compute_costs(fragments + @vertex_order)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
         stats = ShaderStats.new(alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget)
         if stats.over_budget?
@@ -308,14 +313,14 @@ module Garnet::SceneData
             backend: "Slang", code: "variant_budget")
         end
         entry = "#{camel_id(@id)}Fragment"
-        slang = @diagnostics.any?(&.error?) ? "" : emit_slang(order, entry)
+        slang = @diagnostics.any?(&.error?) ? "" : emit_slang(fragments, entry)
         if !slang.empty? && @doc.settings.domain.in?("sprite", "post") && canvas_supported?(order)
           @canvas = true
           canvas = emit_slang(order, entry + "Canvas")
         end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry)
       end
 
       private def check_graph_validity : Nil
@@ -426,6 +431,52 @@ module Garnet::SceneData
           active << id
         end
         order.select { |id| active.includes?(id) }
+      end
+
+      # Follow active edges backwards. A shared node has to run once per
+      # stage. Detached chains stay in the fragment source for inspection.
+      private def partition_stages(order : Array(String)) : Array(String)
+        return order if @diagnostics.any?(&.error?) || !@doc.settings.domain.in?("surface", "unlit")
+        kind = @doc.node_registry.domain(@doc.settings.domain).output_node
+        output = @doc.nodes.values.find! { |node| node.type == kind }
+        return order unless vertex_offset?(output)
+        @vertex_entry = "#{camel_id(@id)}Vertex"
+        outgoing = @doc.edges.group_by(&.from_node)
+        vertices = Set(String).new
+        pixels = Set(String).new
+        order.reverse_each do |id|
+          edges = outgoing[id]?
+          pixels << id unless edges
+          edges.try &.each do |edge|
+            target = @doc.nodes[edge.to_node]
+            next if (port = target.branch_port) && edge.to_port != port
+            if target == output && edge.to_port == "world_offset"
+              vertices << id
+            else
+              vertices << id if vertices.includes?(target.id)
+              pixels << id if pixels.includes?(target.id)
+            end
+          end
+        end
+        @vertex_order = order.select { |id| vertices.includes?(id) }
+        @vertex_order.each { |id| check_vertex_node(@doc.nodes[id]) }
+        order.select { |id| pixels.includes?(id) }
+      end
+
+      private def vertex_offset?(output)
+        return true if has_edge?(output.id, "world_offset") || @param_by_port.has_key?({output.id, "world_offset"})
+        offset = MaterialGraphNodes.extract_floats(output.inputs["world_offset"]?, 3, [0.0, 0.0, 0.0])
+        offset.any? { |axis| !axis.zero? }
+      end
+
+      private def check_vertex_node(node)
+        spec = @doc.node_registry.node(node.type)
+        return unless spec.slang_template || spec.texture_samples > 0 ||
+                      node.type.in?("texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
+                        "screen_uv", "facing", "scene_color", "depth_fade")
+        @diagnostics << CompileDiagnostic.new("error",
+          "#{spec.title} cannot drive World Position Offset. Use vertex attributes, parameters or procedural math.",
+          node_id: node.id, code: "vertex_stage")
       end
 
       private def collect_reflection(order : Array(String)) : Nil
@@ -548,6 +599,8 @@ module Garnet::SceneData
 
       private def emit_slang(order : Array(String), entry : String) : String
         dom = @doc.node_registry.domain(@doc.settings.domain)
+        vertex_lines = [] of String
+        @vertex_order.each { |id| emit_node_code(@doc.nodes[id], vertex_lines) }
         body_lines = [] of String
         order.each do |nid|
           node = @doc.nodes[nid]
@@ -566,8 +619,16 @@ module Garnet::SceneData
           @canvas_animated = body_lines.any?(&.matches?(/\bgarnetTime\s*\(/))
           emit_canvas_header(lines, entry)
         else
-          emit_mesh_header(lines, dom, entry)
+          emit_mesh_header(lines, dom, entry, vertex_lines, out_node)
         end
+        append_nodes(lines, body_lines, source_lines)
+        source_lines[out_node.id] = lines.size + 1
+        out_lines.each { |line| lines << "    #{line}" }
+        lines << "}"
+        lines.join("\n") + "\n"
+      end
+
+      private def append_nodes(lines, body_lines, source_lines)
         body_lines.each do |line|
           if line.starts_with?("// @node:")
             source_lines[line.lchop("// @node:")] = lines.size + 1
@@ -575,18 +636,38 @@ module Garnet::SceneData
             lines << "    #{line}"
           end
         end
-        source_lines[out_node.id] = lines.size + 1
-        out_lines.each { |line| lines << "    #{line}" }
-        lines << "}"
-        lines.join("\n") + "\n"
       end
 
-      private def emit_mesh_header(lines, dom, entry)
+      private def emit_vertex(lines, entry, body, output)
+        lines << %([shader("vertex")])
+        lines << "Varyings #{entry}(VertexInput mesh, uint instance : SV_VulkanInstanceID, uint vertexId : SV_VulkanVertexID) {"
+        lines << "    Varyings input = meshVertex(mesh, instance, vertexId);"
+        lines << "    float3 worldPos = input.worldPosition;"
+        lines << "    float3 worldN = length(input.worldNormal) > 1e-4 ? normalize(input.worldNormal) : float3(0.0, 1.0, 0.0);"
+        lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
+        lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
+        append_nodes(lines, body, @node_lines)
+        lines << "    float3 offset = #{inp_expr(output, "world_offset", "Vec3")};"
+        lines << "    input.worldPosition += offset;"
+        # Preserve the stock vertex path's skinning, outline and clip convention.
+        lines << "    float4 delta = mul(draw.viewProjection, float4(offset, 0.0));"
+        lines << "    input.currClip += delta;"
+        lines << "    input.prevClip += delta;"
+        lines << "#if GARNET_VULKAN"
+        lines << "    delta.y = -delta.y;"
+        lines << "#endif"
+        lines << "    input.position += delta;"
+        lines << "    return input;"
+        lines << "}"
+      end
+
+      private def emit_mesh_header(lines, dom, entry, vertex_lines, out_node)
         dom.imports.each { |imp| lines << "import #{imp};" }
         lines << ""
         emit_parameter_struct(lines)
         emit_helpers(lines)
         emit_fragment_output(lines)
+        @vertex_entry.try { |name| emit_vertex(lines, name, vertex_lines, out_node) }
         lines << "[shader(\"fragment\")]"
         lines << "float4 #{entry}(Varyings input, bool front : SV_IsFrontFace) : SV_Target {"
         lines << "    float3 worldPos = input.worldPosition;"
