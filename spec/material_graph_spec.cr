@@ -450,11 +450,13 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
       before, after = vertex.slang.split("[shader(\"fragment\")]")
       before.should contain("meshVertex(")
       before.should contain("n_wave_sin_time")
-      before.should contain("mul(draw.previousViewProjection, float4(offset, 0.0))")
+      before.should contain("mgVertexOffset(input, draw.environment[22].w)")
+      before.should contain("mul(draw.previousViewProjection, float4(previousOffset, 0.0))")
+      before.should contain("n_wave_time = sampleTime;")
       after.should_not contain("n_wave_sin_time")
       graph.apply_json([JSON.parse({op: "connect", from: ["wave", "time"], to: ["out", "alpha"]}.to_json)])
       both = SD::MaterialGraphCompiler.compile(graph)
-      both.slang.split("[shader(\"fragment\")]").last.should contain("n_wave_time")
+      both.slang.split("[shader(\"fragment\")]").last.should contain("n_wave_time = garnetTime();")
       both.stats.alu_estimate.should be > vertex.stats.alu_estimate
       graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
       SD::MaterialGraphCompiler.compile(graph).slang.should_not contain("meshVertex(")
@@ -471,6 +473,8 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     exposed = compile.call
     exposed.vertex_entry.should_not be_nil
     exposed.slang.should contain("float3 offset = parameters.shift;")
+    exposed.slang.should_not contain("mgVertexOffset")
+    exposed.slang.should contain("mul(draw.previousViewProjection, float4(offset, 0.0))")
     graph.apply_json([JSON.parse(%({"op":"set_domain","domain":"sprite"}))])
     compile.call.vertex_entry.should be_nil
   end

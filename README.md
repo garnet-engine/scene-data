@@ -657,9 +657,19 @@ unsupported connection. **Show Generated Slang** includes both entry points.
 
 Offsets move the silhouette in the lit view, debug views, shadow maps,
 camera depth, outline masks, normal/roughness and velocity passes. Motion
-vectors project the same world offset through both camera matrices. This
-captures camera motion and rigid transforms. Changes in the offset itself,
-such as a wave driven by **Time**, have no previous-frame sample.
+vectors project each sample with its own camera matrix. When **Time** or
+a **Panner** using the built-in clock drives the offset, the velocity pass
+also evaluates the offset at the previous scene time. For example, a
+bobbing mesh produces motion vectors even while the camera stands still.
+Static graphs and paused clocks skip the second evaluation.
+
+TAA and motion blur provide the previous clock automatically. Reset the
+renderer’s temporal history after a camera cut. When rendering velocity
+directly, pass `frame.velocity_frame(previous_time: last_time)`. The first
+frame defaults to the current time. Rebuild existing vertex graph bakes
+to include the new calculation. The second evaluation reuses the current
+mesh inputs and material parameters, so it cannot reconstruct changes
+made by editing a parameter or replacing the mesh between frames.
 
 Garnet keeps meshes with a custom vertex stage through frustum, BVH and
 software occlusion tests because their original bounds can be misleading.
@@ -926,8 +936,9 @@ and checks the center pixel against the expected color. It also renders a
 sprite, a post-processing effect chain and an animated sprite with an
 auxiliary texture. For live and baked vertex graphs, the test checks a
 displaced plane in the albedo, mask, depth, shadow and velocity passes and
-measures its motion during a camera zoom. Terrain and decal coverage uses
-the mesh interface.
+measures its motion during a camera zoom. It also checks a time-driven
+offset with a fixed camera, including a paused clock. Terrain and decal
+coverage uses the mesh interface.
 
 ## Loading scenes in a game
 

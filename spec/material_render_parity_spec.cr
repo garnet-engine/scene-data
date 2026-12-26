@@ -421,6 +421,43 @@
       end
     end
 
+    def self.check_animated_velocity(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"time","id":"clock"},
+          {"op":"add_node","type":"make_vec3","id":"slide"},
+          {"op":"connect","from":["clock","time"],"to":["slide","x"]},
+          {"op":"connect","from":["slide","out"],"to":["out","world_offset"]}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "clock_shift")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      matrix = Garnet::Math::Mat4
+      camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32)
+      target = G::RenderTarget.new(16, 16)
+      pose = matrix.identity.translate(-0.25_f32, 0.5_f32, -2_f32).scale(0.5_f32, 1_f32, 1_f32)
+      {live, player}.each do |registry|
+        material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        draw = G::Draw3D.new(G::Mesh3D::PLANE, pose, material: material)
+        frame = G::Frame3D.new([draw], camera, target, environment: G::Environment3D.new(time: 0.5_f32))
+        {gl, metal}.each do |renderer|
+          # Half a world unit across a two-unit view is a quarter UV.
+          {0_f32, 0.25_f32, 0.5_f32}.each do |previous|
+            velocity = frame.velocity_frame(target, previous_time: previous)
+            image = renderer.readback(renderer.render(velocity))
+            pixel = image.row_stride * 8 + 12 * 4
+            image.pixels[pixel + 3].should eq(255)
+            image.pixels[pixel].to_i.should be_close((0.5 - previous) * 0.5 * 255, 1)
+          end
+        end
+      end
+    end
+
     def self.check_vertex_offset(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -570,6 +607,7 @@
             MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_occlusion(gl, metal)
             MaterialPixelSpec.check_vertex_offset(gl, metal)
+            MaterialPixelSpec.check_animated_velocity(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
