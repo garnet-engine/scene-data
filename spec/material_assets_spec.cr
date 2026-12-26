@@ -94,6 +94,26 @@ describe Garnet::SceneData::MaterialAssets do
     registry.data_schema(Garnet::SceneData::MaterialAssets::PREFIX + "stylized_lit").fields.map(&.key).should contain("uv_set")
   end
 
+  it "filters invalid parents and flattens nested authoring without changing the original chain" do
+    sources = {
+      "wood"   => MaterialAssetsSpec::WOOD,
+      "dark"   => MaterialAssetsSpec::DARK_WOOD,
+      "leaf"   => MaterialAssetsSpec::LIGHTMAPPED_CHILD.sub("lightmapped", "dark"),
+      "glossy" => MaterialAssetsSpec::GLOSSY,
+      "broken" => MaterialAssetsSpec::DARK_WOOD.sub("wood", "missing"),
+    }
+    resolver = Garnet::SceneData::MaterialAssets::Resolver.new(MaterialAssetsSpec.registry, sources)
+    resolver.valid_base?("leaf", "wood").should be_true
+    %w[wood dark leaf glossy broken].each do |id|
+      resolver.valid_base?("wood", id).should be_false
+    end
+    explicit = resolver.independent_values("leaf")
+    explicit.keys.sort!.should eq(%w[alpha cutoff double_sided tint])
+    explicit["tint"].as_a.first.as_i.should eq(1)
+    explicit["double_sided"].as_bool.should be_false
+    resolver.inheritance_chain("leaf").should eq(%w[leaf dark wood])
+  end
+
   it "reports cycles, mixed schemas and unknown bases without publishing them" do
     registry = MaterialAssetsSpec.registry
     library = Garnet::Scene::MaterialLibrary3D.new
