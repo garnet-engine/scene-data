@@ -383,7 +383,7 @@ module Garnet::SceneData
         @node_textures.fetch(node.id) do
           raw = texture_source(node, "texture", 0)
           asset = raw.try(&.as_s?) || raw.try(&.as_h?).try(&.["asset"]?).try(&.as_s?)
-          @node_textures[node.id] = asset ? textures.fetch(asset, normal: node.type == "normal_sample") : nil
+          @node_textures[node.id] = asset ? textures.fetch(asset, normal: node.type == "normal_sample", data: node.type == "parallax_occlusion") : nil
         end
       end
 
@@ -446,6 +446,8 @@ module Garnet::SceneData
 
       private def eval_texture(node, port, u, v, depth) : Sample?
         case node.type
+        when "parallax_occlusion"
+          parallax_occlusion(node, port, u, v, depth)
         when "texture_sample"
           uv = eval_uv_input(node, u, v, depth)
           color = texture_for(node).try(&.sample(uv[0], uv[1])) || checker_sample(uv[0], uv[1], 6.0, 6.0)
@@ -462,6 +464,32 @@ module Garnet::SceneData
           uv = eval_uv_input(node, u, v, depth)
           normal_sample(tex.sample(uv[0], uv[1]), eval_input(node, "strength", u, v, depth)[0])
         end
+      end
+
+      private def parallax_occlusion(node, port, u, v, depth) : Sample
+        uv = eval_uv_input(node, u, v, depth)
+        tex = texture_for(node)
+        return port == "hit_depth" ? vec(0.0) : uv unless tex
+        view = view_direction(node, u, v, depth)
+        scale = eval_input(node, "depth", u, v, depth)[0] / {view[2].abs, 0.15}.max
+        dx, dy = view[0] * scale, view[1] * scale
+        hit = trace_height(tex, uv, dx, dy, node.height_channel, node.occlusion_steps)
+        return vec(hit) if port == "hit_depth"
+        Sample[uv[0] - dx * hit, uv[1] - dy * hit, 0.0, 1.0]
+      end
+
+      # Signed distance to the height field along a unit-depth ray. Interpolate
+      # the first sign change instead of snapping to a quality-dependent layer.
+      private def trace_height(tex, uv, dx, dy, channel, steps) : Float64
+        previous = 1.0 - tex.sample(uv[0], uv[1])[channel]
+        return 0.0 if previous <= 0.0
+        1.upto(steps) do |i|
+          t = i / steps
+          gap = 1.0 - tex.sample(uv[0] - dx * t, uv[1] - dy * t)[channel] - t
+          return (i - 1 + previous / (previous - gap)) / steps if gap <= 0.0
+          previous = gap
+        end
+        1.0
       end
 
       # A flat XY patch with a +Z tangent frame stands in for the live mesh.

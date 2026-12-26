@@ -696,6 +696,17 @@ describe "Materials & Shaders Workbench Mode" do
         document.nodes[direction].inputs["space"].as_s.should eq("tangent_to_world")
         mode.history(true)
         document.nodes[direction].inputs["space"].as_s.should eq("world_to_tangent")
+
+        mode.palette_query = "parallax"
+        click.call("materials-add-node:parallax_occlusion")
+        relief = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first
+        click.call("materials-branch:#{relief}:a")
+        click.call("materials-branch:#{relief}:high")
+        document.nodes[relief].height_channel.should eq(3)
+        document.nodes[relief].occlusion_steps.should eq(32)
+        mode.history(true)
+        document.nodes[relief].occlusion_steps.should eq(16)
+        document.nodes[relief].height_channel.should eq(3)
       ensure
         router.close
         editor.close

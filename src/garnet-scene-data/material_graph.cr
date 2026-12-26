@@ -125,6 +125,17 @@ module Garnet::SceneData
       end
     end
 
+    OCCLUSION_STEPS = {"low" => 8, "medium" => 16, "high" => 32}
+    HEIGHT_CHANNELS = {"r", "g", "b", "a"}
+
+    def occlusion_steps : Int32
+      OCCLUSION_STEPS[@inputs["quality"]?.try(&.as_s?)]? || OCCLUSION_STEPS["medium"]
+    end
+
+    def height_channel : Int32
+      HEIGHT_CHANNELS.index(@inputs["channel"]?.try(&.as_s?)) || 0
+    end
+
     def output_ports(registry, functions) : Array(UIGraph::PortSpec)
       return registry.node(@type).outputs unless @type == "function_call"
       path = @inputs["function"]?.try(&.as_s?) || ""
@@ -1323,23 +1334,25 @@ module Garnet::SceneData
     private def self.stock_parallax_pom(reg : MaterialGraphNodes::Registry) : self
       nodes = {
         "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 80.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
-        "in_h"     => MaterialGraphNode.new("in_h", "function_input", 40.0, 180.0, "Height", {"name" => JSON::Any.new("height"), "data_type" => JSON::Any.new("Float")}),
+        "in_h"     => MaterialGraphNode.new("in_h", "function_input", 40.0, 180.0, "Height Map", {"name" => JSON::Any.new("height_map"), "data_type" => JSON::Any.new("Texture2D")}),
         "in_depth" => MaterialGraphNode.new("in_depth", "function_input", 40.0, 280.0, "Depth", {"name" => JSON::Any.new("depth"), "data_type" => JSON::Any.new("Float")}),
-        "pom"      => MaterialGraphNode.new("pom", "uv_parallax", 280.0, 160.0),
+        "pom"      => MaterialGraphNode.new("pom", "parallax_occlusion", 280.0, 160.0),
         "out_0"    => MaterialGraphNode.new("out_0", "function_output", 520.0, 160.0, "Parallax UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
+        "out_1"    => MaterialGraphNode.new("out_1", "function_output", 520.0, 270.0, "Hit Depth", {"name" => JSON::Any.new("hit_depth"), "data_type" => JSON::Any.new("Float")}),
       }
       edges = [
         MaterialGraphEdge.new("in_uv", "value", "pom", "uv"),
-        MaterialGraphEdge.new("in_h", "value", "pom", "height"),
+        MaterialGraphEdge.new("in_h", "value", "pom", "texture"),
         MaterialGraphEdge.new("in_depth", "value", "pom", "depth"),
         MaterialGraphEdge.new("pom", "out", "out_0", "value"),
+        MaterialGraphEdge.new("pom", "hit_depth", "out_1", "value"),
       ]
       from_parts("Parallax POM", "Relief",
         [MaterialFunctionPort.new("uv", "Vec2", JSON.parse("[0,0]")),
-         MaterialFunctionPort.new("height", "Float", JSON::Any.new(0.5)),
+         MaterialFunctionPort.new("height_map", "Texture2D", JSON::Any.new("")),
          MaterialFunctionPort.new("depth", "Float", JSON::Any.new(0.04))],
-        [MaterialFunctionPort.new("uv", "Vec2", JSON.parse("[0,0]"))],
-        nodes, edges, reg, description: "6-layer parallax occlusion mapping UV offset")
+        [MaterialFunctionPort.new("uv", "Vec2", JSON.parse("[0,0]")), MaterialFunctionPort.new("hit_depth", "Float")],
+        nodes, edges, reg, description: "Trace a height map for displaced UVs and normalized hit depth")
     end
 
     private def self.stock_stochastic_anti_tile(reg : MaterialGraphNodes::Registry) : self
