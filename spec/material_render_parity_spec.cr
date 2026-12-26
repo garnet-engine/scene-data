@@ -391,6 +391,46 @@
       check_sprite_preview(gl, metal, doc, "cell_patterns", "result")
     end
 
+    def self.check_vertex_offset(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"make_vec3","id":"slide"},
+          {"op":"expose_parameter","node":"slide","port":"x","name":"travel","default":0.0},
+          {"op":"connect","from":["slide","out"],"to":["out","world_offset"]},
+          {"op":"set_input","node":"out","port":"color","value":[1,0,0]}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "shift")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      packed = SD::MaterialProgram.dump(result, live)
+      player = SD::Registry.new
+      incomplete = JSON.parse(packed)
+      incomplete.as_h.delete("vertex")
+      expect_raises(ArgumentError, /Missing vertex/) { SD::MaterialProgram.load(incomplete.to_json, player) }
+      schema = SD::MaterialProgram.load(packed, player)
+      {live, player}.each do |registry|
+        values = SD::Registry::Values.new
+        centered = SD::MaterialAssets.build(registry, schema, values)
+        centered.vertex.try(&.name).should eq("shiftVertex")
+        values["travel"] = JSON::Any.new(3.0)
+        shifted = SD::MaterialAssets.build(registry, schema, values)
+        {gl, metal}.each do |renderer|
+          sample(renderer, centered).should eq([255, 0, 0])
+          sample(renderer, shifted).should eq([0, 0, 255])
+        end
+      end
+      doc.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
+      flat = SD::MaterialGraphCompiler.compile(doc, id: "shift")
+      SD::MaterialProgram.source_key(flat).should_not eq(SD::MaterialProgram.source_key(result))
+      Garnet::Editor::MaterialBuild.compile(flat, live, ENV["GARNET_HOME"])
+      fail flat.diagnostics.to_json unless flat.ok?
+      SD::MaterialProgram.load(SD::MaterialProgram.dump(flat, live), player)
+      SD::MaterialAssets.build(player, schema, SD::Registry::Values.new).vertex.should be_nil
+    end
+
     def self.check_ramp(gl, metal)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -496,6 +536,7 @@
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_occlusion(gl, metal)
+            MaterialPixelSpec.check_vertex_offset(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)

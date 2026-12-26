@@ -68,17 +68,17 @@ module Garnet::Editor
       result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, false, "Build failed", [diagnostic]) })
     end
 
-    private def self.read_stage(root, name, entry, binding)
+    private def self.read_stage(root, name, entry, binding, kind = :fragment)
       dir = File.join(root, name)
-      raise ArgumentError.new("Expected a fragment entry point") unless entry.matches?(/\A[a-zA-Z_]\w*\z/)
+      raise ArgumentError.new("Expected a #{kind} entry point") unless entry.matches?(/\A[a-zA-Z_]\w*\z/)
       manifest = JSON.parse(File.read(File.join(dir, "#{name}.json")))
-      unless manifest["entries"].as_a.any? { |item| item["name"].as_s == entry && item["stage"].as_s == "fragment" }
-        raise ArgumentError.new("No fragment entry named #{entry}")
+      unless manifest["entries"].as_a.any? { |item| item["name"].as_s == entry && item["stage"].as_s == kind.to_s }
+        raise ArgumentError.new("No #{kind} entry named #{entry}")
       end
       base = File.join(dir, entry)
       metal = File.read(base + ".metal")
-      function = metal.match(/fragment\s+\w+\s+(\w+)\s*\(/).try(&.[1]) || entry
-      stage = Stage.new(entry, :fragment, File.read(base + ".spv").to_slice, metal, File.read(base + ".ios.metal"), function,
+      function = metal.match(/#{kind}\s+\w+\s+(\w+)\s*\(/).try(&.[1]) || entry
+      stage = Stage.new(entry, kind, File.read(base + ".spv").to_slice, metal, File.read(base + ".ios.metal"), function,
         File.read(base + ".glsl"), File.read(base + ".essl"), File.read(base + ".hlsl"))
       fields = [] of G::ShaderField
       size = 0
@@ -119,6 +119,11 @@ module Garnet::Editor
         end
         canvas = G::Fragment2D.new(fragment, bytes, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
+      if entry = result.vertex_entry
+        vertex_stage, _, _ = read_stage(dir, "surface", entry, 9, :vertex)
+        # Both entries come from the same module and share the parameter block.
+        vertex = G::Vertex3D.new(vertex_stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
+      end
       program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       schema = SceneData::MaterialAssets::PREFIX + result.id
       defaults = program.default_parameters
@@ -129,7 +134,7 @@ module Garnet::Editor
       end
       SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields, render_defaults: result.render_defaults)
       registry.material_samplers[schema] = result.textures
-      registry.install_material_program(schema, {program, defaults}, canvas, animated: result.canvas_animated?)
+      registry.install_material_program(schema, {program, defaults}, canvas, vertex: vertex, animated: result.canvas_animated?)
     end
   end
 end

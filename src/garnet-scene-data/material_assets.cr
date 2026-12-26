@@ -343,7 +343,7 @@ module Garnet::SceneData
         unlit: bool_value(values["unlit"]?, render.unlit),
         double_sided: bool_value(values["double_sided"]?, render.double_sided),
         casts_shadow: bool_value(values["casts_shadow"]?, render.casts_shadow), program: program, parameters: parameters,
-        physical: physical, uv_set: uv_set(values["uv_set"]?))
+        physical: physical, uv_set: uv_set(values["uv_set"]?), vertex: registry.material_vertices[schema]?)
     end
 
     private record CanvasBlock, bytes : Bytes
@@ -938,11 +938,18 @@ module Garnet::SceneData
     getter material_render_defaults = {} of String => MaterialRenderDefaults
     getter material_programs = {} of String => Tuple(Graphics::Fragment3D, Graphics::ShaderParameters?)
 
+    getter material_vertices = {} of String => Graphics::Vertex3D
+
     getter material_canvases = {} of String => Graphics::Fragment2D
 
     getter animated_canvases = Set(String).new
 
-    def install_material_program(schema, program, canvas, *, animated = true) : Nil
+    def install_material_program(schema, program, canvas, *, vertex : Graphics::Vertex3D? = nil, animated = true) : Nil
+      if vertex
+        material_vertices[schema] = vertex
+      else
+        material_vertices.delete(schema)
+      end
       animated_canvases.delete(schema)
       animated_canvases.add(schema) if canvas && animated
       material_programs[schema] = program
