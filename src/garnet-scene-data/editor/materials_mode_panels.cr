@@ -835,6 +835,10 @@ module Garnet::Editor
     private def inspector_ports(panel, doc, node, spec)
       ports = editable_ports(doc, node, spec)
       case node.type
+      when "color_ramp"
+        ports.delete("interpolation")
+        ports.delete("stops")
+        ramp_controls(panel, node)
       when "noise_value", "noise_perlin", "noise_voronoi"
         noise_controls(panel, node, ports)
       when "swizzle"
@@ -1165,7 +1169,7 @@ module Garnet::Editor
     private def field_control(gui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil
       key = field.key
       if field.kind.color? && (channels = resolved_value(field).as_a?) && channels.size.in?(3, 4)
-        gui.add(color_control(key, channels))
+        gui.add(color_control(key, channels) { |changed| set_property(key, JSON::Any.new(changed)) })
       elsif options = field.options
         gui.row(gap: 3, wrap: true, shrink: 0) do
           options.each do |option|
@@ -1199,7 +1203,7 @@ module Garnet::Editor
       U.bind(slider, U::Bind.value(U::Amount, target))
     end
 
-    private def color_control(key : String, channels : Array(JSON::Any)) : Entity
+    private def color_control(key : String, channels : Array(JSON::Any), &commit : Array(JSON::Any) ->) : Entity
       values = channels.map { |item| item.as_f?.try(&.to_f32) || item.as_i64?.try(&.to_f32) || 0_f32 }
       row = make_row
       row << U::Semantics.new(:row, "Linear color", test_id: "materials-value:#{key}")
@@ -1218,7 +1222,7 @@ module Garnet::Editor
             raise ArgumentError.new("Use a channel between 0 and 1") unless number.finite? && number.in?(0.0..1.0)
             changed = channels.dup
             changed[index] = JSON::Any.new(number)
-            set_property(key, JSON::Any.new(changed))
+            commit.call(changed)
           end
         end
       end

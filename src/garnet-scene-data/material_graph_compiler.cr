@@ -476,6 +476,11 @@ module Garnet::SceneData
         order.each do |nid|
           node = @doc.nodes[nid]? || next
           spec = @doc.node_registry.node?(node.type) || next
+          if node.type == "color_ramp"
+            ramp = MaterialColorRamp.new(node.inputs)
+            cost = ramp.mode == "smooth" ? 7 : (ramp.mode == "constant" ? 2 : 4)
+            alu += (ramp.stops.size - 1) * cost
+          end
           alu += spec.alu_cost * node.noise_octaves
           tex += spec.texture_samples
           if node.type == "parallax_occlusion"
@@ -1095,8 +1100,26 @@ module Garnet::SceneData
         emit_blend_mode_node(node, v, lines) || emit_color_fn_node(node, v, lines)
       end
 
+      private def emit_color_ramp(node, v, lines)
+        ramp = MaterialColorRamp.new(node.inputs)
+        lines << "float #{v}_factor = #{inp_expr(node, "factor", "Float")};"
+        lines << "float4 #{v}_out = float4(#{ramp.stops.first.color.join(", ")});"
+        ramp.stops.each_cons_pair do |left, right|
+          a, b = left.position, right.position
+          weight = case ramp.mode
+                   when "constant" then "step(#{b}, #{v}_factor)"
+                   when "smooth"   then "smoothstep(#{a}, #{b}, #{v}_factor)"
+                   else                 "saturate((#{v}_factor - #{a}) / (#{b} - #{a}))"
+                   end
+          lines << "#{v}_out = lerp(#{v}_out, float4(#{right.color.join(", ")}), #{weight});"
+        end
+        lines << "float #{v}_alpha = #{v}_out.a;"
+      end
+
       private def emit_blend_mode_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
         case node.type
+        when "color_ramp"
+          emit_color_ramp(node, v, lines)
         when "blend_overlay"
           a = inp_expr(node, "base", "Color")
           b = inp_expr(node, "blend", "Color")

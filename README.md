@@ -590,6 +590,28 @@ placeholder. The software mesh preview and MCP graph preview use the
 graph's center sample as a representative material. Use the compiled
 viewport to check the full surface on actual geometry.
 
+### Mapping a mask to a palette
+
+Connect noise, a gradient, or a texture channel to **Color Ramp → Factor**.
+The horizontal strip runs from 0 to 1. Factors outside the first and last
+stops hold the nearest end color. Connect **Color** to the material's color
+input and **Alpha** separately to its opacity or alpha input. Choose a
+transparent blend mode when the surface should show through.
+
+Select a marker or use the arrows to step through stops. Drag the marker
+or enter its position, then edit the linear R, G, B and A values. The
+checkerboard shows transparency. **+ Stop** samples the current color
+halfway across the widest gap. **Remove** keeps at least two stops.
+**Reverse** mirrors the palette. A drag makes one undo entry on release.
+
+- **Linear** blends evenly between adjacent stops.
+- **Smooth** eases in and out at each stop.
+- **Constant** holds a color until the next stop for crisp bands.
+
+A ramp stores 2 to 16 stops in the graph or material function. The shader
+bakes the palette without a texture lookup. To animate the mapping, drive
+**Factor** from another node or expose it as an instance parameter.
+
 ### Building a repeatable pattern
 
 Use **Value Noise** for smooth transitions between random values, **Perlin

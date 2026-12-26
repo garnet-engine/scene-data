@@ -719,6 +719,32 @@ describe "Materials & Shaders Workbench Mode" do
         mode.history(true)
         document.nodes[grain].noise_octaves.should eq(1)
         document.nodes[grain].noise_pattern.should eq("tile")
+
+        mode.palette_query = "ramp"
+        click.call("materials-add-node:color_ramp")
+        palette = (mode.graph_editor || fail "Missing graph").selection.nodes.first
+        click.call("materials-branch:#{palette}:smooth")
+        click.call("materials-ramp-add")
+        stops = -> { Garnet::SceneData::MaterialColorRamp.new(document.nodes[palette].inputs).stops }
+        stops.call.map(&.position).should eq([0.0, 0.5, 1.0])
+        view = frame.call
+        router.present(view)
+        bounds = view.accessibility.find! { |item| item.test_id == "materials-ramp-strip" }.bounds
+        mid = bounds.y + bounds.height / 2
+        router.move(bounds.x + bounds.width * 0.5_f32, mid)
+        router.down
+        router.move(bounds.x + bounds.width * 0.6_f32, mid)
+        router.move(bounds.x + bounds.width * 0.75_f32, mid)
+        router.up
+        frame.call
+        stops.call[1].position.should be_close(0.75, 0.005)
+        mode.history(true)
+        stops.call[1].position.should eq(0.5)
+        mode.history(false)
+        click.call("materials-ramp-reverse")
+        stops.call[1].position.should be_close(0.25, 0.005)
+        click.call("materials-ramp-remove")
+        stops.call.size.should eq(2)
       ensure
         router.close
         editor.close

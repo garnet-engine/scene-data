@@ -626,6 +626,10 @@ module Garnet::SceneData
 
     private def self.color_blend_nodes : Array(NodeSpec)
       [
+        NodeSpec.new("color_ramp", "Color Ramp", "Blending & Color",
+          [inp("factor", "Float", "Factor")],
+          [out("out", "Color", "Color"), out("alpha", "Float", "Alpha")],
+          defaults: {"factor" => j(0.5)}, keywords: %w[palette gradient map lookup mask bands toon], alu_cost: 1),
         NodeSpec.new("blend_overlay", "Blend Overlay", "Blending & Color",
           [inp("base", "Color", "Base"), inp("blend", "Color", "Blend"), inp("opacity", "Float", "Opacity")],
           [out("out", "Color", "Out")],
