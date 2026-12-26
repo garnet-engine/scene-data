@@ -291,10 +291,12 @@ module Garnet::Editor
         rebuild_assets_panel
         sync_output_preview(file)
         sync_canvas_preview(file)
+        sync_playback(file)
         rebuild_preview_panel
         rebuild_active_workspace(file)
         rebuild_bottom_panel
       end
+      refresh_preview_time(file) if @time_dirty
       schedule_output_preview
       schedule_build
       update_preview
@@ -375,6 +377,9 @@ module Garnet::Editor
       @inspected = nil
       @preview_panel_key = nil
       @canvas_preview = true
+      @preview_playing = false
+      @preview_time = 0_f32 unless follow_call
+      @time_dirty = false
       @canvas_region = nil
       @open_reference = file.reference
       @open_kind = file.kind
@@ -442,6 +447,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      toggle_preview_playback if @preview_playing
       checkpoint
     end
 
@@ -986,3 +992,4 @@ require "./materials_mode_panels"
 require "./material_stage"
 require "./material_output_preview"
 require "./material_function_inspector"
+require "./material_playback"

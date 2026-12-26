@@ -84,6 +84,21 @@ module MaterialsWorkbenchFixture
     end
   end
 
+  def self.preview_op(frame)
+    picture = frame.accessibility.find! { |item| item.test_id == "materials-preview" }.entity
+    paint = picture[Garnet::UI::ContentPaint]
+    G::Drawing.record { |canvas| paint.draw.call(canvas, 192_f32, 192_f32) }.first
+  end
+
+  def self.canvas_time(op)
+    seconds = nil
+    op.as(G::PrimitiveOp).primitive.each_draw do |draw|
+      pass = draw.material.effect.as(G::CanvasShaderPass)
+      seconds = IO::ByteFormat::SystemEndian.decode(Float32, pass.parameter_bytes[-16, 4])
+    end
+    seconds || fail "Missing preview canvas draw"
+  end
+
   def self.wait_import(editor : E::Workspace, session : E::ProjectSession) : Nil
     deadline = Time.instant + 10.seconds
     while session.refreshing?
@@ -748,6 +763,79 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "scrubs and loops material time without recompiling or editing the graph, and stops offscreen" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.clock = -> { Time::Span.zero }
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-play")
+        mode.apply_graph_ops(JSON.parse(<<-JSON).as_a)
+          [
+            {"op":"add_node","type":"time","id":"clock"},
+            {"op":"connect","from":["clock","time"],"to":["out","roughness"]}
+          ]
+          JSON
+        frame.call
+        revision = graph.revision
+        compiled = mode.last_compile || fail "No graph analysis"
+        pixels = -> { (mode.preview_image || fail "No preview").bytes }
+        original = pixels.call
+        advance = ->(delta : Time::Span) { editor.frame(1280_f32, 840_f32, delta: delta) }
+        click.call("materials-play")
+        mode.preview_playing?.should be_true
+        editor.view.needs_frame?.should be_true
+        advance.call(500.milliseconds)
+        mode.preview_time.should be_close(0.5, 0.001)
+        (pixels.call == original).should be_false
+        mode.last_compile.should be(compiled)
+        click.call("materials-play")
+        mode.preview_playing?.should be_false
+        advance.call(1.second)
+        mode.preview_time.should be_close(0.5, 0.001)
+        mode.seek_preview(9.75_f32)
+        click.call("materials-play")
+        advance.call(500.milliseconds)
+        mode.preview_time.should be_close(0.25, 0.001)
+        click.call("materials-rewind")
+        mode.preview_playing?.should be_false
+        mode.preview_time.should eq(0_f32)
+        (pixels.call == original).should be_true
+        graph.revision.should eq(revision)
+        click.call("materials-play")
+        editor.run_command("workspace.mode.assets")
+        advance.call(1.second)
+        mode.preview_playing?.should be_false
+        editor.run_command("workspace.mode.materials")
+        frame.call
+        mode.open_reference.should eq("matgraph.moss")
+        mode.preview_time.should eq(0_f32)
+        graph.revision.should eq(revision)
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "compares live bases, isolates overrides and makes instances independent without baking defaults" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -1240,6 +1328,10 @@ end
           view = frame.call
           view.accessibility.compact_map(&.test_id).should contain("materials-sprite")
           view.accessibility.compact_map(&.test_id).should_not contain("materials-lighting:studio")
+          first = MaterialsWorkbenchFixture.preview_op(view)
+          mode.seek_preview(2.25_f32)
+          MaterialsWorkbenchFixture.canvas_time(MaterialsWorkbenchFixture.preview_op(frame.call)).should eq(2.25_f32)
+          MaterialsWorkbenchFixture.canvas_time(first).should eq(0_f32)
           mode.toggle_generated
           source = frame.call.accessibility.find! { |item| item.test_id == "materials-generated-slang" }
           source.label.not_nil!.should contain("import garnet.draw2d;")
@@ -1247,6 +1339,11 @@ end
           view = frame.call
           view.accessibility.find! { |item| item.test_id == "materials-generated-slang" }.label.not_nil!.should contain("import garnet.lighting;")
           view.accessibility.compact_map(&.test_id).should contain("materials-lighting:studio")
+          mesh_frame = MaterialsWorkbenchFixture.preview_op(view).as(Garnet::Graphics::View3DOp).frame
+          mesh_frame.environment.time.should eq(2.25_f32)
+          mode.seek_preview(3.5_f32)
+          MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame.environment.time.should eq(3.5_f32)
+          mesh_frame.environment.time.should eq(2.25_f32)
           router = Garnet::UI::Router.new
           router.present(view)
           router.activate(view.accessibility.find! { |item| item.test_id == "materials-shape:canvas" }.entity).should be_true

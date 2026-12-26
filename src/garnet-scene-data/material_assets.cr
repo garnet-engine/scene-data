@@ -360,13 +360,20 @@ module Garnet::SceneData
       end
       pass = material.pass
       library.animate(id) do |seconds|
-        bytes = pass.parameter_bytes
-        IO::ByteFormat::SystemEndian.encode(seconds, bytes[bytes.size - 16, 4])
-        sampled = G::CanvasShaderPass.new(pass.fragment, G::ShaderParameters.new(CanvasBlock.new(bytes)), aux: pass.aux)
+        sampled = canvas_pass_at_time(pass, seconds)
         Garnet::Scene::Material2D.new(sampled, material.tint, material.blend)
       end
     rescue error : ArgumentError
       failures[id] = Error.new(error.message || "Cannot resolve canvas material", path: id)
+    end
+
+    # Sample a generated canvas pass without resolving its textures again.
+    # Copy the uniform block so a queued frame keeps its original time.
+    def self.canvas_pass_at_time(pass : G::CanvasShaderPass, seconds : Float32) : G::CanvasShaderPass
+      bytes = pass.parameters.try(&.bytes) || raise ArgumentError.new("Expected generated canvas parameters")
+      raise ArgumentError.new("Missing canvas state") if bytes.size < 16
+      IO::ByteFormat::SystemEndian.encode(seconds, bytes[bytes.size - 16, 4])
+      G::CanvasShaderPass.new(pass.fragment, G::ShaderParameters.new(CanvasBlock.new(bytes)), secondary: pass.secondary, aux: pass.aux)
     end
 
     # Pass to an EffectChain for post-processing or use canvas_draw to also
