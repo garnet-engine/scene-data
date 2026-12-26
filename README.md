@@ -553,6 +553,19 @@ For example, select **RGBA** on a texture sample and switch between
 **R**, **G**, **B** and **A** to check packed maps. Use the sample node
 for this, since the texture parameter itself only identifies an asset.
 
+To repack a texture, connect its **RGBA** output to **Swizzle**. Each row
+in the inspector names an output channel. Pick its source from the four
+buttons, or enter a mask using RGBA or XYZW. For example, `bgra` swaps
+red and blue while preserving alpha. A short mask repeats its last channel,
+so `a` copies alpha to all four outputs. The inspector, thumbnail and
+compiled shader share the same channel order. Invalid masks produce a
+warning with the effective mask.
+
+Thumbnails display RGB in sRGB and clamp only for display. A negative
+direction can look black while still contributing to downstream operations
+such as **Reflect**. To inspect it, connect the direction to a **Dot Product**
+with an axis pointing in that direction.
+
 On a sample or **Texture Parameter** node, click **Choose texture** to
 browse project images in Assets. Selecting one returns to the graph.
 **Clear** removes the local image. Undo restores it. If the texture input is

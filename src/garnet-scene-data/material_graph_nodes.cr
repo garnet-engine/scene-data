@@ -74,6 +74,14 @@ module Garnet::SceneData
       end
     end
 
+    # Keep the historical short-mask and filtering rules. Slang requires a
+    # single naming scheme, so map color aliases to coordinates before emitting.
+    def self.swizzle_mask(value : JSON::Any?) : String
+      mask = (value.try(&.as_s?) || "xyzw").downcase.tr("rgba", "xyzw").gsub(/[^xyzw]/, "")
+      return "xyzw" if mask.empty?
+      mask.ljust(4, mask[-1])[0, 4]
+    end
+
     def self.preview_channels(data_type : String) : Array(String)
       case data_type
       when "Vec2"  then %w[X Y]

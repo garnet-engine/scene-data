@@ -434,6 +434,82 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "shares swizzle aliases, repeats and short masks with the shader" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"swizzle","id":"pack","inputs":{"in":[0.25,0.5,1,0],"mask":"BxrG"}}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile_output(doc, "pack", "out")
+    result.slang.should contain(".zxxy;")
+    SD::MaterialGraphPreview.render_node(doc, "pack", size: 1).bytes.should eq(Bytes[255, 137, 137, 255])
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"pack","port":"mask","value":"ag"}))])
+    SD::MaterialGraphPreview.render_node(doc, "pack", size: 1).bytes.should eq(Bytes[0, 188, 188, 255])
+    SD::MaterialGraphPreview.render_node(doc, "pack", size: 1, channel: 3).bytes[0].should eq(188)
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"pack","port":"mask","value":"q"}))])
+    result = SD::MaterialGraphCompiler.compile_output(doc, "pack", "out")
+    result.diagnostics.any? { |issue| issue.code == "invalid_swizzle" && issue.node_id == "pack" }.should be_true
+  end
+
+  it "preserves signed directions through normalization, reflection and refraction" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"normalize","id":"down","inputs":{"in":[0,-2,0]}},
+        {"op":"add_node","type":"reflect","id":"up"},
+        {"op":"connect","from":["down","out"],"to":["up","i"]},
+        {"op":"add_node","type":"refract","id":"bend","inputs":{"i":[1,0,0],"n":[0,-1,0],"eta":0.5}},
+        {"op":"add_node","type":"refract","id":"tir","inputs":{"i":[1,0,0],"eta":1.5}}
+      ]
+      JSON
+    pixel = ->(node : String) { SD::MaterialGraphPreview.render_node(doc, node, size: 1).bytes }
+    pixel.call("up").should eq(Bytes[0, 255, 0, 255])
+    pixel.call("bend").should eq(Bytes[188, 239, 0, 255])
+    pixel.call("tir").should eq(Bytes[0, 0, 0, 255])
+  end
+
+  it "previews hue, saturation and value and round trips chromatic and neutral colors" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"rgb_to_hsv","id":"encode"},
+        {"op":"add_node","type":"hsv_to_rgb","id":"decode"},
+        {"op":"connect","from":["encode","hsv"],"to":["decode","hsv"]}
+      ]
+      JSON
+    {
+      [0, 1, 0]       => Bytes[156, 255, 255, 255],
+      [0, 0, 1]       => Bytes[213, 255, 255, 255],
+      [1, 0, 1]       => Bytes[235, 255, 255, 255],
+      [0.5, 0.5, 0.5] => Bytes[0, 0, 188, 255],
+      [0, 0, 0]       => Bytes[0, 0, 0, 255],
+    }.each do |rgb, hsv|
+      doc.apply_json([JSON.parse({op: "set_input", node: "encode", port: "rgb", value: rgb}.to_json)])
+      SD::MaterialGraphPreview.render_node(doc, "encode", size: 1).bytes.should eq(hsv)
+      result = SD::MaterialGraphPreview.render_node(doc, "decode", size: 1).bytes
+      rgb.each_with_index { |value, i| result[i].should eq((Garnet::Color.linear_to_srgb(value.to_f32) * 255).round.to_i) }
+    end
+  end
+
+  it "casts scalar math inputs and outputs like the generated shader" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"vec3","id":"source","inputs":{"value":[0.25,0.1,0]}},
+        {"op":"add_node","type":"add","id":"sum","inputs":{"b":0.25}},
+        {"op":"connect","from":["source","value"],"to":["sum","a"]},
+        {"op":"add_node","type":"swizzle","id":"alpha","inputs":{"mask":"w"}},
+        {"op":"connect","from":["sum","out"],"to":["alpha","in"]},
+        {"op":"add_node","type":"atan2","id":"angle","inputs":{"x":1,"y":0}}
+      ]
+      JSON
+    pixel = ->(node : String) { SD::MaterialGraphPreview.render_node(doc, node, size: 1).bytes }
+    pixel.call("sum").should eq(Bytes[188, 188, 188, 255])
+    pixel.call("alpha").should eq(Bytes[188, 188, 188, 255])
+    pixel.call("angle").should eq(Bytes[0, 0, 0, 255])
+  end
+
   it "samples wired textures at the receiving UV, including individual channels and padded sRGB rows" do
     doc = SD::MaterialGraphDocument.blank
     doc.apply_json(JSON.parse(<<-JSON).as_a)
