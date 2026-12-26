@@ -395,7 +395,9 @@ the same. Undo restores any previous per-draw assignments.
 A **Graph** (`.matgraph.json`) describes a shader. Connect typed ports,
 select a node to change its inputs, and expose inputs that should be
 editable on instances. **Collapse Fn** extracts selected nodes into a
-reusable function (`.matfn.json`). Save edits before creating or extracting
+reusable function (`.matfn.json`). Each socket that crosses the selection
+boundary becomes a single port, even when it feeds several destinations.
+Save edits before creating or extracting
 assets so the project can refresh its database. The compiler expands
 nested calls and reports missing functions and recursion. **Slang** opens
 a fragment source file in the code editor. Automatic discovery uses
@@ -466,7 +468,15 @@ function's current default again. A connected input shows **From** and
 the source socket. Click it to locate the source. Disconnecting restores
 the previous override or inherited value.
 
-Choose **Open function** and select an input to edit its name or default.
+Choose **Open function** to edit the signature. Click **+ Input** or
+**+ Output**, then choose Float, Vec2, Vec3, Vec4, Color or Bool. This adds
+the port and selects its new canvas node in one undoable edit. Connect each
+output to its source before using it. The caller shows the declared ports
+and lets you preview each output separately. Deleting an interface node
+keeps its slot on callers. Choose **Restore** beside the port to put the
+node back on the canvas, then reconnect it.
+
+Select an input to edit its name or default.
 For a scalar enter a number, for a toggle use `true` or `false`, and for
 a vector or color use an array such as `[1, 0.5, 0, 1]`. Output names are
 editable too. Renaming keeps the port's position, so existing connections

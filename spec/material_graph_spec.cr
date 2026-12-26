@@ -645,13 +645,22 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     expect_raises(SD::Error, /Expected Float/) do
       fn.apply_json([JSON.parse(%({"op":"set_input","node":"in_amp","port":"default","value":"bad"}))])
     end
+    expect_raises(SD::Error, /already exists/) do
+      fn.apply_json([JSON.parse(%({"op":"add_input","name":"frequency","type":"Float"}))])
+    end
+    expect_raises(SD::Error, /Unknown port type/) do
+      fn.apply_json([JSON.parse(%({"op":"add_output","name":"bad","type":"Vec5"}))])
+    end
     fn.to_json.should eq(original)
     graph = SD::MaterialGraphDocument.blank("surface")
-    graph.apply_json([JSON.parse(%({"op":"add_node","type":"function_call","id":"call","inputs":{"function":"wind","in_3":1}}))])
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"function_call","id":"call","inputs":{"function":"wind","in_30":1}}))])
+    unresolved = graph.to_ui_graph
+    fallback = unresolved.node_type?(unresolved.node("call")) || fail "Missing call"
+    fallback.inputs.map(&.name).should eq(["in_30"])
     result = SD::MaterialGraphCompiler.compile(graph, functions: {"wind" => fn})
     result.ok?.should be_false
     result.diagnostics.first.node_id.should eq("call")
-    result.diagnostics.first.message.should contain("in_3")
+    result.diagnostics.first.message.should contain("in_30")
   end
 
   it "edits the declared default and preserves call bindings across function port renames" do
@@ -797,6 +806,47 @@ describe Garnet::Editor::MaterialBuild do
 end
 
 describe SD::MaterialGraphCompiler::Expansion do
+  it "extracts wide functions with one pin per source and preserves fan-out and existing node IDs" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    ops = Array(JSON::Any).new(5) do |i|
+      JSON.parse({op: "add_node", type: "float", id: "v#{i}", inputs: {value: i * 0.1}}.to_json)
+    end
+    sums = %w[fn_in_0 fn_out_1 sum]
+    sums.each_with_index do |id, i|
+      ops << JSON.parse({op: "add_node", type: "add", id: id}.to_json)
+      ops << JSON.parse({op: "connect", from: ["v#{i * 2}", "value"], to: [id, "a"]}.to_json)
+      ops << JSON.parse({op: "connect", from: ["v#{(i * 2 + 1) % 5}", "value"], to: [id, "b"]}.to_json)
+      ops << JSON.parse({op: "connect", from: [id, "out"], to: ["out", %w[metallic roughness ao][i]]}.to_json)
+    end
+    ops << JSON.parse(%({"op":"connect","from":["sum","out"],"to":["out","alpha"]}))
+    graph.apply_json(ops)
+    original = graph.to_json
+    graph.apply_json([JSON.parse({op: "collapse_to_function", nodes: sums, path: "wide", id: "call"}.to_json)])
+    fn = SD::MaterialFunctionDocument.new(graph.collapsed_functions["wide"])
+    fn.inputs.size.should eq(5)
+    fn.outputs.size.should eq(3)
+    sums.each { |id| fn.nodes[id].type.should eq("add") }
+    graph.edges.count(&.to_node.==("call")).should eq(5)
+    graph.edges.count(&.from_node.==("call")).should eq(4)
+    functions = {"wide" => fn}
+    reloaded = SD::MaterialGraphDocument.new(graph.to_json)
+    reloaded.validate
+    reloaded.to_ui_graph.validate.should be_empty
+    canvas = reloaded.to_ui_graph(functions)
+    call = canvas.node_type?(canvas.node("call")) || fail "Missing call"
+    call.inputs.size.should eq(5)
+    call.outputs.size.should eq(3)
+    result = SD::MaterialGraphCompiler.compile(reloaded, functions: functions)
+    result.ok?.should be_true
+    SD::MaterialGraphCompiler.compile_output(reloaded, "call", "out_2", functions: functions).ok?.should be_true
+    pixel = SD::MaterialGraphPreview.render_node(reloaded, "call", port: "out_2", functions: functions, size: 1)
+    pixel.bytes[0].should eq((Garnet::Color.linear_to_srgb(0.4_f32) * 255).round.to_u8)
+    graph.undo.should be_true
+    graph.to_json.should eq(original)
+    graph.redo.should be_true
+    graph.to_json.should eq(reloaded.to_json)
+  end
+
   it "inlines a collapsed function without mutating the editable graph or silently forwarding missing calls" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

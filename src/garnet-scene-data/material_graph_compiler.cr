@@ -221,7 +221,7 @@ module Garnet::SceneData
     def self.compile_output(doc : MaterialGraphDocument, node_id : String, port : String, *, channel : Int32? = nil,
                             functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
       node = doc.nodes[node_id]? || raise Error.new("Unknown preview node #{node_id}", path: node_id)
-      socket = doc.node_registry.node(node.type).output?(port) || raise Error.new("Unknown output #{port}", path: node_id)
+      socket = node.output_ports(doc.node_registry, functions).find(&.name.==(port)) || raise Error.new("Unknown output #{port}", path: node_id)
       graph = MaterialGraphDocument.blank("unlit", doc.node_registry)
       graph.nodes.clear
       graph.settings.variant_budget = doc.settings.variant_budget

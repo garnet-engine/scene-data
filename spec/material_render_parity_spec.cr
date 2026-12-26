@@ -137,6 +137,41 @@
       world.try &.close
     end
 
+    def self.check_wide_call(gl, metal)
+      fn = SD::MaterialFunctionDocument.blank("Packed")
+      ops = [] of JSON::Any
+      %w[a b c].each { |name| ops << JSON.parse({op: "add_input", name: name}.to_json) }
+      ops.concat(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_input","name":"paint","type":"Color"},
+          {"op":"add_output","name":"spare"},
+          {"op":"add_output","name":"tint","type":"Color"},
+          {"op":"add_node","type":"function_input","id":"paint","inputs":{"name":"paint","data_type":"Color"}},
+          {"op":"add_node","type":"function_output","id":"tint","inputs":{"name":"tint","data_type":"Color"}},
+          {"op":"connect","from":["paint","value"],"to":["tint","value"]}
+        ]
+        JSON
+      fn.apply_json(ops)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"function_call","id":"pack","inputs":{"function":"packed","in_4":[0,1,0,1]}},
+          {"op":"connect","from":["pack","out_2"],"to":["out","color"]}
+        ]
+        JSON
+      functions = {"packed" => fn}
+      final = SD::MaterialGraphCompiler.compile(doc, functions: functions)
+      channel = SD::MaterialGraphCompiler.compile_output(doc, "pack", "out_2", channel: 1, functions: functions)
+      [{final, [0, 255, 0]}, {channel, [255, 255, 255]}].each do |result, expected|
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
+      end
+    end
+
     def self.check_function_inputs(gl, metal)
       fn = SD::MaterialFunctionDocument.blank("Brightness")
       fn.apply_json(JSON.parse(<<-JSON).as_a)
@@ -269,6 +304,7 @@
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
+            MaterialPixelSpec.check_wide_call(gl, metal)
             %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
           ensure
             metal.close
