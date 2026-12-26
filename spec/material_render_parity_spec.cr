@@ -391,6 +391,36 @@
       check_sprite_preview(gl, metal, doc, "cell_patterns", "result")
     end
 
+    # The offset moves the plane from the center to the right quarter.
+    # Zooming in changes the projection of that same world-space offset.
+    def self.check_displaced_passes(renderer, material)
+      matrix = Garnet::Math::Mat4
+      pose = matrix.identity.translate(-0.25_f32, 0.5_f32, -2_f32).scale(0.5_f32, 1_f32, 1_f32)
+      draw = G::Draw3D.new(G::Mesh3D::PLANE, pose, material: material, highlighted: true)
+      camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32)
+      frame = G::Frame3D.new([draw], camera, G::RenderTarget.new(16, 16), outline: G::Outline3D.new(Garnet::Color::WHITE))
+      frame.previous_view_projection = matrix.orthographic(4_f32, 4_f32, 0.1_f32, 10_f32)
+      passes = {
+        albedo:   G::Frame3D.new([draw], camera, frame.target, debug_view: :albedo),
+        mask:     frame.outline_mask || fail("Missing outline mask"),
+        depth:    frame.depth_frame,
+        shadow:   G::Shadow3D.new(camera, G::RenderTarget.new(16, 16), [draw]).frames.first,
+        velocity: frame.velocity_frame(G::RenderTarget.new(16, 16)),
+      }
+      passes.each do |pass, view|
+        image = renderer.readback(renderer.render(view))
+        pixels = image.pixels.to_a
+        clear = pixels[0, 4]
+        row = 8 * image.row_stride
+        pixels[row + 8 * 4, 4].should eq(clear), "#{pass} still covers the undisplaced center"
+        pixels[row + 12 * 4, 4].should_not eq(clear), "#{pass} missed the displaced plane"
+        if pass == :velocity
+          # Pixel 12.5 moves from NDC 0.28125 to 0.5625, or 0.140625 in UV.
+          pixels[row + 12 * 4].to_i.should be_close(0.140625 * 255, 1)
+        end
+      end
+    end
+
     def self.check_vertex_offset(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -417,7 +447,10 @@
         centered.vertex.try(&.name).should eq("shiftVertex")
         values["travel"] = JSON::Any.new(3.0)
         shifted = SD::MaterialAssets.build(registry, schema, values)
+        values["travel"] = JSON::Any.new(0.5)
+        moved = SD::MaterialAssets.build(registry, schema, values)
         {gl, metal}.each do |renderer|
+          check_displaced_passes(renderer, moved)
           sample(renderer, centered).should eq([255, 0, 0])
           sample(renderer, shifted).should eq([0, 0, 255])
         end

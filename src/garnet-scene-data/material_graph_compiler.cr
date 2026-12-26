@@ -652,7 +652,9 @@ module Garnet::SceneData
         # Preserve the stock vertex path's skinning, outline and clip convention.
         lines << "    float4 delta = mul(draw.viewProjection, float4(offset, 0.0));"
         lines << "    input.currClip += delta;"
-        lines << "    input.prevClip += delta;"
+        # Match meshVertex's velocity branch. The previous camera can have
+        # a different zoom or orientation, even for a constant world offset.
+        lines << "    input.prevClip += draw.shadow.z == 3.0 ? mul(draw.previousViewProjection, float4(offset, 0.0)) : delta;"
         lines << "#if GARNET_VULKAN"
         lines << "    delta.y = -delta.y;"
         lines << "#endif"

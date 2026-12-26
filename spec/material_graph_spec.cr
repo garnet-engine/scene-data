@@ -450,6 +450,7 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
       before, after = vertex.slang.split("[shader(\"fragment\")]")
       before.should contain("meshVertex(")
       before.should contain("n_wave_sin_time")
+      before.should contain("mul(draw.previousViewProjection, float4(offset, 0.0))")
       after.should_not contain("n_wave_sin_time")
       graph.apply_json([JSON.parse({op: "connect", from: ["wave", "time"], to: ["out", "alpha"]}.to_json)])
       both = SD::MaterialGraphCompiler.compile(graph)
