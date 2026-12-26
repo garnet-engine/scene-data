@@ -434,6 +434,38 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "maps a connected factor to linear, smooth and constant RGBA stops and saves the ramp" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"float","id":"factor","inputs":{"value":0.125}},
+        {"op":"add_node","type":"color_ramp","id":"ramp","inputs":{"stops":[[0,1,0,0,0],[0.5,0,1,0,0.5],[1,0,0,1,1]]}},
+        {"op":"connect","from":["factor","value"],"to":["ramp","factor"]},
+        {"op":"connect","from":["ramp","out"],"to":["out","color"]},
+        {"op":"connect","from":["ramp","alpha"],"to":["out","alpha"]}
+      ]
+      JSON
+    graph = SD::MaterialGraphDocument.new(graph.to_json)
+    sample = -> { SD::MaterialGraphPreview.render_node(graph, "ramp", size: 1).bytes }
+    sample.call.should eq(Bytes[225, 137, 0, 255])
+    SD::MaterialGraphPreview.render_node(graph, "ramp", size: 1, port: "alpha").bytes[0].should eq(99)
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"ramp","port":"interpolation","value":"smooth"}))])
+    sample.call[1].should eq(110)
+    SD::MaterialGraphCompiler.compile(graph).slang.should contain("smoothstep(")
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"ramp","port":"interpolation","value":"constant"}))])
+    sample.call.should eq(Bytes[255, 0, 0, 255])
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"factor","port":"value","value":0.5}))])
+    sample.call.should eq(Bytes[0, 255, 0, 255])
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"factor","port":"value","value":3}))])
+    sample.call.should eq(Bytes[0, 0, 255, 255])
+    [%([]), %([[0,0,0,0,1],[0,1,1,1,1]]), %([[0,0,0,0,1],[1,1,1,1,2]])].each do |bad|
+      expect_raises(SD::Error) do
+        graph.apply_json([JSON.parse(%({"op":"set_input","node":"ramp","port":"stops","value":#{bad}}))])
+      end
+      sample.call.should eq(Bytes[0, 0, 255, 255])
+    end
+  end
+
   it "uses gradient noise at lattice points and true checker masks even for negative UVs" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

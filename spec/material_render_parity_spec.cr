@@ -388,7 +388,23 @@
           JSON.parse({op: "connect", from: ["variation", "value"], to: [id, "seed"]}.to_json),
         ])
       end
-      result = SD::MaterialGraphCompiler.compile(doc, id: "cell_patterns")
+      check_sprite_preview(gl, metal, doc, "cell_patterns", "result")
+    end
+
+    def self.check_ramp(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"color_ramp","id":"palette","inputs":{"factor":0.625,"interpolation":"smooth","stops":[[0,1,0,0,1],[0.5,0,1,0,1],[1,0,0,1,1]]}},
+          {"op":"connect","from":["palette","out"],"to":["out","color"]},
+          {"op":"connect","from":["palette","alpha"],"to":["out","alpha"]}
+        ]
+        JSON
+      check_sprite_preview(gl, metal, doc, "palette", "palette")
+    end
+
+    private def self.check_sprite_preview(gl, metal, doc, id, node)
+      result = SD::MaterialGraphCompiler.compile(doc, id: id)
       result.canvas_slang.should_not be_nil
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
@@ -396,7 +412,7 @@
       player = SD::Registry.new
       schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
       material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
-      preview = SD::MaterialGraphPreview.render_node(doc, "result", size: 1).bytes
+      preview = SD::MaterialGraphPreview.render_node(doc, node, size: 1).bytes
       {gl, metal}.each do |renderer|
         sample(renderer, material).each_with_index do |value, i|
           linear = Garnet::Color.srgb_to_linear(preview[i] / 255.0)
@@ -480,6 +496,7 @@
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_occlusion(gl, metal)
+            MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
             MaterialPixelSpec.check_extracted_binding(gl, metal)

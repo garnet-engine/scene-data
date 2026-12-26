@@ -2,6 +2,7 @@ require "json"
 require "garnet-ui-graph/model"
 require "./asset_document"
 require "./animation_assets"
+require "./material_color_ramp"
 require "./material_graph_nodes"
 
 module Garnet::SceneData
@@ -115,6 +116,18 @@ module Garnet::SceneData
     def initialize(@id : String, @type : String, @x : Float64 = 0.0, @y : Float64 = 0.0,
                    @title : String? = nil, inputs : Hash(String, JSON::Any) = {} of String => JSON::Any)
       @inputs = inputs.dup
+      MaterialColorRamp.new(@inputs) if @type == "color_ramp"
+    end
+
+    def set_input(port : String, value : JSON::Any?) : Nil
+      target = @type == "color_ramp" ? @inputs.dup : @inputs
+      if value.nil? || value.raw.nil?
+        target.delete(port)
+      else
+        target[port] = value.clone
+      end
+      MaterialColorRamp.new(target) if @type == "color_ramp"
+      @inputs = target
     end
 
     # Both the thumbnail evaluator and the shader scheduler use this choice.
@@ -782,12 +795,7 @@ module Garnet::SceneData
       node_id = AnimationFields.string(obj, "node")
       port = AnimationFields.string(obj, "port")
       node = fetch_node(node_id)
-      val = obj["value"]?
-      if val.nil? || val.raw.nil?
-        node.inputs.delete(port)
-      else
-        node.inputs[port] = val.clone
-      end
+      node.set_input(port, obj["value"]?)
       # Exposed inputs read from the parameter block. An inspector edit must
       # change the inherited default as well as the value shown on the node.
       if index = @parameters.index { |param| param.node == node_id && param.port == port }
@@ -1564,12 +1572,7 @@ module Garnet::SceneData
       if node.type.in?("function_input", "function_output") && port.in?("name", "default")
         return edit_declaration(node, port, obj["value"]? || JSON::Any.new(nil))
       end
-      val = obj["value"]?
-      if val.nil? || val.raw.nil?
-        node.inputs.delete(port)
-      else
-        node.inputs[port] = val.clone
-      end
+      node.set_input(port, obj["value"]?)
     end
 
     # Callers connect by slot index. Replace the declaration in place and

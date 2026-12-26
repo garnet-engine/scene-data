@@ -990,6 +990,7 @@ module Garnet::Editor
 end
 
 require "./material_graph_navigation"
+require "./materials_ramp"
 require "./materials_mode_panels"
 require "./material_stage"
 require "./material_output_preview"

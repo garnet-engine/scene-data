@@ -82,6 +82,7 @@ module Garnet::SceneData
       MAX_DEPTH = 32
       private record Wire, from_node : String, from_port : String, cast : Symbol
       @edge_by_to = {} of Tuple(String, String) => Wire
+      @ramps = {} of String => MaterialColorRamp
       @swizzles = {} of String => StaticArray(Int32, 4)
 
       @nodes : Hash(String, MaterialGraphNode)
@@ -610,6 +611,10 @@ module Garnet::SceneData
 
       private def eval_color_op(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
         case node.type
+        when "color_ramp"
+          ramp = @ramps[node.id] ||= MaterialColorRamp.new(node.inputs)
+          rgba = ramp.sample(eval_input(node, "factor", u, v, depth)[0])
+          port == "alpha" ? vec(rgba[3]) : rgba
         when "desaturate"
           c = eval_input(node, "rgb", u, v, depth)
           amt = eval_input(node, "amount", u, v, depth)[0]
