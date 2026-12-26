@@ -95,17 +95,17 @@ module Garnet::Editor
     # drag-to-orbit 3D preview image.
     private def rebuild_preview_panel : Nil
       panel = @preview_panel || return
-      if @open_kind == D::MaterialFunctionDocument::KIND
-        clear_children(panel) if @picture
-        @picture = nil
-        @preview_panel_key = nil
-        return
-      end
       key = {@preview_shape, @preview_lighting, @preview_debug_view, @plugin_shapes.keys.sort!, @canvas_schema, canvas_preview?}
       return if key == @preview_panel_key
       @preview_panel_key = key
       clear_children(panel)
       @rendered = nil
+      @play_slot = nil
+      if @open_kind == D::MaterialFunctionDocument::KIND
+        @picture = nil
+        add_playback(panel) if @playback_enabled
+        return
+      end
 
       flat = @output_preview.try(&.image)
       add_shape_controls(panel) unless flat
@@ -117,6 +117,7 @@ module Garnet::Editor
         add_mesh_controls(panel)
       end
 
+      add_playback(panel) if @playback_enabled
       size_f = PREVIEW_SIZE.to_f32
       preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
       picture = U::Widgets.picture(nil, preview_style)
@@ -361,8 +362,7 @@ module Garnet::Editor
       if preview = @output_preview
         show_output_preview(session, preview)
       else
-        sync_preview_functions(doc)
-        show_program_preview(session, file.reference, D::MaterialGraphPreview.preview_material(doc, functions: @preview_functions, textures: @preview_textures))
+        show_program_preview(session, file.reference, software_material(doc))
       end
       @material_key = {file.reference, doc.revision, @preview_function_stamp, @texture_stamp, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
@@ -388,7 +388,6 @@ module Garnet::Editor
 
     private def show_function_workspace(center : Entity, inspector : Entity, _session : ProjectSession, file : EditableFile) : Nil
       doc = file.asset_document.as(D::MaterialFunctionDocument)
-      sync_preview_functions(doc)
       @last_compile = nil
       clear_preview
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view}.hash
@@ -528,7 +527,7 @@ module Garnet::Editor
       viewport = UIGraph::Rect.new(editor.origin_x, editor.origin_y, editor.viewport_width / editor.zoom, editor.viewport_height / editor.zoom)
       return unless viewport.intersects?(box.rect)
       @node_preview_cache[node_id] ||= begin
-        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24, functions: @preview_functions, textures: @preview_textures)
+        img = D::MaterialGraphPreview.render_node(doc, node_id, size: 24, time: @preview_time.to_f64, functions: @preview_functions, textures: @preview_textures)
         D::MaterialGraphPreview.node_drawing(img, 148_f32, NODE_PREVIEW_H.to_f32)
       end
     end

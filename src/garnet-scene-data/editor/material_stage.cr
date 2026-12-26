@@ -7,7 +7,6 @@ module Garnet::Editor
 
     @canvas_schema : String?
     @canvas_preview = true
-    @canvas_time = 0_f32
     @canvas_region : G::TextureRegion?
     @canvas_chart : G::TextureRegion?
 
@@ -44,21 +43,6 @@ module Garnet::Editor
         end
       end
       panel << row
-      target = U::ProcTarget(Float32).new(revision: -> { nil.as(UInt64?) }, read: -> { @canvas_time },
-        write: ->(value : Float32) {
-          @canvas_time = value
-          if session = context.session
-            paint_canvas_preview(session, preview_values)
-          end
-          nil
-        })
-      U.build(panel, context.font) do |gui|
-        gui.row(shrink: 0, gap: 6) do
-          gui.label(shrink: 0) { "Time #{@canvas_time.round(2)} s" }
-          gui.slider(@canvas_time, U::Semantics.new(:slider, "Preview time in seconds", test_id: "materials-canvas-time"),
-            minimum: 0, maximum: 10, step: 0.01, grow: 1, height: 18, bind: target)
-        end
-      end
     end
 
     # A linear RGB ramp with an alpha gradient and alternating blue bands,
@@ -83,9 +67,17 @@ module Garnet::Editor
       picture = @picture || return
       schema = @canvas_schema || return
       region = @canvas_region || canvas_chart
-      draw = D::MaterialAssets.canvas_draw(session.registry, schema, values, G::Drawing::QUAD, region, time: @canvas_time)
+      draw = D::MaterialAssets.canvas_draw(session.registry, schema, values, G::Drawing::QUAD, region, time: @preview_time)
       primitive = G::MeshPrimitive.new(draw)
+      pass = draw.material.effect.as(G::CanvasShaderPass)
+      sampled_at = @preview_time
       picture << U::ContentPaint.new do |canvas, width, height|
+        if sampled_at != @preview_time
+          sampled_at = @preview_time
+          effect = D::MaterialAssets.canvas_pass_at_time(pass, sampled_at)
+          draw.material = G::Material.new(region, draw.material.sampler, draw.material.tint, effect: effect)
+          primitive = G::MeshPrimitive.new(draw)
+        end
         scale = {width / region.width, height / region.height}.min
         w, h = region.width * scale, region.height * scale
         canvas.save do
@@ -156,6 +148,7 @@ module Garnet::Editor
               end
       stage << U::ContentPaint.new do |canvas, width, height|
         next if width < 1 || height < 1
+        rig = stage_environment if rig.time != @preview_time
         aspect = width/height
         projection = M4.perspective(0.75_f32/aspect.clamp(0.4_f32, 1_f32), aspect, radius*0.01_f32, distance + radius*3)
         target = G::RenderTarget.new(width.to_i, height.to_i)
@@ -166,7 +159,7 @@ module Garnet::Editor
     end
 
     private def stage_environment : G::Environment3D
-      return G::Environment3D.new(Garnet::Color::WHITE) if @preview_lighting == :unlit
+      return G::Environment3D.new(Garnet::Color::WHITE, time: @preview_time) if @preview_lighting == :unlit
       dusk = @preview_lighting == :dusk
       sun = @preview_lighting == :outdoor_sun
       key = dusk ? Garnet::Color.new(1_f32, 0.42_f32, 0.18_f32) : Garnet::Color::WHITE
@@ -174,7 +167,7 @@ module Garnet::Editor
       G::Environment3D.new(ambient, [
         G::Light3D.directional(V3.new(-0.4_f32, sun ? 1_f32 : 0.65_f32, 0.7_f32), key, sun ? 4_f32 : 2.5_f32),
         G::Light3D.directional(V3.new(1_f32, 0.3_f32, -0.8_f32), Garnet::Color.new(0.65_f32, 0.8_f32, 1_f32), 1.6_f32),
-      ])
+      ], time: @preview_time)
     end
   end
 end

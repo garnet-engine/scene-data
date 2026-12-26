@@ -517,9 +517,26 @@ undoable edit.
 
 Standalone function thumbnails use the input defaults shown in the inspector.
 At each call site, connected values take precedence over local overrides, then
-the declared defaults. Thumbnails sample at time zero. Missing or recursive
-calls contribute zero in software previews. Check compiler diagnostics before
-baking.
+the declared defaults. Missing or recursive calls contribute zero in software
+previews. Check compiler diagnostics before baking.
+
+### Previewing motion
+
+Select **Play** beside the time slider to watch a graph that uses **Time**
+or **UV Panner**. The preview starts paused at zero and loops every ten
+seconds. Dragging the slider pauses playback at the chosen time. Use the
+jump-to-start button to reset it. Switching tabs pauses playback.
+
+The playhead drives the canvas, lit mesh, pinned output and animated node
+thumbnails together. For example, pause on a wave crest, inspect the UV
+panner's output, then choose **Final** to see that instant on the mesh.
+Switching preview shapes keeps the time. A time input connected to the
+panner takes precedence over the preview clock.
+
+Playback never changes a saved asset or adds undo steps. Software previews
+update at up to 15 frames per second during playback and resample when
+paused. Compiled shaders read the playhead through `garnetTime()`. The
+preview clock is independent of scene simulation and the running game.
 
 ### Inspecting one output
 
