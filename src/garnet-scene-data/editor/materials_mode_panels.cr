@@ -198,6 +198,7 @@ module Garnet::Editor
     private def rebuild_active_workspace(file : EditableFile?) : Nil
       center = @center_panel || return
       inspector = @inspector_panel || return
+      @instance_base = nil
       @last_chain = [] of String
       @last_origins = {} of String => String
       @last_resolved = {} of String => JSON::Any
@@ -248,26 +249,35 @@ module Garnet::Editor
       schema_id, resolved, origins = resolver.resolve_with_origins(file.reference)
       @last_origins = origins
       @last_resolved = resolved
-      @material = D::MaterialAssets.build(session.registry, schema_id, resolved)
-      @material_key = {schema_id, resolved.to_json, @preview_shape, @preview_lighting, @preview_debug_view}.hash
+      if parent = @last_chain[1]?
+        @instance_base = resolver.resolve(parent)[1]
+      else
+        @compare_base = false
+        @overrides_only = false
+      end
+      shown = preview_values
+      @material = D::MaterialAssets.build(session.registry, schema_id, shown)
+      @material_key = {schema_id, shown.to_json, @preview_shape, @preview_lighting, @preview_debug_view}.hash
       @last_compile = nil
 
       status = file.dirty? ? "unsaved" : "saved"
       @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, false, ""}
+      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, @compare_base, ""}
       unless ckey == @center_key
         @center_key = ckey
         clear_children(center)
         build_material_center(center)
       end
       update_stage
-      paint_canvas_preview(session, resolved) if canvas_preview?
+      paint_canvas_preview(session, shown) if canvas_preview?
       schema = session.registry.data_schema(schema_id)
       fixed = resolved.reject do |key, _|
         field = schema.field?(key)
         field && (field.kind.boolean? || (field.kind.number? && field.minimum && field.maximum))
       end
-      ikey = {file.reference, schema_id, {schema.object_id, fixed}.hash}
+      # Preserve slider capture on the first drag of an inherited property.
+      filtered = @overrides_only ? origins : nil
+      ikey = {file.reference, schema_id, {schema.object_id, fixed, filtered, @last_chain}.hash}
       unless ikey == @inspected
         @inspected = ikey
         @gestures.clear
@@ -302,6 +312,12 @@ module Garnet::Editor
           context.report(error)
         end
       end
+      if @instance_base
+        actions << make_button(@compare_base ? "Show instance" : "Preview base", marked: @compare_base, test_id: "materials-compare") do
+          @compare_base = !@compare_base
+          invalidate
+        end
+      end
       center << actions
 
       build_stage(center)
@@ -312,17 +328,28 @@ module Garnet::Editor
         {"metallic" => "Metallic", "roughness" => "Roughness", "alpha" => "Alpha", "uv_set" => "UV Set"}.each do |key, title|
           gui.panel(padding: 8, shrink: 0, box: U::BoxStyle.new(fill: CARD_BG, radius: 6_f32, border: U::Border.new(1_f32, :border))) do
             gui.label(title, size: 11, color: MUTED)
-            gui.label(size: 13, revision: -> { @resolution }) { @last_resolved[key]?.try(&.to_s) || "–" }
+            gui.label(size: 13, revision: -> { @resolution }) { preview_values[key]?.try(&.to_s) || "–" }
           end
         end
       end
       center << cards
 
+      build_inheritance_chain(center)
+    end
+
+    private def build_inheritance_chain(center : Entity) : Nil
       center << make_label("Inheritance chain", size: 13_f32)
       chain_row = make_row(wrap: true)
       @last_chain.each_with_index do |id, index|
         label = index == 0 ? "#{id} (current)" : "-> #{id}"
         chain_row << make_button(label, marked: index == 0, test_id: "materials-base:#{id}") { open_material(id) }
+      end
+      if reference = @last_chain.first?
+        if @instance_base
+          chain_row << make_small_button("Make independent", test_id: "materials-detach") do
+            change_inheritance(reference, detach: true)
+          end
+        end
       end
       center << chain_row
     end
@@ -583,7 +610,13 @@ module Garnet::Editor
     private def build_material_inspector(inspector : Entity, session : ProjectSession, reference : String, schema : D::Schema) : Nil
       resolution = -> { @resolution }
       U.build(inspector, context.font, text_size: 11, text_color: FOREGROUND) do |gui|
-        groups = schema.fields.group_by(&.group)
+        instance_controls(gui, reference, resolution) if @instance_base
+        visible = schema.fields
+        if @overrides_only
+          visible = visible.select { |field| field.key != "base" && origin(field.key) == "override" }
+          gui.label("All properties inherited", color: MUTED) if visible.empty?
+        end
+        groups = visible.group_by(&.group)
         common = groups.delete(nil)
         groups.each do |group, fields|
           next unless group
@@ -594,6 +627,19 @@ module Garnet::Editor
         if common
           gui.label("Properties", size: 13, shrink: 0)
           common.each { |field| material_property(gui, session, reference, field, resolution) }
+        end
+      end
+    end
+
+    private def instance_controls(gui, reference, resolution)
+      gui.row(gap: 5, shrink: 0, wrap: true) do
+        gui.add(make_small_button(@overrides_only ? "Show all" : "Overrides only", marked: @overrides_only, test_id: "materials-overrides") do
+          @overrides_only = !@overrides_only
+          invalidate
+        end)
+        gui.label(revision: resolution, color: MUTED) { override_count.to_s }
+        gui.show(-> { override_count > 0 }, revision: resolution) do |inner|
+          make_small_button(inner, "Reset overrides", test_id: "materials-reset-all") { change_inheritance(reference, detach: false) }
         end
       end
     end
@@ -626,6 +672,12 @@ module Garnet::Editor
           end
           gui.show(-> { origin(key) == "override" }, revision: resolution) do |inner|
             make_small_button(inner, "Reset", test_id: "materials-reset:#{key}") { reset_override(key) }
+          end
+        end
+        if @overrides_only
+          gui.label(color: MUTED, revision: resolution, shrink: 0) do
+            inherited = @instance_base.try(&.[key]?)
+            "Base  ·  #{inherited.try(&.to_s) || "Unset"}"
           end
         end
         field_control(gui, session, reference, field)
@@ -1106,20 +1158,24 @@ module Garnet::Editor
       @inspected = nil
       panel << make_button("‹ Properties", test_id: "materials-picker-back") { invalidate }
       panel << make_label("Choose #{kind}")
+      resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session)) if key == "base"
+      count = 0
       session.database.entries(kind).each do |item|
         next if item.reference == reference
+        next if resolver && !resolver.valid_base?(reference, item.reference)
+        count += 1
         panel << make_button(item.reference, test_id: "materials-pick:#{item.reference}") do
           assign_reference(key, item.reference, session, reference)
         end
       end
+      panel << make_label("No compatible base materials", muted: true) if resolver && count == 0
     end
 
     private def assign_reference(key, id, session, reference)
       return unless reference == @open_reference
       if key == "base"
         resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session))
-        raise ArgumentError.new("A material cannot inherit from itself") if resolver.inheritance_chain(id).includes?(reference)
-        raise ArgumentError.new("Choose a material with the same shader") unless session.data(id).document.schema.id == session.data(reference).document.schema.id
+        raise ArgumentError.new("Choose a valid material with the same shader outside this instance's descendants") unless resolver.valid_base?(reference, id)
       end
       set_property(key, JSON::Any.new(id))
       invalidate

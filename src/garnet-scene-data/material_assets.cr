@@ -230,6 +230,22 @@ module Garnet::SceneData
         {schema, @registry.data_values(schema, explicit, id)}
       end
 
+      # The picker and drag-and-drop must agree, including for unsaved chains.
+      def valid_base?(id : String, candidate : String) : Bool
+        return false if id == candidate || envelope(id).schema != envelope(candidate).schema
+        return false if inheritance_chain(candidate).includes?(id)
+        resolve(candidate)
+        true
+      rescue Error | JSON::ParseException
+        false
+      end
+
+      # Flatten authored values only. Defaults stay live when the shader changes.
+      def independent_values(id : String) : Registry::Values
+        _, explicit = values(id, Set(String).new)
+        explicit.reject("base")
+      end
+
       # Returns `[id, parent, ...]` following `base` links from most specific to root.
       def inheritance_chain(id : String) : Array(String)
         chain = [] of String

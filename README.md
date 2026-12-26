@@ -387,10 +387,21 @@ whose slots use them.
 Open a material from Assets or search by name or path in **Materials &
 Shaders**. Drag the large preview to orbit. **Selection** uses the first
 mesh of the selected scene node. Switch shapes to return to a primitive.
-Use **Create Instance** for a variant, edit its properties and use **Reset**
-to resume inheriting a value. **Apply to selection** assigns the material to
-all draws of a node. Dropping a material onto the scene or hierarchy does
-the same. Undo restores any previous per-draw assignments.
+**Apply to selection** assigns the material to all draws of a node. Dropping
+a material onto the scene or hierarchy does the same. Undo restores any
+previous per-draw assignments.
+
+Use **Create Instance** to make a variant. **Preview base** shows the
+immediate parent, including unsaved edits, with the same camera and lighting.
+The inspector still edits the instance. **Show instance** returns to its
+preview. **Overrides only** shows the properties authored on the instance
+alongside the values they would inherit. The count excludes the base link.
+
+Use **Reset** on a property to inherit it again. **Reset overrides** clears
+all local property edits and keeps the parent. **Make independent** removes
+the parent link and copies the values authored along the chain, leaving
+shader defaults free to change. Each action takes one undo step. The base
+picker excludes incompatible shaders, broken chains and descendants.
 
 A **Graph** (`.matgraph.json`) describes a shader. Connect typed ports,
 select a node to change its inputs, and expose inputs that should be

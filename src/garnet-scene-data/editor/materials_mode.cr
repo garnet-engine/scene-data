@@ -108,6 +108,9 @@ module Garnet::Editor
     @compiler_home = MaterialBuild.home
     @inspected : Tuple(String, String, UInt64)?
     @collapsed_parameters = Set(String).new
+    @instance_base : Hash(String, JSON::Any)?
+    @compare_base = false
+    @overrides_only = false
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
     @center_key : Tuple(String, String, Array(String), Bool, Bool, String)?
@@ -378,6 +381,8 @@ module Garnet::Editor
       @selected_node_id = nil
       @adding_port = nil
       @collapsed_parameters.clear
+      @compare_base = false
+      @overrides_only = false
       @shader_loaded_ref = nil
       @shader_code_pane = nil
       invalidate
@@ -446,6 +451,35 @@ module Garnet::Editor
 
     def reset_override(key : String) : Nil
       edit_data(D::DataOperation.unset(nil, key), "Reset #{key}")
+    end
+
+    private def override_count : Int32
+      @last_origins.count { |key, source| key != "base" && source == "override" }
+    end
+
+    private def preview_values
+      @compare_base ? (@instance_base || @last_resolved) : @last_resolved
+    end
+
+    private def change_inheritance(reference : String, *, detach : Bool) : Nil
+      return unless reference == @open_reference
+      file = current_data_file || return
+      base = file.document.values["base"]?.try(&.as_s?)
+      return if base.nil? || base.empty?
+      if detach
+        session = context.session || return
+        resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session))
+        values = resolver.independent_values(reference)
+        label = "Make material independent"
+      else
+        values = {"base" => JSON::Any.new(base)}
+        label = "Reset material overrides"
+      end
+      edit_data(D::DataOperation.set_row(nil, values), label)
+      @compare_base = false
+      @overrides_only = false
+    rescue error : ArgumentError | D::Error
+      context.report(error)
     end
 
     def apply_graph_ops(ops : Array(JSON::Any), label : String = "Edit Material Graph") : Nil
@@ -664,8 +698,8 @@ module Garnet::Editor
       file = current_editable || return
       case file.kind
       when D::MaterialAssets::KIND
-        overrides = @last_origins.values.count("override")
-        "Material #{file.reference} (#{file.as(DataFile).document.schema.id} · #{overrides} overrides)"
+        overrides = override_count
+        "Material #{file.reference} (#{file.as(DataFile).document.schema.id} · #{overrides} #{overrides == 1 ? "override" : "overrides"})"
       when D::MaterialGraphDocument::KIND
         stats = @last_compile.try(&.stats)
         alu = stats.try(&.alu_estimate) || 0

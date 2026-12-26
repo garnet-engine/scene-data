@@ -48,7 +48,7 @@ module Garnet::Editor
         write: ->(value : Float32) {
           @canvas_time = value
           if session = context.session
-            paint_canvas_preview(session, @last_resolved)
+            paint_canvas_preview(session, preview_values)
           end
           nil
         })
@@ -101,7 +101,11 @@ module Garnet::Editor
 
     private def build_stage(center : Entity) : Nil
       tools = make_row(wrap: true)
-      tools << make_label("Live preview", size: 13_f32)
+      if @compare_base && (parent = @last_chain[1]?)
+        tools << make_label("Previewing base · #{parent}", size: 13_f32, test_id: "materials-comparing")
+      else
+        tools << make_label("Live preview", size: 13_f32)
+      end
       tools << AnimationInspector.spacer
       tools << make_button("Selection", test_id: "materials-use-selection") { use_selection }
       tools << make_button("−", test_id: "materials-zoom-out") { @zoom = (@zoom * 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }

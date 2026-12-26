@@ -691,6 +691,79 @@ describe "Materials & Shaders Workbench Mode" do
     boxes.each_combination(2) { |pair| fail "overlapping nodes" if pair[0].intersects?(pair[1]) }
   end
 
+  it "compares live bases, isolates overrides and makes instances independent without baking defaults" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("mat.wood_dark")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        child = session.data("mat.wood_dark").document
+        original = child.values.dup
+        revision = child.revision
+        pixels = -> { (mode.preview_image || fail "Missing material preview").pixels.to_a }
+        instance = pixels.call
+        (mode.status_summary || fail "Missing summary").should contain("1 override")
+        click.call("materials-compare").accessibility.compact_map(&.test_id).should contain("materials-comparing")
+        parent = pixels.call
+        (parent == instance).should be_false
+        session.data("mat.wood").document.apply(Garnet::SceneData::DataOperation.set(nil, "roughness", JSON::Any.new(0.22)))
+        frame.call
+        (pixels.call == parent).should be_false
+        click.call("materials-compare")
+        (pixels.call == instance).should be_true
+        ids = click.call("materials-overrides").accessibility.compact_map(&.test_id)
+        ids.should contain("materials-row:roughness")
+        ids.should_not contain("materials-row:tint")
+        ids.should_not contain("materials-row:base")
+        child.revision.should eq(revision)
+
+        mode.set_property("alpha", JSON::Any.new("blend"))
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-row:alpha")
+        click.call("materials-reset-all")
+        child.values.should eq({"base" => JSON::Any.new("mat.wood")})
+        mode.history(true)
+        frame.call
+        child.values["alpha"].as_s.should eq("blend")
+        child.values["roughness"].as_f.should eq(0.6)
+        mode.history(true)
+        frame.call
+        child.values.should eq(original)
+
+        ids = click.call("materials-detach").accessibility.compact_map(&.test_id)
+        ids.should_not contain("materials-compare")
+        child.values.keys.sort!.should eq(%w[metallic roughness tint])
+        child.values["roughness"].as_f.should eq(0.6)
+        (pixels.call == instance).should be_true
+        mode.history(true)
+        frame.call
+        child.values.should eq(original)
+        mode.last_chain.should eq(%w[mat.wood_dark mat.wood])
+        click.call("materials-choose:base").accessibility.compact_map(&.test_id).should contain("materials-pick:mat.wood")
+        mode.open_asset("mat.wood")
+        click.call("materials-choose:base").accessibility.compact_map(&.test_id).should_not contain("materials-pick:mat.wood_dark")
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "browses categorized library with Used-by counts, edits graphs interactively via UI, creates instances, and edits .slang" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
