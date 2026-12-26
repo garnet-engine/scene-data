@@ -686,6 +686,16 @@ describe "Materials & Shaders Workbench Mode" do
         document.nodes[pack].inputs["mask"].as_s.should eq("zyzw")
         mode.history(false)
         document.nodes[pack].inputs["mask"].as_s.should eq("zyzx")
+
+        mode.palette_query = "transform"
+        click.call("materials-add-node:transform_dir")
+        direction = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first
+        click.call("materials-branch:#{direction}:world_to_tangent")
+        document.nodes[direction].inputs["space"].as_s.should eq("world_to_tangent")
+        click.call("materials-branch:#{direction}:tangent_to_world")
+        document.nodes[direction].inputs["space"].as_s.should eq("tangent_to_world")
+        mode.history(true)
+        document.nodes[direction].inputs["space"].as_s.should eq("world_to_tangent")
       ensure
         router.close
         editor.close

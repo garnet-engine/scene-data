@@ -277,6 +277,54 @@
       end
     end
 
+    def self.check_spaces(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"object_pos","id":"local"},
+          {"op":"add_node","type":"step","id":"half","inputs":{"edge":0.25}},
+          {"op":"connect","from":["local","xyz"],"to":["half","x"]},
+          {"op":"add_node","type":"transform_dir","id":"forward","inputs":{"dir":[1,0,0]}},
+          {"op":"add_node","type":"transform_dir","id":"inverse","inputs":{"space":"world_to_tangent","dir":[1,0,0]}},
+          {"op":"add_node","type":"transform_dir","id":"roundtrip","inputs":{"space":"world_to_tangent"}},
+          {"op":"connect","from":["forward","out"],"to":["roundtrip","dir"]},
+          {"op":"add_node","type":"vec3","id":"view","inputs":{"value":[0,1,0]}},
+          {"op":"add_node","type":"uv_parallax","id":"parallax","inputs":{"height":1,"depth":1}},
+          {"op":"connect","from":["view","value"],"to":["parallax","view"]},
+          {"op":"add_node","type":"step","id":"offset","inputs":{"edge":0.25}},
+          {"op":"connect","from":["parallax","out"],"to":["offset","x"]}
+        ]
+        JSON
+      plane = G::Mesh3D::PLANE
+      normals = G::Stream(Float32).new([0_f32, 0_f32, 1_f32] * 4)
+      # Tangent runs up and the mirrored bitangent runs right.
+      tangents = G::Stream(Float32).new([0_f32, 1_f32, 0_f32, -1_f32] * 4)
+      rotated = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, normals, tangents: tangents)
+      derived = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, normals)
+      collapsed = G::Mesh3D.new(plane.positions, plane.indices, G::Stream(Float32).new([0_f32] * 8), normals)
+      expected = {
+        "half"      => [255, 255, 255],
+        "forward"   => [0, 255, 0],
+        "inverse"   => [0, 255, 0],
+        "roundtrip" => [255, 0, 0],
+        "offset"    => [0, 0, 0],
+      }
+      expected.each do |id, rgb|
+        result = SD::MaterialGraphCompiler.compile_output(doc, id, "out")
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
+        {gl, metal}.each do |renderer|
+          sample(renderer, material, rotated).should eq(rgb)
+          if id == "forward"
+            sample(renderer, material, derived).should eq([255, 0, 0])
+            sample(renderer, material, collapsed).should eq([255, 0, 0])
+          end
+        end
+      end
+    end
+
     def self.check_switch(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -304,10 +352,10 @@
       end
     end
 
-    def self.sample(renderer, material)
+    def self.sample(renderer, material, mesh = G::Mesh3D::PLANE)
       matrix = Garnet::Math::Mat4
       transform = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(2_f32, 2_f32, 1_f32)
-      draw = G::Draw3D.new(G::Mesh3D::PLANE, transform, material: material)
+      draw = G::Draw3D.new(mesh, transform, material: material)
       frame = G::Frame3D.new([draw], matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32),
         G::RenderTarget.new(16, 16), Garnet::Color.new(0_f32, 0_f32, 1_f32), environment: G::Environment3D.new(Garnet::Color::WHITE))
       image = renderer.readback(renderer.render(frame))
@@ -350,6 +398,7 @@
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
+            MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
             MaterialPixelSpec.check_extracted_binding(gl, metal)
             MaterialPixelSpec.check_wide_call(gl, metal)

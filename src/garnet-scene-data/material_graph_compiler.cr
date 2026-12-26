@@ -328,6 +328,10 @@ module Garnet::SceneData
           unless reg.node?(node.type)
             @diagnostics << CompileDiagnostic.new("error", "Unknown node type #{node.type}", node_id: nid, code: "unknown_node_type")
           end
+          if node.type == "transform_dir" && (space = node.inputs["space"]?) && !space.as_s?.in?("world_to_tangent", "tangent_to_world")
+            @diagnostics << CompileDiagnostic.new("error", "Choose tangent to world or world to tangent",
+              node_id: nid, code: "invalid_direction_space")
+          end
         end
         check_edges
         check_output_node
@@ -483,7 +487,7 @@ module Garnet::SceneData
       private def canvas_supported?(order) : Bool
         unsupported = order.find do |id|
           node = @doc.nodes[id]
-          node.type.in?("normal_sample", "triplanar_sample", "uv_parallax", "world_pos", "object_pos", "view_pos",
+          node.type.in?("normal_sample", "triplanar_sample", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
             "world_normal", "view_dir", "facing", "depth_fade", "fresnel") ||
             (node.type == "sprite_output" && has_edge?(id, "normal"))
         end
@@ -581,6 +585,25 @@ module Garnet::SceneData
         lines << "    if (!front) worldN = -worldN;"
         lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
         lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
+        emit_tangent_frame(lines) if @helpers.includes?("tangent_frame")
+      end
+
+      # Decode unit tangent and bitangent with the normal map helpers so
+      # mirrored UVs and authored tangent handedness agree with Normal Sample.
+      # The helpers return the normal when UVs collapse. In that case use
+      # a stable orthogonal basis, even on meshes without UVs.
+      private def emit_tangent_frame(lines)
+        lines << "    bool mgHasTangent = dot(input.worldTangent.xyz, input.worldTangent.xyz) > 1e-8;"
+        {"mgTangent" => "1.0, 0.5, 0.5", "mgBitangent" => "0.5, 1.0, 0.5"}.each do |name, axis|
+          lines << "    float3 #{name} = mgHasTangent"
+          lines << "        ? mappedNormalTangent(worldN, input.worldTangent, float3(#{axis}), 1.0)"
+          lines << "        : mappedNormal(worldN, ddx(worldPos), ddy(worldPos), ddx(baseUV), ddy(baseUV), float3(#{axis}), 1.0);"
+        end
+        lines << "    if (abs(dot(mgTangent, worldN)) > 0.99) {"
+        lines << "        float3 axis = abs(worldN.y) < 0.99 ? float3(0, 1, 0) : float3(0, 0, 1);"
+        lines << "        mgTangent = normalize(cross(axis, worldN));"
+        lines << "        mgBitangent = cross(worldN, mgTangent);"
+        lines << "    }"
       end
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
@@ -816,11 +839,24 @@ module Garnet::SceneData
         when "reflect"   then lines << "float3 #{v}_out = reflect(#{inp_expr(node, "i", "Vec3")}, #{inp_expr(node, "n", "Vec3")});"
         when "refract"   then lines << "float3 #{v}_out = refract(#{inp_expr(node, "i", "Vec3")}, #{inp_expr(node, "n", "Vec3")}, #{inp_expr(node, "eta", "Float")});"
         when "transform_dir"
-          lines << "float3 #{v}_out = normalize(#{inp_expr(node, "dir", "Vec3")});"
+          emit_direction(node, v, lines)
         else
           return false
         end
         true
+      end
+
+      private def emit_direction(node, v, lines)
+        @helpers << "tangent_frame"
+        space = node.inputs["space"]?.try(&.as_s?) || "tangent_to_world"
+        lines << "float3 #{v}_d = #{inp_expr(node, "dir", "Vec3")};"
+        lines << "#{v}_d *= rsqrt(max(dot(#{v}_d, #{v}_d), 1e-20));"
+        case space
+        when "world_to_tangent"
+          lines << "float3 #{v}_out = float3(dot(#{v}_d, mgTangent), dot(#{v}_d, mgBitangent), dot(#{v}_d, worldN));"
+        when "tangent_to_world"
+          lines << "float3 #{v}_out = mgTangent * #{v}_d.x + mgBitangent * #{v}_d.y + worldN * #{v}_d.z;"
+        end
       end
 
       private def uv_expr(node : MaterialGraphNode) : String
@@ -883,7 +919,12 @@ module Garnet::SceneData
           lines << "float2 #{v}_d = (#{uv_expr(node)}) - (#{cen}); float #{v}_c = cos(#{ang}); float #{v}_s = sin(#{ang});"
           lines << "float2 #{v}_out = float2(#{v}_d.x * #{v}_c - #{v}_d.y * #{v}_s, #{v}_d.x * #{v}_s + #{v}_d.y * #{v}_c) + (#{cen});"
         when "uv_parallax"
-          lines << "float2 #{v}_out = (#{uv_expr(node)}) - viewDir.xy * ((#{inp_expr(node, "height", "Float")} - 0.5) * #{inp_expr(node, "depth", "Float")});"
+          @helpers << "tangent_frame"
+          view = has_edge?(node.id, "view") ? inp_expr(node, "view", "Vec3") : "viewDir"
+          lines << "float3 #{v}_view = #{view};"
+          lines << "#{v}_view *= rsqrt(max(dot(#{v}_view, #{v}_view), 1e-20));"
+          lines << "float2 #{v}_slope = float2(dot(#{v}_view, mgTangent), dot(#{v}_view, mgBitangent));"
+          lines << "float2 #{v}_out = (#{uv_expr(node)}) - #{v}_slope * ((#{inp_expr(node, "height", "Float")} - 0.5) * #{inp_expr(node, "depth", "Float")});"
         when "panner"
           t = has_edge?(node.id, "time") ? inp_expr(node, "time", "Float") : "garnetTime()"
           lines << "float2 #{v}_out = (#{uv_expr(node)}) + #{inp_expr(node, "speed", "Vec2")} * #{t};"
@@ -896,7 +937,7 @@ module Garnet::SceneData
       SCENE_CONST_NODES = {
         "time"         => "float $v_time = garnetTime(); float $v_sin_time = sin($v_time); float $v_cos_time = cos($v_time);",
         "world_pos"    => "float3 $v_xyz = worldPos;",
-        "object_pos"   => "float3 $v_xyz = input.worldPosition;",
+        "object_pos"   => "float3 $v_xyz = input.objectPosition;",
         "view_pos"     => "float3 $v_xyz = garnetEyePosition();",
         "world_normal" => "float3 $v_xyz = worldN;",
         "view_dir"     => "float3 $v_xyz = viewDir;",

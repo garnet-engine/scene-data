@@ -502,7 +502,7 @@ module Garnet::SceneData
         NodeSpec.new("transform_dir", "Transform Direction", "Vectors",
           [inp("dir", "Vec3", "Dir")], [out("out", "Vec3", "Out")],
           defaults: {"space" => j("tangent_to_world"), "dir" => jv(0.0, 0.0, 1.0)},
-          keywords: %w[space world object tangent], alu_cost: 4),
+          keywords: %w[space world tangent basis normal], alu_cost: 12),
       ]
     end
 
@@ -534,10 +534,10 @@ module Garnet::SceneData
           [inp("uv", "Vec2", "UV"), inp("angle", "Float", "Angle"), inp("center", "Vec2", "Center")],
           [out("out", "Vec2", "UV")],
           defaults: {"angle" => j(0.0), "center" => jv(0.5, 0.5)}, keywords: %w[spin turn], alu_cost: 6),
-        NodeSpec.new("uv_parallax", "UV Parallax / POM", "Textures & UVs",
-          [inp("uv", "Vec2", "UV"), inp("height", "Float", "Height"), inp("depth", "Float", "Depth")],
+        NodeSpec.new("uv_parallax", "UV Parallax", "Textures & UVs",
+          [inp("uv", "Vec2", "UV"), inp("height", "Float", "Height"), inp("depth", "Float", "Depth"), inp("view", "Vec3", "World View Dir")],
           [out("out", "Vec2", "UV")],
-          defaults: {"height" => j(0.5), "depth" => j(0.04)}, keywords: %w[pom relief bump offset], alu_cost: 12),
+          defaults: {"height" => j(0.5), "depth" => j(0.04)}, keywords: %w[relief bump offset height], alu_cost: 16),
         NodeSpec.new("panner", "UV Panner", "Textures & UVs",
           [inp("uv", "Vec2", "UV"), inp("speed", "Vec2", "Speed"), inp("time", "Float", "Time")],
           [out("out", "Vec2", "UV")],

@@ -434,6 +434,53 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "keeps positions in mesh space and builds one tangent frame for both direction conversions" do
+    doc = SD::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"transform_dir","id":"project","inputs":{"space":"world_to_tangent"}},
+        {"op":"add_node","type":"transform_dir","id":"restore"},
+        {"op":"connect","from":["project","out"],"to":["restore","dir"]},
+        {"op":"connect","from":["restore","out"],"to":["out","color"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.ok?.should be_true
+    result.canvas_slang.should be_nil
+    result.diagnostics.any? { |issue| issue.code == "canvas_unsupported" && issue.node_id == "project" }.should be_true
+    result.slang.scan(/float3 mgTangent =/).size.should eq(1)
+    result.slang.should contain("input.worldTangent")
+    result.slang.should contain("ddx(worldPos)")
+    doc.apply_json([JSON.parse(%({"op":"add_node","type":"object_pos","id":"local"}))])
+    pos = SD::MaterialGraphCompiler.compile_output(doc, "local", "xyz")
+    pos.slang.should contain("input.objectPosition")
+    pos.slang.should_not contain("mgTangent")
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"project","port":"space","value":"oops"}))])
+    invalid = SD::MaterialGraphCompiler.compile(doc)
+    invalid.slang.should be_empty
+    invalid.diagnostics.any? { |issue| issue.code == "invalid_direction_space" && issue.node_id == "project" }.should be_true
+  end
+
+  it "respects wired view and normal directions in Fresnel and parallax thumbnails" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"vec3","id":"side","inputs":{"value":[2,0,0]}},
+        {"op":"add_node","type":"fresnel","id":"edge"},
+        {"op":"connect","from":["side","value"],"to":["edge","view"]},
+        {"op":"add_node","type":"uv_parallax","id":"offset","inputs":{"height":1,"depth":0.5}},
+        {"op":"connect","from":["side","value"],"to":["offset","view"]}
+      ]
+      JSON
+    pixel = ->(id : String) { SD::MaterialGraphPreview.render_node(doc, id, size: 1).bytes }
+    pixel.call("edge").should eq(Bytes[255, 255, 255, 255])
+    pixel.call("offset").should eq(Bytes[137, 188, 0, 255])
+    doc.apply_json([JSON.parse(%({"op":"connect","from":["side","value"],"to":["edge","normal"]}))])
+    pixel.call("edge").should eq(Bytes[0, 0, 0, 255])
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"offset","port":"height","value":0.5}))])
+    pixel.call("offset").should eq(Bytes[188, 188, 0, 255])
+  end
+
   it "shares swizzle aliases, repeats and short masks with the shader" do
     doc = SD::MaterialGraphDocument.blank
     doc.apply_json(JSON.parse(<<-JSON).as_a)
