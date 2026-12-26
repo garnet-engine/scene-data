@@ -583,7 +583,8 @@ describe "Materials & Shaders Workbench Mode" do
         click = ->(id : String) do
           view = frame.call
           router.present(view)
-          router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+          control = view.accessibility.find { |item| item.test_id == id } || fail "Missing #{id}"
+          router.activate(control.entity).should be_true
           frame.call
         end
         frame.call
@@ -647,7 +648,8 @@ describe "Materials & Shaders Workbench Mode" do
         document.switches.first.default.should be_false
         mode.history(false)
         document.switches.first.default.should be_true
-        field = frame.call.accessibility.find! { |item| item.test_id == "materials-variant-budget" }.entity
+        budget = frame.call.accessibility.find { |item| item.test_id == "materials-variant-budget" } || fail "Missing variant budget"
+        field = budget.entity
         field[Garnet::UI::Editable].field.buffer.replace_all("8")
         click.call("materials-variant-budget")
         document.settings.variant_budget.should eq(8)

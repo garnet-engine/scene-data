@@ -583,13 +583,17 @@ module Garnet::Editor
     private def build_material_inspector(inspector : Entity, session : ProjectSession, reference : String, schema : D::Schema) : Nil
       resolution = -> { @resolution }
       U.build(inspector, context.font, text_size: 11, text_color: FOREGROUND) do |gui|
-        gui.label("Properties", size: 13, shrink: 0)
-        schema.fields.group_by(&.group).each do |group, fields|
-          if group
-            gui.add(parameter_group(group, fields.size))
-            next if @collapsed_parameters.includes?(group)
-          end
+        groups = schema.fields.group_by(&.group)
+        common = groups.delete(nil)
+        groups.each do |group, fields|
+          next unless group
+          gui.add(parameter_group(group, fields.size))
+          next if @collapsed_parameters.includes?(group)
           fields.each { |field| material_property(gui, session, reference, field, resolution) }
+        end
+        if common
+          gui.label("Properties", size: 13, shrink: 0)
+          common.each { |field| material_property(gui, session, reference, field, resolution) }
         end
       end
     end
@@ -631,6 +635,8 @@ module Garnet::Editor
     private def build_graph_inspector(inspector : Entity, doc : D::MaterialGraphDocument,
                                       compiled : D::MaterialGraphCompiler::CompileResult) : Nil
       add_selected_node_section(inspector, doc)
+      inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
+      add_exposed_params_section(inspector, doc)
       inspector << make_label("Graph Settings", size: 13_f32)
       dom_row = make_row(wrap: true)
       @node_registry.domains.each do |dom|
@@ -657,9 +663,7 @@ module Garnet::Editor
       end
       inspector << flags_row
 
-      inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
       add_backend_badges(inspector, compiled)
-      add_exposed_params_section(inspector, doc)
     end
 
     private def variant_budget_row(stats) : Entity
