@@ -817,9 +817,26 @@ module Garnet::Editor
       end
     end
 
+    private def noise_controls(panel, node, ports)
+      ports.delete("pattern")
+      modes = [{"Free", "free", "free"}, {"Tile", "tile", "tile"}, {"Legacy", "legacy", "legacy"}]
+      panel << branch_picker(node, "pattern", modes, "Pattern", node.noise_pattern)
+      ports.delete("seed") if node.noise_pattern == "legacy"
+      if node.noise_pattern == "tile"
+        panel << make_label("Scale rounds to whole cells per UV tile", muted: true, size: 11_f32)
+      end
+      return if node.type == "noise_voronoi"
+      ports.delete("octaves")
+      choices = (1..6).map { |count| {count.to_s, count.to_s, count} }
+      panel << branch_picker(node, "octaves", choices, "Octaves", node.noise_octaves.to_s)
+      ports.delete("gain") if node.noise_octaves == 1
+    end
+
     private def inspector_ports(panel, doc, node, spec)
       ports = editable_ports(doc, node, spec)
       case node.type
+      when "noise_value", "noise_perlin", "noise_voronoi"
+        noise_controls(panel, node, ports)
       when "swizzle"
         swizzle_picker(panel, node)
       when "parallax_occlusion"
@@ -860,17 +877,28 @@ module Garnet::Editor
       inspector_ports(panel, doc, node, spec).each do |port|
         param = doc.parameters.find { |item| item.node == nid && item.port == port } if doc.is_a?(D::MaterialGraphDocument)
         val = param.try(&.default) || node.inputs[port]? || spec.try(&.defaults[port]?) || JSON::Any.new(nil)
-        add_input_label(panel, doc, node, spec, port, param, val)
-        if doc.edges.any? { |edge| edge.to_node == nid && edge.to_port == port }
-          panel << make_label("Driven by connection", muted: true)
-        else
-          texture_actions(panel, doc, nid, val) if port == "texture"
-          panel << value_editor(val, port, "materials-input:#{nid}:#{port}") do |value|
-            apply_graph_ops([JSON.parse({op: "set_input", node: nid, port: port, value: value}.to_json)], "Set #{nid}.#{port}")
-          end
-        end
+        row = add_node_input(panel, doc, node, spec, port, val)
+        add_input_binding(row, doc, node, spec, port, param)
         parameter_editor(panel, param) if param
       end
+    end
+
+    private def add_node_input(panel, doc, node, spec, port, val) : Entity
+      nid = node.id
+      row = make_row(wrap: true)
+      panel << row
+      row << make_label(spec.try(&.input?(port)).try(&.label) || port, size: 11_f32)
+      if doc.edges.any? { |edge| edge.to_node == nid && edge.to_port == port }
+        row << make_label("Driven by connection", muted: true)
+      else
+        texture_actions(panel, doc, nid, val) if port == "texture"
+        numeric = val.as_f? || val.as_i64?
+        target = numeric ? row : panel
+        target << value_editor(val, port, "materials-input:#{nid}:#{port}", width: numeric ? 92_f32 : 260_f32) do |value|
+          apply_graph_ops([JSON.parse({op: "set_input", node: nid, port: port, value: value}.to_json)], "Set #{nid}.#{port}")
+        end
+      end
+      row
     end
 
     private def parameter_editor(panel : Entity, param : D::MaterialParameter) : Nil
@@ -986,9 +1014,7 @@ module Garnet::Editor
       panel << row
     end
 
-    private def add_input_label(panel, doc, node, spec, port, param, val) : Nil
-      row = make_row(wrap: true)
-      row << make_label("#{port}: #{val.to_json}", size: 11_f32)
+    private def add_input_binding(row, doc, node, spec, port, param) : Nil
       if param
         row << make_label("Default for #{param.name}", size: 11_f32, muted: true)
       elsif doc.is_a?(D::MaterialGraphDocument) && (spec.try(&.input?(port)) || node.type == "texture_param")
@@ -1001,7 +1027,6 @@ module Garnet::Editor
           })], "Expose #{node.id}.#{port}")
         end
       end
-      panel << row
     end
 
     private def validate_input(value : JSON::Any, parsed : JSON::Any) : Nil
@@ -1012,9 +1037,9 @@ module Garnet::Editor
       end
     end
 
-    private def value_editor(value : JSON::Any, label : String, id : String, &commit : JSON::Any ->) : Entity
+    private def value_editor(value : JSON::Any, label : String, id : String, *, width = 260_f32, &commit : JSON::Any ->) : Entity
       initial = value.as_s? || value.to_json
-      AnimationInspector.input_field(context.font, initial, width: 260_f32, placeholder: label, test_id: id) do |text|
+      AnimationInspector.input_field(context.font, initial, width: width, placeholder: label, test_id: id) do |text|
         next if initial == text
         parsed = value.as_s? ? JSON::Any.new(text) : JSON.parse(text)
         validate_input(value, parsed)
@@ -1087,6 +1112,7 @@ module Garnet::Editor
     private def rebuild_bottom_panel : Nil
       panel = @bottom_panel || return
       clear_children(panel)
+      @generated_panel.try { |source| clear_children(source) }
       compiled = @last_compile
 
       bar = make_row(wrap: true)
@@ -1120,7 +1146,7 @@ module Garnet::Editor
         end
       end
 
-      show_generated_source(panel, compiled)
+      @generated_panel.try { |source| show_generated_source(source, compiled) }
     end
 
     private def show_generated_source(panel, compiled)

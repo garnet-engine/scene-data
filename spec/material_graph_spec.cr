@@ -434,6 +434,73 @@ describe "MaterialGraphNodes, MaterialGraphDocument, and MaterialFunctionDocumen
 end
 
 describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
+  it "uses gradient noise at lattice points and true checker masks even for negative UVs" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"vec2","id":"uv","inputs":{"value":[-0.5,0]}},
+        {"op":"add_node","type":"noise_perlin","id":"grain"},
+        {"op":"add_node","type":"checker","id":"mask","inputs":{"scale":[1,1]}},
+        {"op":"connect","from":["uv","value"],"to":["grain","uv"]},
+        {"op":"connect","from":["uv","value"],"to":["mask","uv"]}
+      ]
+      JSON
+    SD::MaterialGraphPreview.render_node(graph, "grain", size: 1).bytes.should eq(Bytes[188, 188, 188, 255])
+    SD::MaterialGraphPreview.render_node(graph, "mask", size: 1).bytes.should eq(Bytes[255, 255, 255, 255])
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"mask","port":"scale","value":[0,1]}))])
+    SD::MaterialGraphPreview.render_node(graph, "mask", size: 1).bytes.should eq(Bytes[0, 0, 0, 255])
+  end
+
+  it "repeats seeded patterns across both UV seams, including Voronoi cell IDs" do
+    [{"noise_value", "out"}, {"noise_perlin", "out"}, {"noise_voronoi", "distance"}, {"noise_voronoi", "cell"}].each do |kind, port|
+      graph = SD::MaterialGraphDocument.blank
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"add_node","type":"uv_tiling_offset","id":"coords"},
+          {"op":"add_node","type":"#{kind}","id":"grain","inputs":{"pattern":"tile","scale":3.25,"seed":-17,"octaves":4}},
+          {"op":"connect","from":["coords","out"],"to":["grain","uv"]}
+        ]
+        JSON
+      sample = -> { SD::MaterialGraphPreview.render_node(graph, "grain", size: 8, port: port).bytes }
+      reference = sample.call
+      reference.to_a.uniq.size.should be > 3
+      [[-1, 0], [0, 1], [3, -5]].each do |offset|
+        graph.apply_json([JSON.parse({op: "set_input", node: "coords", port: "offset", value: offset}.to_json)])
+        sample.call.should eq(reference)
+      end
+      graph.apply_json([JSON.parse(%({"op":"set_input","node":"grain","port":"seed","value":23}))])
+      sample.call.should_not eq(reference)
+    end
+  end
+
+  it "budgets octaves, supports wired seeds and preserves the legacy pattern on older documents" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","type":"noise_perlin","id":"grain","inputs":{"scale":3.25}},
+        {"op":"add_node","type":"float","id":"seed","inputs":{"value":7}},
+        {"op":"connect","from":["seed","value"],"to":["grain","seed"]},
+        {"op":"connect","from":["grain","out"],"to":["out","color"]}
+      ]
+      JSON
+    sample = -> { SD::MaterialGraphPreview.render_node(graph, "grain", size: 8).bytes }
+    first = sample.call
+    initial = SD::MaterialGraphCompiler.compile(graph)
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"grain","port":"octaves","value":4}))])
+    sample.call.should_not eq(first)
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.stats.alu_estimate.should be > initial.stats.alu_estimate
+    result.canvas_slang.should_not be_nil
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"grain","port":"gain","value":0}))])
+    sample.call.should eq(first)
+    legacy = SD::MaterialGraphDocument.blank
+    legacy.nodes["old"] = SD::MaterialGraphNode.new("old", "noise_perlin")
+    loaded = SD::MaterialGraphDocument.new(legacy.to_json)
+    loaded.nodes["old"].noise_pattern.should eq("legacy")
+    SD::MaterialGraphCompiler.compile(loaded).slang.should contain("n_old_period = -1.0;")
+    graph.nodes["grain"].inputs["pattern"].as_s.should eq("free")
+  end
+
   it "traces the first height crossing and selects packed linear channels" do
     doc = SD::MaterialGraphDocument.blank("unlit")
     doc.apply_json(JSON.parse(<<-JSON).as_a)

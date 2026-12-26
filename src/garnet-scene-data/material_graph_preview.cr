@@ -565,20 +565,12 @@ module Garnet::SceneData
 
       private def eval_noise_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
         case node.type
-        when "noise_value", "noise_perlin"
-          uv = eval_uv_input(node, u, v, depth)
-          sc = eval_input(node, "scale", u, v, depth)[0]
-          vec(value_noise(uv[0] * sc, uv[1] * sc))
-        when "noise_voronoi"
-          uv = eval_uv_input(node, u, v, depth)
-          sc = eval_input(node, "scale", u, v, depth)[0]
-          jit = eval_input(node, "jitter", u, v, depth)[0]
-          dist, cell = voronoi(uv[0] * sc, uv[1] * sc, jit)
-          vec(port == "cell" ? cell : dist)
+        when "noise_value", "noise_perlin", "noise_voronoi"
+          eval_lattice(node, port, u, v, depth)
         when "checker"
           uv = eval_uv_input(node, u, v, depth)
           sc = eval_input(node, "scale", u, v, depth)
-          checker_sample(uv[0], uv[1], sc[0], sc[1])
+          vec(((uv[0] * sc[0]).floor + (uv[1] * sc[1]).floor).abs % 2.0)
         when "gradient_linear"
           uv = eval_uv_input(node, u, v, depth)
           ang = eval_input(node, "angle", u, v, depth)[0]
@@ -684,33 +676,99 @@ module Garnet::SceneData
         end
       end
 
-      private def hash21(x : Float64, y : Float64) : Float64
-        s = ::Math.sin(x * 127.1 + y * 311.7) * 43758.5453
-        s - s.floor
+      private def eval_lattice(node, port, u, v, depth) : Sample
+        uv = eval_uv_input(node, u, v, depth)
+        scale = eval_input(node, "scale", u, v, depth)[0]
+        seed = eval_input(node, "seed", u, v, depth)[0]
+        return vec(0.0) unless scale.finite? && seed.finite?
+        mode = node.noise_pattern
+        scale = (scale.abs + 0.5).floor.clamp(1.0, 65536.0) if mode == "tile"
+        period = mode == "tile" ? scale : (mode == "legacy" ? -1.0 : 0.0)
+        lattice = Lattice.new(seed.floor.clamp(-16777216.0, 16777216.0).to_i.to_u32!, period)
+        x, y = uv[0] * scale, uv[1] * scale
+        return vec(0.0) unless x.finite? && y.finite?
+        if node.type == "noise_voronoi"
+          jitter = eval_input(node, "jitter", u, v, depth)[0]
+          distance, cell = voronoi(x, y, jitter, lattice)
+          return vec(port == "cell" ? cell : distance)
+        end
+        gain = node.noise_octaves > 1 ? eval_input(node, "gain", u, v, depth)[0].clamp(0.0, 1.0) : 0.0
+        vec(fractal_noise(x, y, lattice, node.type == "noise_perlin", node.noise_octaves, gain))
       end
 
-      private def value_noise(x : Float64, y : Float64) : Float64
+      # Match mg_hash21, including wrapping 32-bit arithmetic. Wrap the
+      # lattice vertices, not the sample, so the derivatives meet at seams.
+      private record Lattice, seed : UInt32, period : Float64 do
+        def hash21(x : Float64, y : Float64) : Float64
+          if period < 0.0
+            s = ::Math.sin(x.to_f32 * 127.1_f32 + y.to_f32 * 311.7_f32) * 43758.5453_f32
+            return (s - s.floor).to_f64
+          end
+          a = coordinate(x)
+          b = coordinate(y)
+          value = (a &* 0x8da6b343_u32) ^ (b &* 0xd8163841_u32) ^ (seed &* 0xcb1ab31f_u32)
+          value = (value ^ (value >> 16)) &* 0x7feb352d_u32
+          value = (value ^ (value >> 15)) &* 0x846ca68b_u32
+          (value >> 8) / 16777216.0
+        end
+
+        private def coordinate(x)
+          x = x % period if period > 0.0
+          x.clamp(-16777216.0, 16777216.0).to_i.to_u32!
+        end
+
+        def corner(x, y, dx, dy, perlin)
+          h = hash21(x, y)
+          return h unless perlin
+          angle = h * 6.2831853
+          ::Math.cos(angle) * dx + ::Math.sin(angle) * dy
+        end
+      end
+
+      private def fractal_noise(x, y, lattice, perlin, octaves, gain)
+        weight = 1.0
+        sum = total = 0.0
+        octaves.times do
+          sum += weight * noise_layer(x, y, lattice, perlin)
+          total += weight
+          weight *= gain
+          break if weight.zero?
+          x *= 2.0
+          y *= 2.0
+          lattice = Lattice.new(lattice.seed, lattice.period * 2.0)
+        end
+        sum / total
+      end
+
+      private def fade(t, perlin)
+        return t * t * (3.0 - 2.0 * t) unless perlin
+        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+      end
+
+      private def noise_layer(x, y, lattice, perlin)
         ix, iy = x.floor, y.floor
         fx, fy = x - ix, y - iy
-        ux = fx * fx * (3.0 - 2.0 * fx)
-        uy = fy * fy * (3.0 - 2.0 * fy)
-        a = hash21(ix, iy)
-        b = hash21(ix + 1.0, iy)
-        c = hash21(ix, iy + 1.0)
-        d = hash21(ix + 1.0, iy + 1.0)
-        (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+        ux, uy = fade(fx, perlin), fade(fy, perlin)
+        a = lattice.corner(ix, iy, fx, fy, perlin)
+        b = lattice.corner(ix + 1.0, iy, fx - 1.0, fy, perlin)
+        c = lattice.corner(ix, iy + 1.0, fx, fy - 1.0, perlin)
+        d = lattice.corner(ix + 1.0, iy + 1.0, fx - 1.0, fy - 1.0, perlin)
+        lower = a + (b - a) * ux
+        value = lower + (c + (d - c) * ux - lower) * uy
+        perlin ? (0.5 + 0.7071 * value).clamp(0.0, 1.0) : value
       end
 
-      private def voronoi(x : Float64, y : Float64, jitter : Float64) : Tuple(Float64, Float64)
+      private def voronoi(x : Float64, y : Float64, jitter : Float64, lattice : Lattice) : Tuple(Float64, Float64)
         nx, ny = x.floor, y.floor
         fx, fy = x - nx, y - ny
         min_d = 8.0
         cid = 0.0
         (-1..1).each do |j|
           (-1..1).each do |i|
-            h = hash21(nx + i, ny + j)
+            h = lattice.hash21(nx + i, ny + j)
             ox = h * jitter
-            oy = ((h * 17.3) - (h * 17.3).floor) * jitter
+            offset = h.to_f32 * 17.3_f32
+            oy = (offset - offset.floor) * jitter
             dx = i + ox - fx
             dy = j + oy - fy
             d = ::Math.sqrt(dx * dx + dy * dy)
@@ -720,7 +778,7 @@ module Garnet::SceneData
             end
           end
         end
-        {min_d.clamp(0.0, 1.0), cid}
+        {min_d, cid}
       end
 
       private def checker_sample(u : Float64, v : Float64, sx : Float64, sy : Float64) : Sample

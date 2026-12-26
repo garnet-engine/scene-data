@@ -98,6 +98,7 @@ module Garnet::Editor
     @root : Entity?
     @assets_panel : Entity?
     @center_panel : Entity?
+    @generated_panel : Entity?
     @preview_panel : Entity?
     @inspector_panel : Entity?
     @bottom_panel : Entity?
@@ -866,8 +867,9 @@ module Garnet::Editor
             gui.panel(width: 240, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
               @assets_panel = gui.add(make_scroll)
             end
-            gui.panel(grow: 1, min_width: 0, min_height: 0, basis: 0) do
+            gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0) do
               @center_panel = gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0, padding: 6, gap: 4) { }
+              @generated_panel = gui.column(shrink: 0, min_width: 0) { }
             end
             gui.column(width: 340, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
               @preview_panel = gui.column(shrink: 0, padding: 6, gap: 4,

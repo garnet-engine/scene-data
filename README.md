@@ -445,7 +445,8 @@ a build immediately. To install the compiler, run
 `scripts/garnet shaders build graphics/shaders` from the engine workspace.
 Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
 
-- **Show Generated Slang** displays the source. Select a diagnostic to locate
+- **Show Generated Slang** displays the source below the graph while keeping
+  the library and inspector at full height. Select a diagnostic to locate
   its node or line. ALU and variant counts are estimates, not GPU timings.
   The MCP tool `compile_material` reports each backend separately. A null
   backend result means the target was never built. A successful build
@@ -588,6 +589,29 @@ GPU-only images show a checkerboard or flat normal. Scene color is a
 placeholder. The software mesh preview and MCP graph preview use the
 graph's center sample as a representative material. Use the compiled
 viewport to check the full surface on actual geometry.
+
+### Building a repeatable pattern
+
+Use **Value Noise** for smooth transitions between random values, **Perlin
+Noise** for flowing detail, or **Voronoi Noise** for cells. The Voronoi
+**Distance** output measures distance to the nearest point. **Cell** gives
+a constant value inside each cell.
+
+Choose **Free** for continuous noise across a surface. Choose **Tile** to
+make opposite edges meet over one UV unit. Scale then rounds to a whole
+number of cells, with a minimum of one. For example, set Scale to 5 and
+connect a UV Panner to scroll the same seamless patch across a surface.
+
+Change **Seed** to vary the pattern without moving the UVs. Seeds use
+whole numbers. Expose Seed as a material parameter to vary instances.
+Previously saved noise nodes open in **Legacy**, which keeps their original
+sine-based shader pattern. Choose Free or Tile to switch to the seeded
+pattern shared by the software preview and the shader.
+
+For Value and Perlin, **Octaves** adds up to six layers, each with twice
+the previous frequency. **Gain** controls how much each successive layer
+contributes, from 0 to 1. More layers increase shader cost. Start with
+one and add detail while viewing the material at its intended size.
 
 ### Working with mesh coordinates
 
