@@ -779,11 +779,11 @@ module Garnet::Editor
       keys
     end
 
-    private def branch_picker(node, port, choices) : Entity
+    private def branch_picker(node, port, choices, caption = "Bake", current = node.branch_port) : Entity
       row = make_row(wrap: true)
-      row << make_label("Bake", size: 11_f32)
+      row << make_label(caption, size: 11_f32)
       choices.each do |label, branch, value|
-        selected = node.branch_port == branch
+        selected = current == branch
         row << make_small_button(label, marked: selected, test_id: "materials-branch:#{node.id}:#{branch}") do
           unless selected
             op = JSON.parse({op: "set_input", node: node.id, port: port, value: value}.to_json)
@@ -822,6 +822,11 @@ module Garnet::Editor
       case node.type
       when "swizzle"
         swizzle_picker(panel, node)
+      when "transform_dir"
+        ports.delete("space")
+        current = node.inputs["space"]?.try(&.as_s?) || "tangent_to_world"
+        choices = [{"Tangent → World", "tangent_to_world", "tangent_to_world"}, {"World → Tangent", "world_to_tangent", "world_to_tangent"}]
+        panel << branch_picker(node, "space", choices, "Space", current)
       when "static_switch"
         ports.delete("default")
         panel << branch_picker(node, "default", [{"Off", "false_val", false}, {"On", "true_val", true}])

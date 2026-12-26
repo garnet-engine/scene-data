@@ -347,9 +347,8 @@ module Garnet::SceneData
           Sample[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1.0]
         when "normalize", "transform_dir"
           a = eval_input(node, node.type == "normalize" ? "in" : "dir", u, v, depth)
-          l = ::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
-          return vec(0.0) if l.zero?
-          Sample[a[0] / l, a[1] / l, a[2] / l, 1.0]
+          # The thumbnail patch has identity tangent and world axes.
+          unit_direction(a)
         when "length"
           a = eval_input(node, "in", u, v, depth)
           vec(::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
@@ -415,8 +414,13 @@ module Garnet::SceneData
 
       private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
         case node.type
-        when "uv_coords", "screen_uv", "uv_parallax"
+        when "uv_coords", "screen_uv"
           Sample[u, v, 0.0, 1.0]
+        when "uv_parallax"
+          uv = eval_uv_input(node, u, v, depth)
+          view = view_direction(node, u, v, depth)
+          offset = (eval_input(node, "height", u, v, depth)[0] - 0.5) * eval_input(node, "depth", u, v, depth)[0]
+          Sample[uv[0] - view[0] * offset, uv[1] - view[1] * offset, 0.0, 1.0]
         when "panner"
           uv = eval_uv_input(node, u, v, depth)
           speed = eval_input(node, "speed", u, v, depth)
@@ -487,8 +491,9 @@ module Garnet::SceneData
         case node.type
         when "time"                    then eval_time_port(port)
         when "world_pos", "object_pos" then Sample[u, v, 0.5, 1.0]
-        when "view_pos", "view_dir"    then Sample[0.5, 0.5, 1.0, 1.0]
-        when "world_normal"            then Sample[u, v, 1.0, 1.0]
+        when "view_pos"                then Sample[0.5, 0.5, 1.0, 1.0]
+        when "view_dir"                then view_direction(node, u, v, depth)
+        when "world_normal"            then Sample[0.0, 0.0, 1.0, 1.0]
         when "vertex_color"            then Sample[1.0, 1.0, 1.0, 1.0]
         when "fresnel"                 then eval_fresnel(node, u, v, depth)
         when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
@@ -505,10 +510,25 @@ module Garnet::SceneData
         vec(val)
       end
 
+      private def unit_direction(a : Sample) : Sample
+        length = ::Math.sqrt({a[0] * a[0] + a[1] * a[1] + a[2] * a[2], 1e-20}.max)
+        Sample[a[0] / length, a[1] / length, a[2] / length, 1.0]
+      end
+
+      # Eye at (0.5, 0.5, 1) over the same XY patch as World Position.
+      private def view_direction(node, u, v, depth) : Sample
+        return unit_direction(eval_input(node, "view", u, v, depth)) if @edge_by_to.has_key?({node.id, "view"})
+        unit_direction(Sample[0.5 - u, 0.5 - v, 0.5, 1.0])
+      end
+
       private def eval_fresnel(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
-        dx, dy = u - 0.5, v - 0.5
-        ndotv = ::Math.sqrt({1.0 - 4.0 * (dx * dx + dy * dy), 0.0}.max)
-        vec((1.0 - ndotv) ** {eval_input(node, "power", u, v, depth)[0], 0.1}.max)
+        view = view_direction(node, u, v, depth)
+        dot = view[2]
+        if @edge_by_to.has_key?({node.id, "normal"})
+          normal = unit_direction(eval_input(node, "normal", u, v, depth))
+          dot = view[0] * normal[0] + view[1] * normal[1] + view[2] * normal[2]
+        end
+        vec((1.0 - dot.clamp(0.0, 1.0)) ** eval_input(node, "power", u, v, depth)[0])
       end
 
       private def eval_noise_blend(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?

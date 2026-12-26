@@ -589,6 +589,30 @@ placeholder. The software mesh preview and MCP graph preview use the
 graph's center sample as a representative material. Use the compiled
 viewport to check the full surface on actual geometry.
 
+### Working with mesh coordinates
+
+Use **Object Position** for patterns that should stay attached to a moving
+mesh. It reads the mesh coordinates before skinning and the model transform.
+Use **World Position** to align a pattern across separate objects.
+
+**Transform Direction** converts a direction between tangent and world
+space. Choose the conversion under **Space** in the inspector. For example,
+wire **View Direction** into **World → Tangent** to find the camera direction
+relative to the texture axes. The shader uses vertex tangents and their
+handedness when present. Otherwise it derives the axes from the base UVs
+and surface position. If those UVs collapse, it builds perpendicular axes
+from the normal.
+
+**UV Parallax** shifts UVs along the surface using a single height value.
+A height of 0.5 leaves the UVs unchanged. Depth controls the offset.
+Leave **World View Dir** disconnected for the camera direction or supply a
+world-space vector to preview a fixed angle. The offset does not trace
+through a height field or simulate occlusion.
+
+Software thumbnails use a flat XY patch facing +Z with the camera above
+its center. Use the compiled mesh preview to see the effect of actual UV
+orientation, tangent handedness and object transforms.
+
 ### Organizing a graph or function
 
 Box-select nodes and choose **Group**. Drag the frame header to move the
