@@ -655,12 +655,22 @@ Texture samples, screen data, facing, tangent-frame operations and custom
 Slang nodes require the fragment stage. A diagnostic identifies an
 unsupported connection. **Show Generated Slang** includes both entry points.
 
-Offsets affect the lit color pass. Shadows, auxiliary buffers, debug views,
-collision and culling bounds still use the original mesh. Normals stay
-unchanged, so large bends can make lighting look wrong. Check silhouettes
-in the compiled mesh preview. Software thumbnails only evaluate colors.
-Bakes with a vertex stage use material program version 2. The player
-continues to load version 1 materials.
+Offsets move the silhouette in the lit view, debug views, shadow maps,
+camera depth, outline masks, normal/roughness and velocity passes. Motion
+vectors project the same world offset through both camera matrices. This
+captures camera motion and rigid transforms. Changes in the offset itself,
+such as a wave driven by **Time**, have no previous-frame sample.
+
+Garnet keeps meshes with a custom vertex stage through frustum, BVH and
+software occlusion tests because their original bounds can be misleading.
+This can increase draw counts. Visibility ranges and LOD settings still
+apply. For an occlusion proxy, use a shape that stays inside the mesh
+throughout the animation.
+
+Collision shapes and shading normals stay unchanged. Large bends can make
+lighting look wrong. Check silhouettes in the compiled mesh preview.
+Software thumbnails only evaluate colors. Bakes with a vertex stage use
+material program version 2. The player continues to load version 1 materials.
 
 ### Working with mesh coordinates
 
@@ -914,7 +924,10 @@ GLFW and graphics-testing shards on the Crystal search path. The test compiles a
 program for each built-in graph domain, draws four instances on both backends
 and checks the center pixel against the expected color. It also renders a
 sprite, a post-processing effect chain and an animated sprite with an
-auxiliary texture. Terrain and decal coverage uses the mesh interface.
+auxiliary texture. For live and baked vertex graphs, the test checks a
+displaced plane in the albedo, mask, depth, shadow and velocity passes and
+measures its motion during a camera zoom. Terrain and decal coverage uses
+the mesh interface.
 
 ## Loading scenes in a game
 
