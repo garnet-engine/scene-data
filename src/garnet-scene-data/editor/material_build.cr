@@ -103,6 +103,14 @@ module Garnet::Editor
 
     private def self.install(result, registry, dir)
       stage, size, fields = read_stage(dir, "surface", result.entry_point, 9)
+      # Group names are authoring metadata, independent of Slang's block layout.
+      # Store them with the reflected annotations that survive a program bake.
+      groups = result.uniforms.to_h { |uniform| {uniform.name, uniform.group} }
+      fields.each do |field|
+        if group = groups[field.name]?
+          field.attributes["Group"] = [group] of Float64 | String
+        end
+      end
       if result.canvas_slang
         fragment, bytes, layout = read_stage(dir, "canvas", result.entry_point + "Canvas", 4)
         tail = layout.pop?

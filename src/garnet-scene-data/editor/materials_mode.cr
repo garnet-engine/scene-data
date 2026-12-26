@@ -107,6 +107,7 @@ module Garnet::Editor
     @build_after = Time::Span.zero
     @compiler_home = MaterialBuild.home
     @inspected : Tuple(String, String, UInt64)?
+    @collapsed_parameters = Set(String).new
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
     @center_key : Tuple(String, String, Array(String), Bool, Bool, String)?
@@ -376,6 +377,7 @@ module Garnet::Editor
       @open_kind = file.kind
       @selected_node_id = nil
       @adding_port = nil
+      @collapsed_parameters.clear
       @shader_loaded_ref = nil
       @shader_code_pane = nil
       invalidate

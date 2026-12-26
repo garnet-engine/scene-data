@@ -583,7 +583,8 @@ describe "Materials & Shaders Workbench Mode" do
         click = ->(id : String) do
           view = frame.call
           router.present(view)
-          router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+          control = view.accessibility.find { |item| item.test_id == id } || fail "Missing #{id}"
+          router.activate(control.entity).should be_true
           frame.call
         end
         frame.call
@@ -647,7 +648,8 @@ describe "Materials & Shaders Workbench Mode" do
         document.switches.first.default.should be_false
         mode.history(false)
         document.switches.first.default.should be_true
-        field = frame.call.accessibility.find! { |item| item.test_id == "materials-variant-budget" }.entity
+        budget = frame.call.accessibility.find { |item| item.test_id == "materials-variant-budget" } || fail "Missing variant budget"
+        field = budget.entity
         field[Garnet::UI::Editable].field.buffer.replace_all("8")
         click.call("materials-variant-budget")
         document.settings.variant_budget.should eq(8)
@@ -764,6 +766,19 @@ describe "Materials & Shaders Workbench Mode" do
         frame.accessibility.compact_map(&.test_id).should_not contain("materials-expose:n:scale")
 
         input = frame.accessibility.find! { |item| item.test_id == "materials-param-name:moss_scale" }.entity
+        set_field = ->(key : String, value : String) do
+          entity = frame.accessibility.find! { |item| item.test_id == "materials-param-#{key}:moss_scale" }.entity
+          entity[Garnet::UI::Editable].field.buffer.replace_all(value)
+        end
+        set_field.call("group", "Vegetation")
+        set_field.call("min", "1")
+        set_field.call("max", "0")
+        router.activate(input).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        frame.accessibility.compact_map(&.test_id).should contain("materials-rename-error:moss_scale")
+        frame.accessibility.compact_map(&.test_id).should contain("materials-group:Moss")
+        router.present(frame)
+        set_field.call("max", "12")
         input[Garnet::UI::Editable].field.buffer.replace_all("bad name")
         router.activate(input).should be_true
         frame = editor.frame(1280_f32, 840_f32)
@@ -773,6 +788,11 @@ describe "Materials & Shaders Workbench Mode" do
         router.activate(frame.accessibility.find! { |item| item.test_id == "materials-rename:moss_scale" }.entity).should be_true
         frame = editor.frame(1280_f32, 840_f32)
         frame.accessibility.find! { |item| item.test_id == "materials-binding:patch_size" }.label.should eq("Saved key · moss_scale")
+        frame.accessibility.compact_map(&.test_id).should contain("materials-group:Vegetation")
+        changed = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument).parameters.first
+        changed.minimum.should eq(1.0)
+        changed.maximum.should eq(12.0)
+        mode.find_graph_node("Vegetation").should eq("n")
         mode.find_graph_node("moss_scale").should eq("n")
         mode.find_graph_node("patch_size").should eq("n")
         mode.history(true)
@@ -838,6 +858,32 @@ describe "Materials & Shaders Workbench Mode" do
         inst_doc.schema.id.should eq("garnet.material_asset.matgraph.moss")
         inst_doc.schema.field?("moss_scale").should_not be_nil
         inst_doc.values.should be_empty
+        mode.open_asset(inst_id)
+        2.times do |step|
+          frame = editor.frame(1280_f32, 840_f32)
+          router.present(frame)
+          ids = frame.accessibility.compact_map(&.test_id)
+          ids.includes?("materials-slider:moss_scale").should eq(step == 0)
+          router.activate(frame.accessibility.find! { |item| item.test_id == "materials-group:Moss" }.entity).should be_true
+        end
+        editor.frame(1280_f32, 840_f32).accessibility.compact_map(&.test_id).should contain("materials-slider:moss_scale")
+        mode.set_property("moss_scale", JSON::Any.new(14.0))
+        mode.open_asset("matgraph.moss")
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        router.activate(frame.accessibility.find! { |item| item.test_id == "materials-param:moss_scale" }.entity).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        router.present(frame)
+        limit = frame.accessibility.find! { |item| item.test_id == "materials-param-max:moss_scale" }.entity
+        limit[Garnet::UI::Editable].field.buffer.replace_all("12")
+        router.activate(limit).should be_true
+        frame = editor.frame(1280_f32, 840_f32)
+        frame.accessibility.find! { |item| item.test_id == "materials-rename-error:moss_scale" }.label.to_s.should contain(inst_id)
+        inst_doc.resolved["moss_scale"].as_f.should eq(14.0)
+        mode.open_asset(inst_id)
+        mode.reset_override("moss_scale")
+        mode.open_asset("matgraph.moss")
+        editor.frame(1280_f32, 840_f32)
         inst_doc.resolved["alpha"].as_s.should eq("blend")
         inst_doc.resolved["casts_shadow"].as_bool.should be_false
         mode.apply_graph_ops(JSON.parse(%([{"op":"set_domain","blend":"additive","casts_shadow":true}])).as_a)
