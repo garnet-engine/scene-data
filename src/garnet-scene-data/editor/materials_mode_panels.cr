@@ -101,9 +101,13 @@ module Garnet::Editor
       clear_children(panel)
       @rendered = nil
       @play_slot = nil
+      @function_caption = nil
       if @open_kind == D::MaterialFunctionDocument::KIND
-        @picture = nil
         add_playback(panel) if @playback_enabled
+        caption = make_label("", muted: true, test_id: "materials-function-label")
+        @function_caption = caption
+        panel << caption
+        @picture = make_preview_image(panel, "Function node preview", "materials-function-preview")
         return
       end
 
@@ -118,19 +122,27 @@ module Garnet::Editor
       end
 
       add_playback(panel) if @playback_enabled
-      size_f = PREVIEW_SIZE.to_f32
-      preview_style = U::Style.new(layout: L::Style.new(width: L::Length.points(size_f), height: L::Length.points(size_f), shrink: 0_f32))
-      picture = U::Widgets.picture(nil, preview_style)
-      picture << U::Semantics.new(:image, "Material preview (#{canvas_preview? ? :canvas : @preview_shape})", test_id: "materials-preview")
+      build_preview_image(panel, flat)
+    end
+
+    private def build_preview_image(panel, flat)
+      picture = make_preview_image(panel, "Material preview (#{canvas_preview? ? :canvas : @preview_shape})", "materials-preview")
       unless canvas_preview? || flat
         picture << U::Interactive.new
         wire_orbit_drag(picture)
       end
-      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(justify: :center, align: :center, shrink: 0_f32, padding: 6_f32)))
+      @picture = picture
+    end
+
+    private def make_preview_image(panel, label, id)
+      preview_style = U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
+      picture = U::Widgets.picture(nil, preview_style)
+      picture << U::Semantics.new(:image, label, test_id: id)
+      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 92_f32, min_width: 0_f32, padding: 6_f32)))
       holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
       holder << picture
       panel << holder
-      @picture = picture
+      picture
     end
 
     private def add_shape_controls(panel)
@@ -253,25 +265,35 @@ module Garnet::Editor
       if parent = @last_chain[1]?
         @instance_base = resolver.resolve(parent)[1]
       else
+        @side_by_side = false
         @compare_base = false
         @overrides_only = false
       end
       shown = preview_values
       @gpu_builtin = schema_id == D::MaterialAssets::STANDARD
       @material = D::MaterialAssets.build(session.registry, schema_id, shown)
+      @base_material = if @side_by_side && (base = @instance_base)
+                         D::MaterialAssets.build(session.registry, schema_id, base)
+                       end
       @material_key = {schema_id, shown.to_json, @preview_shape, @preview_lighting, @preview_debug_view}.hash
       @last_compile = nil
 
       status = file.dirty? ? "unsaved" : "saved"
       @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, @compare_base, ""}
+      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, canvas_preview?, comparison_mode}
       unless ckey == @center_key
         @center_key = ckey
         clear_children(center)
         build_material_center(center)
       end
       update_stage
-      paint_canvas_preview(session, shown) if canvas_preview?
+      if canvas_preview?
+        paint_canvas_preview(session, shown)
+        paint_canvas_preview(session, shown, @stage)
+        if @side_by_side && (parent_values = @instance_base)
+          paint_canvas_preview(session, parent_values, @base_stage)
+        end
+      end
       schema = session.registry.data_schema(schema_id)
       if batch = @batch
         @inspected = nil
@@ -328,9 +350,12 @@ module Garnet::Editor
       end
       if @instance_base
         actions << make_button(@compare_base ? "Show instance" : "Preview base", marked: @compare_base, test_id: "materials-compare") do
+          @side_by_side = false
           @compare_base = !@compare_base
           invalidate
         end
+        actions << make_button(@side_by_side ? "Single view" : "Side by side", marked: @side_by_side,
+          test_id: "materials-side-by-side") { toggle_comparison }
       end
       center << actions
 
@@ -404,6 +429,7 @@ module Garnet::Editor
       @last_compile = nil
       clear_preview
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view}.hash
+      show_function_preview(doc)
       @header = "#{file.reference} (function: #{doc.name} · rev #{doc.revision})"
 
       ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
@@ -1538,8 +1564,8 @@ module Garnet::Editor
       entity.children.to_a.each &.kill!
     end
 
-    private def make_scroll : Entity
-      U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32, padding: 6_f32, gap: 4_f32))
+    private def make_scroll(minimum = 0_f32) : Entity
+      U::Widgets.scroll_view(L::Style.new(grow: 1_f32, min_width: minimum, min_height: 0_f32, basis: 0_f32, padding: 6_f32, gap: 4_f32))
     end
 
     private def make_row(*, wrap : Bool = false) : Entity

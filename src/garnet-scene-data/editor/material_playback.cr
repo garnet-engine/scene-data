@@ -119,6 +119,28 @@ module Garnet::Editor
       @timed_nodes.each { |id| @node_preview_cache.delete(id) }
       doc = file.asset_document
       refresh_software_time(doc, session) if doc.is_a?(D::MaterialGraphDocument)
+      show_function_preview(doc) if doc.is_a?(D::MaterialFunctionDocument)
+    end
+
+    @function_caption : Entity?
+
+    private def show_function_preview(doc)
+      picture = @picture || return
+      selected = @selected_node_id.try { |id| doc.nodes[id]? }
+      node = selected || doc.nodes.values.find { |item| item.type == "function_output" }
+      if caption = @function_caption
+        title = node ? "#{node.title.presence || node.id} · software" : "Select a node to preview"
+        if caption[U::Semantics].label != title
+          caption << U::Caption.new(caption[U::Caption].label.with_text(title))
+          caption << U::Semantics.new(:text, title, test_id: "materials-function-label")
+        end
+      end
+      unless node
+        picture.delete(U::ContentPaint) if picture[U::ContentPaint]?
+        return
+      end
+      show_preview(D::MaterialGraphPreview.render_node(doc, node.id, size: 64, time: @preview_time.to_f64,
+        functions: @preview_functions, textures: @preview_textures))
     end
 
     private def refresh_software_time(doc, session)

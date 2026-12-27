@@ -150,6 +150,7 @@ module Garnet::Editor
 
     private def register_commands : Nil
       c = context.commands
+      register_layout_commands(c)
       m = "materials"
       c.register("materials.save", "Save Material Assets", category: "Materials", mode: m) { save }
       c.register("materials.undo", "Undo Material Edit", category: "Materials", mode: m) { history(true) }
@@ -387,6 +388,8 @@ module Garnet::Editor
         @count_stage = nil
       end
       @stage = nil
+      @base_stage = nil
+      @base_material = nil
       @node_preview_cache.clear
       @graph_editor = nil
       @center_key = nil
@@ -400,9 +403,11 @@ module Garnet::Editor
       @batch = nil
       @open_reference = file.reference
       @open_kind = file.kind
+      @docks.try(&.select(:workbench))
       @selected_node_id = nil
       @adding_port = nil
       @collapsed_parameters.clear
+      @side_by_side = false
       @compare_base = false
       @overrides_only = false
       stop_shader_tools
@@ -416,7 +421,7 @@ module Garnet::Editor
       buffer = @shader_code_pane.try(&.active_buffer)
       measurement = gpu_measurement_json if @context && context.workspace.mode == "materials"
       JSON.parse({document: @open_reference, kind: @open_kind, revision: file.try(&.asset_document.revision),
-                  material_preview: measurement, instance_layers: layer_snapshot(file),
+                  comparison: comparison_mode, material_preview: measurement, instance_layers: layer_snapshot(file),
                   ids: @graph_editor.try(&.selection.nodes.to_a), source_revision: buffer.try(&.revision),
                   range: buffer.try { |buf| [buf.selection.begin, buf.selection.end] }}.to_json)
     end
@@ -572,6 +577,7 @@ module Garnet::Editor
         label = "Reset material overrides"
       end
       edit_data(D::DataOperation.set_row(nil, values), label)
+      @side_by_side = false
       @compare_base = false
       @overrides_only = false
     rescue error : ArgumentError | D::Error
@@ -956,29 +962,6 @@ module Garnet::Editor
        entries.map(&.reference), revisions}.hash
     end
 
-    private def build_root : Entity
-      U.build(context.font) do |gui|
-        gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0) do
-          gui.row(grow: 1, min_width: 0, min_height: 0, basis: 0) do
-            gui.panel(width: 240, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, right: U::Border.new(1_f32, :border))) do
-              @assets_panel = gui.add(make_scroll)
-            end
-            gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0) do
-              @center_panel = gui.column(grow: 1, min_width: 0, min_height: 0, basis: 0, padding: 6, gap: 4) { }
-              @generated_panel = gui.column(shrink: 0, min_width: 0) { }
-            end
-            gui.column(width: 340, min_height: 0, shrink: 0, box: U::BoxStyle.new(fill: :surface, left: U::Border.new(1_f32, :border))) do
-              @preview_panel = gui.column(shrink: 0, padding: 6, gap: 4,
-                box: U::BoxStyle.new(bottom: U::Border.new(1_f32, :border))) { }
-              @inspector_panel = gui.add(make_scroll)
-            end
-          end
-          @bottom_panel = gui.column(shrink: 0, padding: 6, gap: 4,
-            box: U::BoxStyle.new(fill: :surface, top: U::Border.new(1_f32, :border))) { }
-        end
-      end
-    end
-
     private def update_preview : Nil
       material = @material || return
       return if canvas_preview? || (material.program && @stage == @picture)
@@ -1007,9 +990,15 @@ module Garnet::Editor
     private def show_preview(image : G::Image) : Nil
       picture = @picture || return
       texture = G::Texture.new(image)
-      size_f = PREVIEW_SIZE.to_f32
-      drawing = G::Drawing.record { |canvas| canvas.draw_image(G::TextureRegion.new(texture), size_f, size_f) }
-      picture << U::Picture.new(drawing)
+      region = G::TextureRegion.new(texture)
+      picture << U::ContentPaint.new do |canvas, width, height|
+        size = {width, height}.min
+        next unless size > 0
+        canvas.save do
+          canvas.translate((width - size) / 2, (height - size) / 2)
+          canvas.draw_image(region, size, size)
+        end
+      end
     end
 
     private def clear_preview : Nil
@@ -1089,6 +1078,7 @@ require "./material_graph_navigation"
 require "./materials_ramp"
 require "./materials_mode_panels"
 require "./material_shader_tools"
+require "./material_layout"
 require "./material_stage"
 require "./material_output_preview"
 require "./material_function_inspector"

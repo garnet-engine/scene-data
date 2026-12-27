@@ -84,8 +84,8 @@ module MaterialsWorkbenchFixture
     end
   end
 
-  def self.preview_op(frame)
-    picture = frame.accessibility.find! { |item| item.test_id == "materials-preview" }.entity
+  def self.preview_op(frame, id = "materials-preview")
+    picture = frame.accessibility.find! { |item| item.test_id == id }.entity
     paint = picture[Garnet::UI::ContentPaint]
     G::Drawing.record { |canvas| paint.draw.call(canvas, 192_f32, 192_f32) }.first
   end
@@ -625,6 +625,7 @@ describe "Materials & Shaders Workbench Mode" do
         click.call("materials-open-function")
         mode.open_reference.should eq("matfn.wind")
         frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-preview")
+        MaterialsWorkbenchFixture.preview_op(frame.call, "materials-function-preview").should_not be_nil
         click.call("materials-function_input:amplitude")
         mode.graph_editor.try(&.selection.nodes).should eq(Set{"in_amp"})
         click.call("materials-function_output:offset")
@@ -1106,6 +1107,63 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "resizes and restores the material workspace without rebuilding the graph or leaking panels" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        item = ->(id : String) { frame.call.accessibility.find! { |entry| entry.test_id == id }.entity }
+        width = -> { item.call("graph-canvas")[Garnet::UI::Box].rect.width }
+        height = -> { item.call("materials-preview")[Garnet::UI::Box].rect.height }
+        initial = width.call
+        canvas = mode.graph_editor || fail "Missing graph"
+        dividers = frame.call.find(role: :separator).compact_map { |entity| entity[Garnet::UI::SplitDivider]? }
+        horizontal = dividers.reject(&.vertical?)
+        horizontal.size.should eq(2)
+        horizontal.first.set(0.26_f32)
+        width.call.should be < initial - 30
+        horizontal.last.set(0.56_f32)
+        narrow = width.call
+        preview = height.call
+        dividers.find!(&.vertical?).set(0.60_f32)
+        height.call.should be > preview + 30
+        saved = mode.layout_state || fail "Layout not saved"
+        signature = mode.layout_signature
+        editor.run_command("materials.stack_panels")
+        width.call.should be > initial + 200
+        mode.layout_signature.should_not eq(signature)
+        ids = frame.call.accessibility.compact_map(&.test_id)
+        ids.should_not contain("materials-search")
+        ids.should_not contain("materials-preview")
+        editor.run_command("materials.show_preview")
+        height.call.should be > preview
+        editor.run_command("materials.previous_layout")
+        width.call.should be_close(narrow, 2)
+        editor.run_command("materials.reset_layout")
+        width.call.should be_close(initial, 2)
+        mode.restore_layout_state(saved)
+        width.call.should be_close(narrow, 2)
+        editor.run_command("materials.reset_layout")
+        mode.graph_editor.should be(canvas)
+        editor.frame(940_f32, 620_f32)
+        compact = editor.frame(940_f32, 620_f32)
+        compact.accessibility.find! { |entry| entry.test_id == "graph-canvas" }.entity[Garnet::UI::Box].rect.width.should be > 250
+        mode.open_asset("mat.wood")
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-side-by-side")
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "compares live bases, isolates overrides and makes instances independent without baking defaults" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -1134,6 +1192,27 @@ describe "Materials & Shaders Workbench Mode" do
         pixels = -> { (mode.preview_image || fail "Missing material preview").pixels.to_a }
         instance = pixels.call
         (mode.status_summary || fail "Missing summary").should contain("1 override")
+        pair = click.call("materials-side-by-side")
+        render = ->(view : Garnet::UI::Frame, id : String) { MaterialsWorkbenchFixture.preview_op(view, id).as(Garnet::Graphics::View3DOp).frame }
+        left = render.call(pair, "materials-base-stage")
+        right = render.call(pair, "materials-stage")
+        (left.draws.first.material.physical || fail "Missing base PBR").roughness.should be_close(0.8, 0.001)
+        (right.draws.first.material.physical || fail "Missing instance PBR").roughness.should be_close(0.6, 0.001)
+        mode.orbit(0.4_f32, 0.1_f32)
+        moved = frame.call
+        eye = render.call(moved, "materials-stage").eye
+        eye.should_not eq(right.eye)
+        render.call(moved, "materials-base-stage").eye.should eq(eye)
+        click.call("materials-camera-reset")
+        session.data("mat.wood").document.apply(Garnet::SceneData::DataOperation.set(nil, "roughness", JSON::Any.new(0.42)))
+        changed = frame.call
+        updated = render.call(changed, "materials-base-stage").draws.first.material.physical
+        (updated || fail "Missing updated base").roughness.should be_close(0.42, 0.001)
+        render.call(changed, "materials-stage").draws.first.material.physical.should eq(right.draws.first.material.physical)
+        editor.mode_snapshot["comparison"].as_s.should eq("side_by_side")
+        editor.run_command("materials.compare_side_by_side")
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-base-stage")
+        child.revision.should eq(revision)
         click.call("materials-compare").accessibility.compact_map(&.test_id).should contain("materials-comparing")
         parent = pixels.call
         (parent == instance).should be_false
@@ -1631,6 +1710,22 @@ end
           doc.component_types("hero").should contain("garnet.material2d")
           doc.undo.should be_true
           doc.component_types("hero").should_not contain("garnet.material2d")
+
+          editor.run_command("workspace.mode.materials")
+          child = mode.create_instance("mat.wood_dark") || fail "Missing canvas instance"
+          MaterialsWorkbenchFixture.wait_import(editor, session)
+          mode.open_asset(child)
+          click.call("materials-side-by-side")
+          mode.seek_preview(1.75_f32)
+          pair = frame.call
+          %w[materials-base-stage materials-stage].each do |stage|
+            draw = MaterialsWorkbenchFixture.preview_op(pair, stage)
+            MaterialsWorkbenchFixture.canvas_time(draw).should eq(1.75_f32)
+          end
+          mesh = click.call("materials-shape:sphere")
+          MaterialsWorkbenchFixture.preview_op(mesh, "materials-base-stage").should be_a(Garnet::Graphics::View3DOp)
+          canvas = click.call("materials-shape:canvas")
+          MaterialsWorkbenchFixture.preview_op(canvas, "materials-stage").should be_a(Garnet::Graphics::PrimitiveOp)
         ensure
           editor.close
         end
