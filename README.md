@@ -693,14 +693,14 @@ one and add detail while viewing the material at its intended size.
 
 ### Moving mesh vertices
 
-On a **Surface** or **Unlit** output, **World Position Offset** adds a
+On a **Surface** or **Unlit** output, **World Offset** adds a
 three-component vector in world units after morphing, skinning and the model
 transform. Set a constant in the inspector, expose it for instances, or
 connect a node. An unconnected zero offset uses the standard mesh vertex
 program unless exposed or the graph also uses a Vertex Interpolator.
 
 For a bobbing mesh, connect **Time → Sin Time** to **Make Vec3 → Y**, then
-connect that vector to **World Position Offset**. Use **Multiply** to scale
+connect that vector to **World Offset**. Use **Multiply** to scale
 the height. Select the lit mesh preview and start playback. For a bend,
 scale the movement by a vertex color channel painted along the mesh.
 Vertex calculations see the original world position. Fragment calculations
@@ -738,6 +738,41 @@ lighting look wrong. Check silhouettes in the compiled mesh preview.
 Software thumbnails only evaluate colors. Bakes with a vertex stage use
 material program version 2. The player continues to load version 1 materials.
 
+### Custom lighting
+
+Select **Surface Output** and choose **+ Toon lighting**. The editor adds
+three connected nodes and selects **Step**. Adjust **Edge** to move the
+boundary between light and shade. Replace Step with a **Color Ramp** for
+multiple bands. All three nodes are editable, and one undo removes the
+setup. Choose **Use PBR** on the output to disconnect the custom lighting
+while keeping the nodes for later.
+
+- **Scene Light** reads the current light when connected through **Sum
+  Lights**. Elsewhere, including a preview of an intermediate socket,
+  it reads the first light in the frame. With no lights its outputs are
+  zero. **Direction** points toward the light in world space. **N · L**
+  is the clamped dot product with the geometric normal. To use a normal
+  map, connect its world-space normal and Direction to **Dot Product**.
+- **Sum Lights** evaluates your **Response** for each active light and
+  adds the results, multiplying by each light's radiance and shadow
+  visibility. Radiance includes range falloff and spot cones. Connecting
+  **Radiance** to Response directly would apply it twice. **Shadow** sets
+  the shadow strength from zero to one for the first directional light.
+  Multiple sums share a loop. Combine their outputs after summing.
+- **Diffuse Light** on Surface Output multiplies the input by the base
+  color in place of the physical direct lighting calculation. This bypasses
+  the metallic and roughness response. Indirect lighting, ambient occlusion,
+  emission and alpha still apply. For complete control use **Unlit Output**
+  and mix in **Indirect Light** explicitly for lightmaps, probes or ambient.
+- The inspector estimates the extra graph arithmetic and texture samples
+  per additional light. The baseline includes one iteration. These counts
+  exclude engine lighting and shadow filtering. The compiler moves shared
+  work such as base texture reads outside the loop when it can.
+
+Lighting nodes work in Surface and Unlit fragment graphs. Software node
+thumbnails use a single white light. Inspect the compiled mesh under the
+preview lighting presets to judge the material.
+
 ### Choosing where a calculation runs
 
 In a **Surface** or **Unlit** graph, insert **Vertex Interpolator** between
@@ -759,7 +794,7 @@ scalars with **Make Vec4** and retrieve them with **Split Vector**. An interpola
 can feed several consumers. A separate connection from its input directly
 to a fragment calculation still evaluates that input in the fragment stage.
 
-The same vertex input restrictions apply as for **World Position Offset**.
+The same vertex input restrictions apply as for **World Offset**.
 The interpolated result is available only to fragment calculations. On a
 graph with both features, the vertex inputs see the mesh before displacement.
 Quality branches allocate slots independently for each tier. The software

@@ -698,6 +698,11 @@ module Garnet::Editor
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
+      if compiled.stats.per_light_alu > 0
+        stats = compiled.stats
+        inspector << make_label("Each extra light · #{stats.per_light_alu} ALU · #{stats.per_light_samples} samples",
+          size: 11_f32, muted: true, test_id: "materials-light-cost")
+      end
       vertex_stage_section(inspector, doc, compiled)
       mesh_sampler_section(inspector, doc, compiled)
       add_exposed_params_section(inspector, doc)
@@ -984,6 +989,7 @@ module Garnet::Editor
         hint = node.interpolate? ? "Blend vertex values across each triangle." : "Evaluate the input at each pixel."
         panel << make_label(hint, muted: true, size: 11_f32)
       end
+      lighting_inspector(panel, doc, node)
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
       add_output_picker(panel, node) if doc.is_a?(D::MaterialGraphDocument)
@@ -1459,6 +1465,61 @@ end
 
 module Garnet::Editor
   class MaterialsMode
+    private def lighting_inspector(panel, doc, node)
+      case node.type
+      when "surface_output"
+        row = make_row(wrap: true)
+        if wire = doc.edges.find { |edge| edge.to_node == node.id && edge.to_port == "diffuse_light" }
+          row << make_label("Custom lighting", size: 12_f32)
+          row << make_small_button("Show source", test_id: "materials-light-source") { focus_graph_node(wire.from_node) }
+          row << make_small_button("Use PBR", test_id: "materials-physical") do
+            apply_graph_ops([JSON.parse({op: "disconnect", to: [node.id, "diffuse_light"]}.to_json)], "Restore physical lighting")
+          end
+        else
+          row << make_label("PBR lighting", size: 12_f32)
+          row << make_small_button("+ Toon lighting", test_id: "materials-toon") { add_toon_lighting(doc, node) }
+        end
+        panel << row
+      when "scene_light"
+        panel << make_label("Inside Sum Lights, reads each light.", muted: true, size: 11_f32)
+        panel << make_label("Elsewhere, reads the first light.", muted: true, size: 11_f32)
+      when "sum_lights"
+        panel << make_label("Adds response × radiance × shadow.", muted: true, size: 11_f32)
+      end
+    end
+
+    # Insert an ordinary, editable graph in one undo step. The surface keeps
+    # its albedo, indirect light, occlusion, emission and vertex displacement.
+    private def add_toon_lighting(doc, output)
+      editor = @graph_editor || return
+      types = %w[scene_light step sum_lights]
+      suffix = 1
+      while types.any? { |type| doc.nodes.has_key?("#{type}#{suffix}") }
+        suffix += 1
+      end
+      ids = types.map { |type| "#{type}#{suffix}" }
+      specs = types.map { |type| @node_registry.node(type) }
+      style = editor.style
+      height = style.header_height + style.row_height * specs.first.outputs.size + NODE_PREVIEW_H + style.footer
+      gap = 56.0
+      x, y = MaterialGraphLayout.free_space(editor, specs.sum(&.width) + 2 * gap, height, before: editor.boxes[output.id].rect)
+      ops = types.map_with_index do |type, i|
+        op = JSON.parse({op: "add_node", id: ids[i], type: type, position: [x, y]}.to_json)
+        x += specs[i].width + gap
+        op
+      end
+      light, band, sum = ids
+      ops << JSON.parse({op: "set_input", node: band, port: "edge", value: 0.5}.to_json)
+      ops << JSON.parse({op: "connect", from: [light, "ndotl"], to: [band, "x"]}.to_json)
+      ops << JSON.parse({op: "connect", from: [band, "out"], to: [sum, "response"]}.to_json)
+      ops << JSON.parse({op: "connect", from: [sum, "rgb"], to: [output.id, "diffuse_light"]}.to_json)
+      apply_graph_ops(ops, "Add toon lighting")
+      editor.select_items(ids + [output.id])
+      editor.frame_selection
+      editor.select_items([band])
+      sync_graph_selection
+    end
+
     private def surface_stack(panel, doc)
       output = doc.nodes.values.find { |node| node.type == "surface_output" } || return
       layers = doc.surface_layers(output)

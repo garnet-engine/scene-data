@@ -1868,3 +1868,92 @@ end
     end
   end
 {% end %}
+
+describe "Custom mesh lighting" do
+  it "sums two artist responses in one light loop and leaves shared math outside it" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"scene_light","id":"key"},
+       {"op":"add_node","type":"float","id":"edge","inputs":{"value":0.6}},
+       {"op":"add_node","type":"step","id":"band"},
+       {"op":"connect","from":["edge","value"],"to":["band","edge"]},
+       {"op":"connect","from":["key","ndotl"],"to":["band","x"]},
+       {"op":"add_node","type":"sum_lights","id":"toon"},
+       {"op":"connect","from":["band","out"],"to":["toon","response"]},
+       {"op":"add_node","type":"sum_lights","id":"fill"},
+       {"op":"connect","from":["key","directional"],"to":["fill","response"]},
+       {"op":"connect","from":["fill","rgb"],"to":["out","emission"]},
+       {"op":"connect","from":["toon","rgb"],"to":["out","diffuse_light"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(graph.to_json))
+    result.diagnostics.should be_empty
+    source = result.slang
+    source.scan(/garnetLight\(/).size.should eq(1)
+    JSON.parse(result.stats.to_json)["per_light_alu"].as_i.should be > 0
+    JSON.parse(result.stats.to_json)["per_light_samples"].as_i.should eq(0)
+    source.should contain("garnetShadowPCSS")
+    source.should_not contain("physicalLight(")
+    before, inside = source.split("garnetLight(")
+    before.should contain("n_edge_value")
+    inside.should contain("n_band_out")
+    SD::MaterialGraphPreview.render_node(graph, "toon", size: 1).bytes[0].should eq(255)
+    source.should contain("baseColor * n_toon_rgb")
+    source.should contain("garnetIndirect(input)")
+    preview = SD::MaterialGraphCompiler.compile_output(graph, "band", "out")
+    preview.slang.should contain("garnetLight(0,")
+    preview.slang.should_not contain("n_toon")
+    graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","diffuse_light"]}))])
+    SD::MaterialGraphCompiler.compile(graph).slang.should contain("physicalLight(")
+  end
+
+  it "validates only active light loops and rejects vertex and canvas dependencies" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"sum_lights","id":"a"},
+       {"op":"add_node","type":"quality_branch","id":"quality","inputs":{"tier":"low"}},
+       {"op":"connect","from":["a","rgb"],"to":["quality","high"]},
+       {"op":"add_node","type":"sum_lights","id":"b"},
+       {"op":"connect","from":["quality","out"],"to":["b","response"]},
+       {"op":"connect","from":["b","rgb"],"to":["out","color"]}]
+      JSON
+    compile = -> { SD::MaterialGraphCompiler.compile(graph) }
+    compile.call.ok?.should be_true
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"quality","port":"tier","value":"high"}))])
+    compile.call.diagnostics.any? { |issue| issue.code == "nested_lights" && issue.node_id == "b" }.should be_true
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"indirect_light","id":"ambient"},
+       {"op":"connect","from":["ambient","rgb"],"to":["out","world_offset"]}]
+      JSON
+    compile.call.diagnostics.any? { |issue| issue.code == "vertex_stage" && issue.node_id == "ambient" }.should be_true
+    graph = SD::MaterialGraphDocument.blank("post")
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"scene_light","id":"key"}))])
+    compile.call.diagnostics.any? { |issue| issue.code == "lighting_domain" }.should be_true
+  end
+end
+
+{% if flag?(:material_native) %}
+  describe "Compiled custom lighting" do
+    it "shares a light chain between the first light and the full loop on a displaced mesh" do
+      graph = SD::MaterialGraphDocument.blank("unlit")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"scene_light","id":"light"},
+         {"op":"add_node","type":"sum_lights","id":"total"},
+         {"op":"add_node","type":"indirect_light","id":"bounce"},
+         {"op":"add_node","type":"blend_screen","id":"mix"},
+         {"op":"connect","from":["light","ndotl"],"to":["total","response"]},
+         {"op":"connect","from":["light","visibility"],"to":["out","alpha"]},
+         {"op":"connect","from":["total","rgb"],"to":["mix","base"]},
+         {"op":"connect","from":["bounce","rgb"],"to":["mix","blend"]},
+         {"op":"connect","from":["mix","out"],"to":["out","color"]},
+         {"op":"set_input","node":"out","port":"world_offset","value":[0,1,0]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(graph, id: "light_mix")
+      result.slang.should contain("garnetLight(0,")
+      result.slang.should contain("garnetLight(mgIndex,")
+      registry = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, registry, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+    end
+  end
+{% end %}

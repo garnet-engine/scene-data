@@ -958,6 +958,26 @@ describe "Materials & Shaders Workbench Mode" do
         end
         frame.call
         graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        original = graph.to_json
+        mode.find_graph_node("surface output").should eq("out")
+        click.call("materials-toon")
+        canvas = mode.graph_editor || fail "Missing canvas"
+        canvas.selection.nodes.should eq(Set{"step1"})
+        sum = canvas.boxes["sum_lights1"].rect
+        (sum.x + sum.width).should be < canvas.boxes["out"].rect.x
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-light-cost")
+        graph.edges.any? { |edge| edge.to_node == "out" && edge.to_port == "diffuse_light" }.should be_true
+        graph.nodes.values.map(&.type).should contain("scene_light")
+        graph.nodes.values.map(&.type).should contain("step")
+        graph.nodes.values.map(&.type).should contain("sum_lights")
+        Garnet::SceneData::MaterialGraphCompiler.compile(graph).ok?.should be_true
+        mode.find_graph_node("surface output").should eq("out")
+        click.call("materials-physical")
+        graph.edges.any? { |edge| edge.to_port == "diffuse_light" }.should be_false
+        editor.run_command("workspace.undo")
+        graph.edges.any? { |edge| edge.to_port == "diffuse_light" }.should be_true
+        editor.run_command("workspace.undo")
+        graph.to_json.should eq(original)
         click.call("materials-layer-add")
         click.call("materials-layer-add")
         ids = frame.call.accessibility.compact_map(&.test_id)
