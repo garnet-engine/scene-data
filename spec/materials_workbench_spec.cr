@@ -689,6 +689,22 @@ describe "Materials & Shaders Workbench Mode" do
         (mode.graph_editor || fail "Missing graph canvas").selection.nodes.should eq(Set{"grain"})
         mode.history(true)
 
+        mode.palette_query = "interpolator"
+        click.call("materials-add-node:vertex_interpolator")
+        frame.call.accessibility.find! { |item| item.test_id == "materials-interpolators" }.label.to_s.should contain("1 / 4")
+        frame.call.accessibility.find! { |item| item.test_id == "materials-stage-cost" }.label.to_s.should contain("Vertex")
+        link = (mode.graph_editor || fail "Missing canvas").selection.nodes.first
+        # Keep the slot on screen while another node is selected.
+        mode.find_graph_node("color").should eq("col")
+        click.call("materials-interpolator:0")
+        (mode.graph_editor || fail "Missing canvas").selection.nodes.should eq(Set{link})
+        click.call("materials-branch:#{link}:pixel")
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-interpolators")
+        mode.history(true)
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-interpolators")
+        mode.history(true)
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-interpolators")
+
         mode.palette_query = "swizzle"
         click.call("materials-add-node:swizzle")
         pack = (mode.graph_editor || fail "Missing graph canvas").selection.nodes.first

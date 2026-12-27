@@ -7,7 +7,11 @@ module Garnet::SceneData
   # `.slang` reflection parser, shader stats estimator, and 4-backend
   # (`SPIR-V`, `MSL`, `GLSL`, `HLSL`) compile status reporter.
   module MaterialGraphCompiler
-    BACKENDS = %w[SPIR-V MSL GLSL HLSL]
+    # The engine's Varyings occupy locations 0 through 10. Keep the
+    # generated interface within fifteen vectors on every mesh backend.
+    FIRST_INTERPOLATOR = 11
+    MAX_INTERPOLATORS  =  4
+    BACKENDS           = %w[SPIR-V MSL GLSL HLSL]
 
     # One diagnostic mapped to a graph node and/or Slang line number.
     record CompileDiagnostic,
@@ -133,7 +137,12 @@ module Garnet::SceneData
       texture_samples : Int32,
       uniform_bytes : Int32,
       variant_count : Int32,
-      variant_budget : Int32 do
+      variant_budget : Int32,
+      vertex_alu : Int32 = 0 do
+      def fragment_alu
+        @alu_estimate - @vertex_alu
+      end
+
       def over_budget? : Bool
         @variant_count > @variant_budget
       end
@@ -141,6 +150,8 @@ module Garnet::SceneData
       def to_json(json : JSON::Builder) : Nil
         json.object do
           json.field "alu_estimate", @alu_estimate
+          json.field "vertex_alu", @vertex_alu
+          json.field "fragment_alu", fragment_alu
           json.field "texture_samples", @texture_samples
           json.field "uniform_bytes", @uniform_bytes
           json.field "variant_count", @variant_count
@@ -160,6 +171,7 @@ module Garnet::SceneData
       getter canvas_lines : Hash(String, Int32)
       getter entry_point : String
       getter vertex_entry : String?
+      getter interpolators : Hash(String, Int32)
       getter uniforms : Array(ReflectedUniform)
       getter textures : Array(ReflectedTexture)
       getter inactive_textures : Array(ReflectedTexture)
@@ -211,7 +223,8 @@ module Garnet::SceneData
                      @node_lines : Hash(String, Int32) = {} of String => Int32,
                      @render_defaults : MaterialRenderDefaults? = nil,
                      @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false, @vertex_entry : String? = nil,
-                     @inactive_textures = [] of ReflectedTexture, @texture_nodes = {} of String => String)
+                     @inactive_textures = [] of ReflectedTexture, @texture_nodes = {} of String => String,
+                     @interpolators = {} of String => Int32)
       end
 
       def ok? : Bool
@@ -236,6 +249,7 @@ module Garnet::SceneData
           json.field "ok", ok?
           json.field "entry_point", @entry_point
           json.field "vertex_entry", @vertex_entry if @vertex_entry
+          json.field "interpolators", @interpolators
           json.field "slang", @slang
           json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
@@ -339,6 +353,7 @@ module Garnet::SceneData
       @node_lines = {} of String => Int32
       @vertex_entry : String?
       @vertex_order = [] of String
+      @interpolators = {} of String => Int32
       @canvas = false
       @canvas_animated = false
       @canvas_lines = {} of String => Int32
@@ -360,9 +375,10 @@ module Garnet::SceneData
         order = selected_order(topological_order)
         collect_reflection(order)
         fragments = partition_stages(order)
-        alu, tex_samples = compute_costs(fragments + @vertex_order)
+        vertex_alu, _ = compute_costs(@vertex_order)
+        fragment_alu, tex_samples = compute_costs(fragments)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        stats = ShaderStats.new(alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget)
+        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
             "Variant count #{stats.variant_count} exceeds budget #{stats.variant_budget}",
@@ -376,7 +392,7 @@ module Garnet::SceneData
         end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry, @inactive_textures, @texture_nodes)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry, @inactive_textures, @texture_nodes, @interpolators)
       end
 
       private def check_graph_validity : Nil
@@ -388,6 +404,10 @@ module Garnet::SceneData
           node = @doc.nodes[nid]
           unless reg.node?(node.type)
             @diagnostics << CompileDiagnostic.new("error", "Unknown node type #{node.type}", node_id: nid, code: "unknown_node_type")
+          end
+          if node.type == "vertex_interpolator" && (stage = node.inputs["stage"]?) && !stage.as_s?.in?("vertex", "pixel")
+            @diagnostics << CompileDiagnostic.new("error", "Choose Vertex or Pixel for the interpolator.",
+              node_id: nid, code: "interpolator_stage")
           end
           if node.type == "transform_dir" && (space = node.inputs["space"]?) && !space.as_s?.in?("world_to_tangent", "tangent_to_world")
             @diagnostics << CompileDiagnostic.new("error", "Choose tangent to world or world to tangent",
@@ -489,13 +509,31 @@ module Garnet::SceneData
         order.select { |id| active.includes?(id) }
       end
 
+      private def collect_interpolators(order)
+        order.select { |id| @doc.nodes[id].interpolate? }.sort!.each_with_index do |id, slot|
+          unless @doc.settings.domain.in?("surface", "unlit")
+            @diagnostics << CompileDiagnostic.new("error", "Vertex Interpolator requires a Surface or Unlit graph.",
+              node_id: id, code: "interpolator_domain")
+            next
+          end
+          if slot >= MAX_INTERPOLATORS
+            @diagnostics << CompileDiagnostic.new("error",
+              "At most #{MAX_INTERPOLATORS} vertex interpolators per shader. Pack scalar values with Make Vec4 and Split Vector.",
+              node_id: id, code: "interpolator_budget")
+            next
+          end
+          @interpolators[id] = slot
+        end
+      end
+
       # Follow active edges backwards. A shared node has to run once per
       # stage. Detached chains stay in the fragment source for inspection.
       private def partition_stages(order : Array(String)) : Array(String)
+        collect_interpolators(order)
         return order if @diagnostics.any?(&.error?) || !@doc.settings.domain.in?("surface", "unlit")
         kind = @doc.node_registry.domain(@doc.settings.domain).output_node
         output = @doc.nodes.values.find! { |node| node.type == kind }
-        return order unless vertex_offset?(output)
+        return order if @interpolators.empty? && !vertex_offset?(output)
         @vertex_entry = "#{camel_id(@id)}Vertex"
         outgoing = @doc.edges.group_by(&.from_node)
         vertices = Set(String).new
@@ -506,7 +544,7 @@ module Garnet::SceneData
           edges.try &.each do |edge|
             target = @doc.nodes[edge.to_node]
             next if (port = target.branch_port(@quality)) && edge.to_port != port
-            if target == output && edge.to_port == "world_offset"
+            if vertex_input?(target, output, edge)
               vertices << id
             else
               vertices << id if vertices.includes?(target.id)
@@ -519,6 +557,10 @@ module Garnet::SceneData
         order.select { |id| pixels.includes?(id) }
       end
 
+      private def vertex_input?(target, output, edge)
+        @interpolators.has_key?(target.id) || (target == output && edge.to_port == "world_offset")
+      end
+
       private def vertex_offset?(output)
         return true if has_edge?(output.id, "world_offset") || @param_by_port.has_key?({output.id, "world_offset"})
         offset = MaterialGraphNodes.extract_floats(output.inputs["world_offset"]?, 3, [0.0, 0.0, 0.0])
@@ -528,10 +570,10 @@ module Garnet::SceneData
       private def check_vertex_node(node)
         spec = @doc.node_registry.node(node.type)
         return unless spec.slang_template || spec.texture_samples > 0 ||
-                      node.type.in?("texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
+                      node.type.in?("vertex_interpolator", "texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
                         "screen_uv", "facing", "scene_color", "depth_fade")
         @diagnostics << CompileDiagnostic.new("error",
-          "#{spec.title} cannot drive World Position Offset. Use vertex attributes, parameters or procedural math.",
+          "#{spec.title} needs the fragment stage and cannot feed a vertex calculation. Use vertex attributes, parameters or procedural math.",
           node_id: node.id, code: "vertex_stage")
       end
 
@@ -659,6 +701,9 @@ module Garnet::SceneData
         dom = @doc.node_registry.domain(@doc.settings.domain)
         vertex_lines = [] of String
         @vertex_order.each { |id| emit_node_code(@doc.nodes[id], vertex_lines) }
+        @interpolators.each do |id, slot|
+          vertex_lines << "mgLink#{slot} = #{inp_expr(@doc.nodes[id], "in", "Vec4")};"
+        end
         body_lines = [] of String
         order.each do |nid|
           node = @doc.nodes[nid]
@@ -704,29 +749,54 @@ module Garnet::SceneData
         append_nodes(lines, body, @node_lines)
       end
 
+      private def link_params(direction)
+        @interpolators.values.join do |slot|
+          ", [[vk::location(#{FIRST_INTERPOLATOR + slot})]] #{direction}float4 mgLink#{slot} : TEXCOORD#{FIRST_INTERPOLATOR + slot}"
+        end
+      end
+
+      private def vertex_signature(entry)
+        args = "VertexInput mesh, uint instance : SV_VulkanInstanceID, uint vertexId : SV_VulkanVertexID"
+        return "Varyings #{entry}(#{args}) {" if @interpolators.empty?
+        # Slang assigns return values after explicit output parameters.
+        # Declare the shared mesh fields first to preserve all pass locations.
+        "void #{entry}(#{args}, out Varyings mgMesh#{link_params("out ")}) {"
+      end
+
       private def emit_vertex(lines, entry, body, output)
         # Time and Panner use the same built-in clock. Keep the vertex
         # expression in one function so node diagnostics point to one source.
-        animated = body.any?(&.includes?("garnetTime()"))
+        displaced = vertex_offset?(output)
+        animated = displaced && body.any?(&.includes?("garnetTime()"))
         offset = inp_expr(output, "world_offset", "Vec3")
         if animated
-          lines << "float3 mgVertexOffset(Varyings input, float sampleTime) {"
+          params = @interpolators.values.join { |slot| ", out float4 mgLink#{slot}" }
+          lines << "float3 mgVertexOffset(Varyings input, float sampleTime#{params}) {"
           emit_vertex_inputs(lines, body.map(&.gsub("garnetTime()", "sampleTime")))
           lines << "    return #{offset};"
           lines << "}"
         end
         lines << %([shader("vertex")])
-        lines << "Varyings #{entry}(VertexInput mesh, uint instance : SV_VulkanInstanceID, uint vertexId : SV_VulkanVertexID) {"
+        lines << vertex_signature(entry)
         lines << "    Varyings input = meshVertex(mesh, instance, vertexId);"
         if animated
-          lines << "    float3 offset = mgVertexOffset(input, garnetTime());"
+          current = @interpolators.values.join { |slot| ", mgLink#{slot}" }
+          previous = @interpolators.values.join { |slot| ", mgUnused#{slot}" }
+          @interpolators.each_value { |slot| lines << "    float4 mgUnused#{slot};" }
+          lines << "    float3 offset = mgVertexOffset(input, garnetTime()#{current});"
           lines << "    float3 previousOffset = offset;"
           lines << "    if (draw.shadow.z == 3.0 && draw.environment[22].w != garnetTime())"
-          lines << "        previousOffset = mgVertexOffset(input, draw.environment[22].w);"
+          lines << "        previousOffset = mgVertexOffset(input, draw.environment[22].w#{previous});"
         else
           emit_vertex_inputs(lines, body)
-          lines << "    float3 offset = #{offset};"
+          lines << "    float3 offset = #{offset};" if displaced
         end
+        emit_displacement(lines, animated) if displaced
+        lines << (@interpolators.empty? ? "    return input;" : "    mgMesh = input;")
+        lines << "}"
+      end
+
+      private def emit_displacement(lines, animated)
         lines << "    input.worldPosition += offset;"
         # Preserve the stock vertex path's skinning, outline and clip convention.
         lines << "    float4 delta = mul(draw.viewProjection, float4(offset, 0.0));"
@@ -739,8 +809,6 @@ module Garnet::SceneData
         lines << "    delta.y = -delta.y;"
         lines << "#endif"
         lines << "    input.position += delta;"
-        lines << "    return input;"
-        lines << "}"
       end
 
       private def emit_mesh_header(lines, dom, entry, vertex_lines, out_node)
@@ -751,7 +819,7 @@ module Garnet::SceneData
         emit_fragment_output(lines)
         @vertex_entry.try { |name| emit_vertex(lines, name, vertex_lines, out_node) }
         lines << "[shader(\"fragment\")]"
-        lines << "float4 #{entry}(Varyings input, bool front : SV_IsFrontFace) : SV_Target {"
+        lines << "float4 #{entry}(Varyings input, bool front : SV_IsFrontFace#{link_params("")}) : SV_Target {"
         lines << "    float3 worldPos = input.worldPosition;"
         lines << "    float3 worldN = length(input.worldNormal) > 1e-4 ? normalize(input.worldNormal) : float3(0.0, 1.0, 0.0);"
         lines << "    if (!front) worldN = -worldN;"
@@ -897,6 +965,11 @@ module Garnet::SceneData
       private def emit_node_code(node : MaterialGraphNode, lines : Array(String)) : Nil
         lines << "// @node:#{node.id}"
         v = var_prefix(node.id)
+        if node.type == "vertex_interpolator"
+          value = node.interpolate? ? "mgLink#{@interpolators[node.id]}" : inp_expr(node, "in", "Vec4")
+          lines << "float4 #{v}_out = #{value};"
+          return
+        end
         if custom = @doc.node_registry.node?(node.type).try(&.slang_template)
           lines << custom.gsub("$id", v)
           return
