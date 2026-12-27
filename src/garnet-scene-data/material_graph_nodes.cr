@@ -654,14 +654,36 @@ module Garnet::SceneData
         NodeSpec.new("contrast", "Contrast", "Blending & Color",
           [inp("rgb", "Vec3", "RGB"), inp("amount", "Float", "Amount")], [out("out", "Vec3", "RGB")],
           defaults: {"amount" => j(1.0)}, keywords: %w[grade tone], alu_cost: 3),
-        NodeSpec.new("layer_blend", "Material Layer Blend", "Blending & Color",
-          [inp("base_color_a", "Vec3", "Albedo A"), inp("base_color_b", "Vec3", "Albedo B"),
-           inp("roughness_a", "Float", "Rough A"), inp("roughness_b", "Float", "Rough B"),
-           inp("mask", "Float", "Mask")],
-          [out("base_color", "Vec3", "Albedo"), out("roughness", "Float", "Roughness")],
-          defaults: {"roughness_a" => j(0.5), "roughness_b" => j(0.5), "mask" => j(0.5)},
-          keywords: %w[stack layer terrain detail], alu_cost: 4),
+        layer_blend_node,
       ]
+    end
+
+    LAYER_CHANNELS = {
+      "base_color" => "Vec3", "metallic" => "Float", "roughness" => "Float",
+      "normal" => "Vec3", "emission" => "Vec3", "ao" => "Float",
+      "alpha" => "Float", "height" => "Float",
+    }
+
+    private def self.layer_blend_node
+      inputs = [inp("mask", "Float", "Mask"), inp("height_strength", "Float", "Height influence")]
+      defaults = {"mask" => j(0.5), "height_strength" => j(0.0)}
+      outputs = LAYER_CHANNELS.map do |key, type|
+        label = key == "ao" ? "AO" : key.tr("_", " ").capitalize
+        %w[a b].each do |suffix|
+          port = "#{key}_#{suffix}"
+          inputs << inp(port, type, "#{label} #{suffix.upcase}")
+          defaults[port] = case key
+                           when "alpha", "ao"            then j(1.0)
+                           when "roughness"              then j(0.5)
+                           when "normal"                 then jv(0.0, 0.0, 1.0)
+                           when "base_color", "emission" then jv(0.0, 0.0, 0.0)
+                           else                               j(0.0)
+                           end
+        end
+        out(key, type, label)
+      end
+      NodeSpec.new("layer_blend", "Material Layer Blend", "Blending & Color", inputs, outputs,
+        defaults: defaults, keywords: %w[stack layer terrain detail mask height pbr], alu_cost: 28, width: 204.0)
     end
 
     private def self.domain_output_nodes : Array(NodeSpec)

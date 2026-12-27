@@ -272,6 +272,12 @@ module Garnet::Editor
       update_stage
       paint_canvas_preview(session, shown) if canvas_preview?
       schema = session.registry.data_schema(schema_id)
+      if batch = @batch
+        @inspected = nil
+        clear_children(inspector)
+        build_batch(inspector, session, schema, batch)
+        return
+      end
       fixed = resolved.reject do |key, _|
         field = schema.field?(key)
         field && (field.kind.boolean? || (field.kind.number? && field.minimum && field.maximum))
@@ -292,6 +298,7 @@ module Garnet::Editor
         gui.label(padding: 2, shrink: 0, revision: -> { @resolution }) { @header }
       end
       actions = make_row(wrap: true)
+      actions << make_button("Batch edit…", test_id: "materials-batch") { batch_edit_current }
       actions << make_button("Create Instance", test_id: "materials-create-instance") { create_instance }
       actions << make_button("Apply to selection", test_id: "materials-assign") do
         if (target = context.workspace.selection) && (ref = @open_reference)
@@ -685,6 +692,7 @@ module Garnet::Editor
 
     private def build_graph_inspector(inspector : Entity, doc : D::MaterialGraphDocument,
                                       compiled : D::MaterialGraphCompiler::CompileResult) : Nil
+      surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
       add_exposed_params_section(inspector, doc)
@@ -835,6 +843,13 @@ module Garnet::Editor
     private def inspector_ports(panel, doc, node, spec)
       ports = editable_ports(doc, node, spec)
       case node.type
+      when "layer_blend"
+        # Keep the overlay controls together. Connected base channels are
+        # visible on the graph and should not offer ineffective overrides.
+        ports.reject! do |port|
+          port.ends_with?("_a") && doc.edges.any? { |edge| edge.to_node == node.id && edge.to_port == port }
+        end
+        ports = ports.reject(&.ends_with?("_a")) + ports.select(&.ends_with?("_a"))
       when "color_ramp"
         ports.delete("interpolation")
         ports.delete("stops")
@@ -1338,6 +1353,45 @@ module Garnet::Editor
       state = entity[U::Interactive].state
       state.on(:click) { |event| event.defer { context.workspace.command { block.call } } }
       entity
+    end
+  end
+end
+
+module Garnet::Editor
+  class MaterialsMode
+    private def surface_stack(panel, doc)
+      output = doc.nodes.values.find { |node| node.type == "surface_output" } || return
+      layers = doc.surface_layers(output)
+      header = make_row(wrap: true)
+      header << make_label("Surface layers", size: 13_f32)
+      header << make_small_button("+ Add layer", test_id: "materials-layer-add") do
+        index = 1
+        while doc.nodes.has_key?("layer#{index}")
+          index += 1
+        end
+        id = "layer#{index}"
+        apply_graph_ops([JSON.parse({op: "add_layer", id: id, title: "Layer #{index}"}.to_json)], "Add surface layer")
+        @graph_editor.try { |editor| reveal_new_node(editor, id) }
+      end
+      panel << header
+      layers.each_with_index do |node, index|
+        row = make_row(wrap: true)
+        row << make_small_button(node.title || node.id, marked: @selected_node_id == node.id,
+          test_id: "materials-layer:#{node.id}") { focus_graph_node(node.id) }
+        layer_move_button(row, node.id, "up") if index > 0
+        layer_move_button(row, node.id, "down") if index + 1 < layers.size
+        row << make_small_button("Remove", test_id: "materials-layer-remove:#{node.id}") do
+          apply_graph_ops([JSON.parse({op: "remove_layer", id: node.id}.to_json)], "Remove surface layer")
+        end
+        panel << row
+      end
+      panel << make_label("A is the base. Mask reveals B.", muted: true) unless layers.empty?
+    end
+
+    private def layer_move_button(row, id, direction)
+      row << make_small_button(direction.capitalize, test_id: "materials-layer-#{direction}:#{id}") do
+        apply_graph_ops([JSON.parse({op: "move_layer", id: id, direction: direction}.to_json)], "Move layer #{direction}")
+      end
     end
   end
 end

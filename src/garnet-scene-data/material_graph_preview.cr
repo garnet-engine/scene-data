@@ -631,17 +631,23 @@ module Garnet::SceneData
         when "rgb_to_hsv"
           rgb_to_hsv(eval_input(node, "rgb", u, v, depth))
         when "layer_blend"
-          m = eval_input(node, "mask", u, v, depth)[0]
-          if port == "roughness"
-            ra = eval_input(node, "roughness_a", u, v, depth)[0]
-            rb = eval_input(node, "roughness_b", u, v, depth)[0]
-            vec(ra + (rb - ra) * m)
-          else
-            a = eval_input(node, "base_color_a", u, v, depth)
-            b = eval_input(node, "base_color_b", u, v, depth)
-            Sample[a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m, a[2] + (b[2] - a[2]) * m, 1.0]
-          end
+          eval_layer(node, port || "base_color", u, v, depth)
         end
+      end
+
+      private def eval_layer(node, key, u, v, depth)
+        mask = eval_input(node, "mask", u, v, depth)[0].clamp(0.0, 1.0)
+        bias = eval_input(node, "height_b", u, v, depth)[0] - eval_input(node, "height_a", u, v, depth)[0]
+        strength = eval_input(node, "height_strength", u, v, depth)[0]
+        weight = (mask + bias * strength * 4 * mask * (1 - mask)).clamp(0.0, 1.0)
+        a = eval_input(node, "#{key}_a", u, v, depth)
+        b = eval_input(node, "#{key}_b", u, v, depth)
+        mixed = Sample.new { |i| a[i] + (b[i] - a[i]) * weight }
+        return vec(mixed[0]) if MaterialGraphNodes::LAYER_CHANNELS[key]? == "Float"
+        return mixed unless key == "normal"
+        len = ::Math.sqrt(mixed[0] ** 2 + mixed[1] ** 2 + mixed[2] ** 2)
+        return Sample[0.0, 0.0, 1.0, 1.0] if len <= 1e-5
+        Sample[mixed[0] / len, mixed[1] / len, mixed[2] / len, 1.0]
       end
 
       private def eval_output(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample

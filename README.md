@@ -403,6 +403,16 @@ the parent link and copies the values authored along the chain, leaving
 shader defaults free to change. Each action takes one undo step. The base
 picker excludes incompatible shaders, broken chains and descendants.
 
+**Batch edit…** opens a preview for the current material and its descendants.
+Choose a numeric property and **Set**, **Multiply** or **Add**. Enter the
+amount and press Enter to review the results. Values respect the property's
+bounds. Toggle individual material names to exclude them from direct edits.
+Children still inherit a changed parent unless they have an override. The
+preview marks inherited changes and counts only writes. **Apply** groups
+those writes into one undo step. If the base was excluded, the editor opens
+the first changed child so Undo still works. Use **Save All** to persist
+the family together. Cancel leaves every material untouched.
+
 A **Graph** (`.matgraph.json`) describes a shader. Connect typed ports,
 select a node to change its inputs, and expose inputs that should be
 editable on instances. **Collapse Fn** extracts selected nodes into a
@@ -423,6 +433,31 @@ a fragment source file in the code editor. Automatic discovery uses
 so compute kernels and includes stay out of the material library.
 Use the mesh shader interface
 in `garnet.lighting` and binding 9 for the parameter block.
+
+#### Surface layers
+
+In a surface graph, **+ Add layer** inserts a Material Layer Blend ahead of
+the output. The original surface supplies A. Set or wire the overlay on B.
+A new layer's mask starts at zero, so it leaves the existing look intact.
+A mask of one reveals B. In between, **Height influence** biases the blend
+toward whichever side has more height. Zero influence gives an ordinary
+mask blend. The blend uses the same weight for base color, roughness,
+metallic, emission, occlusion, opacity, height and the normalized tangent
+normal. World position offset stays on the surface output.
+
+The inspector lists layers from top to bottom. Select a name to edit its
+node. Expose its mask or other inputs to override them independently on
+instances. **Up** and **Down** move the overlay with its mask, connections
+and exposed bindings. **Remove** reconnects the remaining layers. Each
+operation can be undone. If you split a bundle of surface connections or
+share a blend output with another branch, the stack stops there to protect
+your custom wiring. Edit that part in the graph.
+
+The graph operations are `add_layer` with a unique `id` and optional `title`,
+`move_layer` with `id` and `direction` (`up` or `down`), and `remove_layer` with
+`id`. Layering uses the same texture slots as other mesh graphs.
+
+#### Build settings and diagnostics
 
 Select a **Static Switch** and choose **Off** or **On** to bake its False or
 True input. A **Quality Branch** offers **Low** and **High**. Connect either
@@ -928,13 +963,15 @@ error handling. With the shader compiler installed, set `GARNET_HOME` and
 add `-Dmaterial_native` to the spec command to exercise native builds and
 player loading.
 
-On macOS, `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
+On macOS, run the GPU spec separately with `-Dwithout_mt` to keep GLFW on
+the process main thread. The flag `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
 Run from this shard with the workspace compiler and the Metal, OpenGL and
 GLFW and graphics-testing shards on the Crystal search path. The test compiles and reloads a
 program for each built-in graph domain, draws four instances on both backends
-and checks the center pixel against the expected color. It also renders a
-sprite, a post-processing effect chain and an animated sprite with an
-auxiliary texture. For live and baked vertex graphs, the test checks a
+and checks the center pixel against the expected color. It also checks
+height-blended layers and instance masks before and after packaging, and
+renders a sprite, a post-processing effect chain and an animated sprite
+with an auxiliary texture. For live and baked vertex graphs, the test checks a
 displaced plane in the albedo, mask, depth, shadow and velocity passes and
 measures its motion during a camera zoom. It also checks a time-driven
 offset with a fixed camera, including a paused clock. Terrain and decal
