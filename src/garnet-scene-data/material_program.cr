@@ -1,5 +1,5 @@
 require "base64"
-require "digest/sha256"
+require "garnet-content"
 require "./material_assets"
 
 module Garnet::SceneData
@@ -24,17 +24,17 @@ module Garnet::SceneData
     end
 
     private def self.pair_key(low, high, mobile)
-      Digest::SHA256.hexdigest({low, high, mobile}.to_json)
+      Content.sha256({low, high, mobile}.to_json)
     end
 
     def self.stage_key(result : MaterialGraphCompiler::CompileResult) : String
       source = result.slang.gsub("\r\n", "\n").rstrip
       inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.texture_fields}
       if canvas = result.canvas_slang
-        return Digest::SHA256.hexdigest({inputs, result.render_defaults, canvas.gsub("\r\n", "\n").rstrip}.to_json)
+        return Content.sha256({inputs, result.render_defaults, canvas.gsub("\r\n", "\n").rstrip}.to_json)
       end
       # Keep the existing key for hand-written shaders.
-      Digest::SHA256.hexdigest(result.render_defaults ? {inputs, result.render_defaults}.to_json : inputs.to_json)
+      Content.sha256(result.render_defaults ? {inputs, result.render_defaults}.to_json : inputs.to_json)
     end
 
     # Bake the same metadata used to register the live program.

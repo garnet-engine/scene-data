@@ -1669,6 +1669,31 @@ describe "Surface layer stack" do
 end
 
 describe "Packaged quality branches" do
+  it "loads a pre-existing pair of source keys and detects a changed mobile default" do
+    # Saved by the desktop compiler for Tideweave's wet sand. Use the built-in
+    # program as a stand-in so this check needs no shader compiler or game assets.
+    low = "ee86499d11a8d24087132ebe194c01d5447ac8606f612967f0707f940d33b818"
+    high = "ee23156399a5737144532e45f662d6b93eac44a1c64a8497178d49a628942664"
+    key = "4cceb7ff1a7ea52eddb56b014fbed3043944e7936c01904510107f7b4ad71212"
+    origin = SD::Registry.new
+    SD::MaterialAssets.register(origin)
+    program, defaults = origin.material_programs["garnet.material_asset.stylized_lit"]
+    stages = [low, high].map do |source|
+      JSON.parse(SD::MaterialProgram.dump("sand", program, defaults, source_key: source))
+    end
+    bundle = {version: 3, id: "sand", source_key: key, mobile_quality: "low", low: stages[0], high: stages[1]}
+    player = SD::Registry.new
+    player.material_quality = "mobile"
+    schema = SD::MaterialProgram.load(bundle.to_json, player)
+    player.material_tiers[schema].select("mobile").key.should eq(low)
+    player.material_tiers[schema].select("desktop").key.should eq(high)
+    changed = bundle.merge({mobile_quality: "high"})
+    expect_raises(ArgumentError, /Invalid material quality bundle/) do
+      SD::MaterialProgram.load(changed.to_json, player)
+    end
+    player.material_tiers[schema].select("mobile").key.should eq(low)
+  end
+
   it "selects a shared tier, hashes both programs and keeps preview choice out of bake identity" do
     doc = SD::MaterialGraphDocument.blank("unlit")
     doc.apply_json(JSON.parse(<<-JSON).as_a)
