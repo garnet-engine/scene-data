@@ -661,6 +661,23 @@
       check_sprite_preview(gl, metal, doc, "palette", "palette")
     end
 
+    def self.check_deep_preview(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      ops = [JSON.parse(%({"op":"add_node","type":"float","id":"seed","inputs":{"value":0.125}}))]
+      source = ["seed", "value"]
+      128.times do |i|
+        id = "add#{i}"
+        ops << JSON.parse({op: "add_node", type: "add", id: id, inputs: {b: 1.0 / 256}}.to_json)
+        ops << JSON.parse({op: "connect", from: source, to: [id, "a"]}.to_json)
+        source = [id, "out"]
+      end
+      ops << JSON.parse(%({"op":"add_node","type":"color_ramp","id":"ramp","inputs":{"stops":[[0,0,0,1,1],[1,1,0,0,1]]}}))
+      ops << JSON.parse({op: "connect", from: source, to: ["ramp", "factor"]}.to_json)
+      ops << JSON.parse(%({"op":"connect","from":["ramp","out"],"to":["out","color"]}))
+      doc.apply_json(ops)
+      check_sprite_preview(gl, metal, doc, "deep_preview", "ramp")
+    end
+
     private def self.check_sprite_preview(gl, metal, doc, id, node)
       result = SD::MaterialGraphCompiler.compile(doc, id: id)
       result.canvas_slang.should_not be_nil
@@ -856,6 +873,7 @@
             MaterialPixelSpec.check_precision(gl, metal)
             MaterialPixelSpec.check_custom_lighting(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
+            MaterialPixelSpec.check_deep_preview(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)
             MaterialPixelSpec.check_extracted_binding(gl, metal)
