@@ -1360,6 +1360,7 @@ describe "Materials & Shaders Workbench Mode" do
         mode.open_asset("shader.glow")
         frame = editor.frame(1280_f32, 840_f32)
         shader = mode.shader_code_pane.try(&.active_buffer) || fail "Missing shader buffer"
+        shader.language.try(&.id).should eq("slang")
         shader.select(4, 0)
         selected = editor.mode_snapshot["selection"]
         selected["text"].as_s.should eq(shader.text.byte_slice(0, 4))
@@ -1682,6 +1683,8 @@ end
           mode.toggle_generated
           source = frame.call.accessibility.find! { |item| item.test_id == "materials-generated-slang" }
           source.label.not_nil!.should contain("import garnet.draw2d;")
+          rich = source.entity.children.first[Garnet::UI::RichCaption].label
+          rich.spans.any? { |span| span.text == "import" }.should be_true
           mode.preview_shape = :sphere
           view = frame.call
           view.accessibility.find! { |item| item.test_id == "materials-generated-slang" }.label.not_nil!.should contain("import garnet.lighting;")
@@ -2000,3 +2003,64 @@ describe "Material preview GPU measurements" do
     end
   end
 end
+
+{% if flag?(:material_slangd) %}
+  private def wait_for_shader_reply(editor, message, &)
+    deadline = Time.instant + 10.seconds
+    until yield
+      raise "Timed out waiting for #{message}" if Time.instant > deadline
+      editor.poll_idle
+      sleep 5.milliseconds
+    end
+  end
+
+  describe "Slang language server in Materials" do
+    it "resolves draft fields and engine imports without replacing or saving the shader" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          editor.frame(1280_f32, 840_f32)
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          mode.open_asset("shader.glow")
+          editor.frame(1280_f32, 840_f32)
+          pane = mode.shader_code_pane || fail "No source pane"
+          buf = pane.active_buffer || fail "No shader buffer"
+          original = buf.text
+          wait_for_shader_reply(editor, "slangd") { mode.shader_client.try(&.ready?) }
+          client = mode.shader_client || fail "No shader client"
+          buf.replace_contents("// 海\n" + original.gsub("tint", "oceanTint"))
+          usage = buf.text.byte_index("parameters.oceanTint").not_nil! + "parameters.".bytesize
+          buf.set_cursor(usage)
+          editor.run_command("materials.go_to_definition").should be_true
+          wait_for_shader_reply(editor, "local definition") { buf.selected_text == "oceanTint" }
+          buf.selection.begin.should eq(buf.text.byte_index("oceanTint"))
+          x, y = pane.editor.point_for_byte(buf.selection.begin + 1).not_nil!
+          pane.editor.hover_at(x + 1, y + 4, Time.instant - 1.second)
+          wait_for_shader_reply(editor, "field hover") { pane.editor.hover_text.try(&.includes?("oceanTint")) }
+          buf.set_cursor(usage)
+          pane.editor.trigger_completion
+          wait_for_shader_reply(editor, "slangd member completion") do
+            pane.editor.completion_items.any? { |item| item.label == "oceanTint" && item.detail == "lsp" }
+          end
+          pane.editor.dismiss_completion
+          buf.set_cursor(buf.text.byte_index("garnetIndirect").not_nil! + 2)
+          editor.run_command("materials.go_to_definition").should be_true
+          wait_for_shader_reply(editor, "engine definition") { editor.mode == "code" }
+          editor.code_pane.active_buffer.try(&.selected_text).should eq("garnetIndirect")
+          pane.active_buffer.should be(buf)
+          buf.dirty?.should be_true
+          File.read(buf.path.not_nil!).should eq(original)
+          mode.shader_client.should be_nil
+          wait_for_shader_reply(editor, "slangd shutdown") { client.rpc.connection.exited? }
+        ensure
+          editor.close
+        end
+      end
+    end
+  end
+{% end %}

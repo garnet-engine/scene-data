@@ -160,6 +160,10 @@ module Garnet::Editor
       c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { @graph_editor.try(&.frame_all) }
       c.register("materials.measure_gpu", "Measure / Cancel Material Preview GPU Time", category: "Materials", mode: m) { toggle_gpu_capture }
       c.register("materials.pin_gpu", "Pin / Clear Material GPU Baseline", category: "Materials", mode: m) { pin_gpu }
+      c.register("materials.go_to_definition", "Go to Shader Definition", keys: ["f12"], category: "Materials", mode: m,
+        enabled: -> { @shader_client.try(&.ready?) || false }) { @shader_code_pane.try(&.editor.go_to_definition) }
+      c.register("materials.restart_slangd", "Restart Slang Language Server", category: "Materials", mode: m,
+        enabled: -> { !@shader_code_pane.nil? }) { stop_shader_tools }
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
@@ -401,6 +405,7 @@ module Garnet::Editor
       @collapsed_parameters.clear
       @compare_base = false
       @overrides_only = false
+      stop_shader_tools
       @shader_loaded_ref = nil
       @shader_code_pane = nil
       invalidate
@@ -509,6 +514,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      stop_shader_tools
       if @gpu_capture
         # Hidden modes retain their UI tree. Remove the sampling clock now
         # so the editor can sleep before Materials is opened again.
@@ -794,7 +800,7 @@ module Garnet::Editor
         "Function #{file.reference}"
       when D::ShaderDocument::KIND
         ok = @last_compile.try(&.ok?) != false ? "Source checked" : "Errors"
-        "Shader #{file.reference} (#{ok})"
+        "Shader #{file.reference} (#{ok} · #{shader_tools_status})"
       end
     end
 
@@ -1048,7 +1054,7 @@ module Garnet::Editor
         sev = diag.error? ? CodeEditor::LSP::Severity::Error : CodeEditor::LSP::Severity::Warning
         CodeEditor::EditorDiagnostic.new(start_b, end_b, ln, sev, diag.message, diag.backend)
       end
-      pane.editor.diagnostics = diags
+      pane.build_diagnostics = diags
     end
 
     private def line_start_byte(text : String, one_based_line : Int32) : Int32
@@ -1066,6 +1072,7 @@ end
 require "./material_graph_navigation"
 require "./materials_ramp"
 require "./materials_mode_panels"
+require "./material_shader_tools"
 require "./material_stage"
 require "./material_output_preview"
 require "./material_function_inspector"
