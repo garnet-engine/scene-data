@@ -167,6 +167,20 @@ module Garnet::SceneData
       end
     end
 
+    # Static SPIR-V counts for a single compiler family, before driver optimization.
+    record InstructionCounts, instructions : Int32, functions : Int32, image_reads : Int32,
+      image_writes : Int32, branches : Int32, loops : Int32 do
+      include JSON::Serializable
+    end
+
+    record CompiledStage, program : String, name : String, stage : String, spirv : Hash(String, InstructionCounts) do
+      include JSON::Serializable
+
+      def key
+        {program, stage, name}
+      end
+    end
+
     # Full result of compiling a Material Graph or `.slang` shader.
     class CompileResult
       getter id : String
@@ -188,6 +202,7 @@ module Garnet::SceneData
       end
 
       getter stats : ShaderStats
+      getter compiled_stages = [] of CompiledStage
       getter diagnostics : Array(CompileDiagnostic)
       getter backends : Array(BackendResult)
       getter node_lines : Hash(String, Int32)
@@ -259,6 +274,7 @@ module Garnet::SceneData
           json.field "slang", @slang
           json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
+          json.field "compiled_stages", @compiled_stages
           json.field "quality", @quality if @quality
           json.field "packaged_tiers", @alternate ? 2 : 1
           @alternate.try { |other| json.field "alternate_stats", other.stats }

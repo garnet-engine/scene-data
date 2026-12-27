@@ -1415,6 +1415,9 @@ describe "Materials & Shaders Workbench Mode" do
         body["backends"].as_a.map(&.["backend"].as_s).should eq(%w[SPIR-V MSL GLSL HLSL])
         body["backends"].as_a.all? { |backend| backend["ok"].raw != false }.should be_true
         body["stats"]["alu_estimate"].as_i.should be > 10
+        {% if flag?(:material_native) %}
+          body["compiled_stages"][0]["spirv"]["metal"]["instructions"].as_i.should be > 0
+        {% end %}
         body["uniforms"].as_a.map(&.["name"].as_s).should eq(["moss_scale"])
 
         slang_res = MaterialsWorkbenchFixture.call_mcp(editor, url, "compile_material", {
@@ -1689,6 +1692,58 @@ end
           mode.apply_graph_ops([JSON.parse(%({"op":"remove_node","id":"col"}))])
           frame.call
           mode.preview_output.should be_nil
+        ensure
+          router.close
+          editor.close
+        end
+      end
+    end
+
+    it "compares compiled stages across edits and clears the pin when switching assets" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        router = Garnet::UI::Router.new
+        begin
+          frame = -> { editor.frame(1280_f32, 840_f32) }
+          click = ->(id : String) do
+            view = frame.call
+            router.present(view)
+            router.activate(view.accessibility.find! { |item| item.test_id == id }.entity).should be_true
+            frame.call
+          end
+          frame.call
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          mode.clock = -> { Time::Span.zero }
+          mode.open_asset("matgraph.moss")
+          frame.call
+          mode.compile_current
+          view = click.call("materials-toggle-counts")
+          view.accessibility.find! { |item| item.test_id == "materials-counts:metal:instructions" }.label.should_not be_nil
+          click.call("materials-pin-counts")
+          mode.arrange_graph
+          view = frame.call
+          view.accessibility.find! { |item| item.test_id == "materials-counts-baseline" }.label.to_s.should contain("Unchanged")
+          mode.apply_graph_ops([JSON.parse(%({"op":"disconnect","to":["out","roughness"]}))])
+          frame.call
+          mode.compile_current
+          view = frame.call
+          view.accessibility.find! { |item| item.test_id == "materials-counts:metal:instructions" }.label.to_s.should contain("(-")
+          mode.apply_graph_ops([JSON.parse(%({"op":"set_input","node":"out","port":"world_offset","value":[0,1,0]}))])
+          frame.call
+          mode.last_compile.not_nil!.compiled_stages.should be_empty
+          mode.compile_current
+          view = click.call("materials-counts-stage:surface:vertex")
+          view.accessibility.find! { |item| item.test_id == "materials-counts:metal:instructions" }.label.to_s.should_not contain("(")
+          mode.open_asset("shader.glow")
+          frame.call
+          mode.compile_current
+          view = frame.call
+          view.accessibility.find! { |item| item.test_id == "materials-pin-counts" }.label.should eq("Pin counts")
         ensure
           router.close
           editor.close

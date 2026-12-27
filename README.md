@@ -498,6 +498,19 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   The MCP tool `compile_material` reports each backend separately. A null
   backend result means the target was never built. A successful build
   verifies code generation. Hardware testing is a separate step.
+- **Compiled stats** opens a comparison of Vulkan, Metal / Direct3D 12
+  and OpenGL / GLES after a successful build. Choose a mesh fragment,
+  custom vertex or canvas fragment stage. Only stages built for this
+  material appear. Each row counts static SPIR-V instructions, image
+  operations, conditional branches, loops and functions before driver
+  optimization. Metal and Direct3D share the same compiler input.
+- **Pin counts** snapshots all stages of the current revision and quality.
+  Edit or switch quality to see signed differences beside each count.
+  Only matching entries are compared. **Clear pin** or opening a different
+  asset discards the snapshot. This comparison works without GPU timers.
+  The MCP tool `compile_material` returns `compiled_stages` with a `spirv`
+  map per entry keyed by `vulkan`, `metal` and `gl`. The list is empty
+  until a successful build with a compiler supporting `--stats`.
 - **Measure GPU** times the lit mesh in the Materials preview. Choose
   **Lit**, pause playback, exit node preview and wait for a successful
   shader build. The command skips four warm-up frames and collects 30

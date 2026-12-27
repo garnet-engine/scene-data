@@ -94,7 +94,7 @@ class Garnet::Editor::Workspace
     [
       tool("compile_material", "Compiles a material graph (.matgraph.json), shader (.slang), or material (.material.json) " \
                                "and returns per-backend status (SPIR-V, MSL, GLSL, HLSL), diagnostics, shader stats " \
-                               "(ALU, texture samples, uniform bytes, variants), reflected parameters, and generated Slang.",
+                               "(ALU, texture samples, uniform bytes, variants), compiled SPIR-V counts per stage and family, reflected parameters, and generated Slang.",
         {"asset" => {"type" => "string", "description" => "Asset id, GUID, or path of the material, graph, or shader"}}, ["asset"]) do |args, reply|
         compiled = compile_material_asset(args["asset"].as_s)
         reply.call(MCP::Reply.json(JSON.parse(compiled.to_json)))

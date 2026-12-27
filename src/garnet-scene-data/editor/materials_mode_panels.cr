@@ -1276,6 +1276,7 @@ module Garnet::Editor
         warn = s.over_budget? ? " [OVER BUDGET]" : ""
         bar << make_label("Estimated ALU: #{s.alu_estimate} · Tex: #{s.texture_samples} · Uniforms: #{s.uniform_bytes} B · Variants: #{s.variant_count}/#{s.variant_budget}#{warn}",
           size: 11_f32, test_id: "materials-stats")
+        add_compiled_counts(panel, bar, compiled)
         bar << make_small_button(@show_generated ? "Hide Generated Slang" : "Show Generated Slang",
           marked: @show_generated, test_id: "materials-toggle-generated") { toggle_generated }
         diag_count = compiled.diagnostics.size
