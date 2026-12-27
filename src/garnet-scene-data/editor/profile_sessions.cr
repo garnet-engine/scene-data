@@ -166,13 +166,14 @@ class Garnet::Editor::Workspace
       })
     end
     JSON::Any.new({
-      "version"          => JSON::Any.new(1_i64),
-      "render"           => render_dump || JSON::Any.new(nil),
-      "gpu_timings"      => gpu,
-      "material_preview" => material.try(&.gpu_measurement_json) || JSON::Any.new(nil),
-      "preview_running"  => preview["running"]? || JSON::Any.new(false),
-      "preview_systems"  => systems,
-      "editor_traces"    => JSON::Any.new(traces),
+      "version"           => JSON::Any.new(1_i64),
+      "render"            => render_dump || JSON::Any.new(nil),
+      "gpu_timings"       => gpu,
+      "shader_complexity" => viewport.scene_view.try(&.shader_inspection).try(&.to_json_any) || JSON::Any.new(nil),
+      "material_preview"  => material.try(&.gpu_measurement_json) || JSON::Any.new(nil),
+      "preview_running"   => preview["running"]? || JSON::Any.new(false),
+      "preview_systems"   => systems,
+      "editor_traces"     => JSON::Any.new(traces),
     })
   end
 

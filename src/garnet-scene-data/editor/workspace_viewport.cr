@@ -1,5 +1,6 @@
 require "garnet-input/plugin"
 require "./viewport"
+require "./shader_inspection"
 require "./gizmos"
 require "./gizmos_2d"
 require "../triggers"
@@ -42,6 +43,7 @@ class Garnet::Editor::WorkshopViewport
   private CLEAR       = Garnet::Color.new(0.045_f32, 0.066_f32, 0.09_f32, 1_f32)
   private SCENE_CLEAR = Garnet::Color.new(0.028_f32, 0.039_f32, 0.056_f32, 1_f32)
 
+  property shader_legend : ShaderInspection::Legend?
   getter scene_panel : Garnet::Entity, game_panel : Garnet::Entity
   # The scene a source scene is edited in the context of: its preview and
   # the node placing the source (see `#backdrop`).
@@ -49,7 +51,8 @@ class Garnet::Editor::WorkshopViewport
 
   record SceneView, projection : G::ViewportProjection, draws : Array(Tuple(String, G::Draw3D)),
     handles : Array(E::GizmoHandle), markers : Array(Tuple(String, Point)), instance : D::Instance,
-    shapes : Array(Tuple(String, Array(Point))) = [] of Tuple(String, Array(Point))
+    shapes : Array(Tuple(String, Array(Point))) = [] of Tuple(String, Array(Point)),
+    shader_inspection : ShaderInspection? = nil
 
   # Maps the displayed image to the logical pixels used by the game UI.
   record GameView, rect : Garnet::Math::Rect, width : Float32, height : Float32 do
@@ -1393,9 +1396,44 @@ class Garnet::Editor::WorkshopViewport
       paint_ui_bounds(canvas, frame)
     end
     draw_marquee(canvas)
+    draw_shader_selection(canvas, projection, draws) if debug_view.shader_complexity?
     handles = [] of E::GizmoHandle
     draw_gizmos(canvas, projection, selected, draws, handles) if selected && !tool.place?
-    @painted_scene = SceneView.new(projection, draws, handles, markers, instance)
+    if debug_view.shader_complexity?
+      inspection = ShaderInspection.new(draws, @selection.current)
+      @shader_legend.try &.paint(canvas, w, h, inspection)
+    end
+    @painted_scene = SceneView.new(projection, draws, handles, markers, instance, shader_inspection: inspection)
+  end
+
+  # Meshes sharing one program can form a single silhouette. Mark the
+  # selected node's projected bounds without recoloring any of its faces.
+  private def draw_shader_selection(canvas, projection, draws) : Nil
+    current = @selection.current || return
+    left = top = Float32::INFINITY
+    right = bottom = -Float32::INFINITY
+    draws.each do |id, draw|
+      next unless id == current
+      each_corner(draw) do |corner|
+        point = projection.project(corner) || next
+        x, y = point
+        left, right = {left, x}.min, {right, x}.max
+        top, bottom = {top, y}.min, {bottom, y}.max
+      end
+    end
+    return unless left <= right && top <= bottom
+    edge = {10_f32, (right - left) / 3 + 2, (bottom - top) / 3 + 2}.min
+    marks = Garnet::Vector::Path.build do |pen|
+      { {left - 3, edge}, {right + 3, -edge} }.each do |x, dx|
+        { {top - 3, edge}, {bottom + 3, -edge} }.each do |y, dy|
+          pen.move_to(x + dx, y)
+          pen.line_to(x, y)
+          pen.line_to(x, y + dy)
+        end
+      end
+    end
+    canvas.stroke(marks, Garnet::Color.hex(0x141921, 0.8_f32), Garnet::Vector::Stroke.new(3_f32))
+    canvas.stroke(marks, Garnet::Color::WHITE, Garnet::Vector::Stroke.new(1.5_f32))
   end
 
   # Draws *backdrop* through the editor camera moved into its scene's
