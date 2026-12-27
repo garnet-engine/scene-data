@@ -1190,6 +1190,26 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
 end
 
 describe Garnet::Editor::MaterialBuild do
+  it "filters the report to the material entry and discards incomplete or incompatible counts" do
+    result = SD::MaterialGraphCompiler.compile_slang(SD::ShaderDocument::DEFAULT_SOURCE, id: "test")
+    counts = {instructions: 24, functions: 1, image_reads: 3, image_writes: 0, branches: 2, loops: 0}
+    families = {metal: counts, gl: counts, vulkan: counts}
+    entry = {program: "surface", stage: "fragment", name: result.entry_point, spirv: families, directory: "/private"}
+    other = entry.merge({name: "unused"})
+    build = Garnet::Editor::MaterialBuild
+    build.read_counts(result, {schema: 1, entries: [other, entry]}.to_json)
+    result.compiled_stages.map(&.name).should eq([result.entry_point])
+    JSON.parse(result.to_json)["compiled_stages"][0]["directory"]?.should be_nil
+    build.read_counts(result, {schema: 2, entries: [entry]}.to_json)
+    result.compiled_stages.should be_empty
+    build.read_counts(result, {schema: 1, entries: [entry.merge({spirv: {gl: counts}})]}.to_json)
+    result.compiled_stages.should be_empty
+    build.read_counts(result, "truncated")
+    result.compiled_stages.should be_empty
+    result.diagnostics.last.code.should eq("shader_stats")
+    result.ok?.should be_true
+  end
+
   it "distinguishes an unchecked shader from a failed build and preserves the previous program" do
     registry = SD::Registry.new
     SD::Standard3D.register(registry)
@@ -1200,6 +1220,7 @@ describe Garnet::Editor::MaterialBuild do
     Garnet::Editor::MaterialBuild.compile(result, registry, File.join(Dir.tempdir, "garnet-no-compiler-#{Random::Secure.hex(8)}"))
     result.ok?.should be_false
     result.backends.all? { |status| status.ok == false }.should be_true
+    result.compiled_stages.should be_empty
     registry.material_programs["garnet.material_asset.test"].should eq(previous)
   end
 
@@ -1213,6 +1234,18 @@ describe Garnet::Editor::MaterialBuild do
         Garnet::Editor::MaterialBuild.compile(compiled, registry, ENV["GARNET_HOME"])
         fail compiled.diagnostics.to_json unless compiled.ok?
         compiled.backends.all?(&.ok).should be_true
+        stages = compiled.compiled_stages
+        stages.size.should eq(compiled.canvas_slang ? 2 : 1)
+        stages.first.name.should eq(compiled.entry_point)
+        stages.first.stage.should eq("fragment")
+        stages.last.program.should eq("canvas") if compiled.canvas_slang
+        stages.each do |stage|
+          stage.spirv.keys.sort!.should eq(%w[gl metal vulkan])
+          stage.spirv.each_value { |counts| counts.instructions.should be > 0 }
+        end
+        report = JSON.parse(compiled.to_json)["compiled_stages"]
+        report[0]["spirv"]["metal"]["instructions"].should eq(stages.first.spirv["metal"].instructions)
+        report[0]["directory"]?.should be_nil
         material = SD::MaterialAssets.build(registry, SD::MaterialAssets::PREFIX + compiled.id, SD::Registry::Values.new)
         material.double_sided?.should be_false
         material.unlit?.should eq(domain.id.in?("unlit", "post"))
@@ -1239,6 +1272,7 @@ describe Garnet::Editor::MaterialBuild do
       Garnet::Editor::MaterialBuild.compile(graph, registry, ENV["GARNET_HOME"])
       fail graph.diagnostics.to_json unless graph.ok?
       graph.backends.all?(&.ok).should be_true
+      graph.compiled_stages.first.spirv["vulkan"].image_reads.should be > 0
       schema = "garnet.material_asset.paint"
       player = SD::Registry.new
       SD::MaterialProgram.load(SD::MaterialProgram.dump(graph, registry), player).should eq(schema)
@@ -1859,6 +1893,7 @@ end
       fail result.diagnostics.to_json unless result.ok?
       player = SD::Registry.new
       schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      result.compiled_stages.find!(&.stage.==("vertex")).name.should eq(result.vertex_entry)
       vertex = player.material_vertices[schema]
       fragment = player.material_programs[schema][0]
       {vertex, fragment}.each do |stage|

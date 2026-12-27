@@ -169,6 +169,7 @@ module Garnet::Editor
       c.register("materials.preview_plane", "Preview Material on Plane", category: "Materials", mode: m) { self.preview_shape = :plane }
       c.register("materials.preview_quad", "Preview Material on Quad", category: "Materials", mode: m) { self.preview_shape = :quad }
       c.register("materials.preview_cylinder", "Preview Material on Cylinder", category: "Materials", mode: m) { self.preview_shape = :cylinder }
+      c.register("materials.show_counts", "Toggle Compiled Shader Statistics", category: "Materials", mode: m) { toggle_counts }
       c.register("materials.show_generated", "Toggle Generated Slang Panel", category: "Materials", mode: m) { toggle_generated }
       c.register("materials.batch_edit", "Batch Edit Materials by Base", category: "Materials", mode: m) { batch_edit_current }
     end
@@ -376,7 +377,11 @@ module Garnet::Editor
       @graph_snapshot = nil
       @gpu_size = nil
       @gpu_message = nil
-      @gpu_baseline = nil if entry.reference != @open_reference
+      if entry.reference != @open_reference
+        @gpu_baseline = nil
+        @count_baseline = nil
+        @count_stage = nil
+      end
       @stage = nil
       @node_preview_cache.clear
       @graph_editor = nil
@@ -1017,5 +1022,6 @@ require "./material_output_preview"
 require "./material_function_inspector"
 require "./material_playback"
 require "./material_gpu"
+require "./material_counts"
 
 require "./material_batch"

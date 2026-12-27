@@ -10,6 +10,10 @@ module Garnet::Editor
     private record Stage, name : String, stage : Symbol, spirv : Bytes, metal : String,
       metal_ios : String, metal_function : String, glsl : String, essl : String, hlsl : String
 
+    private record Report, schema : Int32, entries : Array(C::CompiledStage) do
+      include JSON::Serializable
+    end
+
     # Use the installed engine or this checkout. Never search the game directory.
     def self.home : String?
       root = ENV["GARNET_HOME"]? || File.expand_path("../../../..", __DIR__)
@@ -23,6 +27,7 @@ module Garnet::Editor
     end
 
     def self.compile(result : C::CompileResult, registry : SceneData::Registry, home : String) : Nil
+      result.compiled_stages.clear
       return unless result.ok?
       tool = compiler(home)
       unless File::Info.executable?(tool)
@@ -43,19 +48,47 @@ module Garnet::Editor
           programs << "canvas.slang"
         end
         File.write(File.join(dir, "shaders.json"), {namespace: "Garnet::MaterialPreview", crystal: "bindings", programs: programs}.to_json)
-        output = IO::Memory.new
-        status = Process.run(tool, ["build", dir, "--include", File.join(home, "graphics/shaders")], output: output, error: output)
+        args = ["build", dir, "--include", File.join(home, "graphics/shaders")]
+        report = IO::Memory.new
+        log = IO::Memory.new
+        status = Process.run(tool, args + ["--stats"], output: report, error: log)
+        # A previously installed compiler may predate the optional report.
+        if status.exit_code == 2 && log.to_s.includes?("--stats")
+          log = IO::Memory.new
+          report = IO::Memory.new
+          status = Process.run(tool, args, output: log, error: log)
+        end
         unless status.success?
-          failure(result, output.to_s.strip)
+          failure(result, log.to_s.strip)
           return
         end
         install(result, registry, File.join(dir, "generated"))
+        read_counts(result, report.to_s) unless report.empty?
         result.backends.replace(C::BACKENDS.map { |name| C::BackendResult.new(name, true, "Generated") })
       rescue error : IO::Error | ArgumentError | KeyError | JSON::ParseException | SceneData::Error
         failure(result, error.message || "Failed to read compiler output")
       ensure
         FileUtils.rm_rf(dir)
       end
+    end
+
+    # Only expose stages installed by this material. Handwritten Slang files
+    # can contain additional entries. Never leak the temporary build path.
+    def self.read_counts(result : C::CompileResult, json : String) : Nil
+      result.compiled_stages.clear
+      report = Report.from_json(json)
+      return unless report.schema == 1
+      keys = [{"surface", "fragment", result.entry_point}]
+      if vertex = result.vertex_entry
+        keys << {"surface", "vertex", vertex}
+      end
+      keys << {"canvas", "fragment", result.entry_point + "Canvas"} if result.canvas_slang
+      selected = keys.map { |key| report.entries.find!(&.key.==(key)) }
+      return unless selected.all? { |item| %w[vulkan metal gl].all? { |family| item.spirv.has_key?(family) } }
+      result.compiled_stages.replace(selected)
+    rescue JSON::ParseException | Enumerable::NotFoundError
+      # Optional diagnostics must never invalidate an installed program.
+      result.diagnostics << C::CompileDiagnostic.new("warning", "Cannot read compiled stage counts", code: "shader_stats")
     end
 
     private def self.failure(result, message)
