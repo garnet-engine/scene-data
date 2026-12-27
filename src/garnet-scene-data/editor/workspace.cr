@@ -956,11 +956,16 @@ class Garnet::Editor::Workspace
   # fall through to a different mode when a resource has been removed.
   def reveal_reference(target : String) : Bool
     return false if target.bytesize > 4096 || target.matches?(/%(?![0-9a-fA-F]{2})/)
-    match = /\Agarnet:\/\/([a-z][a-z0-9_-]*)\/([^?#\s]+)\z/.match(target) || return false
+    match = /\Agarnet:\/\/([a-z][a-z0-9_-]*)\/([^?#\s]+)(?:#([BL][0-9a-fL-]+))?\z/.match(target) || return false
     info = @plugins.mode?(match[1]) || return false
     parts = match[2].split('/').map { |part| URI.decode(part) }
     return false if parts.any? { |part| !part.valid_encoding? || part.blank? || part.matches?(/\p{Cc}/) }
-    return false unless info.mode.reveal_reference(parts)
+    if anchor = match[3]?
+      code = info.mode.as?(E::CodeMode) || return false
+      return false unless code.reveal_source(parts, anchor)
+    else
+      return false unless info.mode.reveal_reference(parts)
+    end
     set_mode(match[1])
     true
   rescue ArgumentError | IO::Error | D::Error | JSON::ParseException | Garnet::Profile::FormatError

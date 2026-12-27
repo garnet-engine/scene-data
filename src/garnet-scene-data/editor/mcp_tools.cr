@@ -8,6 +8,9 @@ class Garnet::Editor::Workspace
   # Instructions agents get when they connect.
   MCP_INSTRUCTIONS = <<-TEXT
     This server is a running Garnet editor. Work through it the way a user would:
+    Use get_mode_context to inspect the visible tab's live selection and
+    document. The selection at the top of get_state belongs to Scenes.
+    Use reveal_reference with a returned target to focus an item.
     list_commands and run_command use the command palette (saving, tools,
     building, playing). Commands run in any mode without switching what the
     user sees; workspace.mode.* commands switch it. get_scene and
@@ -867,8 +870,43 @@ class Garnet::Editor::Workspace
     @project_session || raise ArgumentError.new("Asset tools need an open project")
   end
 
+  # Use the same selection provider as the sidebar, without capturing
+  # entire files or sending diagnostics in an ordinary state read.
+  def mode_snapshot(id : String = mode, *, selection = true) : JSON::Any
+    info = @plugins.mode(id)
+    tab = info.mode
+    sources = tab.attachment_sources
+    data = tab.mode_state.as_h.dup
+    data["mode"] = JSON::Any.new(id)
+    data["attachments"] = JSON.parse(sources.map(&.kind.to_s.downcase).to_json)
+    if selection
+      data["selection"] = JSON::Any.new(nil)
+      if (source = sources.find(&.kind.selection?)) && (id != "code" || data["path"]?.try(&.as_s?))
+        begin
+          item = source.capture
+          large = item.text.bytesize > 65_536
+          data["selection"] = JSON.parse({name: item.name, target: item.target, text: large ? nil : item.text, truncated: large}.to_json)
+        rescue error : ArgumentError
+          data["selection_hint"] = JSON::Any.new(error.message)
+        end
+      end
+    end
+    JSON::Any.new(data)
+  end
+
   private def command_tools : Array(MCP::Tool)
     [
+      tool("get_mode_context", "Read the active tab or a named mode without switching. Returns the current document, identifiers and selection snapshot where available. Use get_document for complete drafts. Text ranges use UTF-8 bytes, end exclusive.",
+        {"mode" => {"type" => "string", "description" => "Mode id from get_state. Defaults to the visible tab."}}) do |args, reply|
+        reply.call(MCP::Reply.json(mode_snapshot(args["mode"]?.try(&.as_s) || mode)))
+      end,
+      tool("reveal_reference", "Switch to and focus a verified garnet:// target from get_mode_context, such as garnet://ui/hud/play or garnet://materials/rock/tint. Encode each identifier separately.",
+        {"target" => {"type" => "string"}}, ["target"]) do |args, reply|
+        unless reveal_reference(args["target"].as_s)
+          next reply.call(MCP::Reply.failure("Unknown or stale Workshop reference"))
+        end
+        reply.call(MCP::Reply.json(mode_snapshot))
+      end,
       tool("list_commands", "Lists the editor's commands (the command palette): id, title, category, the mode it belongs to " \
                             "(null for workspace-wide ones), shortcuts and whether it is enabled now.",
         {"mode" => {"type" => "string", "description" => "Only commands of this mode and workspace-wide ones"}}) do |args, reply|
@@ -896,7 +934,7 @@ class Garnet::Editor::Workspace
 
   private def scene_tools : Array(MCP::Tool)
     [
-      tool("get_state", "The editor's state: project, active mode and the available modes, open scenes, the active scene's revision and history, and the selection.") do |_args, reply|
+      tool("get_state", "The editor's state: project, active mode and the available modes, open scenes, the active scene's revision, history and selection, and active_context for the visible tab.") do |_args, reply|
         reply.call(MCP::Reply.json(editor_state))
       end,
       tool("get_scene", "The open scene's authored document (version 1 JSON) and its revision.") do |_args, reply|
@@ -1003,13 +1041,14 @@ class Garnet::Editor::Workspace
   private def editor_state : JSON::Any
     session = @project_session
     state = {
-      "mode"      => JSON::Any.new(mode),
-      "modes"     => JSON.parse(@plugins.modes.map { |info| {"id" => info.id, "title" => info.title} }.to_json),
-      "scene"     => JSON::Any.new(active_scene_id),
-      "revision"  => JSON::Any.new(document.revision.to_i64),
-      "can_undo"  => JSON::Any.new(document.can_undo?),
-      "can_redo"  => JSON::Any.new(document.can_redo?),
-      "selection" => JSON.parse(@nodes.ids.to_json),
+      "active_context" => mode_snapshot(selection: false),
+      "mode"           => JSON::Any.new(mode),
+      "modes"          => JSON.parse(@plugins.modes.map { |info| {"id" => info.id, "title" => info.title} }.to_json),
+      "scene"          => JSON::Any.new(active_scene_id),
+      "revision"       => JSON::Any.new(document.revision.to_i64),
+      "can_undo"       => JSON::Any.new(document.can_undo?),
+      "can_redo"       => JSON::Any.new(document.can_redo?),
+      "selection"      => JSON.parse(@nodes.ids.to_json),
     }
     @editor_profile.try { |profile| state["profile"] = JSON::Any.new(profile.name) }
     if session

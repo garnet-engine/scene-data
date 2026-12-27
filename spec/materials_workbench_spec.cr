@@ -1359,7 +1359,15 @@ describe "Materials & Shaders Workbench Mode" do
         # Open .slang Shader -> CodePane + live reflection.
         mode.open_asset("shader.glow")
         frame = editor.frame(1280_f32, 840_f32)
-        mode.shader_code_pane.should_not be_nil
+        shader = mode.shader_code_pane.try(&.active_buffer) || fail "Missing shader buffer"
+        shader.select(4, 0)
+        selected = editor.mode_snapshot["selection"]
+        selected["text"].as_s.should eq(shader.text.byte_slice(0, 4))
+        shader.select(0, 0)
+        editor.mode_snapshot["selection"].raw.should be_nil
+        editor.reveal_reference(selected["target"].as_s.sub("/B0-4-", "/B0-5-")).should be_false
+        editor.reveal_reference(selected["target"].as_s).should be_true
+        shader.selected_text.should eq(selected["text"].as_s)
         sids = frame.accessibility.compact_map(&.test_id)
         sids.should contain("code-editor-surface")
         sids.should contain("materials-reflected:tint")
@@ -1403,6 +1411,19 @@ describe "Materials & Shaders Workbench Mode" do
       begin
         editor.frame(1280_f32, 840_f32)
         url = editor.start_mcp
+
+        active = editor.mode
+        read = MaterialsWorkbenchFixture.call_mcp(editor, url, "get_mode_context", {"mode" => JSON::Any.new("materials")})
+        read["structuredContent"]["mode"].as_s.should eq("materials")
+        editor.mode.should eq(active)
+        focus = MaterialsWorkbenchFixture.call_mcp(editor, url, "reveal_reference", {"target" => JSON::Any.new("garnet://materials/matgraph.moss/col")})
+        focus["structuredContent"]["ids"].as_a.map(&.as_s).should eq(["col"])
+        state = MaterialsWorkbenchFixture.call_mcp(editor, url, "get_state")["structuredContent"]["active_context"]
+        state["document"].as_s.should eq("matgraph.moss")
+        state.as_h.has_key?("selection").should be_false
+        current = MaterialsWorkbenchFixture.call_mcp(editor, url, "get_mode_context")["structuredContent"]
+        current["selection"]["target"].as_s.should eq("garnet://materials/matgraph.moss/col")
+        JSON.parse(current["selection"]["text"].as_s)["nodes"][0]["type"].as_s.should eq("color")
 
         compiled = MaterialsWorkbenchFixture.call_mcp(editor, url, "compile_material", {
           "asset" => JSON::Any.new("matgraph.moss"),

@@ -3248,13 +3248,38 @@ beside the executable of a Windows or Linux package.
 ### Agents (MCP)
 
 A running editor hosts a [Model Context Protocol](https://modelcontextprotocol.io)
-server, so coding agents work through the editor the way a user does. Its
-tools:
+server. Call `get_mode_context` to answer questions about “this selection”.
+Omit `mode` for the visible tab, or pass a mode ID from `get_state` to inspect
+a background tab. The response includes the tab's attachment kinds, document
+or file identity where applicable, and its own selection. The top-level
+`get_state.selection` continues to describe scene entities.
+
+The `selection` field is null when nothing can be captured. Otherwise it
+contains a display name, a navigation target when available, and the same
+text that **Attach Selection** would send. Above 64 KiB, `truncated` is true
+and the text is omitted. Read the document by ID for the full draft.
+Ranges in Code and shader source use UTF-8 byte offsets with an exclusive
+end. Reuse the returned target to restore the range. If the selected bytes
+have changed, navigation fails.
+
+Use `list_commands` with the same mode to find enabled actions. For example,
+inspect `{"mode":"materials"}`, then pass `{"id":"materials.show_generated"}`
+to `run_command` to toggle generated shader code. Commands scoped to a tab
+can run in the background. Pass `mode` for workspace-wide actions such as
+undo. Use `workspace.mode.ui` to switch tabs or pass a target such as
+`garnet://ui/hud/play` to `reveal_reference` to also select a widget.
+
+Mode plugins provide lightweight metadata with `EditorMode#mode_state`,
+selection snapshots with `attachment_sources`, and navigation with
+`reveal_reference`. Override `attachment_variant` when the available actions
+can change within a tab.
 
 | Tool | What it does |
 | --- | --- |
 | `list_commands`, `run_command` | The command palette: save, build, play, toggle tools, in any mode |
-| `get_state` | Project, mode, open scenes, revision, undo/redo and selection |
+| `get_state` | Project, modes, scene revision and selection, undo/redo, and visible tab metadata in `active_context` |
+| `get_mode_context` | Inspect the current selection in Scenes, Assets, Animation, Code, Profiler, UI Builder, or Materials & Shaders |
+| `reveal_reference` | Open a verified Workshop target and return the new tab context |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
 | `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns active state, playback time, normalized state time, transition audition, binding issues and event count. |

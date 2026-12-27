@@ -320,6 +320,13 @@ module Garnet::Editor
       {doc.try(&.can_undo?) || false, doc.try(&.can_redo?) || false}
     end
 
+    def mode_state : JSON::Any
+      file = current
+      ids = @multi.size > 1 ? @multi.to_a : [@selected].compact
+      JSON.parse({document: file.try(&.reference), kind: file.try(&.kind), revision: file.try(&.asset_document.revision),
+                  component: @component, ids: ids, primary: @selected, descendant: @picked_descendant, device: @device}.to_json)
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [AttachmentSource.new(:file) { attachment(false) }, AttachmentSource.new(:selection) { attachment(true) }]
     end
@@ -329,35 +336,59 @@ module Garnet::Editor
       parts = [file.reference]
       value = file.document.tree
       if selection
-        node = working_tree(value)["root"]?.try { |root| UIDocument.find(root, @selected) } || raise ArgumentError.new("Select a widget first")
-        value = node
+        root = working_tree(value)["root"]? || raise ArgumentError.new("Open a UI screen first")
+        node = UIDocument.find(root, @selected) || raise ArgumentError.new("Select a widget first")
+        parts << (@component ? "@component" : "@screen") if @multi.size > 1
         @component.try { |name| parts << name }
         parts << node["id"].as_s
+        value = if @multi.size > 1
+                  parts.concat(@multi.reject { |id| id == @selected })
+                  widgets = @multi.map { |id| UIDocument.find(root, id) || raise ArgumentError.new("Selection has changed") }
+                  JSON.parse({widgets: widgets, primary: @selected}.to_json)
+                else
+                  node
+                end
       end
-      ModeAttachment.new(parts.last, value.to_json, source_path: file.path, target: ModeAttachment.link("ui", parts))
+      label = selection && @multi.size > 1 ? "#{@multi.size} widgets" : parts.last
+      ModeAttachment.new(label, value.to_json, source_path: file.path, target: ModeAttachment.link("ui", parts))
     end
 
     def reveal_reference(parts : Array(String)) : Bool
-      return false unless parts.size.in?(1..3)
-      component = parts[1] if parts.size == 3
-      id = parts.last if parts.size > 1
-      return false if id && !reference_exists?(parts.first, component, id)
+      return false if parts.empty?
+      return open_asset(parts.first) if parts.size == 1
+      component, ids = layer_reference(parts) || return false
+      return false unless references_exist?(parts.first, component, ids)
       return false unless open_asset(parts.first)
       open_source(component) if component
-      select_node(id) if id
+      select_node(ids.first)
+      @multi = ids.to_set if ids.size > 1
       true
     rescue SceneData::Error | IO::Error
       false
     end
 
-    private def reference_exists?(ref, component, id)
+    # Two and three parts are existing single-widget references. Multi-layer
+    # links identify the editing scope explicitly and put the primary first.
+    private def layer_reference(parts)
+      case parts.size
+      when 2 then {nil, [parts.last]}
+      when 3 then {parts[1], [parts.last]}
+      else
+        case parts[1]
+        when "@screen"    then {nil, parts.skip(2)}
+        when "@component" then {parts[2], parts.skip(3)} if parts.size >= 5
+        end
+      end
+    end
+
+    private def references_exist?(ref, component, ids)
       session = context.session || return false
       return false unless session.database.entry?(ref).try(&.kind) == "ui"
       data = session.document(ref).document.tree
       if component
         data = data["components"]?.try(&.[component]?) || return false
       end
-      !!UIDocument.find(data["root"], id)
+      ids.all? { |id| UIDocument.find(data["root"], id) }
     end
 
     private def edit(operation) : Nil

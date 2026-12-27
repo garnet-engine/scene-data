@@ -1567,7 +1567,7 @@ describe "Workshop UI authoring" do
   end
 
   it "shows a layer insertion guide and moves a selection in sibling order in one undo" do
-    design_screen do |driver, mode, doc|
+    design_screen do |driver, mode, doc, ws|
       data = JSON.parse(<<-JSON)
         {"schema":"garnet-ui-v1","root":{"id":"menu","type":"column","children":[
           {"type":"button","id":"a"},{"type":"button","id":"b"},
@@ -1600,6 +1600,9 @@ describe "Workshop UI authoring" do
       order.call.should eq(%w[b c a container])
       doc.revision.should eq(revision + 1)
       mode.canvas.selected_layers.should eq(Set{"b", "c"})
+      captured = ws.mode_snapshot("ui")
+      widgets = JSON.parse(captured["selection"]["text"].as_s)["widgets"]
+      widgets.as_a.map(&.["id"].as_s).sort!.should eq(%w[b c])
       row = drag.call("a", 0.9_f32)
       guide = driver.refresh.accessibility.find!(&.test_id.==("ui-insert:a")).bounds
       (guide.y + guide.height).should be_close(row.y + row.height, 1)
@@ -1620,11 +1623,18 @@ describe "Workshop UI authoring" do
       mode.refresh
       mode.canvas.selected.should eq("a")
       mode.canvas.selected_layers.should be_empty
+      target = captured["selection"]["target"].as_s
+      ws.reveal_reference("#{target}/missing").should be_false
+      mode.selected.should eq("a")
+      ws.reveal_reference(target).should be_true
+      mode.refresh
+      mode.selected.should eq(captured["primary"].as_s)
+      mode.canvas.selected_layers.should eq(Set{"b", "c"})
     end
   end
 
   it "links component instances and reverts overrides without modifying the source" do
-    design_screen do |driver, mode, doc|
+    design_screen do |driver, mode, doc, ws|
       driver.click(test_id: "ui-add:button")
       mode.refresh
       driver.click(test_id: "ui-section:Appearance")
@@ -1649,6 +1659,11 @@ describe "Workshop UI authoring" do
       mode.selected.should eq("button")
       link = [mode.active_reference || fail("No screen"), "button", "button"]
       mode.reveal_reference(link).should be_true
+      snapshot = ws.mode_snapshot("ui")
+      snapshot["selection"]["target"].as_s.should eq(mode.attachment_sources.last.capture.target)
+      snapshot["component"].as_s.should eq("button")
+      mode.mode_state["primary"].as_s.should eq("button")
+      JSON.parse(mode.attachment_sources.last.capture.text)["id"].as_s.should eq("button")
       mode.refresh
       mode.reveal_reference([link.first, "button", "missing"]).should be_false
       driver.click(test_id: "ui-leave-source")

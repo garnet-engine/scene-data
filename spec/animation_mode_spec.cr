@@ -362,9 +362,15 @@ describe "Animation mode" do
       retime = timeline.on_edit || fail "Missing timeline edit hook"
       key = Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 1.0)
       timeline.selection.set([key])
+      selection = ws.mode_snapshot("animation")["selection"]
+      JSON.parse(selection["text"].as_s)["items"][0]["id"].as_s.should eq(key)
+      timeline.selection.clear
+      ws.reveal_reference(selection["target"].as_s).should be_true
+      timeline.selection.ids.should eq([key])
       saved_track_state = clip_doc.saved_clip
       retime.call(Garnet::UI::Timeline::Edits.move(timeline.document, [key], -0.25))
       ws.frame(1280_f32, 820_f32)
+      ws.reveal_reference(selection["target"].as_s).should be_false
       timeline.selection.ids.should eq([Garnet::UI::Timeline::ClipProjection.key_id("subject.position", 1, 0.75)])
       clip_doc.clip.track?("subject.position").try(&.keyframe?(0.75)).try(&.values).should eq([4.0, 2.0, 0.0])
       timeline.document.items_on("track:subject.position/0").last.time.should eq(0.75)
@@ -572,8 +578,8 @@ describe "Animation mode" do
       mode.active_reference.should eq(clip_rel)
       mode.preview.playing?.should be_false
       mode.preview.event_log.should be_empty
-      expect_raises(ArgumentError, /controller/) { node.capture }
-      expect_raises(ArgumentError, /controller/) { sources.find!(&.kind.file?).capture }
+      expect_raises(ArgumentError, /timeline/) { node.capture }
+      sources.find!(&.kind.file?).capture.target.should eq(Garnet::Editor::ModeAttachment.link("animation", [clip_rel]))
     ensure
       ws.close
       FileUtils.rm_rf(dir)

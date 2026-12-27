@@ -320,6 +320,18 @@ module Garnet::Editor
     # active. Called once; the editor shows and hides the same entity.
     abstract def view : Garnet::Entity
 
+    # Lightweight identities for MCP and command review. Do not serialize
+    # documents or read file contents merely to report the active tab.
+    def mode_state : JSON::Any
+      JSON.parse("{}")
+    end
+
+    # Changes when the same tab starts offering different capture actions.
+    # This is polled while composing, so keep it allocation-free.
+    def attachment_variant : String?
+      nil
+    end
+
     # Other workbench views can request a snapshot from this mode. Modes
     # opt in independently and never inherit a hidden view's selection.
     def attachment_sources : Array(AttachmentSource)
