@@ -79,6 +79,69 @@
       end
     end
 
+    def self.check_screen_inputs(gl, metal, mode)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json([JSON.parse(%({"op":"set_domain","blend":"blend","double_sided":true}))])
+      if mode.in?("depth", "both")
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","type":"depth_fade","id":"fade"},
+           {"op":"connect","from":["fade","out"],"to":["out","alpha"]}]
+          JSON
+      end
+      unless mode == "depth"
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","type":"scene_color","id":"scene"},
+           {"op":"connect","from":["scene","rgb"],"to":["out","color"]}]
+          JSON
+        if mode.in?("flip", "both")
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","type":"screen_uv","id":"screen"},
+             {"op":"add_node","type":"uv_tiling_offset","id":"flip","inputs":{"tiling":[1,-1],"offset":[0,1]}},
+             {"op":"connect","from":["screen","uv"],"to":["flip","uv"]},
+             {"op":"connect","from":["flip","out"],"to":["scene","uv"]}]
+            JSON
+        end
+      end
+      result = SD::MaterialGraphCompiler.compile(doc, id: "screen_#{mode}")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      blue = G::Texture.new(G::Image.new(1, 1, Bytes[0, 0, 255, 255]))
+      {live, player}.each do |registry|
+        material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new).with_texture(blue)
+        material.reads_scene_color?.should eq(mode != "depth")
+        material.reads_scene_depth?.should eq(mode.in?("depth", "both"))
+        {gl, metal}.each { |renderer| screen_pixels(renderer, material, mode) }
+      end
+    end
+
+    private def self.screen_pixels(renderer, material, mode)
+      matrix = Garnet::Math::Mat4
+      plane = G::Mesh3D::PLANE
+      top = matrix.identity.translate(-1_f32, 1_f32, -2.5_f32).scale(2_f32, 1_f32, 1_f32)
+      bottom = matrix.identity.translate(-1_f32, 0_f32, -4_f32).scale(2_f32, 1_f32, 1_f32)
+      glass = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(2_f32, 2_f32, 1_f32)
+      red = G::Material3D.new(Garnet::Color.new(1_f32, 0_f32, 0_f32), unlit: true)
+      green = G::Material3D.new(Garnet::Color.new(0_f32, 1_f32, 0_f32), unlit: true)
+      draws = [G::Draw3D.new(plane, top, material: red), G::Draw3D.new(plane, bottom, material: green),
+               G::Draw3D.new(plane, glass, material: material)]
+      target = G::RenderTarget.new(24, 16)
+      camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32)
+      image = renderer.readback(renderer.render(G::Frame3D.new(draws, camera, target)))
+      actual = [4, 12].map { |y| Array(Int32).new(3) { |i| image.pixels[y * image.row_stride + 48 + i].to_i } }
+      expected = case mode
+                 when "depth" then [[255, 128, 128], [255, 255, 255]]
+                 when "flip"  then [[0, 255, 0], [255, 0, 0]]
+                 when "both"  then [[128, 128, 0], [255, 0, 0]]
+                 else              [[255, 0, 0], [0, 255, 0]]
+                 end
+      actual.flatten.zip(expected.flatten).each do |pixel, value|
+        pixel.should be_close(value, 2), "#{renderer.class} #{mode} got #{actual} vs #{expected}"
+      end
+    end
+
     def self.check_sprite_normal(gl, metal)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -939,6 +1002,7 @@
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, metal, mode) }
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_sprite_normal(gl, metal)

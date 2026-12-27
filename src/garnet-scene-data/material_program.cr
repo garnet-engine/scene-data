@@ -30,6 +30,10 @@ module Garnet::SceneData
     def self.stage_key(result : MaterialGraphCompiler::CompileResult) : String
       source = result.slang.gsub("\r\n", "\n").rstrip
       inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.texture_fields}
+      if result.reads_scene_color? || result.reads_scene_depth?
+        return Content.sha256({inputs, result.render_defaults, result.canvas_slang.try(&.gsub("\r\n", "\n").rstrip),
+                               result.reads_scene_color?, result.reads_scene_depth?}.to_json)
+      end
       if canvas = result.canvas_slang
         return Content.sha256({inputs, result.render_defaults, canvas.gsub("\r\n", "\n").rstrip}.to_json)
       end
@@ -85,6 +89,7 @@ module Garnet::SceneData
         {name: field.name, type: field.type, offset: field.offset, count: field.count, attributes: field.attributes}
       end
       encode(program).merge({version: vertex ? 2 : 1, vertex: vertex.try { |stage| encode(stage) }, id: id, source_key: source_key, render_defaults: render_defaults,
+                             reads_scene_color: program.reads_scene_color?, reads_scene_depth: program.reads_scene_depth?,
                              canvas: canvas.try { |fragment| encode(fragment).merge({animated: animated}) }, size: program.parameter_size,
                              textures: textures, inactive_textures: inactive_textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}).to_json
     end
@@ -181,6 +186,20 @@ module Garnet::SceneData
       end
     end
 
+    private def self.decode_fragment(data, stage, size, fields)
+      G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil,
+        reads_scene_color: data["reads_scene_color"]?.try(&.as_bool) || false,
+        reads_scene_depth: data["reads_scene_depth"]?.try(&.as_bool) || false)
+    end
+
+    private def self.active_textures(data, program, id)
+      textures = decode_textures(data["textures"].as_a)
+      if program.reads_scene_color? && textures.any?(&.binding.==(6))
+        raise ArgumentError.new("Scene Color conflicts with texture binding 6 in #{id}")
+      end
+      textures
+    end
+
     private def self.decode_variant(data) : Variant
       version = data["version"].as_i
       raise ArgumentError.new("Unsupported material program version") unless version.in?(1, 2)
@@ -193,9 +212,9 @@ module Garnet::SceneData
       stage = decode(data)
       fields = decode_fields(data, id, size)
       vertex = decode_vertex(data, id, size, fields, version)
-      program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
+      program = decode_fragment(data, stage, size, fields)
       defaults = G::ShaderParameters.new(Block.new(bytes)) if size > 0
-      textures = decode_textures(data["textures"].as_a)
+      textures = active_textures(data, program, id)
       inactive = decode_textures(data["inactive_textures"]?.try(&.as_a) || [] of JSON::Any, inactive: true)
       if raw = data["render_defaults"]?
         render = MaterialRenderDefaults.from_json(raw.to_json) unless raw.raw.nil?

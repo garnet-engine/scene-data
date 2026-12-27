@@ -766,10 +766,22 @@ module Garnet::Editor
     end
 
     private def mesh_sampler_section(panel, doc, compiled)
-      return if compiled.textures.empty? && compiled.inactive_textures.empty?
+      if compiled.reads_scene_depth?
+        panel << make_label("Depth Fade · opaque depth", test_id: "materials-scene-depth")
+      end
+      if compiled.reads_scene_color?
+        panel << make_label("Scene Color · shared opaque pass", test_id: "materials-scene-color")
+      elsif compiled.textures.empty? && compiled.inactive_textures.empty?
+        return
+      end
       count = compiled.textures.size
-      capacity = D::MaterialAssets::SAMPLERS.size
+      capacity = D::MaterialAssets::SAMPLERS.size - (compiled.reads_scene_color? ? 1 : 0)
       panel << make_label("Mesh textures · #{count} / #{capacity}", test_id: "materials-mesh-samplers")
+      return if compiled.textures.empty? && compiled.inactive_textures.empty?
+      sampler_links(panel, doc, compiled)
+    end
+
+    private def sampler_links(panel, doc, compiled)
       row = make_row(wrap: true)
       compiled.textures.each do |tex|
         source = compiled.texture_nodes[tex.name]? || next

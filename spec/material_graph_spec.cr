@@ -605,6 +605,67 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     pixel.should contain("authoredNormal = n_rock_normal")
   end
 
+  it "only requests a color capture for connected mesh readers in the selected tier" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","quality_mode":"both","preview_quality":"low"},
+       {"op":"add_node","type":"scene_color","id":"grab"},
+       {"op":"add_node","type":"scene_color","id":"detached"},
+       {"op":"add_node","type":"quality_branch","id":"q"},
+       {"op":"connect","from":["grab","rgb"],"to":["q","high"]},
+       {"op":"connect","from":["q","out"],"to":["out","color"]}]
+      JSON
+    low = SD::MaterialGraphCompiler.compile(graph)
+    low.reads_scene_color?.should be_false
+    high = low.alternate || fail "Missing high quality program"
+    high.reads_scene_color?.should be_true
+    high.slang.should contain("emissiveMap.Sample(orientedUV(")
+    high.slang.should_not contain("base.Sample(")
+    high.slang.should contain("input.position.xy * draw.sceneDepthParams.xy")
+    JSON.parse(high.to_json)["reads_scene_color"].as_bool.should be_true
+    %w[post sprite].each do |domain|
+      canvas = SD::MaterialGraphDocument.blank(domain)
+      canvas.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"scene_color","id":"grab"},
+         {"op":"connect","from":["grab","rgb"],"to":["out","color"]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(canvas)
+      result.reads_scene_color?.should be_false
+      (result.canvas_slang || fail "missing canvas").should contain("mg_image(baseUV)")
+    end
+  end
+
+  it "reserves a single mesh sampler for all scene reads and reports conflicts" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"scene_color","id":"grab"},
+       {"op":"add_node","type":"scene_color","id":"other"},
+       {"op":"connect","from":["grab","rgb"],"to":["other","uv"]},
+       {"op":"connect","from":["other","rgb"],"to":["out","color"]}]
+      JSON
+    4.times do |i|
+      graph.apply_json([JSON.parse({op: "add_node", type: "texture_sample", id: "t#{i}", inputs: {texture: "tex#{i}"}}.to_json)])
+    end
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.textures.map(&.binding).sort!.should eq([0, 3, 4, 5])
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"texture_sample","id":"t4","inputs":{"texture":"last"}}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.any? { |issue| issue.code == "texture_budget" && issue.message.includes?("Scene Color") }.should be_true
+  end
+
+  it "requests scene depth only for active Depth Fade and explains incompatible blend modes" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"depth_fade","id":"shore"}))])
+    SD::MaterialGraphCompiler.compile(graph).reads_scene_depth?.should be_false
+    graph.apply_json([JSON.parse(%({"op":"connect","from":["shore","out"],"to":["out","alpha"]}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.any? { |issue| issue.node_id == "shore" && issue.code == "depth_blend" }.should be_true
+    graph.apply_json([JSON.parse(%({"op":"set_domain","blend":"blend"}))])
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.reads_scene_depth?.should be_true
+    result.reads_scene_color?.should be_false
+  end
+
   it "points at fragment-only nodes used to offset vertices" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

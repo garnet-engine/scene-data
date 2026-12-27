@@ -188,6 +188,8 @@ module Garnet::SceneData
       getter slang : String
       getter canvas_slang : String?
       getter? canvas_animated : Bool
+      getter? reads_scene_color : Bool
+      getter? reads_scene_depth : Bool
       getter canvas_lines : Hash(String, Int32)
       getter entry_point : String
       getter vertex_entry : String?
@@ -245,7 +247,7 @@ module Garnet::SceneData
                      @render_defaults : MaterialRenderDefaults? = nil,
                      @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false, @vertex_entry : String? = nil,
                      @inactive_textures = [] of ReflectedTexture, @texture_nodes = {} of String => String,
-                     @interpolators = {} of String => Int32)
+                     @interpolators = {} of String => Int32, @reads_scene_color = false, @reads_scene_depth = false)
       end
 
       def ok? : Bool
@@ -266,6 +268,8 @@ module Garnet::SceneData
         json.object do
           json.field "id", @id
           json.field "domain", @domain
+          json.field "reads_scene_color", @reads_scene_color
+          json.field "reads_scene_depth", @reads_scene_depth
           json.field "render_defaults", @render_defaults if @render_defaults
           json.field "ok", ok?
           json.field "entry_point", @entry_point
@@ -317,7 +321,7 @@ module Garnet::SceneData
       socket = node.output_ports(doc.node_registry, functions).find(&.name.==(port)) || raise Error.new("Unknown output #{port}", path: node_id)
       graph = MaterialGraphDocument.blank("unlit", doc.node_registry)
       graph.apply_json([JSON.parse({op: "set_domain", variant_budget: doc.settings.variant_budget,
-                                    double_sided: true, quality_mode: doc.settings.quality || "fixed", precision: doc.settings.precision}.to_json)])
+                                    double_sided: true, blend: "blend", quality_mode: doc.settings.quality || "fixed", precision: doc.settings.precision}.to_json)])
       graph.nodes.clear
       copy_dependencies(doc, graph, node_id)
       sink = "preview_sink"
@@ -382,6 +386,8 @@ module Garnet::SceneData
       @vertex_channels = Hash(String, Set(String)).new { |map, id| map[id] = Set(String).new }
       @emitting_vertex = false
       @interpolators = {} of String => Int32
+      @reads_scene_color = false
+      @reads_scene_depth = false
       @canvas = false
       @canvas_animated = false
       @canvas_lines = {} of String => Int32
@@ -407,6 +413,7 @@ module Garnet::SceneData
         end
         collect_reflection(order)
         fragments = partition_stages(order)
+        collect_scene_inputs(order)
         assign_samplers(order.to_set)
         partition_lights(fragments)
         vertex_alu, vertex_samples = compute_costs(@vertex_order)
@@ -429,7 +436,7 @@ module Garnet::SceneData
         end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry, @inactive_textures, @texture_nodes, @interpolators)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry, @inactive_textures, @texture_nodes, @interpolators, @reads_scene_color, @reads_scene_depth)
       end
 
       private def check_graph_validity : Nil
@@ -544,6 +551,38 @@ module Garnet::SceneData
           active << id
         end
         order.select { |id| active.includes?(id) }
+      end
+
+      # Detached nodes remain available for inspection, but must not
+      # allocate an opaque capture or depth copy in the resulting game.
+      private def collect_scene_inputs(order)
+        return if @diagnostics.any?(&.error?)
+        return unless order.any? { |id| @doc.nodes[id].type.in?("scene_color", "depth_fade") }
+        incoming = @doc.edges.group_by(&.to_node)
+        sink = @doc.node_registry.domain(@doc.settings.domain).output_node
+        live = Set(String).new
+        order.reverse_each do |id|
+          node = @doc.nodes[id]
+          next unless node.type == sink || live.includes?(id)
+          mark_scene_input(node)
+          branch = node.branch_port(@quality)
+          incoming[id]?.try &.each do |edge|
+            live << edge.from_node unless branch && branch != edge.to_port
+          end
+        end
+      end
+
+      private def mark_scene_input(node)
+        case node.type
+        when "scene_color"
+          @reads_scene_color = true unless @doc.settings.domain.in?("sprite", "post")
+        when "depth_fade"
+          @reads_scene_depth = true
+          unless @doc.settings.blend.in?("blend", "additive")
+            @diagnostics << CompileDiagnostic.new("error", "Depth Fade needs the opaque depth buffer. Choose Blend or Additive.",
+              node_id: node.id, code: "depth_blend")
+          end
+        end
       end
 
       private def collect_interpolators(order)
@@ -1050,10 +1089,7 @@ module Garnet::SceneData
         end
       end
 
-      private def assign_samplers(active : Set(String)) : Nil
-        color = [0, 6]
-        linear = [4, 3, 5]
-        @texture_nodes = @tex_by_node.invert
+      private def reserve_vertex_slots(linear, color)
         # Only the four physical map slots are visible to the vertex stage.
         # Allocate those first without changing reflection order.
         reserved = {} of String => Int32
@@ -1061,10 +1097,19 @@ module Garnet::SceneData
           if slot = linear.shift? || color.delete(6)
             reserved[id] = slot
           else
-            @diagnostics << CompileDiagnostic.new("error", "Vertex sampling supports four distinct textures.",
+            reason = @reads_scene_color ? "Scene Color leaves three vertex texture slots." : "Vertex sampling supports four distinct textures."
+            @diagnostics << CompileDiagnostic.new("error", reason,
               node_id: id, code: "vertex_texture_budget")
           end
         end
+        reserved
+      end
+
+      private def assign_samplers(active : Set(String)) : Nil
+        color = @reads_scene_color ? [0] : [0, 6]
+        linear = [4, 3, 5]
+        @texture_nodes = @tex_by_node.invert
+        reserved = reserve_vertex_slots(linear, color)
         @textures.map! do |tex|
           node = @texture_nodes[tex.name]
           data = reserved.has_key?(node) || linear_sampler?(node, active)
@@ -1075,8 +1120,9 @@ module Garnet::SceneData
             override = data if data != slot.in?(3, 4, 5)
             tex.copy_with(binding: slot, linear_override: override)
           else
+            limit = @reads_scene_color ? "4 plus Scene Color" : "5"
             @diagnostics << CompileDiagnostic.new("error",
-              "Mesh sampler limit reached (5). Share a Texture Parameter across samples or pack channels to fit #{tex.name}.",
+              "Mesh sampler limit reached (#{limit}). Share a Texture Parameter across samples or pack channels to fit #{tex.name}.",
               node_id: node, code: "texture_budget")
             tex
           end
@@ -1475,6 +1521,10 @@ module Garnet::SceneData
         true
       end
 
+      # Screen coordinates are top-left on every backend. GL has a
+      # bottom-left pixel origin and stores render targets bottom-up.
+      SCREEN_UV = "orientedUV(input.position.xy * draw.sceneDepthParams.xy, -draw.sceneDepthParams.w)"
+
       SCENE_CONST_NODES = {
         "time"           => "float $v_time = garnetTime(); float $v_sin_time = sin($v_time); float $v_cos_time = cos($v_time);",
         "scene_light"    => "float3 $v_direction = mgDirection; float $v_ndotl = saturate(dot(worldN, mgDirection)); float3 $v_radiance = mgRadiance; float $v_visibility = mgVisibility; float $v_directional = mgDirectional;",
@@ -1485,7 +1535,7 @@ module Garnet::SceneData
         "world_normal"   => "float3 $v_xyz = worldN;",
         "view_dir"       => "float3 $v_xyz = viewDir;",
         "vertex_color"   => "float4 $v_rgba = input.vertexColor; float3 $v_rgb = $v_rgba.rgb; float $v_a = $v_rgba.a;",
-        "screen_uv"      => "float2 $v_uv = input.position.xy * draw.sceneDepthParams.xy;",
+        "screen_uv"      => "float2 $v_uv = #{SCREEN_UV};",
         "facing"         => "bool $v_is_front = front; float $v_front = front ? 1.0 : -1.0;",
       }
 
@@ -1505,6 +1555,15 @@ module Garnet::SceneData
         emit_scene_dynamic_node(node, v, lines) || emit_noise_node(node, v, lines)
       end
 
+      private def scene_color_sample(node)
+        if @doc.settings.domain.in?("sprite", "post")
+          return "#{@canvas ? "mg_image" : "base.Sample"}(#{uv_expr(node)})"
+        end
+        custom = has_edge?(node.id, "uv") || @param_by_port.has_key?({node.id, "uv"}) || node.inputs.has_key?("uv")
+        uv = custom ? inp_expr(node, "uv", "Vec2") : SCREEN_UV
+        "emissiveMap.Sample(orientedUV(#{uv}, draw.mapFlags.w))"
+      end
+
       private def emit_scene_dynamic_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
         case node.type
         when "fresnel"
@@ -1513,8 +1572,7 @@ module Garnet::SceneData
           lines << "float #{v}_out = pow(1.0 - saturate(dot(normalize(#{n}), normalize(#{vd}))), #{inp_expr(node, "power", "Float")});"
         when "depth_fade" then lines << "float #{v}_out = garnetSoftFade(input.position.xy, worldPos, #{inp_expr(node, "distance", "Float")});"
         when "scene_color"
-          sample = @canvas ? "mg_image" : "base.Sample"
-          lines << "float3 #{v}_rgb = #{sample}(#{uv_expr(node)}).rgb;"
+          lines << "float3 #{v}_rgb = #{scene_color_sample(node)}.rgb;"
         else return false
         end
         true
