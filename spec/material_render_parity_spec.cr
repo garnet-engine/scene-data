@@ -531,6 +531,33 @@
       end
     end
 
+    def self.check_quality(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","quality_mode":"both","double_sided":true},
+         {"op":"add_node","type":"quality_branch","id":"detail","inputs":{"high":[0,1,0,1],"low":[1,0,0,1]}},
+         {"op":"connect","from":["detail","out"],"to":["out","color"]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "adaptive")
+      live = SD::Registry.new
+      scratch = SD::Registry.new
+      other = result.alternate || fail "Missing low quality shader"
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      Garnet::Editor::MaterialBuild.compile(other, scratch, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      fail other.diagnostics.to_json unless other.ok?
+      packed = SD::MaterialProgram.dump(result, live, alternate: scratch)
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(packed, player)
+      %w[desktop mobile high low high].each do |quality|
+        player.material_quality = quality
+        material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
+        expected = quality.in?("mobile", "low") ? [255, 0, 0] : [0, 255, 0]
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
+      end
+    end
+
     def self.check_layers(gl, metal)
       doc = SD::MaterialGraphDocument.blank
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -633,6 +660,7 @@
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_layers(gl, metal)
+            MaterialPixelSpec.check_quality(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)

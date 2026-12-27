@@ -93,10 +93,12 @@ module Garnet::SceneData
       @node_textures = {} of String => TextureSample?
       @calls = {} of String => Evaluator
       @inputs = {} of String => Tuple(String, JSON::Any)
+      getter quality : String?
       getter outputs = {} of String => String
 
       def initialize(doc : MaterialGraphDocument | MaterialFunctionDocument, @time : Float64, @functions : Functions, @textures : TextureCache?,
                      @caller : Evaluator? = nil, @call : MaterialGraphNode? = nil)
+        @quality = doc.is_a?(MaterialGraphDocument) ? doc.settings.quality : @caller.try(&.quality)
         @nodes = doc.nodes
         @registry = doc.node_registry
         doc.edges.each do |edge|
@@ -180,7 +182,7 @@ module Garnet::SceneData
       end
 
       private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        if branch = node.branch_port
+        if branch = node.branch_port(@quality)
           return eval_input(node, branch, u, v, depth)
         end
         case node.type

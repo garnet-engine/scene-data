@@ -163,3 +163,58 @@ describe Garnet::SceneData::LoaderPlugin do
     end
   end
 end
+
+describe Garnet::SceneData::SceneManager do
+  it "updates inherited canvas passes when switching packaged quality and rejects invalid replacements" do
+    root = File.join(Dir.tempdir, "garnet-quality-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(root)
+    registry = Garnet::SceneData::Registry.new
+    Garnet::SceneData::MaterialAssets.register(registry)
+    program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
+    doc = Garnet::SceneData::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","quality_mode":"both"},
+       {"op":"add_node","type":"quality_branch","id":"detail","inputs":{"low":[1,0,0,1],"high":[0,1,0,1]}},
+       {"op":"connect","from":["detail","out"],"to":["out","color"]}]
+      JSON
+    result = Garnet::SceneData::MaterialGraphCompiler.compile(doc, id: "leaf")
+    schema = "garnet.material_asset.leaf"
+    high, low = %w[high low].map do |name|
+      stage = Garnet::Graphics::Fragment2D.custom(name, spirv: program.spirv, parameter_size: program.parameter_size + 16)
+      scratch = Garnet::SceneData::Registry.new
+      scratch.install_material_program(schema, {program, defaults}, stage)
+      scratch
+    end
+    packed = Garnet::SceneData::MaterialProgram.dump(result, high, alternate: low)
+    File.write(File.join(root, "leaf.matprog.json"), packed)
+    File.write(File.join(root, "parent.json"), %({"version":1,"schema":"#{schema}","schema_version":1,"value":{}}))
+    File.write(File.join(root, "child.json"), %({"version":1,"schema":"#{schema}","schema_version":1,"value":{"base":"parent"}}))
+    manifest = Garnet::Content::Manifest.new([
+      Garnet::Content::Asset.new("program", "leaf.matprog.json", kind: "material_program"),
+      Garnet::Content::Asset.new("parent", "parent.json", kind: "material"),
+      Garnet::Content::Asset.new("child", "child.json", kind: "material"),
+    ])
+    world = Garnet::World.new
+    world.add_resource(Garnet::SceneData::RuntimeCatalog.new(root, manifest))
+    manager = Garnet::SceneData::SceneManager.new(world, registry)
+    manager.material_quality = "mobile"
+    manager.prepare_project
+    library = world.resource(Garnet::Scene::MaterialLibrary2D)
+    (library["child"]? || fail "Missing inherited pass").pass.fragment.name.should eq("low")
+    manager.material_quality = "desktop"
+    (library["child"]? || fail "Missing inherited pass").pass.fragment.name.should eq("high")
+    expect_raises(ArgumentError) { manager.material_quality = "bogus" }
+    broken = JSON.parse(packed)
+    broken["low"].as_h["defaults"] = JSON::Any.new(Base64.strict_encode(Bytes.new(program.parameter_size, 1_u8)))
+    expect_raises(ArgumentError, /layouts disagree/) { Garnet::SceneData::MaterialProgram.load(broken.to_json, registry) }
+    registry.material_quality.should eq("desktop")
+    registry.material_canvases[schema].name.should eq("high")
+    fixed = Garnet::SceneData::MaterialProgram.dump("leaf", program, defaults, canvas: high.material_canvases[schema])
+    Garnet::SceneData::MaterialProgram.load(fixed, registry)
+    manager.material_quality = "low"
+    (library["child"]? || fail "Missing inherited pass").pass.fragment.name.should eq("high")
+  ensure
+    world.try &.close
+    FileUtils.rm_rf(root) if root
+  end
+end

@@ -161,6 +161,35 @@ module Garnet::SceneData
       getter backends : Array(BackendResult)
       getter node_lines : Hash(String, Int32)
       getter render_defaults : MaterialRenderDefaults?
+      getter alternate : CompileResult?
+      getter quality : String?
+      getter mobile_quality = "low"
+
+      # One quality choice controls all branches, including inlined functions.
+      # Keep the active stage separate from the package's combined identity.
+      def with_quality(@quality, @mobile_quality, other : CompileResult?) : self
+        return self unless other
+        unless other.ok?
+          errors = other.diagnostics.select(&.error?)
+          if errors.empty?
+            errors << CompileDiagnostic.new("error", "Shader backend failed", code: "quality_backend")
+          end
+          errors.each do |diag|
+            @diagnostics << diag.copy_with(message: "Alternate quality: #{diag.message}")
+          end
+          return self
+        end
+        return self if @slang == other.slang && @canvas_slang == other.canvas_slang && @textures == other.textures
+        if @canvas_slang.nil? != other.canvas_slang.nil?
+          @diagnostics << CompileDiagnostic.new("error", "Both quality tiers must support the same canvas targets", code: "quality_canvas")
+        end
+        @alternate = other
+        @stats = @stats.copy_with(variant_count: @stats.variant_count * 2)
+        if @stats.over_budget?
+          @diagnostics << CompileDiagnostic.new("error", "Both quality tiers exceed the variant budget of #{@stats.variant_budget}", code: "variant_budget")
+        end
+        self
+      end
 
       def initialize(@id : String, @domain : String, @slang : String, @entry_point : String,
                      @uniforms : Array(ReflectedUniform), @textures : Array(ReflectedTexture),
@@ -180,7 +209,8 @@ module Garnet::SceneData
       def schema_fields : Array(Field)
         fields = [] of Field
         @uniforms.each { |uniform| fields << uniform.to_field }
-        @textures.each { |tex| fields << tex.to_field }
+        textures = @textures + (@alternate.try(&.textures) || [] of ReflectedTexture)
+        textures.uniq(&.name).each { |tex| fields << tex.to_field }
         fields
       end
 
@@ -195,6 +225,9 @@ module Garnet::SceneData
           json.field "slang", @slang
           json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
+          json.field "quality", @quality if @quality
+          json.field "packaged_tiers", @alternate ? 2 : 1
+          @alternate.try { |other| json.field "alternate_stats", other.stats }
           json.field "uniforms", @uniforms
           json.field "textures", @textures
           json.field "diagnostics", @diagnostics
@@ -212,7 +245,12 @@ module Garnet::SceneData
     def self.compile(doc : MaterialGraphDocument, *, id : String = "material_graph",
                      functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
       expanded = Expansion.new(functions).expand(doc)
-      Compiler.new(expanded, id).run
+      quality = doc.settings.quality
+      result = Compiler.new(expanded, id, quality).run
+      if doc.settings.quality_mode == "both" && result.ok?
+        other = Compiler.new(expanded, id, quality == "low" ? "high" : "low").run
+      end
+      result.with_quality(quality, doc.settings.mobile_quality, other)
     rescue error : Error
       diagnostics = [CompileDiagnostic.new("error", error.message || "Invalid function", node_id: error.path, code: "material_function")]
       CompileResult.new(id, doc.settings.domain, "", "", [] of ReflectedUniform, [] of ReflectedTexture,
@@ -230,6 +268,7 @@ module Garnet::SceneData
       graph.nodes.clear
       graph.settings.variant_budget = doc.settings.variant_budget
       graph.settings.double_sided = true
+      graph.settings.quality_mode = doc.settings.quality || "fixed"
       copy_dependencies(doc, graph, node_id)
       sink = "preview_sink"
       while graph.nodes.has_key?(sink) || graph.nodes.has_key?("#{sink}_scalar")
@@ -261,7 +300,7 @@ module Garnet::SceneData
         next if graph.nodes.has_key?(id)
         node = doc.nodes[id]? || next
         graph.nodes[id] = node.dup
-        branch = node.branch_port
+        branch = node.branch_port(doc.settings.quality)
         incoming[id]?.try &.each do |edge|
           next if branch && edge.to_port != branch
           graph.edges << edge
@@ -295,7 +334,7 @@ module Garnet::SceneData
       @tex_by_node = {} of String => String
       @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
 
-      def initialize(@doc : MaterialGraphDocument, @id : String)
+      def initialize(@doc : MaterialGraphDocument, @id : String, @quality : String? = nil)
         @doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
       end
 
@@ -423,7 +462,7 @@ module Garnet::SceneData
         order.reverse_each do |id|
           if edges = outgoing[id]?
             needed = edges.any? do |edge|
-              port = @doc.nodes[edge.to_node].branch_port
+              port = @doc.nodes[edge.to_node].branch_port(@quality)
               active.includes?(edge.to_node) && (!port || edge.to_port == port)
             end
             next unless needed
@@ -449,7 +488,7 @@ module Garnet::SceneData
           pixels << id unless edges
           edges.try &.each do |edge|
             target = @doc.nodes[edge.to_node]
-            next if (port = target.branch_port) && edge.to_port != port
+            next if (port = target.branch_port(@quality)) && edge.to_port != port
             if target == output && edge.to_port == "world_offset"
               vertices << id
             else
@@ -838,7 +877,7 @@ module Garnet::SceneData
           lines << custom.gsub("$id", v)
           return
         end
-        if port = node.branch_port
+        if port = node.branch_port(@quality)
           lines << "float4 #{v}_out = #{inp_expr(node, port, "Vec4")};"
           return
         end

@@ -16,6 +16,18 @@ module Garnet::SceneData
     # Hash the expanded compiler inputs, including instance defaults that
     # may never appear in Slang. Node positions and driver results are irrelevant.
     def self.source_key(result : MaterialGraphCompiler::CompileResult) : String
+      active = stage_key(result)
+      alternate = result.alternate || return active
+      second = stage_key(alternate)
+      low, high = result.quality == "low" ? {active, second} : {second, active}
+      pair_key(low, high, result.mobile_quality)
+    end
+
+    private def self.pair_key(low, high, mobile)
+      Digest::SHA256.hexdigest({low, high, mobile}.to_json)
+    end
+
+    def self.stage_key(result : MaterialGraphCompiler::CompileResult) : String
       source = result.slang.gsub("\r\n", "\n").rstrip
       inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.textures}
       if canvas = result.canvas_slang
@@ -26,18 +38,36 @@ module Garnet::SceneData
     end
 
     # Bake the same metadata used to register the live program.
-    def self.dump(result : MaterialGraphCompiler::CompileResult, registry : Registry) : String
+    def self.dump(result : MaterialGraphCompiler::CompileResult, registry : Registry, *, alternate : Registry? = nil) : String
+      other = result.alternate || return dump_stage(result, registry)
+      second = alternate || raise ArgumentError.new("Missing second quality tier for #{result.id}")
+      active = JSON.parse(dump_stage(result, registry))
+      opposite = JSON.parse(dump_stage(other, second))
+      low, high = result.quality == "low" ? {active, opposite} : {opposite, active}
+      bundle = {version: 3, id: result.id, source_key: source_key(result), mobile_quality: result.mobile_quality, low: low, high: high}
+      # Reject incompatible programs before the editor replaces a working bake.
+      content = bundle.to_json
+      decode_tiers(JSON.parse(content))
+      content
+    end
+
+    private def self.dump_stage(result, registry) : String
       schema = MaterialAssets::PREFIX + result.id
       program, defaults = registry.material_programs[schema]
-      dump(result, program, defaults, canvas: registry.material_canvases[schema]?, vertex: registry.material_vertices[schema]?)
+      dump_stage(result, program, defaults, canvas: registry.material_canvases[schema]?, vertex: registry.material_vertices[schema]?)
     end
 
     def self.dump(result : MaterialGraphCompiler::CompileResult, program : G::Fragment3D, defaults : G::ShaderParameters?,
                   *, canvas : G::Fragment2D? = nil, vertex : G::Vertex3D? = nil) : String
+      raise ArgumentError.new("Both quality tiers are required for #{result.id}") if result.alternate
+      dump_stage(result, program, defaults, canvas: canvas, vertex: vertex)
+    end
+
+    private def self.dump_stage(result, program, defaults, *, canvas, vertex)
       raise ArgumentError.new("Mismatched vertex program for #{result.id}") unless vertex.try(&.name) == result.vertex_entry
       raise ArgumentError.new("Missing canvas program for #{result.id}") if result.canvas_slang && !canvas
       dump(result.id, program, defaults, result.textures, canvas: canvas, vertex: vertex, animated: result.canvas_animated?,
-        source_key: source_key(result), render_defaults: result.render_defaults)
+        source_key: stage_key(result), render_defaults: result.render_defaults)
     end
 
     private def self.encode(stage)
@@ -83,8 +113,61 @@ module Garnet::SceneData
       G::Vertex3D.new(decode(raw, :vertex), size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
     end
 
+    record Variant, id : String, program : G::Fragment3D, defaults : G::ShaderParameters?,
+      textures : Array(MaterialGraphCompiler::ReflectedTexture), render : MaterialRenderDefaults?,
+      canvas : G::Fragment2D?, vertex : G::Vertex3D?, animated : Bool, key : String? do
+      def install(registry, schema)
+        registry.material_samplers[schema] = textures
+        registry.install_material_program(schema, {program, defaults}, canvas, vertex: vertex, animated: animated)
+      end
+    end
+
+    record Tiers, low : Variant, high : Variant, mobile : String do
+      def select(quality)
+        quality == "low" || (quality == "mobile" && mobile == "low") ? low : high
+      end
+    end
+
+    private def self.decode_tiers(data)
+      low = decode_variant(data["low"])
+      high = decode_variant(data["high"])
+      mobile = data["mobile_quality"].as_s
+      unless low.id == high.id && low.id == data["id"].as_s && mobile.in?("low", "high") &&
+             low.key && high.key && pair_key(low.key, high.key, mobile) == data["source_key"].as_s
+        raise ArgumentError.new("Invalid material quality bundle")
+      end
+      unless low.render == high.render && low.defaults.try(&.bytes) == high.defaults.try(&.bytes) &&
+             low.program.parameter_fields == high.program.parameter_fields &&
+             low.program.parameter_size == high.program.parameter_size && low.canvas.nil? == high.canvas.nil?
+        raise ArgumentError.new("Material quality layouts disagree for #{high.id}")
+      end
+      Tiers.new(low, high, mobile)
+    end
+
     def self.load(source : String, registry : Registry) : String
       data = JSON.parse(source)
+      if data["version"].as_i == 3
+        tiers = decode_tiers(data)
+        active = tiers.select(registry.material_quality)
+        textures = (tiers.high.textures + tiers.low.textures).uniq(&.name)
+      else
+        active = decode_variant(data)
+        textures = active.textures
+      end
+      schema = MaterialAssets::PREFIX + active.id
+      params = ShaderMaterials.schema(schema, active.program, defaults: active.defaults).fields
+      MaterialAssets.register_graph_schema(registry, active.id, params + textures.map(&.to_field), render_defaults: active.render)
+      if tiers
+        registry.material_tiers[schema] = tiers
+      else
+        registry.material_tiers.delete(schema)
+      end
+      active.install(registry, schema)
+      registry.material_bakes[active.id] = data["source_key"]?.try(&.as_s?)
+      schema
+    end
+
+    private def self.decode_variant(data) : Variant
       version = data["version"].as_i
       raise ArgumentError.new("Unsupported material program version") unless version.in?(1, 2)
       id = data["id"].as_s
@@ -98,8 +181,6 @@ module Garnet::SceneData
       vertex = decode_vertex(data, id, size, fields, version)
       program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       defaults = G::ShaderParameters.new(Block.new(bytes)) if size > 0
-      schema = MaterialAssets::PREFIX + id
-      params = ShaderMaterials.schema(schema, program, defaults: defaults).fields
       textures = data["textures"].as_a.map do |tex|
         binding = tex["binding"].as_i
         raise ArgumentError.new("Unsupported sampler #{binding}") unless MaterialAssets::SAMPLERS.has_key?(binding)
@@ -114,15 +195,20 @@ module Garnet::SceneData
         raise ArgumentError.new("Invalid canvas sampler count") if textures.size > 1
         canvas = G::Fragment2D.new(decode(raw), size + 16, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
-      MaterialAssets.register_graph_schema(registry, id, params + textures.map(&.to_field), render_defaults: render)
-      registry.material_samplers[schema] = textures
-      registry.install_material_program(schema, {program, defaults}, canvas, vertex: vertex, animated: animated != false)
-      registry.material_bakes[id] = data["source_key"]?.try(&.as_s?)
-      schema
+      Variant.new(id, program, defaults, textures, render, canvas, vertex, animated != false, data["source_key"]?.try(&.as_s?))
     end
   end
 
   class Registry
+    getter material_tiers = {} of String => MaterialProgram::Tiers
+    getter material_quality : String = {% if flag?(:ios) || flag?(:android) %} "mobile" {% else %} "desktop" {% end %}
+
+    def material_quality=(quality : String)
+      raise ArgumentError.new("Unknown material quality #{quality}") unless quality.in?("desktop", "mobile", "low", "high")
+      @material_quality = quality
+      @material_tiers.each { |schema, tiers| tiers.select(quality).install(self, schema) }
+    end
+
     # The last disk bake is separate from the last successful live preview.
     # Older compiler-free programs can still be loaded without a source key.
     getter material_bakes = {} of String => String?

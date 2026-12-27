@@ -325,7 +325,8 @@ class Garnet::Editor::Workspace
   private def reusable_program?(previous, result, registry) : Bool
     result.ok? && previous.ok? && previous.backends.all?(&.ok) &&
       registry.material_programs.has_key?(D::MaterialAssets::PREFIX + result.id) &&
-      D::MaterialProgram.source_key(previous) == D::MaterialProgram.source_key(result)
+      D::MaterialProgram.stage_key(previous) == D::MaterialProgram.stage_key(result) &&
+      previous.schema_fields == result.schema_fields
   end
 
   private def publish_analysis(doc, ref, result, registry)

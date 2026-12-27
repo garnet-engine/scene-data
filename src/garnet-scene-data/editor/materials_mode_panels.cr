@@ -692,6 +692,9 @@ module Garnet::Editor
 
     private def build_graph_inspector(inspector : Entity, doc : D::MaterialGraphDocument,
                                       compiled : D::MaterialGraphCompiler::CompileResult) : Nil
+      if doc.settings.quality_mode != "fixed" || doc.nodes.each_value.any? { |node| node.type.in?("quality_branch", "function_call") }
+        quality_controls(inspector, doc.settings, compiled)
+      end
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
@@ -723,6 +726,37 @@ module Garnet::Editor
       inspector << flags_row
 
       add_backend_badges(inspector, compiled)
+    end
+
+    private def quality_controls(panel, settings, compiled)
+      panel << make_label("Shader quality", size: 13_f32)
+      quality_row(panel, "Bake", "mode", "quality_mode", settings.quality_mode, %w[fixed low high both])
+      return unless settings.quality_mode == "both"
+      quality_row(panel, "Preview", "preview", "preview_quality", settings.preview_quality, %w[low high])
+      quality_row(panel, "Mobile default", "mobile", "mobile_quality", settings.mobile_quality, %w[low high])
+      return unless compiled.ok?
+      if other = compiled.alternate
+        low, high = compiled.quality == "low" ? {compiled.stats, other.stats} : {other.stats, compiled.stats}
+        panel << make_label("Estimated cost · Low / High", muted: true)
+        panel << make_label("ALU  #{low.alu_estimate} / #{high.alu_estimate}     Samples  #{low.texture_samples} / #{high.texture_samples}",
+          test_id: "materials-quality-cost")
+      else
+        panel << make_label("Identical tiers · one program", muted: true)
+      end
+    end
+
+    private def quality_row(panel, label, id, key, selected, choices)
+      row = make_row(wrap: true)
+      row << make_label(label, size: 11_f32)
+      choices.each do |tier|
+        row << make_small_button(tier.capitalize, marked: tier == selected, test_id: "materials-quality-#{id}:#{tier}") do
+          if tier != selected
+            op = JSON.parse({"op" => "set_domain", key => tier}.to_json)
+            apply_graph_ops([op], "Set #{label} quality to #{tier}")
+          end
+        end
+      end
+      panel << row
     end
 
     private def variant_budget_row(stats) : Entity
@@ -875,9 +909,17 @@ module Garnet::Editor
         panel << branch_picker(node, "default", [{"Off", "false_val", false}, {"On", "true_val", true}])
       when "quality_branch"
         ports.delete("tier")
-        panel << branch_picker(node, "tier", [{"Low", "low", "low"}, {"High", "high", "high"}])
+        quality_branch_control(panel, doc, node)
       end
       ports
+    end
+
+    private def quality_branch_control(panel, doc, node)
+      if doc.is_a?(D::MaterialGraphDocument) && (quality = doc.settings.quality)
+        panel << make_label("Graph uses #{quality} quality", muted: true)
+      else
+        panel << branch_picker(node, "tier", [{"Low", "low", "low"}, {"High", "high", "high"}], "Fixed")
+      end
     end
 
     private def add_selected_node_section(panel : Entity, doc : D::MaterialGraphDocument | D::MaterialFunctionDocument) : Nil

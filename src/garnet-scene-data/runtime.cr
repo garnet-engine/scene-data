@@ -364,6 +364,13 @@ module Garnet::SceneData
       end.to_h
     end
 
+    # Switch baked variants and refresh materials already in use.
+    def material_quality=(quality : String)
+      return if quality == @registry.material_quality
+      @registry.material_quality = quality
+      publish_materials if @prepared
+    end
+
     # Publish inherited materials to the world's mesh and canvas libraries.
     def publish_materials : Nil
       if catalog = @catalog

@@ -675,6 +675,14 @@ describe "Materials & Shaders Workbench Mode" do
         document.nodes[quality].branch_port.should eq("low")
         click.call("materials-branch:#{quality}:high")
         document.nodes[quality].branch_port.should eq("high")
+        click.call("materials-quality-mode:both")
+        click.call("materials-quality-preview:low")
+        click.call("materials-quality-mobile:high")
+        document.tree["settings"]["mobile_quality"].as_s.should eq("high")
+        document.tree["settings"]["preview_quality"].as_s.should eq("low")
+        mode.history(true)
+        document.tree["settings"]["mobile_quality"].as_s.should eq("low")
+        click.call("materials-quality-mode:fixed")
 
         mode.palette_query = "swizzle"
         click.call("materials-add-node:swizzle")
@@ -1390,6 +1398,41 @@ end
 
 {% if flag?(:material_native) %}
   describe "Materials native workflow" do
+    it "bakes both quality programs and catches stale inactive branches" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        graph = Garnet::SceneData::MaterialGraphDocument.blank("unlit")
+        graph.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","id":"q","type":"quality_branch","inputs":{"high":[1,0,0,1],"low":[0,0,1,1]}},
+           {"op":"connect","from":["q","out"],"to":["out","color"]},
+           {"op":"set_domain","quality_mode":"both","preview_quality":"low"}]
+          JSON
+        source = File.join(root, "assets", "materials", "moss.matgraph.json")
+        File.write(source, graph.to_json)
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          editor.frame(1280_f32, 840_f32)
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          mode.open_asset("matgraph.moss")
+          mode.bake_current.should eq("program.matgraph.moss")
+          MaterialsWorkbenchFixture.wait_import(editor, session)
+          baked = JSON.parse(File.read(source + ".matprog.json"))
+          baked["version"].as_i.should eq(3)
+          baked["high"]["glsl"].should_not eq(baked["low"]["glsl"])
+          project.validate_material_bakes(session.database)
+          graph.apply_json([JSON.parse(%({"op":"set_input","node":"q","port":"high","value":[0,1,0,1]}))])
+          File.write(source, graph.to_json)
+          expect_raises(Garnet::SceneData::Error, /out of date/) { project.validate_material_bakes(session.database) }
+        ensure
+          editor.close
+        end
+      end
+    end
+
     it "assigns a canvas instance to a sprite and a subtree as independent undo steps" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         graph = Garnet::SceneData::MaterialGraphDocument.blank("sprite")

@@ -460,17 +460,29 @@ The graph operations are `add_layer` with a unique `id` and optional `title`,
 #### Build settings and diagnostics
 
 Select a **Static Switch** and choose **Off** or **On** to bake its False or
-True input. A **Quality Branch** offers **Low** and **High**. Connect either
-input or enter its four channel values directly. The node thumbnail, generated
-shader and packaged player use the same saved choice. Each node selects its
-own input. A build bakes one configuration, so changing it requires a rebuild.
-These choices do not change automatically with the player's device.
+True input. A **Quality Branch** offers **Low** and **High** inputs. Connect
+either input or enter its four channel values directly. In the graph inspector,
+**Shader quality** controls how these branches are baked.
+
+| Bake | What ships |
+| --- | --- |
+| Fixed | One program using each branch's saved choice. Existing graphs use this mode. |
+| Low or High | One program using that tier across the graph and its functions. |
+| Both | Two programs sharing the same instance settings. Identical programs collapse to one. |
+
+With **Both**, use **Preview** to compare the two shaders and **Mobile default**
+to choose the default for iOS and Android. The inspector estimates arithmetic
+work and texture samples for each tier. Measure actual GPU time on the
+target hardware. Changing the preview alone leaves the bake current.
+Bake again after editing either tier or changing the mobile default on a
+two-program bake.
 
 The compiler checks both sides for graph errors. Work used only by the
 inactive side drops out of the shader, sample estimates and inline texture
 bindings. Shared nodes and exposed instance parameters remain available.
 **Graph Settings** shows the number of possible static switch combinations
-and the **Budget** when switches are present. Enter a positive limit and
+and the **Budget**. Two distinct tiers double this count once, regardless
+of how many Quality Branch nodes they control. Enter a positive limit and
 press Enter. An over-budget graph needs fewer switches or a higher limit
 before it can build.
 
@@ -903,6 +915,15 @@ for the expanded source. Create an instance and assign it to a mesh or, for
 a canvas bake, to a sprite or subtree. The game loads the program without
 invoking Slang.
 
+For a two-tier bake, desktop players use High. iOS and Android players use
+each graph's **Mobile default**, initially Low. Set
+`scene_manager.material_quality = "low"` or `"high"` before loading a scene
+or in response to a player's graphics settings. Use `"mobile"` to restore
+per-graph mobile choices or `"desktop"` for the desktop policy. Switching
+refreshes the scene's mesh and canvas libraries without compiling shaders.
+Reacquire any material values cached outside those libraries. Single-program
+bakes are unaffected. The engine does not change tiers based on frame rate.
+
 Click an exposed parameter to frame its node. Editing that input changes
 the default for instances that inherit it. Local overrides stay in place.
 The status below the graph or shader compares the current edit with the
@@ -969,9 +990,10 @@ Run from this shard with the workspace compiler and the Metal, OpenGL and
 GLFW and graphics-testing shards on the Crystal search path. The test compiles and reloads a
 program for each built-in graph domain, draws four instances on both backends
 and checks the center pixel against the expected color. It also checks
-height-blended layers and instance masks before and after packaging, and
-renders a sprite, a post-processing effect chain and an animated sprite
-with an auxiliary texture. For live and baked vertex graphs, the test checks a
+height-blended layers and instance masks before and after packaging,
+compares desktop, mobile and manually selected quality tiers, and renders
+a sprite, a post-processing effect chain and an animated sprite with an
+auxiliary texture. For live and baked vertex graphs, the test checks a
 displaced plane in the albedo, mask, depth, shadow and velocity passes and
 measures its motion during a camera zoom. It also checks a time-driven
 offset with a fixed camera, including a paused clock. Terrain and decal
