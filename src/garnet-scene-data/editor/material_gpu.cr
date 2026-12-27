@@ -98,6 +98,7 @@ module Garnet::Editor
 
     private def gpu_unavailable : String?
       return "GPU timestamps unavailable" unless context.workspace.gpu_timings
+      return "Show the preview to measure" unless @docks.try(&.active?(@stage == @picture ? :preview : :workbench))
       return "Choose a 3D mesh" if canvas_preview?
       return "Return to the material output" if @preview_output
       return "Choose Lit to measure the material" unless @preview_debug_view == :lit

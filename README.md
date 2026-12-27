@@ -391,11 +391,35 @@ mesh of the selected scene node. Switch shapes to return to a primitive.
 a material onto the scene or hierarchy does the same. Undo restores any
 previous per-draw assignments.
 
+Drag the dividers between **Library**, **Workbench**, **Preview** and
+**Inspector** to resize them. Drag a tab to another panel's edge to dock
+it alongside, or onto its tab bar to share the space. On smaller screens,
+**Stack Material Panels as Tabs** gives the active panel the whole area.
+**Restore Previous Materials Layout** switches back after stacking or
+resetting. **Reset Materials Layout** restores the default arrangement.
+Workshop saves the panel layout per project. Changing it leaves the open
+graph and document undo history intact. In a material function, **Preview**
+shows a software sample of the selected node, or the first output if no
+node is selected.
+
 Use **Create Instance** to make a variant. **Preview base** shows the
 immediate parent, including unsaved edits, with the same camera and lighting.
 The inspector still edits the instance. **Show instance** returns to its
 preview. **Overrides only** shows the properties authored on the instance
 alongside the values they would inherit. The count excludes the base link.
+
+**Side by side** places the live base on the left and the instance on the
+right. Drag either mesh to orbit both. They share the mesh, zoom, lighting
+and playback time. Canvas materials use the same test image or selected
+sprite on both sides. During comparison, the inspector edits the instance
+and GPU timing measures only its stage. **Single view** closes the comparison.
+
+The command palette and MCP expose `materials.stack_panels`,
+`materials.previous_layout`, `materials.reset_layout`,
+`materials.show_library`, `materials.show_workbench`,
+`materials.show_preview`, `materials.show_inspector` and
+`materials.compare_side_by_side`. The `comparison` field of
+`get_mode_context` is `current`, `base` or `side_by_side`.
 
 Use **Reset** on a property to inherit it again. **Reset overrides** clears
 all local property edits and keeps the parent. **Make independent** removes

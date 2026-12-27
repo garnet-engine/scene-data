@@ -3,6 +3,24 @@ module Garnet::Editor
     private alias V3 = Garnet::Math::Vec3
     private alias M4 = Garnet::Math::Mat4
     @stage : Entity?
+    @base_stage : Entity?
+    @base_material : G::Material3D?
+    @side_by_side = false
+
+    private def comparison_mode
+      return "side_by_side" if @side_by_side
+      @compare_base ? "base" : "current"
+    end
+
+    private def toggle_comparison
+      return unless @instance_base
+      @compare_base = false
+      @side_by_side = !@side_by_side
+      @docks.try(&.select(:workbench))
+      @gpu_size = nil
+      invalidate
+    end
+
     @zoom = 1_f32
 
     @canvas_schema : String?
@@ -64,8 +82,8 @@ module Garnet::Editor
       end
     end
 
-    private def paint_canvas_preview(session, values)
-      picture = @picture || return
+    private def paint_canvas_preview(session, values, picture = @picture)
+      return unless picture
       schema = @canvas_schema || return
       region = @canvas_region || canvas_chart
       draw = D::MaterialAssets.canvas_draw(session.registry, schema, values, G::Drawing::QUAD, region, time: @preview_time)
@@ -93,13 +111,39 @@ module Garnet::Editor
     end
 
     private def build_stage(center : Entity) : Nil
+      @base_stage = nil
       tools = make_row(wrap: true)
       if @compare_base && (parent = @last_chain[1]?)
         tools << make_label("Previewing base · #{parent}", size: 13_f32, test_id: "materials-comparing")
       else
-        tools << make_label("Live preview", size: 13_f32)
+        tools << make_label(@side_by_side ? "Compare" : "Live preview", size: 13_f32)
       end
       tools << AnimationInspector.spacer
+      camera_controls(tools) unless canvas_preview?
+      center << tools
+      if @side_by_side
+        pair = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, grow: 1_f32,
+          gap: 6_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32)))
+        @base_stage = comparison_column(pair, "Base", "materials-base-stage")
+        @stage = comparison_column(pair, "Instance", "materials-stage")
+        center << pair
+      else
+        center << (panel = stage_panel("materials-stage", "Material"))
+        @stage = panel
+      end
+    end
+
+    private def comparison_column(pair, title, id)
+      column = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32,
+        basis: 0_f32, min_height: 0_f32, min_width: 0_f32), clip: true))
+      column << make_label(title, size: 11_f32, muted: true)
+      panel = stage_panel(id, title)
+      column << panel
+      pair << column
+      panel
+    end
+
+    private def camera_controls(tools)
       tools << make_button("Selection", test_id: "materials-use-selection") { use_selection }
       tools << make_button("−", test_id: "materials-zoom-out") { @zoom = (@zoom * 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }
       tools << make_button("+", test_id: "materials-zoom-in") { @zoom = (@zoom / 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }
@@ -109,13 +153,17 @@ module Garnet::Editor
         @preview_yaw = 0.6_f32
         orbit(0_f32, 0_f32)
       end
-      center << tools
+    end
+
+    private def stage_panel(id, title)
       panel = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32), clip: true))
-      panel << U::Semantics.new(:image, "Material on a mesh. Drag to orbit", test_id: "materials-stage")
-      panel << U::Interactive.new
-      wire_orbit_drag(panel)
-      center << panel
-      @stage = panel
+      label = canvas_preview? ? "#{title} canvas" : "#{title} on a mesh. Drag to orbit"
+      panel << U::Semantics.new(:image, label, test_id: id)
+      unless canvas_preview?
+        panel << U::Interactive.new
+        wire_orbit_drag(panel)
+      end
+      panel
     end
 
     private def use_selection : Nil
@@ -132,8 +180,16 @@ module Garnet::Editor
     end
 
     private def update_stage : Nil
+      return if canvas_preview?
       stage = @stage || return
       material = @material || return
+      paint_mesh_stage(stage, material, true)
+      if @side_by_side && (parent = @base_stage) && (base = @base_material)
+        paint_mesh_stage(parent, base, false)
+      end
+    end
+
+    private def paint_mesh_stage(stage, material, primary)
       mesh = @custom_preview_mesh || @plugin_shapes[@preview_shape]?.try(&.mesh) || D::MaterialAssets.preview_mesh(@preview_shape)
       center = mesh.bounds.center
       radius = (mesh.bounds.maximum - center).length.clamp(0.001_f32, 1e6_f32)
@@ -160,8 +216,10 @@ module Garnet::Editor
         end
         frame = G::Frame3D.new(draws, projection*view, target,
           Garnet::Color.srgb(0.105_f32, 0.122_f32, 0.15_f32), environment: rig, eye: eye, debug_view: debug)
-        @gpu_size = {target.width, target.height}
-        frame.profile_label = @gpu_capture.try(&.label)
+        if primary
+          @gpu_size = {target.width, target.height}
+          frame.profile_label = @gpu_capture.try(&.label)
+        end
         canvas.draw_view(frame, Garnet::Math::Rect.new(0_f32, 0_f32, width, height))
       end
     end
