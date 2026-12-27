@@ -145,7 +145,7 @@ module Garnet::Editor
 
     private def camera_controls(tools)
       tools << make_button("Selection", test_id: "materials-use-selection") { use_selection }
-      tools << make_button("−", test_id: "materials-zoom-out") { @zoom = (@zoom * 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }
+      tools << make_button("-", test_id: "materials-zoom-out") { @zoom = (@zoom * 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }
       tools << make_button("+", test_id: "materials-zoom-in") { @zoom = (@zoom / 0.85_f32).clamp(0.25_f32, 2_f32); update_stage }
       tools << make_button("Reset camera", test_id: "materials-camera-reset") do
         @zoom = 1_f32

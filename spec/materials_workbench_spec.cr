@@ -1107,6 +1107,85 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "fits compact thumbnails into stock functions without overlapping nodes" do
+    Garnet::SceneData::MaterialFunctionDocument::STOCK_TEMPLATES.each do |name|
+      doc = Garnet::SceneData::MaterialFunctionDocument.stock(name)
+      canvas = Garnet::UIGraph::GraphEditor.new(doc.to_ui_graph, MaterialsWorkbenchFixture.font)
+      canvas.node_preview = ->(_node : Garnet::UIGraph::Node) { nil.as(Garnet::Graphics::Drawing?) }
+      canvas.preview_height = Garnet::Editor::MaterialsMode::NODE_PREVIEW_H
+      canvas.boxes.values.each_combination(2) do |pair|
+        first, second = pair
+        first.rect.intersects?(second.rect).should be_false, "#{name} has overlapping thumbnails"
+      end
+    end
+  end
+
+  it "fits compact previews, graph bounds and RGBA controls while preserving manual navigation" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        frame = -> { editor.frame(960_f32, 630_f32) }
+        frame.call
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("mat.wood_dark")
+        3.times { frame.call }
+        view = frame.call
+        item = ->(id : String) { view.accessibility.find! { |entry| entry.test_id == id }.entity }
+        rect = ->(id : String) { item.call(id)[Garnet::UI::Box].rect }
+        preview = rect.call("materials-preview")
+        preview.height.should be >= 90
+        panel = rect.call("materials-preview-panel")
+        (preview.y + preview.height).should be <= (panel.y + panel.height)
+        controls = rect.call("materials-value:tint")
+        alpha = rect.call("materials-channel:tint:3")
+        (alpha.x + alpha.width).should be <= (controls.x + controls.width + 1)
+        router.present(view)
+        router.activate(item.call("materials-lighting-menu")).should be_true
+        menu = frame.call
+        router.present(menu)
+        sun = menu.find(role: :menu_item, label: "Sun").first
+        router.activate(sun).should be_true
+        frame.call
+        mode.preview_lighting.should eq(:outdoor_sun)
+
+        mode.open_asset("matgraph.moss")
+        3.times { frame.call }
+        canvas = mode.graph_editor || fail "Expected a graph"
+        bounds = canvas.content_bounds || fail "Expected node bounds"
+        x, y = canvas.to_screen(bounds.x, bounds.y)
+        x.should be >= 0
+        y.should be >= 0
+        (x + bounds.width * canvas.zoom).should be <= canvas.viewport_width
+        (y + bounds.height * canvas.zoom).should be <= canvas.viewport_height
+        compact_zoom = canvas.zoom
+        3.times { editor.frame(1420_f32, 980_f32) }
+        canvas.zoom.should be > compact_zoom
+        canvas.set_view(35.0, -22.0, 0.7)
+        3.times { frame.call }
+        {canvas.origin_x, canvas.origin_y, canvas.zoom}.should eq({35.0, -22.0, 0.7})
+        canvas.minimap?.should be_true
+        editor.run_command("materials.frame_all")
+        frame.call
+        canvas.zoom.should be_close(compact_zoom, 0.001)
+        canvas.minimap?.should be_false
+        mode.open_asset("mat.wood_dark")
+        frame.call
+        mode.open_asset("matgraph.moss")
+        3.times { editor.frame(1420_f32, 980_f32) }
+        (mode.graph_editor || fail "Expected restored graph").zoom.should be > compact_zoom
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "resizes and restores the material workspace without rebuilding the graph or leaking panels" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

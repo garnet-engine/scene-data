@@ -104,15 +104,43 @@ module Garnet::Editor
 
   class MaterialsMode
     private record GraphView, x : Float64, y : Float64, zoom : Float64, nodes : Array(String), edges : Array(UIGraph::Edge),
-      groups : Array(String), comments : Array(String) do
-      def self.capture(editor : UIGraph::GraphEditor) : self
-        new(editor.origin_x, editor.origin_y, editor.zoom, editor.selection.nodes.to_a, editor.selection.edges.to_a, editor.selection.groups.to_a, editor.selection.comments.to_a)
+      groups : Array(String), comments : Array(String), overview : Bool do
+      def self.capture(editor : UIGraph::GraphEditor, overview = false) : self
+        new(editor.origin_x, editor.origin_y, editor.zoom, editor.selection.nodes.to_a, editor.selection.edges.to_a, editor.selection.groups.to_a, editor.selection.comments.to_a, overview)
       end
 
       def restore(editor : UIGraph::GraphEditor) : Nil
         editor.set_view(x, y, zoom)
         editor.select_items(nodes, groups, comments, edges)
       end
+    end
+
+    # Follow the measured canvas while the user is still looking at the
+    # initial overview. A pan, zoom or jump to a node takes ownership of it.
+    @overview_revision : UInt64?
+    @overview_size : Tuple(Float64, Float64)?
+
+    private def fit_graph_viewport
+      editor = @graph_editor || return
+      revision = @overview_revision || return
+      if editor.view_revision != revision
+        @overview_revision = nil
+        editor.minimap = true
+        return
+      end
+      return unless @docks.try(&.active?(:workbench)) && editor.entity[U::Box]?
+      size = {editor.viewport_width, editor.viewport_height}
+      return if size == @overview_size || size.min < 64
+      frame_material_graph
+    end
+
+    private def frame_material_graph
+      editor = @graph_editor || return
+      editor.frame_all(24.0)
+      # The zoom floor can leave a large graph extending beyond the canvas.
+      editor.minimap = editor.zoom <= UIGraph::GraphEditor::MIN_ZOOM
+      @overview_size = {editor.viewport_width, editor.viewport_height}
+      @overview_revision = editor.view_revision
     end
 
     @graph_views = {} of String => GraphView
@@ -140,7 +168,7 @@ module Garnet::Editor
 
     private def remember_graph : Nil
       if (ref = @open_reference) && (editor = @graph_editor)
-        @graph_views[ref] = GraphView.capture(editor)
+        @graph_views[ref] = GraphView.capture(editor, @overview_revision == editor.view_revision)
       end
     end
 
@@ -149,9 +177,10 @@ module Garnet::Editor
       @graph_editor = editor
       @graph_snapshot = {doc.object_id, doc.revision, @preview_function_stamp}
       @graph_selection_rev = 0_u64
-      if ref = @open_reference
-        @graph_views[ref]?.try(&.restore(editor))
-      end
+      saved = @open_reference.try { |ref| @graph_views[ref]? }
+      saved.try(&.restore(editor))
+      @overview_size = nil
+      @overview_revision = saved && !saved.overview ? nil : editor.view_revision
       editor.on_activate = ->(id : String) { activate_graph_node(id) }
       sync_graph_selection
     end
@@ -304,7 +333,7 @@ module Garnet::Editor
         end
         apply_graph_ops(ops, "Arrange material nodes")
       end
-      editor.frame_all
+      frame_material_graph
     rescue error : UIGraph::Error
       context.report(error)
     end
@@ -370,7 +399,7 @@ module Garnet::Editor
       if @callers.last?
         row << make_small_button("Back to caller", test_id: "materials-back") { return_to_caller }
       end
-      row << make_small_button("Frame all", test_id: "materials-frame-all") { @graph_editor.try(&.frame_all) }
+      row << make_small_button("Frame all", test_id: "materials-frame-all") { frame_material_graph }
       row << make_small_button("Arrange", test_id: "materials-arrange") { arrange_graph }
       row << make_small_button("Group", test_id: "materials-group") { group_nodes }
       row << make_small_button("+ Note", test_id: "materials-note") { add_note }

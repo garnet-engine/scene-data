@@ -398,9 +398,12 @@ it alongside, or onto its tab bar to share the space. On smaller screens,
 **Restore Previous Materials Layout** switches back after stacking or
 resetting. **Reset Materials Layout** restores the default arrangement.
 Workshop saves the panel layout per project. Changing it leaves the open
-graph and document undo history intact. In a material function, **Preview**
-shows a software sample of the selected node, or the first output if no
-node is selected.
+graph and document undo history intact.
+
+In a small **Preview** panel, the mesh shape, lighting and debug view
+controls become three dropdowns. Expand the panel to see the full button
+rows again. In a material function, **Preview** shows a software sample
+of the selected node, or the first output if no node is selected.
 
 Use **Create Instance** to make a variant. **Preview base** shows the
 immediate parent, including unsaved edits, with the same camera and lighting.
@@ -615,6 +618,11 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   channels of one linear image and use the channel outputs.
 
 ### Navigating material graphs and functions
+
+Graphs and functions open framed to the workbench. Resize the panel and
+the overview follows it. Pan, zoom or jump to a node to keep that view
+across resizes. **Frame all** resumes automatic framing. Very large graphs
+keep a minimap when they reach the zoom limit.
 
 **Find** searches the open canvas by title, node ID, type, function reference
 or exposed parameter name, label, group and saved key. It also finds graph

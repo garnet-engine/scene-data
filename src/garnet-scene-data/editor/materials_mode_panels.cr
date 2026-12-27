@@ -98,6 +98,7 @@ module Garnet::Editor
       key = {@preview_shape, @preview_lighting, @preview_debug_view, @plugin_shapes.keys.sort!, @canvas_schema, canvas_preview?}
       return if key == @preview_panel_key
       @preview_panel_key = key
+      clear_preview_menus
       clear_children(panel)
       @rendered = nil
       @play_slot = nil
@@ -111,12 +112,19 @@ module Garnet::Editor
         return
       end
 
+      build_surface_preview(panel)
+    end
+
+    private def build_surface_preview(panel)
       flat = @output_preview.try(&.image)
-      add_shape_controls(panel) unless flat
+      compact_mesh = @compact_preview && !@preview_output && !canvas_preview?
+      add_shape_controls(panel) unless flat || compact_mesh
       if target = @preview_output
         add_output_controls(panel, target)
       elsif canvas_preview?
         add_canvas_controls(panel)
+      elsif compact_mesh
+        add_preview_menus(panel)
       else
         add_mesh_controls(panel)
       end
@@ -138,29 +146,75 @@ module Garnet::Editor
       preview_style = U::Style.new(layout: L::Style.new(grow: 1_f32, min_width: 0_f32, min_height: 0_f32, basis: 0_f32))
       picture = U::Widgets.picture(nil, preview_style)
       picture << U::Semantics.new(:image, label, test_id: id)
-      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 92_f32, min_width: 0_f32, padding: 6_f32)))
+      holder = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 48_f32, min_width: 0_f32, padding: @compact_preview ? 4_f32 : 6_f32)))
       holder << U::BoxStyle.new(fill: CARD_BG, radius: 5_f32)
       holder << picture
       panel << holder
       picture
     end
 
+    @preview_menus = [] of Entity
+    @compact_preview = false
+
+    private def sync_preview_layout
+      box = @preview_panel.try(&.[U::Box]?) || return
+      return unless @docks.try(&.active?(:preview)) && box.rect.height > 0
+      compact = box.rect.height < 188 || box.rect.width < 260
+      return if @compact_preview == compact
+      @compact_preview = compact
+      @preview_panel_key = nil
+      invalidate
+    end
+
+    private def clear_preview_menus
+      @preview_menus.each { |menu| menu.kill! unless menu.dead? }
+      @preview_menus.clear
+    end
+
+    private LIGHTING_OPTIONS = {:studio => "Studio", :outdoor_sun => "Sun", :dusk => "Dusk", :unlit => "Unlit"}
+    private DEBUG_OPTIONS    = {:lit => "Lit", :albedo => "Albedo", :normals => "Norm", :roughness => "Rough",
+                                :metallic => "Metal", :uvs => "UVs", :complexity => "ALU"}
+
+    private def shape_options
+      shapes = {} of Symbol => String
+      shapes[:canvas] = "Canvas" if @canvas_schema
+      shapes.merge!({:sphere => "Sphere", :cube => "Cube", :plane => "Plane", :quad => "Quad", :cylinder => "Cyl"})
+      @plugin_shapes.each_value { |entry| shapes[entry.id] = entry.label }
+      shapes
+    end
+
+    private def choose_shape(shape)
+      if shape == :canvas
+        @canvas_preview = true
+        invalidate
+      else
+        self.preview_shape = shape
+      end
+    end
+
+    private def add_preview_menus(panel)
+      row = make_row(wrap: true)
+      row << preview_menu("shape", shape_options, @preview_shape) { |shape| choose_shape(shape) }
+      row << preview_menu("lighting", LIGHTING_OPTIONS, @preview_lighting) { |rig| self.preview_lighting = rig }
+      row << preview_menu("debug", DEBUG_OPTIONS, @preview_debug_view) { |mode| self.preview_debug_view = mode }
+      panel << row
+    end
+
+    private def preview_menu(name, options, selected, &choose : Symbol ->)
+      label = options[selected]? || "Selection"
+      actions = options.map do |key, title|
+        U::MenuAction.new(U::Label.new(title, context.font, 12_f32, FOREGROUND),
+          -> { context.workspace.command { choose.call(key) }; nil })
+      end
+      context.workspace.toolbar_menu(label, "Preview #{name}: #{label}", "materials-#{name}-menu", actions, menus: @preview_menus)
+    end
+
     private def add_shape_controls(panel)
       shapes_row = make_row(wrap: true)
-      if @canvas_schema
-        shapes_row << make_small_button("Canvas", marked: canvas_preview?, test_id: "materials-shape:canvas") do
-          @canvas_preview = true
-          invalidate
-        end
-      end
-      {:sphere => "Sphere", :cube => "Cube", :plane => "Plane", :quad => "Quad", :cylinder => "Cyl"}.each do |sym, label|
-        shapes_row << make_small_button(label, marked: !canvas_preview? && @preview_shape == sym, test_id: "materials-shape:#{sym}") do
-          self.preview_shape = sym
-        end
-      end
-      @plugin_shapes.each_value do |entry|
-        shapes_row << make_small_button(entry.label, marked: !canvas_preview? && @preview_shape == entry.id, test_id: "materials-shape:#{entry.id}") do
-          self.preview_shape = entry.id
+      shape_options.each do |sym, label|
+        selected = canvas_preview? ? sym == :canvas : @preview_shape == sym
+        shapes_row << make_small_button(label, marked: selected, test_id: "materials-shape:#{sym}") do
+          choose_shape(sym)
         end
       end
       panel << shapes_row
@@ -168,7 +222,7 @@ module Garnet::Editor
 
     private def add_mesh_controls(panel)
       rig_row = make_row(wrap: true)
-      {:studio => "Studio", :outdoor_sun => "Sun", :dusk => "Dusk", :unlit => "Unlit"}.each do |rig, label|
+      LIGHTING_OPTIONS.each do |rig, label|
         rig_row << make_small_button(label, marked: @preview_lighting == rig, test_id: "materials-lighting:#{rig}") do
           self.preview_lighting = rig
         end
@@ -176,8 +230,7 @@ module Garnet::Editor
       panel << rig_row
 
       dbg_row = make_row(wrap: true)
-      {:lit => "Lit", :albedo => "Albedo", :normals => "Norm", :roughness => "Rough",
-       :metallic => "Metal", :uvs => "UVs", :complexity => "ALU"}.each do |mode, label|
+      DEBUG_OPTIONS.each do |mode, label|
         dbg_row << make_small_button(label, marked: @preview_debug_view == mode, test_id: "materials-debug:#{mode}") do
           self.preview_debug_view = mode
         end
@@ -1489,8 +1542,8 @@ module Garnet::Editor
       values.each_with_index do |value, index|
         channel = %w[R G B A][index]
         row << make_label(channel, size: 11_f32, muted: true)
-        row << AnimationInspector.input_field(context.font, value.round(4).to_s, width: 50_f32,
-          placeholder: channel, test_id: "materials-channel:#{key}:#{index}") do |text|
+        _, input = AnimationInspector.text_input(context.font, value.round(4).to_s, grow: 1_f32,
+          name: channel, test_id: "materials-channel:#{key}:#{index}") do |text|
           context.workspace.command do
             number = text.to_f64
             raise ArgumentError.new("Use a channel between 0 and 1") unless number.finite? && number.in?(0.0..1.0)
@@ -1499,6 +1552,7 @@ module Garnet::Editor
             commit.call(changed)
           end
         end
+        row << input
       end
       row
     end

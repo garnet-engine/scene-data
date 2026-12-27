@@ -1676,7 +1676,9 @@ class Garnet::Editor::Workspace
     U::MenuAction.new(U::Label.new(title, @font, 13_f32), -> { command { action.call }; nil })
   end
 
-  private def toolbar_menu(caption : String, name : String, id : String, actions : Array(U::MenuAction), *, menus = @toolbar_menus) : Entity
+  # Modes creating transient toolbars should supply their own menu list and
+  # dispose those popups when replacing the anchors.
+  def toolbar_menu(caption : String, name : String, id : String, actions : Array(U::MenuAction), *, menus = @toolbar_menus) : Entity
     anchor = button(caption) { }
     button_icon(anchor, caption, DISCLOSURE_DOWN, trailing: true)
     anchor << U::Semantics.new(:combo_box, name, test_id: id)
