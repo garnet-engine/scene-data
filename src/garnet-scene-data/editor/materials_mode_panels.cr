@@ -279,19 +279,24 @@ module Garnet::Editor
         build_batch(inspector, session, schema, batch)
         return
       end
-      fixed = resolved.reject do |key, _|
-        field = schema.field?(key)
-        field && (field.kind.boolean? || (field.kind.number? && field.minimum && field.maximum))
-      end
-      # Preserve slider capture on the first drag of an inherited property.
-      filtered = @overrides_only ? origins : nil
-      ikey = {file.reference, schema_id, {schema.object_id, fixed, filtered, @last_chain}.hash}
+      ikey = inspector_key(file, schema_id, schema, resolved, origins)
       unless ikey == @inspected
         @inspected = ikey
         @gestures.clear
         clear_children(inspector)
         build_material_inspector(inspector, session, file.reference, schema)
       end
+    end
+
+    private def inspector_key(file, schema_id, schema, resolved, origins)
+      fixed = resolved.reject do |key, _|
+        next false if D::MaterialLayers.control?(key)
+        field = schema.field?(key)
+        field && (field.kind.boolean? || (field.kind.number? && field.minimum && field.maximum))
+      end
+      # Preserve slider capture on the first drag of an inherited property.
+      filtered = @overrides_only ? origins : origins.select { |key, _| D::MaterialLayers.control?(key) }
+      {file.reference, schema_id, {schema.object_id, fixed, filtered, @last_chain}.hash}
     end
 
     private def build_material_center(center : Entity) : Nil
@@ -624,6 +629,7 @@ module Garnet::Editor
           visible = visible.select { |field| field.key != "base" && origin(field.key) == "override" }
           gui.label("All properties inherited", color: MUTED) if visible.empty?
         end
+        visible = instance_layer_controls(gui, visible, schema)
         groups = visible.group_by(&.group)
         common = groups.delete(nil)
         groups.each do |group, fields|
@@ -637,6 +643,77 @@ module Garnet::Editor
           common.each { |field| material_property(gui, session, reference, field, resolution) }
         end
       end
+    end
+
+    private def ordered_layers(schema, values)
+      layers = schema.fields.select do |field|
+        field.key.starts_with?(D::MaterialLayers::ORDER) && field.kind.number? &&
+          schema.field?(D::MaterialLayers.enabled_key(field.key)).try(&.kind.boolean?)
+      end
+      # Match the shader's float precision and its stable tie break.
+      layers.sort_by do |field|
+        {D::MaterialGraphNodes.extract_float(values[field.key]? || field.default).to_f32, D::MaterialGraphNodes.extract_float(field.default)}
+      end.reverse!
+    end
+
+    private def instance_layer_controls(gui, visible, schema)
+      layers = ordered_layers(schema, @last_resolved)
+      return visible if layers.empty?
+      keys = layers.flat_map { |field| [field.key, D::MaterialLayers.enabled_key(field.key)] }
+      return visible unless visible.any? { |field| keys.includes?(field.key) }
+      gui.row(gap: 5, wrap: true, shrink: 0) do
+        gui.label("Surface layers", size: 13, shrink: 0)
+        if layers.any? { |field| origin(field.key) == "override" }
+          make_small_button(gui, "Reset order", test_id: "materials-reset-order") { edit_instance_order(layers) }
+        end
+      end
+      layers.each_with_index { |field, index| instance_layer_row(gui, layers, field, index) }
+      visible.reject { |field| keys.includes?(field.key) }
+    end
+
+    private def instance_layer_row(gui, layers, field, index)
+      key = D::MaterialLayers.enabled_key(field.key)
+      enabled = @last_resolved[key]?.try(&.as_bool?) != false
+      id = field.key.lchop(D::MaterialLayers::ORDER)
+      gui.column(gap: 3, shrink: 0, padding: 3) do
+        source = origin(key)
+        suffix = source.starts_with?("inherited:") ? "  ·  inherited" : ""
+        gui.label("#{field.label || id}#{suffix}", shrink: 0)
+        gui.row(gap: 4, wrap: true, shrink: 0) do
+          gui.add(make_small_button(enabled ? "Visible" : "Hidden", marked: enabled,
+            accessible_name: "#{enabled ? "Hide" : "Show"} #{field.label}", test_id: "materials-visible:#{id}") do
+            set_property(key, JSON::Any.new(!enabled))
+          end)
+          instance_move_button(gui, layers, index, -1, id) if index > 0
+          instance_move_button(gui, layers, index, 1, id) if index + 1 < layers.size
+          if origin(key) == "override"
+            make_small_button(gui, "Reset visibility", test_id: "materials-reset:#{key}") { reset_override(key) }
+          end
+        end
+      end
+    end
+
+    private def instance_move_button(gui, layers, index, delta, id)
+      direction = delta < 0 ? "Up" : "Down"
+      gui.add(make_small_button(direction, accessible_name: "Move #{layers[index].label} #{direction.downcase}",
+        test_id: "materials-instance-#{direction.downcase}:#{id}") do
+        edit_instance_order(layers, index, delta)
+      end)
+    end
+
+    # Store the permutation together, so undo and parent edits can't leave
+    # a partially swapped stack. Reset only removes ranks, never visibility.
+    private def edit_instance_order(layers, index = nil, delta = 0)
+      file = current_data_file || return
+      values = file.document.values.dup
+      if index
+        layers.dup.swap(index, index + delta).each_with_index do |field, position|
+          values[field.key] = JSON::Any.new((layers.size - 1 - position).to_f64)
+        end
+      else
+        layers.each { |field| values.delete(field.key) }
+      end
+      edit_data(D::DataOperation.set_row(nil, values), index ? "Reorder surface layers" : "Reset surface order")
     end
 
     private def instance_controls(gui, reference, resolution)
@@ -1576,15 +1653,19 @@ module Garnet::Editor
       header = make_row(wrap: true)
       header << make_label("Surface layers", size: 13_f32)
       header << make_small_button("+ Add layer", test_id: "materials-layer-add") do
-        index = 1
-        while doc.nodes.has_key?("layer#{index}")
-          index += 1
-        end
+        index = doc.next_layer_number
         id = "layer#{index}"
         apply_graph_ops([JSON.parse({op: "add_layer", id: id, title: "Layer #{index}"}.to_json)], "Add surface layer")
         @graph_editor.try { |editor| reveal_new_node(editor, id) }
       end
       panel << header
+      if !layers.empty? || doc.settings.instance_layers?
+        enabled = doc.settings.instance_layers?
+        panel << make_small_button("Instance editing: #{enabled ? "On" : "Off"}", marked: enabled, test_id: "materials-layer-instances") do
+          apply_graph_ops([JSON.parse({op: "set_domain", instance_layers: !enabled}.to_json)], "Change instance layer editing")
+        end
+        panel << make_label("Order and visibility add shader work.", muted: true) if enabled
+      end
       layers.each_with_index do |node, index|
         row = make_row(wrap: true)
         row << make_small_button(node.title || node.id, marked: @selected_node_id == node.id,

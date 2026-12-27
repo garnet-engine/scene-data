@@ -1814,6 +1814,78 @@ describe "Layered PBR surfaces" do
 end
 
 describe "Surface layer stack" do
+  it "opts into stable layer controls without changing the graph wiring or variant count" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_layer","id":"moss","title":"Soft moss"},{"op":"add_layer","id":"snow"}]
+      JSON
+    original = SD::MaterialGraphCompiler.compile(graph)
+    original.uniforms.should be_empty
+    edges = graph.edges.dup
+    graph.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
+    result = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(graph.to_json))
+    result.ok?.should be_true
+    result.stats.variant_count.should eq(original.stats.variant_count)
+    result.stats.uniform_bytes.should eq(16)
+    result.schema_fields.map(&.key).should eq(%w[mgLayerOrder_moss mgLayerEnabled_moss mgLayerOrder_snow mgLayerEnabled_snow])
+    result.schema_fields.map(&.default).to_json.should eq("[0.0,true,1.0,true]")
+    result.schema_fields.first.label.should eq("Soft moss")
+    graph.edges.should eq(edges)
+    graph.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":false}))])
+    SD::MaterialGraphCompiler.compile(graph).slang.should eq(original.slang)
+    graph.undo.should be_true
+    graph.settings.instance_layers?.should be_true
+  end
+
+  it "keeps inactive overrides across opt-out, save and re-enable without swallowing unrelated errors" do
+    registry = SD::Registry.new
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json([JSON.parse(%({"op":"add_layer","id":"snow"}))])
+    register = -> { SD::MaterialAssets.register_graph_schema(registry, "peak", SD::MaterialGraphCompiler.compile(graph).schema_fields) }
+    schema = register.call
+    source = {version: 1, schema: schema, value: {mgLayerEnabled_snow: false}}.to_json
+    doc = SD::DataDocument.new(registry, source)
+    sources = {"rock" => doc.to_json}
+    resolver = SD::MaterialAssets::Resolver.new(registry, sources)
+    _, resolved, origins = resolver.resolve_with_origins("rock")
+    resolved.has_key?("mgLayerEnabled_snow").should be_false
+    origins.has_key?("mgLayerEnabled_snow").should be_false
+    expect_raises(SD::Error, "Unknown property") do
+      SD::DataDocument.new(registry, source.sub("mgLayerEnabled_snow", "unknown"))
+    end
+    graph.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
+    register.call
+    resolver.resolve("rock")[1]["mgLayerEnabled_snow"].as_bool.should be_false
+  end
+
+  it "keeps escaped layer ids distinct and rejects conflicting parameter bindings" do
+    SD::MaterialLayers.order_key("ice-cap").should_not eq(SD::MaterialLayers.order_key("ice_2dcap"))
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","instance_layers":true},{"op":"add_layer","id":"moss"},
+       {"op":"expose_parameter","node":"moss","port":"mask","name":"mgLayerOrder_moss","default":0.5}]
+      JSON
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("instance_layer_binding")
+  end
+
+  it "does not reuse a removed layer's dormant overrides for a new layer after reopening" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_layer","id":"layer1"},{"op":"remove_layer","id":"layer1"}]
+      JSON
+    SD::MaterialGraphDocument.new(graph.to_json).next_layer_number.should eq(2)
+    graph.undo.should be_true
+    graph.next_layer_number.should eq(1)
+  end
+
+  it "diagnoses oversized dynamic stacks while allowing the same fixed graph" do
+    graph = SD::MaterialGraphDocument.blank
+    9.times { |i| graph.apply_json([JSON.parse({op: "add_layer", id: "coat#{i}"}.to_json)]) }
+    SD::MaterialGraphCompiler.compile(graph).ok?.should be_true
+    graph.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("instance_layer_limit")
+  end
+
   it "keeps base connections, per-layer instance bindings and displacement through reorder and removal" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

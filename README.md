@@ -469,6 +469,28 @@ operation can be undone. If you split a bundle of surface connections or
 share a blend output with another branch, the stack stops there to protect
 your custom wiring. Edit that part in the graph.
 
+To vary the stack across materials, turn on **Instance editing** in the
+surface graph, save it and rebuild its bake. Open a material based on the
+graph. **Visible** and **Hidden** toggle a layer without changing its mask.
+**Up** and **Down** override the whole order in one undo step. Child
+materials inherit both settings. **Reset order** restores the parent's
+order (or the graph order on a root material). **Reset visibility** restores
+one layer. Both leave the other overrides alone.
+
+Instance editing supports up to eight connected layers. It adds two
+scalars per layer and sorts overlays in the fragment shader without
+adding shader variants. Hidden layers can still sample their inputs.
+Leave it off for fixed stacks. Turning it off or disconnecting a layer
+keeps its overrides in the material file, inactive until that layer ID
+returns. Give a replacement layer a new ID to start with fresh defaults.
+
+For automation, use `set_domain` with `instance_layers` set to true on the
+graph. With a material open, `get_mode_context` lists `instance_layers`
+top first, including the keys and origins of each value. Use those keys
+in `apply_document_operations` on the material. Higher numbers appear
+above lower numbers. Equal ranks follow graph order. The prefixes
+`mgLayerOrder_` and `mgLayerEnabled_` are reserved for these controls.
+
 The graph operations are `add_layer` with a unique `id` and optional `title`,
 `move_layer` with `id` and `direction` (`up` or `down`), and `remove_layer` with
 `id`. Layering uses the same texture slots as other mesh graphs.
