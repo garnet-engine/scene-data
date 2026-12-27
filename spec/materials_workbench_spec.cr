@@ -7,6 +7,7 @@ require "garnet-text-harfbuzz"
 require "harfbuzz/testing"
 require "garnet-ui/testing"
 require "garnet-ui-graph/testing"
+require "../src/garnet-scene-data/standard_3d"
 require "../src/garnet-scene-data/editor/workspace"
 require "../src/garnet-scene-data/editor/headless"
 
@@ -178,6 +179,44 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "applies a compatible material to a selected projector and restores the original on undo" do
+    MaterialsWorkbenchFixture.with_project do |root, _|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      factory = ->(_project : Garnet::Editor::Project) {
+        registry = Garnet::SceneData::Registry.new
+        Garnet::SceneData::Standard3D.register(registry)
+        registry
+      }
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        doc = editor.document
+        doc.apply(Garnet::SceneData::Operation.add_component("box", "garnet.decal3d", {} of String => JSON::Any))
+        editor.frame(1280_f32, 840_f32)
+        editor.select_node("box")
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("mat.wood_dark")
+        view = editor.frame(1280_f32, 840_f32)
+        router = Garnet::UI::Router.new
+        router.present(view)
+        router.activate(view.accessibility.find! { |item| item.test_id == "materials-assign" }.entity).should be_true
+        editor.frame(1280_f32, 840_f32)
+        current = -> { doc.preview["box"][Garnet::Scene::Components::MaterialRef3D].material }
+        current.call.should eq("mat.wood_dark")
+        doc.undo.should be_true
+        current.call.should eq("mat.wood")
+        editor.material_library["mat.wood_dark"] = Garnet::Graphics::Material3D.new(program: Garnet::Graphics::Materials3D::STYLIZED_LIT_PROGRAM)
+        expect_raises(ArgumentError, /Decal/) { editor.assign_material("box", "mat.wood_dark") }
+        current.call.should eq("mat.wood")
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "checks inherited instances without graph sources and reports incompatible prefab additions" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

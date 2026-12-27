@@ -42,14 +42,29 @@ class Garnet::Editor::Workspace
     log("Applied #{entry.reference} to #{node}")
   end
 
+  private def check_projector_material(reference)
+    sync_materials
+    shared = material_library[reference]?
+    # Uncompiled graphs also have no program. Only accept that fallback
+    # for assets authored with the standard PBR schema.
+    if shared && Garnet::Scene::MaterialLibrary3D.projectable?(shared)
+      return if shared.program || asset_session.data(reference).document.schema.id == D::MaterialAssets::STANDARD
+    end
+    raise ArgumentError.new("Choose a standard PBR material or a compiled Decal graph for a projector")
+  end
+
   private def material_target_type(node, reference, post_process)
     entity = document.preview[node]
     unless post_process
+      if entity[Garnet::Scene::Components::Decal3D]?
+        check_projector_material(reference)
+        return D::MaterialAssets::MaterialComponent::ID
+      end
       sprite = entity[G::Components::Sprite]?
       if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
         return D::MaterialAssets::MaterialComponent::ID
       end
-      raise ArgumentError.new("Select a sprite or mesh in the active scene") unless sprite
+      raise ArgumentError.new("Select a sprite, mesh or projected decal in the active scene") unless sprite
     end
     sync_materials
     unless @canvas_library.ids.includes?(reference)
@@ -138,7 +153,7 @@ class Garnet::Editor::Workspace
         if target = viewport.material_target(event.x, event.y)
           event.defer { command { assign_material(target, entries.first.reference) } }
         else
-          log("Drop the material on an unlocked sprite or mesh")
+          log("Drop the material on an unlocked sprite, mesh or projected decal")
         end
         next
       end

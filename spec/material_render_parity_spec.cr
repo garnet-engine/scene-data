@@ -1027,6 +1027,59 @@
       Array(Int32).new(3) { |i| image.pixels[offset + i].to_i }
     end
 
+    def self.check_projector(gl, metal)
+      registry, schema = baked_registry("decal")
+      shared = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+      # 25% graph opacity at 50% projector strength.
+      projected_pixels(gl, metal, shared, [32, 0, 223])
+
+      doc = SD::MaterialGraphDocument.blank("decal")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"uv_coords","id":"coords"},
+         {"op":"connect","from":["coords","uv"],"to":["out","base_color"]},
+         {"op":"expose_parameter","node":"out","port":"opacity","name":"strength","default":0.25}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "projected_uv")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      {live, player}.each do |registry|
+        material = SD::MaterialAssets.build(registry, schema, {"strength" => JSON::Any.new(1.0)})
+        # Pixel (12, 16) on the 16-pixel projector is at UV (4.5, 8.5) / 16.
+        projected_pixels(gl, metal, material, [36, 68, 128])
+      end
+    end
+
+    private def self.projected_pixels(gl, metal, shared, inside)
+      library = Garnet::Scene::MaterialLibrary3D.new
+      library["ink"] = shared
+      ref = Garnet::Scene::Components::MaterialRef3D.new("ink")
+      matrix = Garnet::Math::Mat4
+      box = matrix.identity.translate(0_f32, 0_f32, -2_f32)
+      material = library.apply_decal(ref, G::Materials3D.projected_decal(box, opacity: 0.5))
+      (material.program == shared.program).should be_true
+      blue = G::Material3D.new(Garnet::Color.new(0_f32, 0_f32, 1_f32), unlit: true)
+      receiver = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(1_f32, 2_f32, 1_f32)
+      behind = matrix.identity.translate(0_f32, 1_f32, -3_f32).scale(1_f32, 2_f32, 1_f32)
+      draws = [G::Draw3D.new(G::Mesh3D::PLANE, receiver, material: blue),
+               G::Draw3D.new(G::Mesh3D::PLANE, behind, material: blue),
+               G::Draw3D.new(G::Mesh3D::UNIT_BOX, box, material: material)]
+      {gl, metal}.each do |renderer|
+        frame = G::Frame3D.new(draws, matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32),
+          G::RenderTarget.new(32, 32), environment: G::Environment3D.new(Garnet::Color::WHITE))
+        image = renderer.readback(renderer.render(frame))
+        # Reject the receiver behind the box and the area to its left.
+        {12 => inside, 20 => [0, 0, 255], 4 => [0, 0, 255]}.each do |x, expected|
+          actual = Array(Int32).new(3) { |i| image.pixels[16 * image.row_stride + x * 4 + i].to_i }
+          actual.zip(expected).each do |pixel, value|
+            pixel.should be_close(value, 2), "#{renderer.class} projected decal at #{x} got #{actual} vs #{expected}"
+          end
+        end
+      end
+    end
+
     def self.check(gl, metal, domain)
       registry, schema = baked_registry(domain)
       expected = {
@@ -1058,6 +1111,7 @@
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            MaterialPixelSpec.check_projector(gl, metal)
             %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, metal, mode) }
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
