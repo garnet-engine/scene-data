@@ -698,6 +698,7 @@ module Garnet::Editor
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
+      mesh_sampler_section(inspector, doc, compiled)
       add_exposed_params_section(inspector, doc)
       inspector << make_label("Graph Settings", size: 13_f32)
       dom_row = make_row(wrap: true)
@@ -726,6 +727,31 @@ module Garnet::Editor
       inspector << flags_row
 
       add_backend_badges(inspector, compiled)
+    end
+
+    private def mesh_sampler_section(panel, doc, compiled)
+      return if compiled.textures.empty? && compiled.inactive_textures.empty?
+      count = compiled.textures.size
+      capacity = D::MaterialAssets::SAMPLERS.size
+      panel << make_label("Mesh textures · #{count} / #{capacity}", test_id: "materials-mesh-samplers")
+      row = make_row(wrap: true)
+      compiled.textures.each do |tex|
+        source = compiled.texture_nodes[tex.name]? || next
+        # For an inlined sample jump to the function call on this canvas.
+        id = source
+        until doc.nodes.has_key?(id) || !id.includes?("__")
+          id = id.rpartition("__").first
+        end
+        next unless doc.nodes.has_key?(id)
+        role = tex.linear? ? "Data" : "Color"
+        label = tex.label.presence || tex.name
+        row << make_small_button("#{role} · #{label.size > 20 ? label[0, 19] + "…" : label}", test_id: "materials-sampler:#{tex.name}",
+          accessible_name: "Show #{label} · #{role} · #{tex.name}") { focus_graph_node(id) }
+      end
+      panel << row
+      if (inactive = compiled.inactive_textures.size) > 0
+        panel << make_label("#{inactive} inactive texture parameters", muted: true, size: 11_f32)
+      end
     end
 
     private def quality_controls(panel, settings, compiled)
