@@ -1027,6 +1027,7 @@ it "switches the scene view mode from the view menu and commands and renders the
   router.present(frame)
   router.activate(frame.find(test_id: "scene-projection").first).should be_true
   frame = editor.frame(1260_f32, 820_f32)
+  frame.find(role: :menu_item, label: "View Mode: Shader Complexity").should_not be_empty
   frame.find(role: :menu_item, label: "✓ View Mode: Normals").should_not be_empty
   router.present(frame)
   router.activate(frame.find(role: :menu_item, label: "View Mode: Shadow Cascades").first).should be_true
@@ -1060,4 +1061,58 @@ it "shows per-pass GPU timings in Diagnostics, or that the backend cannot measur
   timings.enabled?.should be_false
 ensure
   editor.try &.close
+end
+
+it "inspects the displayed 3D shaders and clears the report when returning to Lit" do
+  editor = WorkshopEditor.new(WorkshopProject::DEFAULT_SCENE, ViewportFixture.font, "workshop-unused.json")
+  editor.run_command("scene.view_mode.shader_complexity").should be_true
+  frame = editor.frame(1260_f32, 820_f32)
+  ViewModeFixture.view_frames(frame.drawing).first.debug_view.shader_complexity?.should be_true
+  report = editor.frame_dump_json["shader_complexity"]
+  report["selected"].as_s.should eq("rotor")
+  rotor = report["draws"].as_a.find! { |item| item["node"] == "rotor" }
+  rotor["entry"].should eq("mesh3dFragment")
+  rotor["instructions"].as_i.should eq(Garnet::Graphics::ShaderComplexity3D.standard)
+  editor.select_node("spin")
+  editor.frame(860_f32, 640_f32)
+  editor.frame_dump_json["shader_complexity"]["selected"].should eq("spin")
+  editor.run_command("scene.frame_largest_shader").should be_true
+  editor.frame(1260_f32, 820_f32)
+  editor.frame_dump_json["shader_complexity"]["selected"].should eq(report["draws"][0]["node"])
+  editor.run_command("scene.view_mode.lit").should be_true
+  editor.frame(1260_f32, 820_f32)
+  editor.frame_dump_json["shader_complexity"].raw.should be_nil
+  editor.run_command("scene.view_mode.shader_complexity")
+  editor.set_view_2d
+  editor.frame(1260_f32, 820_f32)
+  editor.frame_dump_json["shader_complexity"].raw.should be_nil
+ensure
+  editor.try &.close
+end
+
+describe Garnet::Editor::ShaderInspection do
+  it "ranks custom and stock draws per entry, including unknowns, without disturbing picking order" do
+    mesh = Garnet::Graphics::Mesh3D::PLANE
+    stock = Garnet::Graphics::Draw3D.new(mesh)
+    custom = Garnet::Graphics::Draw3D.new(mesh, material: Garnet::Graphics::Materials3D.stylized_lit)
+    bad = Garnet::Graphics::Shaders::Mesh3D::MESH3D_FRAGMENT.copy_with(name: "missing")
+    unknown = Garnet::Graphics::Draw3D.new(mesh, material: Garnet::Graphics::Material3D.new(program: Garnet::Graphics::Fragment3D.new(bad)))
+    draws = [{"a", unknown}, {"b", stock}, {"a", custom}, {"c", stock}]
+    report = Garnet::Editor::ShaderInspection.new(draws, "a")
+    report.selected_draws.should eq(2)
+    report.selected.not_nil!.entry.should eq(custom.material.program.not_nil!.name)
+    report.detail.should contain("Selection max")
+    ranked = report.to_json_any["draws"].as_a
+    counts = ranked.compact_map(&.["instructions"].as_i?)
+    counts.should eq(counts.sort.reverse)
+    ranked.last["instructions"].raw.should be_nil
+    ranked.first["node"].should eq(report.largest.not_nil!.node)
+    ranked.select { |row| row["entry"] == "mesh3dFragment" }.map(&.["draw_index"].as_i).should eq([1, 3])
+    draws.first[1].material.program.not_nil!.name.should eq("missing")
+    missing = Garnet::Editor::ShaderInspection.new([{"a", unknown}], "a")
+    missing.largest.should be_nil
+    missing.detail.should contain("Unknown")
+    Garnet::Editor::ShaderInspection.new(draws, nil).detail.should contain("Scene max")
+    Garnet::Editor::ShaderInspection.new(draws, "other").detail.should contain("no mesh draw")
+  end
 end

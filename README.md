@@ -1321,11 +1321,30 @@ for those buttons, so the host has no mouse callbacks. Scroll to zoom, press F t
 a drag. The Scene view menu switches between perspective and front views
 of the same scene and can outline UI bounds. Its **View Mode** entries
 show the 3D scene lit (the default) or as a renderer debug view:
-Wireframe, Albedo, Normals, Depth, Overdraw or Shadow Cascades. A debug
-view skips the camera's post-processing stack; the game view always renders
-lit. The same modes are the `scene.view_mode.<name>` commands
+Wireframe, Albedo, Normals, Depth, Overdraw, Shadow Cascades or Shader
+Complexity. Debug views skip the camera's post-processing stack. The game
+view always renders lit. The same modes are the `scene.view_mode.<name>` commands
 (`scene.view_mode.shadow_cascades`, for example), so the command palette
-and MCP's `run_command` reach them. Drag a transform handle or
+and MCP's `run_command` reach them.
+
+**Shader Complexity** (`scene.view_mode.shader_complexity`) colors meshes
+by the static instruction count of their fragment program. Blue starts at
+zero, red means 6,000 or more, and gray means unavailable. Select a mesh to
+see its exact count and entry point. Corner marks identify the active node
+even when adjacent meshes use the same shader. For several draws on one
+node, the legend shows the largest known count. Clear the selection to see
+the scene maximum. **Frame Largest Fragment Shader** in the view menu
+(`scene.frame_largest_shader`) selects and frames the first draw with that
+maximum. Counts use the embedded SPIR-V on all platforms. Use Overdraw to
+investigate overlapping layers and GPU timings for actual execution cost.
+
+In this 3D view, MCP's `get_frame_dump.shader_complexity` reports the
+presented selection and pickable draws in descending instruction count
+order. Each includes the scene node ID, original zero-based draw index,
+fragment entry and instruction count. Unmeasured entries come last with a
+null count. The report is null outside this view.
+
+Drag a transform handle or
 edit the grouped XYZ values in Inspector and press Return. Each finished
 drag records one undo. F2 or a double-click renames a node in place in the
 Hierarchy, Command-D duplicates and Delete removes the selection, each as
@@ -3245,7 +3264,7 @@ tools:
 | `list_jobs`, `get_job`, `cancel_job` | Follow and cancel [background jobs](#background-jobs) |
 | `import_csv`, `export_csv` | Merge CSV (a project path or text) into a data table, or export one |
 | `start_preview`, `stop_preview`, `get_preview`, `set_system`, `keep_runtime_values` | The scene running in Preview: its systems and entities, switching systems, keeping runtime values |
-| `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Preview ECS systems and editor traces |
+| `get_frame_dump` | Latest per-pass render dump (target sizes, draws, instances, triangles, CPU/GPU timings), Shader Complexity draw rankings, Preview ECS systems and editor traces |
 | `list_profile_sessions`, `open_profile_session`, `get_profile_summary` | [Profiling sessions](#profiling-sessions) recorded by player builds: list the project's `.gprof` files, open one in the Profiler, and get its statistics (frame times, hitches, systems, passes, GC, markers, counters), optionally for a frame range |
 | `get_profile_frames`, `get_profile_call_tree`, `get_profile_gpu` | Inspect frame ranges, call trees and GPU passes |
 | `find_hitches`, `get_frame_capture`, `compare_profile_sessions` | Investigate long frames and compare recorded workloads |

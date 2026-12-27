@@ -258,6 +258,7 @@ class Garnet::Editor::Workspace
     @viewport = WorkshopViewport.new(@document, @nodes, @world,
       ->(error : Exception) { report(error) }, ->(id : String?) { select_node(id) },
       camera_id: camera_id, hud_id: hud_id)
+    @viewport.shader_legend = ShaderInspection::Legend.new(@font)
     @viewport.on_place = ->(point : V) { command { stamp_active_placeable(point) } }
     @viewport.on_select_many = ->(ids : Array(String)) { select_nodes(ids); nil }
     @viewport.on_play_world = ->(world : Garnet::World, instance : D::Instance) do
@@ -681,6 +682,7 @@ class Garnet::Editor::Workspace
       build_toolbar
     end
     c.register("scene.frame_selection", "Frame Selection", category: "View", keys: ["f"], mode: scenes) { viewport.frame_selection }
+    c.register("scene.frame_largest_shader", "Frame Largest Fragment Shader", category: "View", mode: scenes) { frame_largest_shader }
     c.register("scene.toggle_grid", "Toggle Grid", category: "View", keys: ["g"], mode: scenes) { viewport.show_grid = !viewport.show_grid? }
     c.register("scene.grid.finer", "Halve Grid Size", category: "View", mode: scenes) do
       update_snap { |snap| snap.grid_size = (snap.grid_size / 2).clamp(0.01_f32, 1000_f32) }
@@ -1768,6 +1770,9 @@ class Garnet::Editor::Workspace
                    viewport.planar? ? "Front View" : "3D View"
                  end
     view_options.concat(view_mode_actions)
+    if viewport.debug_view.shader_complexity? && !viewport.view2d?
+      view_options << menu_action("Frame Largest Fragment Shader") { frame_largest_shader }
+    end
     view_label += " · #{Workspace.view_mode_title(viewport.debug_view)}" unless viewport.debug_view.lit?
     @scene_tools << toolbar_menu(view_label, "Scene view options", "scene-projection", view_options)
     @scene_tools << build_preview_split_button
@@ -1811,8 +1816,22 @@ class Garnet::Editor::Workspace
     group
   end
 
+  private def frame_largest_shader : Nil
+    view = viewport.scene_view
+    if view && view.instance.same?(document.preview) && !viewport.view2d?
+      report = view.shader_inspection || ShaderInspection.new(view.draws, selection)
+      if sample = report.largest
+        select_node(sample.node)
+        viewport.frame_selection
+        return
+      end
+    end
+    log("No measured fragment shaders in the 3D scene view")
+  end
+
   # The menu and command title of a 3D scene view mode.
   def self.view_mode_title(view_mode : G::DebugView3D) : String
+    return "Shader Complexity" if view_mode.shader_complexity?
     view_mode.shadow_cascades? ? "Shadow Cascades" : view_mode.to_s
   end
 
