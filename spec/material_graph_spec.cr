@@ -1760,3 +1760,111 @@ describe "Quality texture budgets" do
     end
   end
 end
+
+describe "Vertex interpolation" do
+  it "moves a chain into the vertex stage and reuses one varying across fragment consumers" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"float","id":"weight","inputs":{"value":0.75}},
+       {"op":"add_node","type":"mul","id":"square"},
+       {"op":"connect","from":["weight","value"],"to":["square","a"]},
+       {"op":"connect","from":["weight","value"],"to":["square","b"]},
+       {"op":"add_node","type":"vertex_interpolator","id":"blend"},
+       {"op":"connect","from":["square","out"],"to":["blend","in"]},
+       {"op":"connect","from":["blend","out"],"to":["out","color"]},
+       {"op":"connect","from":["blend","out"],"to":["out","alpha"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(graph.to_json))
+    result.ok?.should be_true
+    vertex, fragment = result.slang.split("[shader(\"fragment\")]")
+    result.stats.vertex_alu.should be > 0
+    result.stats.fragment_alu.should eq(result.stats.alu_estimate - result.stats.vertex_alu)
+    vertex.should contain("n_square_out")
+    vertex.should contain("mgLink0 = ")
+    vertex.should_not contain("mgLink1")
+    fragment.should_not contain("n_square_out")
+    fragment.should contain("n_blend_out = mgLink0")
+    SD::MaterialGraphPreview.preview_material(graph).tint.red.should be_close(0.5625, 0.001)
+    SD::MaterialGraphCompiler.compile_output(graph, "blend", "out").vertex_entry.should_not be_nil
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"blend","port":"stage","value":"pixel"}))])
+    bypassed = SD::MaterialGraphCompiler.compile(graph)
+    bypassed.vertex_entry.should be_nil
+    bypassed.slang.should contain("n_square_out")
+    bypassed.stats.fragment_alu.should be > result.stats.fragment_alu
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"blend","port":"stage","value":"vertex"}))])
+    graph.apply_json([JSON.parse(%({"op":"connect","from":["square","out"],"to":["out","alpha"]}))])
+    SD::MaterialGraphCompiler.compile(graph).slang.split("[shader(\"fragment\")]").last.should contain("n_square_out")
+  end
+
+  it "diagnoses unsupported domains, fragment inputs, feedback and exhausted varying slots" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"vertex_interpolator","id":"fade"}))])
+    compile = -> { SD::MaterialGraphCompiler.compile(graph) }
+    compile.call.diagnostics.any? { |issue| issue.code == "interpolator_domain" && issue.node_id == "fade" }.should be_true
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","domain":"surface"},
+       {"op":"add_node","type":"scene_color","id":"screen"},
+       {"op":"connect","from":["screen","rgb"],"to":["fade","in"]}]
+      JSON
+    compile.call.diagnostics.any? { |issue| issue.code == "vertex_stage" && issue.node_id == "screen" }.should be_true
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"disconnect","to":["fade","in"]},
+       {"op":"connect","from":["fade","out"],"to":["out","world_offset"]}]
+      JSON
+    compile.call.diagnostics.any? { |issue| issue.code == "vertex_stage" && issue.node_id == "fade" }.should be_true
+    graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
+    3.times { |i| graph.apply_json([JSON.parse(%({"op":"add_node","type":"vertex_interpolator","id":"slot#{i}"}))]) }
+    compile.call.ok?.should be_true
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"vertex_interpolator","id":"slot3"}))])
+    compile.call.diagnostics.any? { |issue| issue.code == "interpolator_budget" && issue.node_id == "slot3" }.should be_true
+  end
+
+  it "reserves slots only for the active quality branch" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","quality_mode":"both","preview_quality":"low"},
+       {"op":"add_node","type":"vertex_interpolator","id":"fade"},
+       {"op":"add_node","type":"quality_branch","id":"q"},
+       {"op":"connect","from":["fade","out"],"to":["q","high"]},
+       {"op":"connect","from":["q","out"],"to":["out","color"]}]
+      JSON
+    low = SD::MaterialGraphCompiler.compile(graph)
+    low.vertex_entry.should be_nil
+    high = low.alternate || fail "Missing high quality program"
+    high.vertex_entry.should_not be_nil
+    JSON.parse(high.to_json)["interpolators"]["fade"].as_i.should eq(0)
+  end
+end
+
+{% if flag?(:material_native) %}
+  describe "Compiled vertex interpolators" do
+    it "keeps stock pass registers and appends four matching custom payloads in a baked shader" do
+      graph = SD::MaterialGraphDocument.blank
+      ops = [] of JSON::Any
+      %w[base_color emission roughness metallic].each_with_index do |port, i|
+        ops << JSON.parse(%({"op":"add_node","type":"vertex_interpolator","id":"v#{i}","inputs":{"in":[0.1,0.3,0.4,1]}}))
+        ops << JSON.parse(%({"op":"connect","from":["v#{i}","out"],"to":["out","#{port}"]}))
+      end
+      graph.apply_json(ops)
+      result = SD::MaterialGraphCompiler.compile(graph, id: "channels")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      vertex = player.material_vertices[schema]
+      fragment = player.material_programs[schema][0]
+      {vertex, fragment}.each do |stage|
+        {stage.glsl, stage.essl, stage.metal, stage.metal_ios, stage.hlsl}.each { |source| source.should_not be_empty }
+        stage.spirv.should_not be_empty
+      end
+      stock = G::Shaders::Mesh3D::MESH3D_VERTEX.hlsl
+      signature = ->(source : String, name : String) do
+        source.split("struct SPIRV_Cross_#{name}").last.split("};").first.scan(/: (TEXCOORD\d+|SV_Position);/).map(&.[1])
+      end
+      expected = signature.call(stock, "Output") + %w[TEXCOORD11 TEXCOORD12 TEXCOORD13 TEXCOORD14]
+      signature.call(vertex.hlsl, "Output").should eq(expected)
+      signature.call(fragment.hlsl, "Input").should eq(expected)
+    end
+  end
+{% end %}

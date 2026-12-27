@@ -426,6 +426,9 @@
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
           {"op":"add_node","type":"time","id":"clock"},
+          {"op":"add_node","type":"vertex_interpolator","id":"pulse"},
+          {"op":"connect","from":["clock","sin_time"],"to":["pulse","in"]},
+          {"op":"connect","from":["pulse","out"],"to":["out","color"]},
           {"op":"add_node","type":"make_vec3","id":"slide"},
           {"op":"connect","from":["clock","time"],"to":["slide","x"]},
           {"op":"connect","from":["slide","out"],"to":["out","world_offset"]}
@@ -455,6 +458,43 @@
             image.pixels[pixel].to_i.should be_close((0.5 - previous) * 0.5 * 255, 1)
           end
         end
+      end
+    end
+
+    # On the plane U is either zero or one at each corner. Interpolating U²
+    # gives U at the center, while squaring interpolated U gives about 0.25.
+    def self.check_interpolator(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"add_node","type":"uv_coords","id":"texcoord"},
+         {"op":"add_node","type":"mul","id":"square"},
+         {"op":"connect","from":["texcoord","uv"],"to":["square","a"]},
+         {"op":"connect","from":["texcoord","uv"],"to":["square","b"]},
+         {"op":"add_node","type":"vertex_interpolator","id":"smooth"},
+         {"op":"connect","from":["square","out"],"to":["smooth","in"]},
+         {"op":"add_node","type":"step","id":"threshold","inputs":{"edge":0.4}},
+         {"op":"connect","from":["smooth","out"],"to":["threshold","x"]},
+         {"op":"connect","from":["threshold","out"],"to":["out","color"]}]
+        JSON
+      check_interpolated_pixels(gl, metal, doc, [255, 255, 255])
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_input","node":"smooth","port":"stage","value":"pixel"}]
+        JSON
+      check_interpolated_pixels(gl, metal, doc, [0, 0, 0])
+    end
+
+    def self.check_interpolated_pixels(gl, metal, doc, expected)
+      result = SD::MaterialGraphCompiler.compile(doc, id: "interpolated")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      {live, player}.each do |registry|
+        material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        sample(gl, material).should eq(expected)
+        sample(metal, material).should eq(expected)
       end
     end
 
@@ -492,6 +532,18 @@
           sample(renderer, shifted).should eq([0, 0, 255])
         end
       end
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"vertex_interpolator","id":"through","inputs":{"in":[1,0,0,1]}},
+         {"op":"connect","from":["through","out"],"to":["out","color"]}]
+        JSON
+      extended = SD::MaterialGraphCompiler.compile(doc, id: "shift")
+      Garnet::Editor::MaterialBuild.compile(extended, live, ENV["GARNET_HOME"])
+      fail extended.diagnostics.to_json unless extended.ok?
+      SD::MaterialProgram.load(SD::MaterialProgram.dump(extended, live), player)
+      displaced = SD::MaterialAssets.build(player, schema, {"travel" => JSON::Any.new(0.5)})
+      check_displaced_passes(gl, displaced)
+      check_displaced_passes(metal, displaced)
+      doc.apply_json([JSON.parse(%({"op":"remove_node","id":"through"}))])
       doc.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
       flat = SD::MaterialGraphCompiler.compile(doc, id: "shift")
       SD::MaterialProgram.source_key(flat).should_not eq(SD::MaterialProgram.source_key(result))
@@ -702,6 +754,7 @@
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
             MaterialPixelSpec.check_occlusion(gl, metal)
+            MaterialPixelSpec.check_interpolator(gl, metal)
             MaterialPixelSpec.check_vertex_offset(gl, metal)
             MaterialPixelSpec.check_animated_velocity(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)

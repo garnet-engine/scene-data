@@ -203,6 +203,8 @@ module Garnet::SceneData
             return caller.eval_input(call, binding[0], u, v, depth, binding[1])
           end
           json_to_sample(binding[1])
+        when "vertex_interpolator"
+          eval_input(node, "in", u, v, depth)
         when "function_output"
           eval_input(node, "value", u, v, depth)
         when "function_call"

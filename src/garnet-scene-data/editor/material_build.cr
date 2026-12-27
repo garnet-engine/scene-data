@@ -95,6 +95,22 @@ module Garnet::Editor
       {stage, size, fields}
     end
 
+    # The shader compiler pads HLSL with every varying followed by SV_Position.
+    # Stock depth, debug and velocity passes expect position immediately after
+    # TEXCOORD10. Keep that prefix on both sides of a custom mesh interface.
+    private def self.link_mesh(stage, count)
+      return stage if count.zero?
+      lines = stage.hlsl.lines
+      position = lines.index(&.ends_with?(" : SV_Position;")) || raise ArgumentError.new("Missing HLSL position in #{stage.name}")
+      first = position - count
+      unless first > 0 && lines[first - 1].ends_with?(" : TEXCOORD#{C::FIRST_INTERPOLATOR - 1};") &&
+             count.times.all? { |i| lines[first + i].ends_with?(" : TEXCOORD#{C::FIRST_INTERPOLATOR + i};") }
+        raise ArgumentError.new("Unexpected HLSL interpolator layout in #{stage.name}")
+      end
+      lines.insert(first, lines.delete_at(position))
+      stage.copy_with(hlsl: lines.join('\n') + "\n")
+    end
+
     # Draw2D reflection can omit inspector annotations. Only the packed
     # layout must match. Keep the mesh annotations on both programs.
     private def self.layout_key(fields)
@@ -121,6 +137,8 @@ module Garnet::Editor
       end
       if entry = result.vertex_entry
         vertex_stage, _, _ = read_stage(dir, "surface", entry, 9, :vertex)
+        stage = link_mesh(stage, result.interpolators.size)
+        vertex_stage = link_mesh(vertex_stage, result.interpolators.size)
         # Both entries come from the same module and share the parameter block.
         vertex = G::Vertex3D.new(vertex_stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end

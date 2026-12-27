@@ -130,6 +130,10 @@ module Garnet::SceneData
       @inputs = target
     end
 
+    def interpolate? : Bool
+      @type == "vertex_interpolator" && @inputs["stage"]?.try(&.as_s?) != "pixel"
+    end
+
     # Both the thumbnail evaluator and the shader scheduler use this choice.
     def branch_port(quality : String? = nil) : String?
       case @type

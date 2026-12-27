@@ -697,7 +697,7 @@ On a **Surface** or **Unlit** output, **World Position Offset** adds a
 three-component vector in world units after morphing, skinning and the model
 transform. Set a constant in the inspector, expose it for instances, or
 connect a node. An unconnected zero offset uses the standard mesh vertex
-program unless exposed.
+program unless exposed or the graph also uses a Vertex Interpolator.
 
 For a bobbing mesh, connect **Time → Sin Time** to **Make Vec3 → Y**, then
 connect that vector to **World Position Offset**. Use **Multiply** to scale
@@ -737,6 +737,35 @@ Collision shapes and shading normals stay unchanged. Large bends can make
 lighting look wrong. Check silhouettes in the compiled mesh preview.
 Software thumbnails only evaluate colors. Bakes with a vertex stage use
 material program version 2. The player continues to load version 1 materials.
+
+### Choosing where a calculation runs
+
+In a **Surface** or **Unlit** graph, insert **Vertex Interpolator** between
+a calculation and its consumers. For example, connect **Value Noise** to
+**Value**, then **Out** to **Roughness**. Select the interpolator to compare
+two ways of evaluating the same graph.
+
+- **Vertex** evaluates the input at the mesh vertices. The GPU blends the
+  results across each triangle before the fragment shader uses them.
+  This works well for broad gradients and slow changes on a dense mesh.
+- **Pixel** evaluates the input in the fragment shader. Use this for fine
+  detail, hard edges, or to see how much detail interpolation would remove.
+  Switching to Pixel frees the slot and keeps all connections in place.
+
+The inspector shows estimated arithmetic work by stage and lists the active
+interpolators. Click a slot to frame the node or its enclosing function call.
+Each shader has four slots, each carrying up to four components. Pack related
+scalars with **Make Vec4** and retrieve them with **Split Vector**. An interpolator
+can feed several consumers. A separate connection from its input directly
+to a fragment calculation still evaluates that input in the fragment stage.
+
+The same vertex input restrictions apply as for **World Position Offset**.
+The interpolated result is available only to fragment calculations. On a
+graph with both features, the vertex inputs see the mesh before displacement.
+Quality branches allocate slots independently for each tier. The software
+thumbnail shows the input value at each sample. Use the compiled mesh
+preview to judge the effect of triangle size. Check frame time on the
+intended hardware because a custom vertex stage can also affect culling.
 
 ### Working with mesh coordinates
 
@@ -1006,7 +1035,9 @@ a sprite, a post-processing effect chain and an animated sprite with an
 auxiliary texture. For live and baked vertex graphs, the test checks a
 displaced plane in the albedo, mask, depth, shadow and velocity passes and
 measures its motion during a camera zoom. It also checks a time-driven
-offset with a fixed camera, including a paused clock. Terrain and decal
+offset with a fixed camera, including a paused clock. A second test squares
+a UV coordinate on a plane and checks that Vertex and Pixel yield different
+center pixels in both live and reloaded materials. Terrain and decal
 coverage uses the mesh interface.
 
 ## Loading scenes in a game

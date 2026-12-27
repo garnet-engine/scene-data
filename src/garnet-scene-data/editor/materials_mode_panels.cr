@@ -698,6 +698,7 @@ module Garnet::Editor
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
+      vertex_stage_section(inspector, doc, compiled)
       mesh_sampler_section(inspector, doc, compiled)
       add_exposed_params_section(inspector, doc)
       inspector << make_label("Graph Settings", size: 13_f32)
@@ -729,6 +730,34 @@ module Garnet::Editor
       add_backend_badges(inspector, compiled)
     end
 
+    # For an inlined node, frame the owning function call on this canvas.
+    private def canvas_source(doc, id)
+      until doc.nodes.has_key?(id) || !id.includes?("__")
+        id = id.rpartition("__").first
+      end
+      id if doc.nodes.has_key?(id)
+    end
+
+    private def vertex_stage_section(panel, doc, compiled)
+      return unless compiled.vertex_entry
+      stats = compiled.stats
+      panel << make_label("Estimated ALU · Vertex #{stats.vertex_alu} · Fragment #{stats.fragment_alu}",
+        size: 11_f32, muted: true, test_id: "materials-stage-cost")
+      slots = compiled.interpolators
+      return if slots.empty?
+      panel << make_label("Interpolators · #{slots.size} / #{D::MaterialGraphCompiler::MAX_INTERPOLATORS}",
+        test_id: "materials-interpolators")
+      row = make_row(wrap: true)
+      slots.each do |source, slot|
+        id = canvas_source(doc, source) || next
+        label = doc.nodes[id].title.presence || id
+        row << make_small_button("#{slot + 1} · #{label.size > 20 ? label[0, 19] + "…" : label}",
+          marked: id == @selected_node_id, test_id: "materials-interpolator:#{slot}",
+          accessible_name: "Show interpolator #{slot + 1} · #{source}") { focus_graph_node(id) }
+      end
+      panel << row
+    end
+
     private def mesh_sampler_section(panel, doc, compiled)
       return if compiled.textures.empty? && compiled.inactive_textures.empty?
       count = compiled.textures.size
@@ -737,12 +766,7 @@ module Garnet::Editor
       row = make_row(wrap: true)
       compiled.textures.each do |tex|
         source = compiled.texture_nodes[tex.name]? || next
-        # For an inlined sample jump to the function call on this canvas.
-        id = source
-        until doc.nodes.has_key?(id) || !id.includes?("__")
-          id = id.rpartition("__").first
-        end
-        next unless doc.nodes.has_key?(id)
+        id = canvas_source(doc, source) || next
         role = tex.linear? ? "Data" : "Color"
         label = tex.label.presence || tex.name
         row << make_small_button("#{role} · #{label.size > 20 ? label[0, 19] + "…" : label}", test_id: "materials-sampler:#{tex.name}",
@@ -843,6 +867,7 @@ module Garnet::Editor
       if doc.is_a?(D::MaterialGraphDocument)
         doc.parameters.each { |param| keys << param.port if param.node == node.id }
       end
+      keys.delete("stage") if node.type == "vertex_interpolator"
       keys.uniq!
       keys
     end
@@ -952,6 +977,13 @@ module Garnet::Editor
       nid = @selected_node_id || return
       node = doc.nodes[nid]? || return
       panel << make_label("Node: #{node.id} (#{node.type})", size: 12_f32, test_id: "materials-selected-node")
+      if node.type == "vertex_interpolator"
+        stage = node.interpolate? ? "vertex" : "pixel"
+        choices = [{"Vertex", "vertex", "vertex"}, {"Pixel", "pixel", "pixel"}]
+        panel << branch_picker(node, "stage", choices, "Evaluate", stage)
+        hint = node.interpolate? ? "Blend vertex values across each triangle." : "Evaluate the input at each pixel."
+        panel << make_label(hint, muted: true, size: 11_f32)
+      end
       panel << graph_node_actions(node)
       spec = @node_registry.node?(node.type)
       add_output_picker(panel, node) if doc.is_a?(D::MaterialGraphDocument)
