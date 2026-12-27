@@ -141,17 +141,19 @@ class Garnet::Editor::Workspace
     @gpu_timings.try(&.enabled = true)
     render_dump = @frame_profiler.try(&.latest).try(&.to_json_any)
     gpu = if timings = @gpu_timings
+            number, passes = timings.snapshot
             JSON::Any.new({
               "available"              => JSON::Any.new(true),
-              "frames"                 => JSON::Any.new(timings.frames.to_i64),
-              "total_gpu_milliseconds" => JSON::Any.new(timings.total_milliseconds.round(4)),
-              "passes"                 => JSON::Any.new(timings.latest.map do |pass|
+              "frames"                 => JSON::Any.new(number.to_i64),
+              "total_gpu_milliseconds" => JSON::Any.new(passes.sum(&.milliseconds).round(4)),
+              "passes"                 => JSON::Any.new(passes.map do |pass|
                 JSON::Any.new({"name" => JSON::Any.new(pass.name), "milliseconds" => JSON::Any.new(pass.milliseconds.round(4))})
               end),
             })
           else
             JSON::Any.new({"available" => JSON::Any.new(false)})
           end
+    material = @mode_context && visible_mode.as?(E::MaterialsMode)
     preview = preview_state
     systems = preview["systems"]? || JSON::Any.new([] of JSON::Any)
     traces = diagnostics.samples.group_by(&.name).map do |name, samples|
@@ -164,12 +166,13 @@ class Garnet::Editor::Workspace
       })
     end
     JSON::Any.new({
-      "version"         => JSON::Any.new(1_i64),
-      "render"          => render_dump || JSON::Any.new(nil),
-      "gpu_timings"     => gpu,
-      "preview_running" => preview["running"]? || JSON::Any.new(false),
-      "preview_systems" => systems,
-      "editor_traces"   => JSON::Any.new(traces),
+      "version"          => JSON::Any.new(1_i64),
+      "render"           => render_dump || JSON::Any.new(nil),
+      "gpu_timings"      => gpu,
+      "material_preview" => material.try(&.gpu_measurement_json) || JSON::Any.new(nil),
+      "preview_running"  => preview["running"]? || JSON::Any.new(false),
+      "preview_systems"  => systems,
+      "editor_traces"    => JSON::Any.new(traces),
     })
   end
 

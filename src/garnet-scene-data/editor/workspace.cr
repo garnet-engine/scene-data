@@ -1323,7 +1323,8 @@ class Garnet::Editor::Workspace
   private def sync_gpu_timings : Nil
     timings = @gpu_timings || return
     showing = docks.active?(:diagnostics)
-    timings.enabled = showing || recording_live_profile?
+    measuring = @mode_context && visible_mode.as?(E::MaterialsMode).try(&.gpu_capture)
+    timings.enabled = showing || recording_live_profile? || !measuring.nil?
     return unless showing && timings.frames != @gpu_frames_shown
     now = Time.instant
     return if (shown = @gpu_shown_at) && now - shown < GPU_REFRESH

@@ -154,6 +154,8 @@ module Garnet::Editor
         target = G::RenderTarget.new(width.to_i, height.to_i)
         frame = G::Frame3D.new([G::Draw3D.new(mesh, material: material)], projection*view, target,
           Garnet::Color.srgb(0.105_f32, 0.122_f32, 0.15_f32), environment: rig, eye: eye, debug_view: debug)
+        @gpu_size = {target.width, target.height}
+        frame.profile_label = @gpu_capture.try(&.label)
         canvas.draw_view(frame, Garnet::Math::Rect.new(0_f32, 0_f32, width, height))
       end
     end

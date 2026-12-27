@@ -498,6 +498,27 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   The MCP tool `compile_material` reports each backend separately. A null
   backend result means the target was never built. A successful build
   verifies code generation. Hardware testing is a separate step.
+- **Measure GPU** times the lit mesh in the Materials preview. Choose
+  **Lit**, pause playback, exit node preview and wait for a successful
+  shader build. The command skips four warm-up frames and collects 30
+  distinct resolved frames. It reports the median and 95th percentile
+  in milliseconds, plus median vertex and fragment times when the
+  renderer supplies both. Stages can overlap. This measures the mesh
+  pass at the displayed resolution, including its draw overhead. Use
+  Profiler on a player build to measure the cost in the full scene.
+- **Pin baseline** keeps a measurement while you edit the material or
+  change the graph's preview quality. Measure again to see the percentage
+  change in median time. A positive change means a slower pass. Keep the
+  mesh, camera, lighting, preview time, renderer and resolution fixed.
+  A different view suppresses the percentage. Opening another asset
+  clears the baseline. Editing during a capture cancels it. A renderer
+  without usable timestamps shows an unavailable message or times out
+  after ten seconds.
+- With Materials visible, use `run_command` with `materials.measure_gpu`
+  to start or cancel a capture and `materials.pin_gpu` to pin or clear
+  its baseline. Read `get_frame_dump.material_preview` for progress,
+  the measured asset, revision, tier, sample count, resolution, timing
+  values and baseline comparison. Measurements stay local to the editor.
 - Failed builds keep the last usable program. The mesh viewport runs the
   compiled mesh shaders. Graph thumbnails and the PNG returned by
   `render_material_preview` use a software approximation. Raw Slang needs

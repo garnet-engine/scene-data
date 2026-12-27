@@ -257,6 +257,7 @@ module Garnet::Editor
         @overrides_only = false
       end
       shown = preview_values
+      @gpu_builtin = schema_id == D::MaterialAssets::STANDARD
       @material = D::MaterialAssets.build(session.registry, schema_id, shown)
       @material_key = {schema_id, shown.to_json, @preview_shape, @preview_lighting, @preview_debug_view}.hash
       @last_compile = nil
@@ -1287,6 +1288,14 @@ module Garnet::Editor
           size: 11_f32, muted: true, test_id: "materials-stats")
       end
       panel << bar
+      @gpu_strip = nil
+      @gpu_strip_key = nil
+      if compiled || @open_kind == D::MaterialAssets::KIND
+        strip = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, wrap: true, gap: 6_f32,
+          grow: 1_f32, basis: 0_f32, min_width: 220_f32, min_height: 21_f32)))
+        bar << strip
+        @gpu_strip = strip
+      end
 
       return unless compiled
       if !compiled.diagnostics.empty?

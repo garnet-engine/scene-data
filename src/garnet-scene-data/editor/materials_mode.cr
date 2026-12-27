@@ -158,6 +158,8 @@ module Garnet::Editor
       c.register("materials.group", "Group Selected Material Nodes", category: "Materials", mode: m) { group_nodes }
       c.register("materials.note", "Add Material Graph Note", category: "Materials", mode: m) { add_note }
       c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { @graph_editor.try(&.frame_all) }
+      c.register("materials.measure_gpu", "Measure / Cancel Material Preview GPU Time", category: "Materials", mode: m) { toggle_gpu_capture }
+      c.register("materials.pin_gpu", "Pin / Clear Material GPU Baseline", category: "Materials", mode: m) { pin_gpu }
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
@@ -301,6 +303,7 @@ module Garnet::Editor
       schedule_output_preview
       schedule_build
       update_preview
+      sync_gpu_capture
     end
 
     private def schedule_build : Nil
@@ -371,6 +374,9 @@ module Garnet::Editor
       @callers.clear unless follow_call
       @find_field = nil
       @graph_snapshot = nil
+      @gpu_size = nil
+      @gpu_message = nil
+      @gpu_baseline = nil if entry.reference != @open_reference
       @stage = nil
       @node_preview_cache.clear
       @graph_editor = nil
@@ -449,6 +455,12 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      if @gpu_capture
+        # Hidden modes retain their UI tree. Remove the sampling clock now
+        # so the editor can sleep before Materials is opened again.
+        finish_gpu_capture(nil)
+        refresh_gpu_strip
+      end
       toggle_preview_playback if @preview_playing
       checkpoint
     end
@@ -1004,5 +1016,6 @@ require "./material_stage"
 require "./material_output_preview"
 require "./material_function_inspector"
 require "./material_playback"
+require "./material_gpu"
 
 require "./material_batch"

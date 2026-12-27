@@ -1760,3 +1760,117 @@ end
     end
   end
 {% end %}
+
+describe "Material preview GPU measurements" do
+  it "counts resolved preview frames once, sums split phases and excludes late and invalid samples" do
+    timer = Garnet::Graphics::GPUTimings.new
+    run = Garnet::Editor::MaterialGPUCapture.new(timer, Time::Span.zero)
+    pass = Garnet::Graphics::GPUPassTiming
+    timer.publish([pass.new("scene", 5.0), pass.new("material.preview.old", 42.0)])
+    run.poll
+    timer.publish([pass.new(run.label, Float64::NAN)])
+    run.poll
+    timer.publish([pass.new(run.label, 0.0)])
+    run.poll
+    run.count.should eq(0)
+    4.times do
+      timer.publish([pass.new(run.label, 100.0)])
+      run.poll
+      run.poll
+    end
+    30.times do |i|
+      timer.publish([pass.new("editor.ui", 90.0), pass.new(run.label, i.to_f64 + 0.75, 0.1, 0.2),
+                     pass.new(run.label, 0.25, 0.05, 0.1)])
+      run.poll
+      run.poll
+    end
+    stats = run.result.should_not be_nil
+    stats.median.should eq(15.5)
+    stats.p95.should eq(29.0)
+    stats.vertex.should_not(be_nil).should be_close(0.15, 1e-6)
+    stats.fragment.should_not(be_nil).should be_close(0.3, 1e-6)
+  end
+
+  it "measures the live stage on demand, compares like views and stops on changes or a timeout" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        now = Time::Span.zero
+        tick = -> { editor.frame(1280_f32, 840_f32) }
+        tick.call
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.clock = -> { now }
+        mode.open_asset("mat.wood")
+        tick.call
+        editor.run_command("materials.measure_gpu")
+        mode.gpu_capture.should be_nil
+        timer = Garnet::Graphics::GPUTimings.new
+        editor.gpu_timings = timer
+        tick.call
+        2.times do |round|
+          editor.run_command("materials.measure_gpu").should be_true
+          tick.call
+          run = mode.gpu_capture.should_not be_nil
+          timer.enabled?.should be_true
+          34.times do
+            timer.publish([Garnet::Graphics::GPUPassTiming.new(run.label, 0.5 + round)])
+            tick.call
+          end
+          mode.gpu_capture.should be_nil
+          tick.call
+          timer.enabled?.should be_false
+          result = mode.gpu_result.should_not be_nil
+          result.stats.median.should eq(0.5 + round)
+          result.stats.vertex.should be_nil
+          if round == 0
+            editor.run_command("materials.pin_gpu")
+            mode.set_property("roughness", JSON::Any.new(0.4))
+            tick.call
+            mode.gpu_result.should be_nil
+          else
+            mode.gpu_delta.should eq(200.0)
+            dump = editor.frame_dump_json["material_preview"]
+            dump["result"]["asset"].as_s.should eq("mat.wood")
+            dump["result"]["median_ms"].as_f.should eq(1.5)
+            dump["baseline"]["median_ms"].as_f.should eq(0.5)
+            dump["median_change_percent"].as_f.should eq(200.0)
+          end
+        end
+        mode.preview_shape = :cube
+        tick.call
+        editor.run_command("materials.measure_gpu")
+        tick.call
+        run = mode.gpu_capture.should_not be_nil
+        34.times do
+          timer.publish([Garnet::Graphics::GPUPassTiming.new(run.label, 0.6)])
+          tick.call
+        end
+        mode.gpu_result.should_not be_nil
+        mode.gpu_delta.should be_nil
+        editor.run_command("materials.measure_gpu")
+        mode.orbit(0.02_f32, 0_f32)
+        tick.call
+        mode.gpu_capture.should be_nil
+        mode.gpu_delta.should be_nil
+        editor.run_command("materials.measure_gpu")
+        now += 15.seconds
+        tick.call
+        mode.gpu_capture.should be_nil
+        editor.run_command("materials.measure_gpu")
+        cancel = tick.call.accessibility.find! { |item| item.test_id == "materials-gpu-cancel" }.entity
+        editor.run_command("workspace.mode.scenes")
+        tick.call
+        cancel.dead?.should be_true
+        mode.gpu_capture.should be_nil
+        timer.enabled?.should be_false
+      ensure
+        editor.close
+      end
+    end
+  end
+end
