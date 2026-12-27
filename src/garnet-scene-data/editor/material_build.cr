@@ -175,7 +175,8 @@ module Garnet::Editor
         # Both entries come from the same module and share the parameter block.
         vertex = G::Vertex3D.new(vertex_stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
-      program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
+      program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil,
+        reads_scene_color: result.reads_scene_color?, reads_scene_depth: result.reads_scene_depth?)
       schema = SceneData::MaterialAssets::PREFIX + result.id
       defaults = program.default_parameters
       if defaults

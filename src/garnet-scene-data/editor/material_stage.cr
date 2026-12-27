@@ -9,6 +9,7 @@ module Garnet::Editor
     @canvas_preview = true
     @canvas_region : G::TextureRegion?
     @canvas_chart : G::TextureRegion?
+    @screen_backdrop : G::Material3D?
 
     private def canvas_preview? : Bool
       @canvas_preview && !@canvas_schema.nil?
@@ -150,13 +151,55 @@ module Garnet::Editor
         next if width < 1 || height < 1
         rig = stage_environment if rig.time != @preview_time
         aspect = width/height
-        projection = M4.perspective(0.75_f32/aspect.clamp(0.4_f32, 1_f32), aspect, radius*0.01_f32, distance + radius*3)
+        fov = 0.75_f32/aspect.clamp(0.4_f32, 1_f32)
+        projection = M4.perspective(fov, aspect, radius*0.01_f32, distance + radius*3)
         target = G::RenderTarget.new(width.to_i, height.to_i)
-        frame = G::Frame3D.new([G::Draw3D.new(mesh, material: material)], projection*view, target,
+        draws = [G::Draw3D.new(mesh, material: material)]
+        if show_backdrop?(debug, material)
+          draws << backdrop_draw(view, distance + radius * 1.2_f32, fov, aspect)
+        end
+        frame = G::Frame3D.new(draws, projection*view, target,
           Garnet::Color.srgb(0.105_f32, 0.122_f32, 0.15_f32), environment: rig, eye: eye, debug_view: debug)
         @gpu_size = {target.width, target.height}
         frame.profile_label = @gpu_capture.try(&.label)
         canvas.draw_view(frame, Garnet::Math::Rect.new(0_f32, 0_f32, width, height))
+      end
+    end
+
+    private def show_backdrop?(debug, material)
+      return false unless debug.lit?
+      material.reads_scene_color? || material.reads_scene_depth?
+    end
+
+    private def backdrop_draw(view, depth, fov, aspect)
+      h = depth * ::Math.tan(fov * 0.5_f32)
+      w = h * aspect
+      camera = view.inverse? || M4.identity
+      transform = camera.translate(-w, h, -depth).scale(2 * w, 2 * h, 1_f32)
+      G::Draw3D.new(G::Mesh3D::PLANE, transform, material: screen_backdrop)
+    end
+
+    # An asymmetric grid makes both small distortions and UV flips visible.
+    private def screen_backdrop
+      @screen_backdrop ||= begin
+        pixels = Bytes.new(192 * 192 * 4)
+        192.times do |y|
+          192.times do |x|
+            rgb = if (108...120).includes?(x)
+                    {244_u8, 165_u8, 87_u8}
+                  elsif x % 24 == 0 || y % 24 == 0
+                    {145_u8, 182_u8, 192_u8}
+                  elsif y < 96
+                    {58_u8, 100_u8, 126_u8}
+                  else
+                    {31_u8, 50_u8, 70_u8}
+                  end
+            i = (192 * y + x) * 4
+            pixels[i], pixels[i + 1], pixels[i + 2] = rgb
+            pixels[i + 3] = 255_u8
+          end
+        end
+        G::Material3D.new(texture: G::Texture.new(G::Image.new(192, 192, pixels)), unlit: true, casts_shadow: false)
       end
     end
 

@@ -529,9 +529,12 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   after ten seconds.
 - With Materials visible, use `run_command` with `materials.measure_gpu`
   to start or cancel a capture and `materials.pin_gpu` to pin or clear
-  its baseline. Read `get_frame_dump.material_preview` for progress,
-  the measured asset, revision, tier, sample count, resolution, timing
-  values and baseline comparison. Measurements stay local to the editor.
+  its baseline. The assistant can read `get_mode_context.material_preview`
+  without enabling profiling. It shows the active program's scene inputs,
+  capture progress, measured asset, revision, tier, sample count, resolution,
+  timing values and baseline comparison. The preview timer covers the main
+  mesh pass. Use `get_frame_dump` to inspect the shared `scene.color_capture`
+  separately. Measurements stay local to the editor.
 - Failed builds keep the last usable program. The mesh viewport runs the
   compiled mesh shaders. Graph thumbnails and the PNG returned by
   `render_material_preview` use a software approximation. Raw Slang needs
@@ -730,6 +733,26 @@ For Value and Perlin, **Octaves** adds up to six layers, each with twice
 the previous frequency. **Gain** controls how much each successive layer
 contributes, from 0 to 1. More layers increase shader cost. Start with
 one and add detail while viewing the material at its intended size.
+
+### Refraction and soft intersections
+
+On mesh graphs, **Scene Color** reads the opaque scene behind the mesh.
+Use it directly for a clear window, or connect **Screen UV** through a UV
+offset to distort what you see. Screen coordinates start at the top left.
+The lit preview adds a blue grid with an amber stripe to make displacement
+visible as you orbit. Sprite and Post graphs still sample the input image.
+
+One extra render of the opaque and cutout geometry is shared by all readers
+in the view. It excludes translucent geometry and other readers. Look for
+`scene.color_capture` in the profiler. Scene Color reserves one map slot,
+leaving four texture slots, up to three of which can be sampled in the vertex
+stage. Disconnecting it or choosing a quality branch that omits it skips
+the capture.
+
+For soft intersections, choose **Blend** or **Additive** and connect
+**Depth Fade** to alpha. The distance controls how far from opaque geometry
+the surface becomes fully visible. Depth alone needs no color capture.
+Rebuild older bakes that use these nodes to include the scene inputs.
 
 ### Lighting terrain and decals
 

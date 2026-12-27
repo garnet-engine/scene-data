@@ -409,7 +409,9 @@ module Garnet::Editor
     def mode_state : JSON::Any
       file = current_editable
       buffer = @shader_code_pane.try(&.active_buffer)
+      measurement = gpu_measurement_json if @context && context.workspace.mode == "materials"
       JSON.parse({document: @open_reference, kind: @open_kind, revision: file.try(&.asset_document.revision),
+                  material_preview: measurement,
                   ids: @graph_editor.try(&.selection.nodes.to_a), source_revision: buffer.try(&.revision),
                   range: buffer.try { |buf| [buf.selection.begin, buf.selection.end] }}.to_json)
     end

@@ -1415,6 +1415,7 @@ describe "Materials & Shaders Workbench Mode" do
         active = editor.mode
         read = MaterialsWorkbenchFixture.call_mcp(editor, url, "get_mode_context", {"mode" => JSON::Any.new("materials")})
         read["structuredContent"]["mode"].as_s.should eq("materials")
+        read["structuredContent"]["material_preview"].raw.should be_nil
         editor.mode.should eq(active)
         focus = MaterialsWorkbenchFixture.call_mcp(editor, url, "reveal_reference", {"target" => JSON::Any.new("garnet://materials/matgraph.moss/col")})
         focus["structuredContent"]["ids"].as_a.map(&.as_s).should eq(["col"])
@@ -1423,6 +1424,8 @@ describe "Materials & Shaders Workbench Mode" do
         state.as_h.has_key?("selection").should be_false
         current = MaterialsWorkbenchFixture.call_mcp(editor, url, "get_mode_context")["structuredContent"]
         current["selection"]["target"].as_s.should eq("garnet://materials/matgraph.moss/col")
+        current["material_preview"]["measuring"].as_bool.should be_false
+        current["material_preview"]["unavailable"].as_s.should eq("GPU timestamps unavailable")
         JSON.parse(current["selection"]["text"].as_s)["nodes"][0]["type"].as_s.should eq("color")
 
         compiled = MaterialsWorkbenchFixture.call_mcp(editor, url, "compile_material", {
@@ -1602,6 +1605,52 @@ end
       end
     end
 
+    it "previews screen readers against a shared opaque grid" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        path = File.join(root, "assets", "materials", "moss.matgraph.json")
+        graph = Garnet::SceneData::MaterialGraphDocument.blank("unlit")
+        graph.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","type":"scene_color","id":"grab"},
+           {"op":"connect","from":["grab","rgb"],"to":["out","color"]}]
+          JSON
+        File.write(path, graph.to_json)
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          frame = -> { editor.frame(1280_f32, 840_f32) }
+          frame.call
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          now = Time::Span.zero
+          mode.clock = -> { now }
+          mode.open_asset("matgraph.moss")
+          frame.call
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          preview = frame.call
+          preview.accessibility.compact_map(&.test_id).should contain("materials-scene-color")
+          preview.accessibility.find! { |item| item.test_id == "materials-mesh-samplers" }.label.to_s.should contain("0 / 4")
+          view = MaterialsWorkbenchFixture.preview_op(preview).as(Garnet::Graphics::View3DOp).frame
+          view.draws.size.should eq(2)
+          status = editor.mode_snapshot["material_preview"]
+          status["reads_scene_color"].as_bool.should be_true
+          status["reads_scene_depth"].as_bool.should be_false
+          source = view.scene_color_source || fail "Missing preview background"
+          source.draws.size.should eq(1)
+          grid = source.draws.first.material
+          grid.unlit?.should be_true
+          grid.casts_shadow?.should be_false
+          grid.texture.should_not be_nil
+        ensure
+          editor.close
+        end
+      end
+    end
+
     it "publishes the canvas preview after the worker finishes and switches back to mesh lighting" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         path = File.join(root, "assets", "materials", "moss.matgraph.json")
@@ -1638,6 +1687,7 @@ end
           view.accessibility.find! { |item| item.test_id == "materials-generated-slang" }.label.not_nil!.should contain("import garnet.lighting;")
           view.accessibility.compact_map(&.test_id).should contain("materials-lighting:studio")
           mesh_frame = MaterialsWorkbenchFixture.preview_op(view).as(Garnet::Graphics::View3DOp).frame
+          mesh_frame.draws.size.should eq(1)
           mesh_frame.environment.time.should eq(2.25_f32)
           mode.seek_preview(3.5_f32)
           MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame.environment.time.should eq(3.5_f32)

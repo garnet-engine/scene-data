@@ -80,6 +80,7 @@ module Garnet::Editor
       run = @gpu_capture
       JSON.parse({
         measuring: !run.nil?, unavailable: gpu_unavailable, message: @gpu_message,
+        reads_scene_color: @material.try(&.reads_scene_color?), reads_scene_depth: @material.try(&.reads_scene_depth?),
         samples: run.try { |capture| (capture.count - MaterialGPUCapture::WARMUP).clamp(0, MaterialGPUCapture::SAMPLES) },
         result: @gpu_result.try(&.summary), baseline: @gpu_baseline.try(&.summary), median_change_percent: gpu_delta,
       }.to_json)

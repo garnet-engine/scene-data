@@ -896,7 +896,7 @@ class Garnet::Editor::Workspace
 
   private def command_tools : Array(MCP::Tool)
     [
-      tool("get_mode_context", "Read the active tab or a named mode without switching. Returns the current document, identifiers and selection snapshot where available. Use get_document for complete drafts. Text ranges use UTF-8 bytes, end exclusive.",
+      tool("get_mode_context", "Read the active tab or a named mode without switching. Returns the current document, identifiers and selection snapshot where available. In Materials, material_preview includes screen inputs and GPU measurement status, results and baseline. Use get_document for complete drafts. Text ranges use UTF-8 bytes, end exclusive.",
         {"mode" => {"type" => "string", "description" => "Mode id from get_state. Defaults to the visible tab."}}) do |args, reply|
         reply.call(MCP::Reply.json(mode_snapshot(args["mode"]?.try(&.as_s) || mode)))
       end,
