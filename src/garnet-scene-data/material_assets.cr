@@ -401,6 +401,7 @@ module Garnet::SceneData
       if tex = registry.material_samplers[schema]?.try(&.first?)
         source = values[tex.name]? || JSON::Any.new(tex.default_asset)
         aux = resolve_texture(registry, source) || raise ArgumentError.new("Missing canvas texture #{tex.name}")
+        aux = ensure_linear(aux) if tex.linear?
       end
       alpha = canvas_alpha(registry, schema, values)
       cutoff = float_value(values["cutoff"]?, 0.5).clamp(0.0, 1.0).to_f32

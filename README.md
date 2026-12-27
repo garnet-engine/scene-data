@@ -731,6 +731,17 @@ the previous frequency. **Gain** controls how much each successive layer
 contributes, from 0 to 1. More layers increase shader cost. Start with
 one and add detail while viewing the material at its intended size.
 
+### Lighting terrain and decals
+
+Terrain Layer and Decal graphs on meshes use the same direct lighting as
+Surface. Metallic and Roughness shape the response to scene lights. A
+connected or exposed Normal supplies a world-space direction for direct
+lighting and diffuse probes. An untouched Normal follows the mesh. A
+zero-length vector falls back to the mesh normal. Decal Opacity still
+controls blending and cutout, and Emission stays visible in the dark.
+Terrain AO affects indirect light. Rebuild old programs after upgrading.
+Terrain now follows scene lighting without a fixed brightness boost.
+
 ### Moving mesh vertices
 
 On a **Surface** or **Unlit** output, **World Offset** adds a
@@ -738,6 +749,15 @@ three-component vector in world units after morphing, skinning and the model
 transform. Set a constant in the inspector, expose it for instances, or
 connect a node. An unconnected zero offset uses the standard mesh vertex
 program unless exposed or the graph also uses a Vertex Interpolator.
+
+On **Terrain Layer**, **Height** moves each vertex along its original world
+normal. A height of 0.5 leaves the surface in place. A value of 1 raises
+it by half a world unit and 0 lowers it by the same amount. Use a multiply
+and add to remap larger ranges. Connect a painted height channel or the
+Height output of a Material Layer Blend. Its pixel normal map can remain
+connected to the same blend. Use enough mesh subdivisions for the relief
+you need. Displacement changes the rendered mesh, leaving physics and
+navigation geometry unchanged.
 
 For a bobbing mesh, connect **Time → Sin Time** to **Make Vec3 → Y**, then
 connect that vector to **World Offset**. Use **Multiply** to scale
@@ -747,8 +767,12 @@ Vertex calculations see the original world position. Fragment calculations
 see the displaced position. A node used in both stages runs once per stage.
 
 Use vertex attributes, procedural noise, math and material parameters.
-Texture samples, screen data, facing, tangent-frame operations and custom
-Slang nodes require the fragment stage. A diagnostic identifies an
+**Sample Texture** can read up to four assigned or exposed data textures
+in the vertex stage. These use linear values at mip level zero. A sample
+shared with the fragment stage keeps the same data binding and uses
+automatic mip selection in the fragment. Screen data, facing, normal maps,
+triplanar samples, tangent-frame operations and custom Slang nodes require
+the fragment stage. A diagnostic identifies an
 unsupported connection. **Show Generated Slang** includes both entry points.
 
 Offsets move the silhouette in the lit view, debug views, shadow maps,
@@ -847,7 +871,7 @@ and value `inherit`, `full` or `half`. The compiler reports the count in
 
 ### Choosing where a calculation runs
 
-In a **Surface** or **Unlit** graph, insert **Vertex Interpolator** between
+In a **Surface**, **Terrain Layer** or **Unlit** graph, insert **Vertex Interpolator** between
 a calculation and its consumers. For example, connect **Value Noise** to
 **Value**, then **Out** to **Roughness**. Select the interpolator to compare
 two ways of evaluating the same graph.
@@ -1011,8 +1035,18 @@ port to replace that channel. **Scene Color** and an unassigned texture
 sample read the input image. One named texture can be sampled alongside
 it. UVs are local to the input region. The canvas shader handles atlas
 rotation, image row orientation, alpha conversion, tint and coverage.
-Mesh inputs such as world position, lighting normals or depth, and graphs
+Mesh inputs such as world position, world normals or depth, and graphs
 using multiple named textures, produce a mesh-only bake with a warning.
+
+To light a sprite, connect **Sample Normal Map** to **Normal**. Assign
+a linear normal map in the sprite's local UV space. It uses the single
+auxiliary texture slot. **Light Direction** points toward the light in
+sprite coordinates, with positive Z facing the viewer. **Light Color**
+scales the diffuse response. **Ambient** adds fill light and **Emission**
+is added after lighting. A zero light direction leaves just fill and
+emission. Expose these controls to animate them per instance. The light
+is local to the material and independent of the scene-wide 2D lighting
+pass. Plain sprites keep the original unlit path.
 
 **Bake for game** stores both programs together. After loading the bake,
 use the resolved instance schema and values with the drawing API. For
@@ -1147,7 +1181,9 @@ measures its motion during a camera zoom. It also checks a time-driven
 offset with a fixed camera, including a paused clock. A second test squares
 a UV coordinate on a plane and checks that Vertex and Pixel yield different
 center pixels in both live and reloaded materials. Terrain and decal
-coverage uses the mesh interface.
+coverage uses the mesh interface, including per-channel changes under a
+directional light and displaced terrain in auxiliary passes. Sprite tests
+compare normal lighting, ambient and emission in canvas and mesh draws.
 
 ## Loading scenes in a game
 

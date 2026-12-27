@@ -479,6 +479,132 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     compile.call.vertex_entry.should be_nil
   end
 
+  it "shades terrain, decals and surfaces with authored PBR channels" do
+    %w[terrain_layer decal surface].each do |domain|
+      graph = SD::MaterialGraphDocument.blank(domain)
+      compile = -> { SD::MaterialGraphCompiler.compile(graph) }
+      original = compile.call.slang
+      original.should contain("physicalLight(baseColor, worldN, viewDir, L, metallic, roughness)")
+      original.should_not contain("float3 authoredNormal")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_input","node":"out","port":"normal","value":[0,1,0]},
+         {"op":"set_input","node":"out","port":"metallic","value":0.75},
+         {"op":"set_input","node":"out","port":"roughness","value":0.25}]
+        JSON
+      literal = compile.call.slang
+      literal.should contain("float3 authoredNormal = float3(0.0, 1.0, 0.0);")
+      literal.should contain("input.worldNormal = worldN;")
+      literal.should contain("metallic = saturate(0.75);")
+      literal.should contain("roughness = saturate(0.25);")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"vec3","id":"axis"},
+         {"op":"connect","from":["axis","value"],"to":["out","normal"]},
+         {"op":"add_node","type":"float","id":"factor"},
+         {"op":"connect","from":["factor","value"],"to":["out","metallic"]},
+         {"op":"connect","from":["factor","value"],"to":["out","roughness"]}]
+        JSON
+      wired = compile.call.slang
+      wired.should contain("float3 authoredNormal = n_axis_value;")
+      wired.should contain("metallic = saturate(n_factor_value);")
+      wired.should contain("roughness = saturate(n_factor_value);")
+    end
+  end
+
+  it "offsets terrain along the mesh normal only for active height controls" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    compile = -> { SD::MaterialGraphCompiler.compile(graph) }
+    compile.call.vertex_entry.should be_nil
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"out","port":"height","value":0.75}))])
+    compile.call.slang.should contain("worldN * (0.75 - 0.5)")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"time","id":"wave"},
+       {"op":"connect","from":["wave","time"],"to":["out","height"]}]
+      JSON
+    result = compile.call
+    result.slang.should contain("return worldN * (n_wave_time - 0.5);")
+    result.slang.should contain("previousOffset = mgVertexOffset")
+    result.slang.split("[shader(\"fragment\")]").last.should_not contain("n_wave_time")
+  end
+
+  it "samples terrain heightmaps at explicit LOD and preserves shared fragment reads" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"texture_sample","id":"heightmap","inputs":{"texture":"cliffs"}},
+       {"op":"connect","from":["heightmap","r"],"to":["out","height"]},
+       {"op":"connect","from":["heightmap","g"],"to":["out","roughness"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.slang.should contain("normalMap.SampleLevel(baseUV, 0.0)")
+    result.slang.should contain("normalMap.Sample(baseUV)")
+    result.stats.texture_samples.should eq(2)
+  end
+
+  it "lights a sprite normal map in the canvas, mesh and software previews" do
+    graph = SD::MaterialGraphDocument.blank("sprite")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"normal_sample","id":"bump","inputs":{"texture":"stone"}},
+       {"op":"connect","from":["bump","normal"],"to":["out","normal"]},
+       {"op":"set_input","node":"out","port":"emission","value":[0,0.25,0]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    canvas = result.canvas_slang || fail result.diagnostics.to_json
+    canvas.should contain("sampleAux(baseUV)")
+    canvas.should_not contain("input.worldTangent")
+    result.textures.first.linear?.should be_true
+    image = G::Image.new(1, 1, Bytes[255, 128, 127, 255], color_space: G::ColorSpace::Linear)
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) { G::Texture.new(image) if id == "stone" })
+    render = -> { SD::MaterialGraphPreview.render_node(graph, "out", size: 1, textures: textures).bytes }
+    render.call[0, 3].should eq(Bytes[0, 137, 0])
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_input","node":"out","port":"light_direction","value":[1,0,0]},
+       {"op":"set_input","node":"out","port":"light_color","value":[1,0,0]}]
+      JSON
+    render.call[0, 3].should eq(Bytes[255, 137, 0])
+    lit = SD::MaterialGraphCompiler.compile(graph)
+    lit.slang.should contain("dot(spriteNormal, spriteLight)")
+    (lit.canvas_slang || fail lit.diagnostics.to_json).should contain("dot(spriteNormal, spriteLight)")
+  end
+
+  it "diagnoses missing and excess vertex textures at their nodes" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"texture_sample","id":"missing"},
+       {"op":"connect","from":["missing","r"],"to":["out","height"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.diagnostics.any? { |issue| issue.node_id == "missing" && issue.code == "vertex_texture" }.should be_true
+    graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","height"]}))])
+    last = "map0"
+    5.times do |i|
+      id = "map#{i}"
+      graph.apply_json([JSON.parse({op: "add_node", type: "texture_sample", id: id, inputs: {texture: id}}.to_json)])
+      graph.apply_json([JSON.parse({op: "connect", from: [last, "rgb"], to: [id, "uv"]}.to_json)]) if i > 0
+      last = id
+    end
+    graph.apply_json([JSON.parse({op: "connect", from: [last, "r"], to: ["out", "height"]}.to_json)])
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.diagnostics.any? { |issue| issue.node_id == "map4" && issue.code == "vertex_texture_budget" }.should be_true
+  end
+
+  it "keeps layer normal maps in the fragment stage when height displaces terrain" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"layer_blend","id":"rock","inputs":{"height_b":0.95}},
+       {"op":"add_node","type":"normal_sample","id":"bump","inputs":{"texture":"stone"}},
+       {"op":"connect","from":["bump","normal"],"to":["rock","normal_b"]},
+       {"op":"connect","from":["rock","normal"],"to":["out","normal"]},
+       {"op":"connect","from":["rock","height"],"to":["out","height"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    vertex, pixel = result.slang.split("[shader(\"fragment\")]")
+    vertex.should contain("worldN * (n_rock_height - 0.5)")
+    vertex.should_not contain("n_bump")
+    pixel.should contain("n_bump_normal")
+    pixel.should contain("authoredNormal = n_rock_normal")
+  end
+
   it "points at fragment-only nodes used to offset vertices" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

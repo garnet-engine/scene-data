@@ -17,11 +17,10 @@
     def self.baked_registry(domain)
       doc = SD::MaterialGraphDocument.blank(domain)
       port = domain.in?("sprite", "post", "unlit") ? "color" : "base_color"
-      red = domain == "terrain_layer" ? 2.0 / 3.0 : 1.0
       ops = JSON.parse(<<-JSON).as_a
         [
           {"op":"set_domain","blend":"cutout","double_sided":true},
-          {"op":"set_input","node":"out","port":"#{port}","value":[#{red},0.0,0.0]}
+          {"op":"set_input","node":"out","port":"#{port}","value":[1.0,0.0,0.0]}
         ]
         JSON
       unless domain == "terrain_layer"
@@ -75,6 +74,42 @@
           target = [expected, 0, 0, expected]
           unless pixel.zip(target).all? { |pair| (pair[0] - pair[1]).abs <= 1 }
             fail "#{renderer.class} #{domain} #{mode} expected #{target}, got #{pixel}"
+          end
+        end
+      end
+    end
+
+    def self.check_sprite_normal(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"normal_sample","id":"bump","inputs":{"texture":"stone"}},
+         {"op":"connect","from":["bump","normal"],"to":["out","normal"]},
+         {"op":"expose_parameter","node":"out","port":"light_direction","name":"sun","default":[1,0,0]},
+         {"op":"set_input","node":"out","port":"light_color","value":[1,0,0]},
+         {"op":"set_input","node":"out","port":"ambient","value":[0,0.25,0]},
+         {"op":"set_input","node":"out","port":"emission","value":[0,0,0.5]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "sprite_lighting")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      normal = G::Texture.new(G::Image.new(1, 1, Bytes[255, 128, 128, 255], color_space: G::ColorSpace::Linear))
+      {live, player}.each do |registry|
+        registry.material_textures = ->(id : String) { normal if id == "stone" }
+        {1 => 255, -1 => 0, 0 => 0}.each do |dir, red|
+          values = JSON.parse({sun: [dir, 0, 0]}.to_json).as_h
+          material = SD::MaterialAssets.build(registry, schema, values)
+          draw = SD::MaterialAssets.canvas_draw(registry, schema, values, G::Testing.quad, G::TextureRegion.new(G::Drawing.white))
+          {gl, metal}.each do |renderer|
+            image = renderer.readback(renderer.render([draw], G::RenderTarget.new(8, 8)))
+            canvas = Array(Int32).new(3) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
+            {canvas, sample(renderer, material)}.each do |pixel|
+              pixel[0].should be_close(red, 1)
+              pixel[1].should be_close(64, 1)
+              pixel[2].should be_close(128, 1)
+            end
           end
         end
       end
@@ -393,10 +428,10 @@
 
     # The offset moves the plane from the center to the right quarter.
     # Zooming in changes the projection of that same world-space offset.
-    def self.check_displaced_passes(renderer, material)
+    def self.check_displaced_passes(renderer, material, mesh = G::Mesh3D::PLANE)
       matrix = Garnet::Math::Mat4
       pose = matrix.identity.translate(-0.25_f32, 0.5_f32, -2_f32).scale(0.5_f32, 1_f32, 1_f32)
-      draw = G::Draw3D.new(G::Mesh3D::PLANE, pose, material: material, highlighted: true)
+      draw = G::Draw3D.new(mesh, pose, material: material, highlighted: true)
       camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32)
       frame = G::Frame3D.new([draw], camera, G::RenderTarget.new(16, 16), outline: G::Outline3D.new(Garnet::Color::WHITE))
       frame.previous_view_projection = matrix.orthographic(4_f32, 4_f32, 0.1_f32, 10_f32)
@@ -587,6 +622,52 @@
           material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
           sample(gl, material).should eq([0, 0, 128])
           sample(metal, material).should eq(tier == "low" ? [255, 0, 128] : [0, 0, 128])
+        end
+      end
+    end
+
+    def self.check_domain_channels(gl, metal, domain)
+      doc = SD::MaterialGraphDocument.blank(domain)
+      ops = JSON.parse(<<-JSON).as_a
+        [{"op":"set_domain","double_sided":true},
+         {"op":"set_input","node":"out","port":"base_color","value":[0.25,0.18,0.1]},
+         {"op":"expose_parameter","node":"out","port":"normal","name":"axis","default":[0,0,1]},
+         {"op":"expose_parameter","node":"out","port":"metallic","name":"metalness","default":0.0},
+         {"op":"expose_parameter","node":"out","port":"roughness","name":"grain","default":0.6}]
+        JSON
+      if domain == "terrain_layer"
+        ops.concat(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","type":"texture_sample","id":"heightmap","inputs":{"texture":"cliffs"}},
+           {"op":"connect","from":["heightmap","r"],"to":["out","height"]}]
+          JSON
+      end
+      doc.apply_json(ops)
+      result = SD::MaterialGraphCompiler.compile(doc, id: "lit_#{domain}")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      sun = G::Light3D.directional(Garnet::Math::Vec3.new(0.25_f32, 0_f32, 1_f32), Garnet::Color::WHITE)
+      light = G::Environment3D.new(Garnet::Color.new(0_f32, 0_f32, 0_f32), [sun])
+      {live, player}.each do |registry|
+        height = G::Texture.new(G::Image.new(1, 1, Bytes[0, 255, 255, 255], color_space: G::ColorSpace::Linear))
+        registry.material_textures = ->(id : String) { height if id == "cliffs" }
+        original = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        {gl, metal}.each do |renderer|
+          reference = sample(renderer, original, environment: light)
+          reference.first.should be > 5
+          [{axis: [0, 0, -1]}, {metalness: 1.0}, {grain: 0.95}].each do |change|
+            modified = SD::MaterialAssets.build(registry, schema, JSON.parse(change.to_json).as_h)
+            rgb = sample(renderer, modified, environment: light)
+            (reference.first - rgb.first).abs.should be > 2, "#{renderer.class} #{domain} #{change} gave #{rgb} vs #{reference}"
+          end
+          if domain == "terrain_layer"
+            plane = G::Mesh3D::PLANE
+            # Height zero along -X moves right. An unbound white sampler would move left.
+            normals = G::Stream(Float32).new([-1_f32, 0_f32, 0_f32] * 4)
+            check_displaced_passes(renderer, original, G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, normals))
+          end
         end
       end
     end
@@ -858,7 +939,9 @@
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
+            MaterialPixelSpec.check_sprite_normal(gl, metal)
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_layers(gl, metal)
             MaterialPixelSpec.check_quality(gl, metal)

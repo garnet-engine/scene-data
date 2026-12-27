@@ -378,6 +378,9 @@ module Garnet::SceneData
       @late_nodes = Set(String).new
       @first_light = false
       @vertex_order = [] of String
+      @vertex_samplers = Set(String).new
+      @vertex_channels = Hash(String, Set(String)).new { |map, id| map[id] = Set(String).new }
+      @emitting_vertex = false
       @interpolators = {} of String => Int32
       @canvas = false
       @canvas_animated = false
@@ -404,14 +407,15 @@ module Garnet::SceneData
         end
         collect_reflection(order)
         fragments = partition_stages(order)
+        assign_samplers(order.to_set)
         partition_lights(fragments)
-        vertex_alu, _ = compute_costs(@vertex_order)
+        vertex_alu, vertex_samples = compute_costs(@vertex_order)
         # The baseline estimate includes one iteration. A chain shared
         # between the first light and the loop actually runs in both places.
         fragment_alu, tex_samples = compute_costs(fragments + (@loop_nodes & @late_nodes).to_a)
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
+        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples + vertex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
             "Variant count #{stats.variant_count} exceeds budget #{stats.variant_budget}",
@@ -544,8 +548,8 @@ module Garnet::SceneData
 
       private def collect_interpolators(order)
         order.select { |id| @doc.nodes[id].interpolate? }.sort!.each_with_index do |id, slot|
-          unless @doc.settings.domain.in?("surface", "unlit")
-            @diagnostics << CompileDiagnostic.new("error", "Vertex Interpolator requires a Surface or Unlit graph.",
+          unless @doc.settings.domain.in?("surface", "unlit", "terrain_layer")
+            @diagnostics << CompileDiagnostic.new("error", "Vertex Interpolator requires a Surface, Terrain Layer or Unlit graph.",
               node_id: id, code: "interpolator_domain")
             next
           end
@@ -563,7 +567,7 @@ module Garnet::SceneData
       # stage. Detached chains stay in the fragment source for inspection.
       private def partition_stages(order : Array(String)) : Array(String)
         collect_interpolators(order)
-        return order if @diagnostics.any?(&.error?) || !@doc.settings.domain.in?("surface", "unlit")
+        return order if @diagnostics.any?(&.error?) || !@doc.settings.domain.in?("surface", "unlit", "terrain_layer")
         kind = @doc.node_registry.domain(@doc.settings.domain).output_node
         output = @doc.nodes.values.find! { |node| node.type == kind }
         return order if @interpolators.empty? && !vertex_offset?(output)
@@ -575,14 +579,7 @@ module Garnet::SceneData
           edges = outgoing[id]?
           pixels << id unless edges
           edges.try &.each do |edge|
-            target = @doc.nodes[edge.to_node]
-            next if (port = target.branch_port(@quality)) && edge.to_port != port
-            if vertex_input?(target, output, edge)
-              vertices << id
-            else
-              vertices << id if vertices.includes?(target.id)
-              pixels << id if pixels.includes?(target.id)
-            end
+            route_stage(id, edge, output, vertices, pixels)
           end
         end
         @vertex_order = order.select { |id| vertices.includes?(id) }
@@ -590,20 +587,52 @@ module Garnet::SceneData
         order.select { |id| pixels.includes?(id) }
       end
 
+      private def route_stage(id, edge, output, vertices, pixels)
+        target = @doc.nodes[edge.to_node]
+        return if (port = target.branch_port(@quality)) && edge.to_port != port
+        direct = vertex_input?(target, output, edge)
+        pixels << id if !direct && pixels.includes?(target.id)
+        return unless direct || (vertices.includes?(target.id) && vertex_reads?(target, edge.to_port))
+        vertices << id
+        @vertex_channels[id] << edge.from_port if @doc.nodes[id].type == "layer_blend"
+      end
+
+      # A layer's height can displace the mesh even if its normal and albedo
+      # need derivatives. Propagate only the requested channels and the mask.
+      private def vertex_reads?(node, port)
+        return true unless node.type == "layer_blend"
+        return true if port.in?("mask", "height_a", "height_b", "height_strength")
+        @vertex_channels[node.id].includes?(port.rpartition('_')[0])
+      end
+
       private def vertex_input?(target, output, edge)
-        @interpolators.has_key?(target.id) || (target == output && edge.to_port == "world_offset")
+        @interpolators.has_key?(target.id) || (target == output && edge.to_port == (output.type == "terrain_layer_output" ? "height" : "world_offset"))
       end
 
       private def vertex_offset?(output)
+        if output.type == "terrain_layer_output"
+          return has_edge?(output.id, "height") || @param_by_port.has_key?({output.id, "height"}) ||
+            MaterialGraphNodes.extract_float(output.inputs["height"]?, 0.5) != 0.5
+        end
         return true if has_edge?(output.id, "world_offset") || @param_by_port.has_key?({output.id, "world_offset"})
         offset = MaterialGraphNodes.extract_floats(output.inputs["world_offset"]?, 3, [0.0, 0.0, 0.0])
         offset.any? { |axis| !axis.zero? }
       end
 
       private def check_vertex_node(node)
+        if node.type == "texture_sample"
+          owner = @edge_by_to[{node.id, "texture"}]?.try(&.from_node) || node.id
+          if @tex_by_node.has_key?(owner)
+            @vertex_samplers << owner
+          else
+            @diagnostics << CompileDiagnostic.new("error", "Vertex sampling requires an assigned texture or exposed texture parameter.",
+              node_id: node.id, code: "vertex_texture")
+          end
+          return
+        end
         spec = @doc.node_registry.node(node.type)
         return unless spec.slang_template || spec.texture_samples > 0 ||
-                      node.type.in?("scene_light", "sum_lights", "indirect_light", "vertex_interpolator", "texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
+                      node.type.in?("scene_light", "sum_lights", "indirect_light", "vertex_interpolator", "transform_dir", "uv_parallax", "parallax_occlusion",
                         "screen_uv", "facing", "scene_color", "depth_fade")
         @diagnostics << CompileDiagnostic.new("error",
           "#{spec.title} needs the fragment stage and cannot feed a vertex calculation. Use vertex attributes, parameters or procedural math.",
@@ -742,7 +771,6 @@ module Garnet::SceneData
           end
         end
         collect_inline_textures(order)
-        assign_samplers(active)
       end
 
       private def collect_inline_textures(order : Array(String)) : Nil
@@ -786,9 +814,9 @@ module Garnet::SceneData
       private def canvas_supported?(order) : Bool
         unsupported = order.find do |id|
           node = @doc.nodes[id]
-          node.type.in?("normal_sample", "triplanar_sample", "parallax_occlusion", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
+          node.type.in?("triplanar_sample", "parallax_occlusion", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
             "world_normal", "view_dir", "facing", "depth_fade", "fresnel") ||
-            (node.type == "sprite_output" && has_edge?(id, "normal"))
+            (node.type == "normal_sample" && @doc.settings.domain != "sprite")
         end
         if unsupported || @textures.size > 1
           reason = unsupported ? "#{@doc.nodes[unsupported].type} needs mesh inputs" : "Canvas supports one auxiliary texture"
@@ -823,8 +851,12 @@ module Garnet::SceneData
         # replace the corresponding channel, including sampled alpha.
         rgb = "sourcePixel.rgb * #{rgb}" unless has_edge?(node.id, "color")
         alpha = "sourcePixel.a * #{alpha}" unless has_edge?(node.id, "alpha")
-        rgb = "(#{rgb}) + #{inp_expr(node, "emission", "Vec3")}" if node.type == "sprite_output"
-        [
+        lines = [] of String
+        if node.type == "sprite_output"
+          rgb = sprite_light(node, rgb, lines)
+          rgb = "(#{rgb}) + #{inp_expr(node, "emission", "Vec3")}"
+        end
+        lines.concat([
           "float4 sourcePixel = mg_image(baseUV);",
           "float alpha = saturate(#{alpha});",
           "float mode = parameters.mgCanvasState.y;",
@@ -833,13 +865,15 @@ module Garnet::SceneData
           "if (mode == 1.0 && alpha < parameters.mgCanvasState.z) return float4(0.0);",
           "if (mode < 2.0) alpha = 1.0;",
           "return finishDraw(float4((#{rgb}) * alpha, alpha), input);",
-        ]
+        ])
       end
 
       private def emit_slang(order : Array(String), entry : String) : String
         dom = @doc.node_registry.domain(@doc.settings.domain)
         vertex_lines = [] of String
+        @emitting_vertex = true
         @vertex_order.each { |id| emit_node_code(@doc.nodes[id], vertex_lines) }
+        @emitting_vertex = false
         @interpolators.each do |id, slot|
           vertex_lines << "mgLink#{slot} = #{inp_expr(@doc.nodes[id], "in", "Vec4")};"
         end
@@ -903,7 +937,11 @@ module Garnet::SceneData
         # expression in one function so node diagnostics point to one source.
         displaced = vertex_offset?(output)
         animated = displaced && body.any?(&.includes?("garnetTime()"))
-        offset = inp_expr(output, "world_offset", "Vec3")
+        offset = if output.type == "terrain_layer_output"
+                   "worldN * (#{inp_expr(output, "height", "Float")} - 0.5)"
+                 else
+                   inp_expr(output, "world_offset", "Vec3")
+                 end
         if animated
           params = @interpolators.values.join { |slot| ", out float4 mgLink#{slot}" }
           lines << "float3 mgVertexOffset(Varyings input, float sampleTime#{params}) {"
@@ -1016,11 +1054,22 @@ module Garnet::SceneData
         color = [0, 6]
         linear = [4, 3, 5]
         @texture_nodes = @tex_by_node.invert
+        # Only the four physical map slots are visible to the vertex stage.
+        # Allocate those first without changing reflection order.
+        reserved = {} of String => Int32
+        @vertex_samplers.each do |id|
+          if slot = linear.shift? || color.delete(6)
+            reserved[id] = slot
+          else
+            @diagnostics << CompileDiagnostic.new("error", "Vertex sampling supports four distinct textures.",
+              node_id: id, code: "vertex_texture_budget")
+          end
+        end
         @textures.map! do |tex|
           node = @texture_nodes[tex.name]
-          data = linear_sampler?(node, active)
+          data = reserved.has_key?(node) || linear_sampler?(node, active)
           # Borrow from the far end to leave the other role's preferred slots free.
-          slot = data ? (linear.shift? || color.pop?) : (color.shift? || linear.pop?)
+          slot = reserved[node]? || (data ? (linear.shift? || color.pop?) : (color.shift? || linear.pop?))
           if slot
             @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
             override = data if data != slot.in?(3, 4, 5)
@@ -1307,7 +1356,9 @@ module Garnet::SceneData
         when "texture_sample"
           tex = texture_name_for(node)
           uv = uv_expr(node)
-          sample = if @canvas
+          sample = if @emitting_vertex
+                     "#{tex}.SampleLevel(#{uv}, 0.0)"
+                   elsif @canvas
                      if @tex_by_node.has_key?(node.id) || has_edge?(node.id, "texture")
                        "mg_straight(sampleAux(#{uv}), parameters.mgCanvasState.w > 0.0)"
                      else
@@ -1320,11 +1371,7 @@ module Garnet::SceneData
           lines << "float3 #{v}_rgb = #{v}_rgba.rgb;"
           lines << "float #{v}_r = #{v}_rgba.r; float #{v}_g = #{v}_rgba.g; float #{v}_b = #{v}_rgba.b; float #{v}_a = #{v}_rgba.a;"
         when "normal_sample"
-          tex = texture_name_for(node)
-          str = inp_expr(node, "strength", "Float")
-          uv = uv_expr(node)
-          lines << "float3 #{v}_raw = #{tex}.Sample(#{uv}).xyz;"
-          lines << "float3 #{v}_normal = dot(input.worldTangent.xyz, input.worldTangent.xyz) > 1e-8 ? mappedNormalTangent(worldN, input.worldTangent, #{v}_raw, #{str}) : mappedNormal(worldN, ddx(worldPos), ddy(worldPos), ddx(#{uv}), ddy(#{uv}), #{v}_raw, #{str});"
+          emit_normal_sample(node, v, lines)
         when "parallax_occlusion"
           emit_occlusion(node, v, lines)
         when "triplanar_sample"
@@ -1333,6 +1380,24 @@ module Garnet::SceneData
           return false
         end
         true
+      end
+
+      private def emit_normal_sample(node, v, lines)
+        tex = texture_name_for(node)
+        str = inp_expr(node, "strength", "Float")
+        uv = uv_expr(node)
+        sample = if @canvas
+                   tex == "base" ? "mg_image(#{uv})" : "mg_straight(sampleAux(#{uv}), parameters.mgCanvasState.w > 0.0)"
+                 else
+                   "#{tex}.Sample(#{uv})"
+                 end
+        lines << "float3 #{v}_raw = #{sample}.xyz;"
+        if @doc.settings.domain == "sprite"
+          lines << "float3 #{v}_axis = (#{v}_raw * 2.0 - 1.0) * float3(#{str}, #{str}, 1.0);"
+          lines << "float3 #{v}_normal = dot(#{v}_axis, #{v}_axis) > 1e-12 ? normalize(#{v}_axis) : float3(0.0, 0.0, 1.0);"
+        else
+          lines << "float3 #{v}_normal = dot(input.worldTangent.xyz, input.worldTangent.xyz) > 1e-8 ? mappedNormalTangent(worldN, input.worldTangent, #{v}_raw, #{str}) : mappedNormal(worldN, ddx(worldPos), ddy(worldPos), ddx(#{uv}), ddy(#{uv}), #{v}_raw, #{str});"
+        end
       end
 
       private def emit_triplanar(node : MaterialGraphNode, v : String, lines : Array(String)) : Nil
@@ -1590,6 +1655,7 @@ module Garnet::SceneData
         # Fade the height bias at the endpoints so a painted 0 or 1 always wins.
         lines << "float #{v}_weight = saturate(#{v}_mask + ((#{hb}) - (#{ha})) * (#{strength}) * 4.0 * #{v}_mask * (1.0 - #{v}_mask));"
         MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
+          next if @emitting_vertex && !@vertex_channels[node.id].includes?(key)
           a = inp_expr(node, "#{key}_a", type)
           b = inp_expr(node, "#{key}_b", type)
           expr = "lerp(#{a}, #{b}, #{v}_weight)"
@@ -1619,55 +1685,76 @@ module Garnet::SceneData
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
           lines << "return mg_output(#{c}, #{a});"
-        when "decal"
-          c = inp_expr(out_node, "base_color", "Vec3")
-          em = inp_expr(out_node, "emission", "Vec3")
-          op = inp_expr(out_node, "opacity", "Float")
-          lines << "float3 decalAlbedo = #{c};"
-          lines << "float3 decalLit = decalAlbedo * garnetIndirect(input) + #{em};"
-          lines << "return mg_output(decalLit, #{op});"
         when "sprite"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
           em = inp_expr(out_node, "emission", "Vec3")
+          c = sprite_light(out_node, c, lines)
           lines << "return mg_output(#{c} * garnetIndirect(input) + #{em}, #{a});"
-        when "terrain_layer"
-          c = inp_expr(out_node, "base_color", "Vec3")
-          ao = inp_expr(out_node, "ao", "Float")
-          lines << "float3 terrainColor = #{c} * saturate(#{ao}) * (garnetIndirect(input) + 0.5);"
-          lines << "return mg_output(terrainColor, 1.0);"
-        else # surface
-          c = inp_expr(out_node, "base_color", "Vec3")
-          m = inp_expr(out_node, "metallic", "Float")
-          r = inp_expr(out_node, "roughness", "Float")
-          em = inp_expr(out_node, "emission", "Vec3")
-          ao = inp_expr(out_node, "ao", "Float")
-          a = inp_expr(out_node, "alpha", "Float")
-          if has_edge?(out_node.id, "normal")
-            lines << "worldN = normalize(#{inp_expr(out_node, "normal", "Vec3")});"
-          end
-          lines << "float3 baseColor = #{c};"
-          lines << "float metallic = saturate(#{m});"
-          lines << "float roughness = saturate(#{r});"
-          lines << "float ao = saturate(#{ao});"
-          lines << "float alpha = saturate(#{a});"
-          lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
-          if has_edge?(out_node.id, "diffuse_light")
-            lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"
-          else
-            lines << "float3 direct = float3(0.0, 0.0, 0.0);"
-            lines << "int lightCount = garnetLightCount();"
-            lines << "for (int i = 0; i < lightCount; i++) {"
-            lines << "    float3 L; float3 radiance;"
-            lines << "    garnetLight(i, worldPos, L, radiance);"
-            lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
-            lines << "    direct += brdf * radiance;"
-            lines << "}"
-          end
-          lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
-          lines << "return mg_output(lit, alpha);"
+        else
+          emit_physical_output(lines, dom.id, out_node)
         end
         lines
+      end
+
+      private def authored_vector?(node, port, default)
+        return true if has_edge?(node.id, port) || @param_by_port.has_key?({node.id, port})
+        MaterialGraphNodes.extract_floats(node.inputs[port]?, 3, default) != default
+      end
+
+      private def authored_normal?(node)
+        authored_vector?(node, "normal", [0.0, 0.0, 1.0])
+      end
+
+      # Both sprite previews use sprite-local axes. Leave ordinary UI graphs
+      # unchanged so they keep their original bake keys and unlit cost.
+      private def sprite_light(node, rgb, lines)
+        return rgb unless authored_normal?(node) || authored_vector?(node, "light_direction", [0.0, 0.0, 1.0]) ||
+                          authored_vector?(node, "light_color", [1.0, 1.0, 1.0]) || authored_vector?(node, "ambient", [0.0, 0.0, 0.0])
+        lines << "float3 spriteNormal = #{inp_expr(node, "normal", "Vec3")};"
+        lines << "spriteNormal = dot(spriteNormal, spriteNormal) > 1e-12 ? normalize(spriteNormal) : float3(0.0, 0.0, 1.0);"
+        lines << "float3 spriteLight = #{inp_expr(node, "light_direction", "Vec3")};"
+        lines << "spriteLight *= rsqrt(max(dot(spriteLight, spriteLight), 1e-20));"
+        lines << "float3 spriteLighting = #{inp_expr(node, "ambient", "Vec3")} + #{inp_expr(node, "light_color", "Vec3")} * saturate(dot(spriteNormal, spriteLight));"
+        "(#{rgb}) * spriteLighting"
+      end
+
+      private def emit_physical_output(lines, domain, out_node)
+        c = inp_expr(out_node, "base_color", "Vec3")
+        m = inp_expr(out_node, "metallic", "Float")
+        r = inp_expr(out_node, "roughness", "Float")
+        em = domain == "terrain_layer" ? "float3(0.0)" : inp_expr(out_node, "emission", "Vec3")
+        ao = domain == "decal" ? "1.0" : inp_expr(out_node, "ao", "Float")
+        a = case domain
+            when "terrain_layer" then "1.0"
+            when "decal"         then inp_expr(out_node, "opacity", "Float")
+            else                      inp_expr(out_node, "alpha", "Float")
+            end
+        if authored_normal?(out_node)
+          lines << "float3 authoredNormal = #{inp_expr(out_node, "normal", "Vec3")};"
+          lines << "if (dot(authoredNormal, authoredNormal) > 1e-8) worldN = normalize(authoredNormal);"
+          lines << "input.worldNormal = worldN;"
+        end
+        lines << "float3 baseColor = #{c};"
+        lines << "float metallic = saturate(#{m});"
+        lines << "float roughness = saturate(#{r});"
+        lines << "float ao = saturate(#{ao});"
+        lines << "float alpha = saturate(#{a});"
+        lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
+        if has_edge?(out_node.id, "diffuse_light")
+          lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"
+        else
+          lines << "float3 direct = float3(0.0, 0.0, 0.0);"
+          lines << "int lightCount = garnetLightCount();"
+          lines << "for (int i = 0; i < lightCount; i++) {"
+          lines << "    float3 L; float3 radiance;"
+          lines << "    garnetLight(i, worldPos, L, radiance);"
+          lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
+          lines << "    direct += brdf * radiance;"
+          lines << "}"
+        end
+        lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
+        lines << "return mg_output(lit, alpha);"
       end
 
       private def has_edge?(node_id : String, port : String) : Bool

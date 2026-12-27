@@ -242,6 +242,7 @@ module Garnet::SceneData
           key = port || "base_color"
           return input.in?("mask", "height_a", "height_b", "height_strength", "#{key}_a", "#{key}_b")
         end
+        return input != "alpha" if node.type == "sprite_output"
         return input == output_input(node) if node.type.ends_with?("_output")
         true
       end
@@ -801,7 +802,16 @@ module Garnet::SceneData
       end
 
       private def eval_output(node : MaterialGraphNode) : Sample
-        eval_input(node, output_input(node))
+        color = eval_input(node, output_input(node))
+        return color unless node.type == "sprite_output"
+        normal = eval_input(node, "normal")
+        n = normal[0]**2 + normal[1]**2 + normal[2]**2 > 1e-12 ? unit_direction(normal) : Sample[0.0, 0.0, 1.0, 1.0]
+        light = unit_direction(eval_input(node, "light_direction"))
+        diffuse = (n[0]*light[0] + n[1]*light[1] + n[2]*light[2]).clamp(0.0, 1.0)
+        radiance = eval_input(node, "light_color")
+        ambient = eval_input(node, "ambient")
+        emission = eval_input(node, "emission")
+        Sample.new { |i| i == 3 ? color[i] : color[i] * (ambient[i] + radiance[i] * diffuse) + emission[i] }
       end
 
       private def output_input(node)

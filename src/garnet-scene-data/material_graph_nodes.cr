@@ -733,7 +733,7 @@ module Garnet::SceneData
             "base_color" => jv(0.8, 0.8, 0.8), "metallic" => j(0.0), "roughness" => j(0.8),
             "normal" => jv(0.0, 0.0, 1.0), "emission" => jv(0.0, 0.0, 0.0), "opacity" => j(1.0),
           },
-          keywords: %w[projected decal master], alu_cost: 16, width: 190.0),
+          keywords: %w[projected decal master], alu_cost: 18, width: 190.0),
         NodeSpec.new("post_output", "Post-Process Output", "Domain Output",
           inputs: [inp("color", "Vec3", "Color"), inp("alpha", "Float", "Alpha")],
           defaults: {"color" => jv(1.0, 1.0, 1.0), "alpha" => j(1.0)},
@@ -742,9 +742,14 @@ module Garnet::SceneData
           inputs: [
             inp("color", "Vec3", "Color"), inp("alpha", "Float", "Alpha"),
             inp("normal", "Vec3", "Normal"), inp("emission", "Vec3", "Emission"),
+            inp("light_direction", "Vec3", "Light Direction"), inp("light_color", "Vec3", "Light Color"),
+            inp("ambient", "Vec3", "Ambient"),
           ],
-          defaults: {"color" => jv(1.0, 1.0, 1.0), "alpha" => j(1.0), "normal" => jv(0.0, 0.0, 1.0), "emission" => jv(0.0, 0.0, 0.0)},
-          keywords: %w[2d sprite ui master], alu_cost: 8, width: 184.0),
+          defaults: {
+            "color" => jv(1.0, 1.0, 1.0), "alpha" => j(1.0), "normal" => jv(0.0, 0.0, 1.0), "emission" => jv(0.0, 0.0, 0.0),
+            "light_direction" => jv(0.0, 0.0, 1.0), "light_color" => jv(1.0, 1.0, 1.0), "ambient" => jv(0.0, 0.0, 0.0),
+          },
+          keywords: %w[2d sprite ui master directional lighting], alu_cost: 8, width: 196.0),
         NodeSpec.new("terrain_layer_output", "Terrain Layer Output", "Domain Output",
           inputs: [
             inp("base_color", "Vec3", "Base Color"), inp("normal", "Vec3", "Normal"),
@@ -755,7 +760,7 @@ module Garnet::SceneData
             "base_color" => jv(0.45, 0.55, 0.35), "normal" => jv(0.0, 0.0, 1.0),
             "roughness" => j(0.85), "metallic" => j(0.0), "height" => j(0.5), "ao" => j(1.0),
           },
-          keywords: %w[terrain splat height master], alu_cost: 12, width: 196.0),
+          keywords: %w[terrain splat height master], alu_cost: 18, width: 196.0),
       ]
     end
 
