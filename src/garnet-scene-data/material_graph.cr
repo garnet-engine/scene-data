@@ -514,7 +514,7 @@ module Garnet::SceneData
   # Implements the full operation set from `docs/editor-modes/materials.md` §7:
   # `add_node`, `remove_node`, `move_nodes`, `connect`, `disconnect`, `set_input`,
   # `expose_parameter`, `set_parameter`, `rename_parameter`, `unexpose_parameter`, `set_domain`, `collapse_to_function`,
-  # `add_static_switch`, `replace_document`.
+  # `add_layer`, `move_layer`, `remove_layer`, `add_static_switch`, `replace_document`.
   class MaterialGraphDocument < SnapshotAssetDocument
     include MaterialCanvas
 
@@ -522,7 +522,7 @@ module Garnet::SceneData
     EXTENSIONS = [".matgraph.json"]
     OPERATIONS = %w[add_node remove_node move_nodes connect disconnect set_input
       expose_parameter set_parameter rename_parameter unexpose_parameter set_domain collapse_to_function
-      add_static_switch replace_document] + MaterialCanvas::ANNOTATION_OPS
+      add_layer move_layer remove_layer add_static_switch replace_document] + MaterialCanvas::ANNOTATION_OPS
 
     DOMAIN_ERRORS = {
       "unknown_node"      => "A node id that does not exist in the graph",
@@ -701,13 +701,14 @@ module Garnet::SceneData
 
     private def apply_graph_op(op : String, obj : Hash(String, JSON::Any)) : Bool
       case op
-      when "add_node"    then op_add_node(obj)
-      when "remove_node" then op_remove_node(obj)
-      when "move_nodes"  then op_move_nodes(obj)
-      when "connect"     then op_connect(obj)
-      when "disconnect"  then op_disconnect(obj)
-      when "set_input"   then op_set_input(obj)
-      else                    return false
+      when "add_layer", "move_layer", "remove_layer" then edit_surface_stack(op, obj)
+      when "add_node"                                then op_add_node(obj)
+      when "remove_node"                             then op_remove_node(obj)
+      when "move_nodes"                              then op_move_nodes(obj)
+      when "connect"                                 then op_connect(obj)
+      when "disconnect"                              then op_disconnect(obj)
+      when "set_input"                               then op_set_input(obj)
+      else                                                return false
       end
       true
     end
@@ -1941,3 +1942,5 @@ module Garnet::SceneData
     end
   end
 end
+
+require "./material_layers"

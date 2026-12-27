@@ -906,6 +906,115 @@ describe "Materials & Shaders Workbench Mode" do
     end
   end
 
+  it "edits a surface stack from the graph inspector" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        click.call("materials-layer-add")
+        click.call("materials-layer-add")
+        ids = frame.call.accessibility.compact_map(&.test_id)
+        ids.should contain("materials-expose:layer2:mask")
+        ids.should contain("materials-expose:layer2:normal_b")
+        ids.should_not contain("materials-expose:layer2:base_color_a")
+        click.call("materials-layer-up:layer1")
+        graph.edges.any? { |edge| edge.from_node == "layer1" && edge.to_node == "out" }.should be_true
+        click.call("materials-layer-remove:layer2")
+        graph.nodes.has_key?("layer2").should be_false
+        editor.run_command("workspace.undo")
+        graph.nodes.has_key?("layer2").should be_true
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
+  it "previews scoped batch edits and applies only checked materials in one undo step" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      router = Garnet::UI::Router.new
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("mat.wood")
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        click = ->(id : String) do
+          view = frame.call
+          router.present(view)
+          item = view.accessibility.find { |entry| entry.test_id == id } || fail "Missing #{id}"
+          router.activate(item.entity).should be_true
+          frame.call
+        end
+        frame.call
+        base = session.data("mat.wood").document
+        child = session.data("mat.wood_dark").document
+        editor.run_command("materials.batch_edit")
+        frame.call
+        base.values["roughness"].as_f.should eq(0.8)
+        child.values["roughness"].as_f.should eq(0.6)
+        click.call("materials-batch-op:scale")
+        field = frame.call.accessibility.find! { |item| item.test_id == "materials-batch-value" }.entity
+        field[Garnet::UI::Editable].field.buffer.replace_all("0.5")
+        click.call("materials-batch-value")
+        click.call("materials-batch-target:mat.wood")
+        click.call("materials-batch-apply")
+        base.values["roughness"].as_f.should eq(0.8)
+        child.values["roughness"].as_f.should eq(0.3)
+        editor.run_command("workspace.undo")
+        child.values["roughness"].as_f.should eq(0.6)
+        click.call("materials-batch")
+        click.call("materials-batch-property:metallic")
+        click.call("materials-batch-cancel")
+        child.values.has_key?("metallic").should be_false
+        mode.open_asset("mat.wood")
+        frame.call
+        click.call("materials-batch")
+        click.call("materials-batch-property:metallic")
+        click.call("materials-batch-apply")
+        base.values["metallic"].as_f.should eq(0.5)
+        # The child gets the same result through inheritance without freezing a local override.
+        child.values.has_key?("metallic").should be_false
+        editor.run_command("workspace.undo")
+        base.values["metallic"].as_f.should eq(0.0)
+        click.call("materials-batch")
+        click.call("materials-batch-property:emission_strength")
+        click.call("materials-batch-op:add")
+        click.call("materials-batch-apply")
+        base.values["emission_strength"].as_f.should eq(1.5)
+        child.values.has_key?("emission_strength").should be_false
+        editor.run_command("workspace.save_all")
+        session.data("mat.wood").dirty?.should be_false
+      ensure
+        router.close
+        editor.close
+      end
+    end
+  end
+
   it "compares live bases, isolates overrides and makes instances independent without baking defaults" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)

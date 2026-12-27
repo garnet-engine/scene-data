@@ -382,6 +382,7 @@ module Garnet::Editor
       @preview_time = 0_f32 unless follow_call
       @time_dirty = false
       @canvas_region = nil
+      @batch = nil
       @open_reference = file.reference
       @open_kind = file.kind
       @selected_node_id = nil
@@ -719,11 +720,6 @@ module Garnet::Editor
       end
     end
 
-    private def batch_edit_current : Nil
-      ref = @open_reference || ""
-      batch_edit(ref, "roughness", scale: 0.9)
-    end
-
     private def instance_payload(session : ProjectSession, entry : Content::AssetDatabase::Entry) : Tuple(String, D::Registry::Values)
       values = D::Registry::Values.new
       case entry.kind
@@ -996,3 +992,5 @@ require "./material_stage"
 require "./material_output_preview"
 require "./material_function_inspector"
 require "./material_playback"
+
+require "./material_batch"

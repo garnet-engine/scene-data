@@ -1555,3 +1555,74 @@ end
     end
   end
 {% end %}
+
+describe "Layered PBR surfaces" do
+  it "blends all channels with one height-aware mask and keeps the normal unit length" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","id":"rock","type":"layer_blend"},
+       {"op":"set_input","node":"rock","port":"mask","value":0.5},
+       {"op":"set_input","node":"rock","port":"metallic_b","value":1.0},
+       {"op":"set_input","node":"rock","port":"normal_b","value":[1,0,0]},
+       {"op":"set_input","node":"rock","port":"height_b","value":0.75},
+       {"op":"set_input","node":"rock","port":"height_a","value":0.25},
+       {"op":"connect","from":["rock","metallic"],"to":["out","metallic"]}]
+      JSON
+    pixel = ->(port : String) { SD::MaterialGraphPreview.render_node(graph, "rock", size: 1, port: port).bytes }
+    pixel.call("normal").should eq(Bytes[219, 0, 219, 255])
+    pixel.call("metallic")[0].should eq(188)
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"rock","port":"height_strength","value":1.0}))])
+    pixel.call("metallic")[0].should eq(255)
+    pixel.call("normal").should eq(Bytes[255, 0, 0, 255])
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"rock","port":"mask","value":0.0}))])
+    pixel.call("metallic")[0].should eq(0)
+    pixel.call("normal").should eq(Bytes[0, 0, 255, 255])
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    %w[base_color normal metallic roughness ao emission alpha height].each do |port|
+      result.slang.should contain("n_rock_#{port} =")
+    end
+  end
+end
+
+describe "Surface layer stack" do
+  it "keeps base connections, per-layer instance bindings and displacement through reorder and removal" do
+    graph = SD::MaterialGraphDocument.blank
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","id":"grain","type":"float"},
+       {"op":"connect","from":["grain","value"],"to":["out","roughness"]},
+       {"op":"expose_parameter","node":"out","port":"metallic","name":"base_metal","default":0.25},
+       {"op":"set_input","node":"out","port":"world_offset","value":[0,1,0]}]
+      JSON
+    base = SD::MaterialGraphPreview.preview_material(graph)
+    graph.apply_json([JSON.parse(%({"op":"add_layer","id":"moss"}))])
+    SD::MaterialGraphPreview.preview_material(graph).tint.should eq(base.tint)
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"expose_parameter","node":"moss","port":"mask","name":"coverage","default":0.75},
+       {"op":"add_layer","id":"snow"},
+       {"op":"set_input","node":"snow","port":"mask","value":1.0},
+       {"op":"set_input","node":"snow","port":"base_color_b","value":[1,1,1]}]
+      JSON
+    graph.nodes["out"].inputs["world_offset"].to_json.should eq("[0,1,0]")
+    graph.parameters.first.port.should eq("metallic_a")
+    SD::MaterialGraphPreview.preview_material(graph).tint.red.should eq(1.0_f32)
+    graph.apply_json([JSON.parse(%({"op":"move_layer","id":"moss","direction":"up"}))])
+    graph.edges.should contain(SD::MaterialGraphEdge.new("grain", "value", "snow", "roughness_a"))
+    graph.parameters.first.node.should eq("snow")
+    graph.parameters.last.node.should eq("moss")
+    graph.parameters.last.binding.should eq("coverage")
+    SD::MaterialGraphPreview.preview_material(graph).tint.red.should eq(0.25_f32)
+    SD::MaterialGraphCompiler.compile(graph).ok?.should be_true
+    graph.apply_json([JSON.parse(%({"op":"remove_layer","id":"snow"})), JSON.parse(%({"op":"remove_layer","id":"moss"}))])
+    graph.edges.should contain(SD::MaterialGraphEdge.new("grain", "value", "out", "roughness"))
+    graph.parameters.first.node.should eq("out")
+    graph.parameters.first.port.should eq("metallic")
+    graph.parameters.size.should eq(1)
+    graph.undo.should be_true
+    graph.nodes.has_key?("snow").should be_true
+    graph.apply_json([JSON.parse(%({"op":"disconnect","to":["out","normal"]}))])
+    before = graph.tree
+    expect_raises(SD::Error) { graph.apply_json([JSON.parse(%({"op":"remove_layer","id":"moss"}))]) }
+    graph.tree.should eq(before)
+  end
+end

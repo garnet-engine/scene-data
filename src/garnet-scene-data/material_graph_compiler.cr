@@ -1261,13 +1261,30 @@ module Garnet::SceneData
         when "contrast"
           lines << "float3 #{v}_out = saturate((#{inp_expr(node, "rgb", "Vec3")} - 0.5) * #{inp_expr(node, "amount", "Float")} + 0.5);"
         when "layer_blend"
-          m = inp_expr(node, "mask", "Float")
-          lines << "float3 #{v}_base_color = lerp(#{inp_expr(node, "base_color_a", "Vec3")}, #{inp_expr(node, "base_color_b", "Vec3")}, #{m});"
-          lines << "float #{v}_roughness = lerp(#{inp_expr(node, "roughness_a", "Float")}, #{inp_expr(node, "roughness_b", "Float")}, #{m});"
+          emit_layer_blend(lines, node, v)
         else
           return false
         end
         true
+      end
+
+      private def emit_layer_blend(lines, node, v)
+        lines << "float #{v}_mask = saturate(#{inp_expr(node, "mask", "Float")});"
+        ha = inp_expr(node, "height_a", "Float")
+        hb = inp_expr(node, "height_b", "Float")
+        strength = inp_expr(node, "height_strength", "Float")
+        # Fade the height bias at the endpoints so a painted 0 or 1 always wins.
+        lines << "float #{v}_weight = saturate(#{v}_mask + ((#{hb}) - (#{ha})) * (#{strength}) * 4.0 * #{v}_mask * (1.0 - #{v}_mask));"
+        MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
+          a = inp_expr(node, "#{key}_a", type)
+          b = inp_expr(node, "#{key}_b", type)
+          expr = "lerp(#{a}, #{b}, #{v}_weight)"
+          if key == "normal"
+            lines << "float3 #{v}_n = #{expr};"
+            expr = "dot(#{v}_n, #{v}_n) > 1e-10 ? normalize(#{v}_n) : float3(0.0, 0.0, 1.0)"
+          end
+          lines << "#{type == "Vec3" ? "float3" : "float"} #{v}_#{key} = #{expr};"
+        end
       end
 
       # Mesh blending expects premultiplied RGB. The instance controls the

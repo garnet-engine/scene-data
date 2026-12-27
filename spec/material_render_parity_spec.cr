@@ -531,6 +531,36 @@
       end
     end
 
+    def self.check_layers(gl, metal)
+      doc = SD::MaterialGraphDocument.blank
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"set_input","node":"out","port":"base_color","value":[1,0,0]},
+         {"op":"add_layer","id":"moss"},
+         {"op":"set_input","node":"moss","port":"base_color_b","value":[0,1,0]},
+         {"op":"set_input","node":"moss","port":"height_b","value":0.5},
+         {"op":"set_input","node":"moss","port":"height_strength","value":1.0},
+         {"op":"expose_parameter","node":"moss","port":"mask","name":"coverage","default":0.5},
+         {"op":"add_layer","id":"snow"},
+         {"op":"set_input","node":"snow","port":"base_color_b","value":[0,0,1]},
+         {"op":"set_input","node":"snow","port":"mask","value":0.25}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "cliff")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      {live, player}.each do |registry|
+        {0.0 => [191, 0, 64], 0.5 => [0, 191, 64]}.each do |coverage, expected|
+          material = SD::MaterialAssets.build(registry, schema, {"coverage" => JSON::Any.new(coverage)})
+          {gl, metal}.each do |renderer|
+            sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
+          end
+        end
+      end
+    end
+
     def self.check_switch(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -602,6 +632,7 @@
           begin
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_aux(gl, metal)
+            MaterialPixelSpec.check_layers(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)
