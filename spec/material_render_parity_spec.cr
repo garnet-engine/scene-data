@@ -931,6 +931,62 @@
           end
         end
       end
+      doc.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
+      check_instance_layers(doc, gl, metal)
+      check_full_stack(doc, gl, metal)
+    end
+
+    def self.check_instance_layers(doc, gl, metal)
+      result = SD::MaterialGraphCompiler.compile(doc, id: "layered_cliff")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      cases = {
+        %({})                                                        => [0, 191, 64],
+        %({"mgLayerOrder_moss":1,"mgLayerOrder_snow":0})             => [0, 255, 0],
+        %({"mgLayerOrder_moss":1})                                   => [0, 191, 64],
+        %({"mgLayerEnabled_moss":false})                             => [191, 0, 64],
+        %({"mgLayerEnabled_moss":false,"mgLayerEnabled_snow":false}) => [255, 0, 0],
+      }
+      {live, player}.each do |registry|
+        cases.each do |overrides, expected|
+          material = SD::MaterialAssets.build(registry, schema, JSON.parse(overrides).as_h)
+          {gl, metal}.each do |renderer|
+            sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
+          end
+        end
+      end
+    end
+
+    # Pull the bottom layer all the way through a full stack, then send
+    # the top layer back through it. Every intermediate overlay is opaque.
+    def self.check_full_stack(doc, gl, metal)
+      6.times do |index|
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_layer","id":"coat#{index}"},
+           {"op":"set_input","node":"coat#{index}","port":"mask","value":1.0},
+           {"op":"set_input","node":"coat#{index}","port":"base_color_b","value":[1,0,#{index == 5 ? 1 : 0}]}]
+          JSON
+      end
+      result = SD::MaterialGraphCompiler.compile(doc, id: "full_stack")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      cases = {
+        %({})                        => [255, 0, 255],
+        %({"mgLayerOrder_moss":8})   => [0, 255, 0],
+        %({"mgLayerOrder_coat5":-1}) => [255, 0, 0],
+      }
+      cases.each do |overrides, expected|
+        material = SD::MaterialAssets.build(player, schema, JSON.parse(overrides).as_h)
+        {gl, metal}.each do |renderer|
+          sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
+        end
+      end
     end
 
     def self.check_switch(gl, metal)

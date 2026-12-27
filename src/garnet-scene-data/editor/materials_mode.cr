@@ -416,9 +416,25 @@ module Garnet::Editor
       buffer = @shader_code_pane.try(&.active_buffer)
       measurement = gpu_measurement_json if @context && context.workspace.mode == "materials"
       JSON.parse({document: @open_reference, kind: @open_kind, revision: file.try(&.asset_document.revision),
-                  material_preview: measurement,
+                  material_preview: measurement, instance_layers: layer_snapshot(file),
                   ids: @graph_editor.try(&.selection.nodes.to_a), source_revision: buffer.try(&.revision),
                   range: buffer.try { |buf| [buf.selection.begin, buf.selection.end] }}.to_json)
+    end
+
+    private def layer_snapshot(file)
+      return unless file.is_a?(DataFile) && file.kind == D::MaterialAssets::KIND
+      schema = file.document.schema
+      return unless schema.fields.any?(&.key.starts_with?(D::MaterialLayers::ORDER))
+      session = context.session || return
+      resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session))
+      _, values, origins = resolver.resolve_with_origins(file.reference)
+      ordered_layers(schema, values).map do |field|
+        key = D::MaterialLayers.enabled_key(field.key)
+        {label: field.label, order_key: field.key, order: values[field.key]?, order_origin: origins[field.key]?,
+         visibility_key: key, visible: values[key]?, visibility_origin: origins[key]?}
+      end
+    rescue D::Error | ArgumentError
+      nil
     end
 
     def attachment_variant : String?

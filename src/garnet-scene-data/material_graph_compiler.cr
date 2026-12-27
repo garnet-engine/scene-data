@@ -384,6 +384,7 @@ module Garnet::SceneData
       @vertex_order = [] of String
       @vertex_samplers = Set(String).new
       @vertex_channels = Hash(String, Set(String)).new { |map, id| map[id] = Set(String).new }
+      @instance_stack = [] of MaterialGraphNode
       @emitting_vertex = false
       @interpolators = {} of String => Int32
       @reads_scene_color = false
@@ -420,6 +421,8 @@ module Garnet::SceneData
         # The baseline estimate includes one iteration. A chain shared
         # between the first light and the loop actually runs in both places.
         fragment_alu, tex_samples = compute_costs(fragments + (@loop_nodes & @late_nodes).to_a)
+        count = @instance_stack.size
+        fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
         stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples + vertex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
@@ -809,7 +812,31 @@ module Garnet::SceneData
             offset += sz
           end
         end
+        collect_layer_controls(offset) if @doc.settings.instance_layers? && @doc.settings.domain == "surface"
         collect_inline_textures(order)
+      end
+
+      private def collect_layer_controls(offset)
+        output = @doc.nodes.values.find { |node| node.type == "surface_output" } || return
+        @instance_stack = @doc.surface_layers(output).reverse!
+        return if @instance_stack.empty?
+        if @instance_stack.size > MaterialLayers::LIMIT
+          @diagnostics << CompileDiagnostic.new("error", "Instance editing supports up to #{MaterialLayers::LIMIT} layers. Disable instance editing or reduce the stack.",
+            node_id: output.id, code: "instance_layer_limit")
+          return
+        end
+        if conflict = @doc.parameters.find { |param| MaterialLayers.control?(param.binding) }
+          @diagnostics << CompileDiagnostic.new("error", "Parameter #{conflict.binding} uses a reserved layer prefix",
+            node_id: conflict.node, code: "instance_layer_binding")
+          return
+        end
+        @instance_stack.each_with_index do |node, index|
+          order = MaterialLayers.order_key(node.id)
+          label = node.title.presence || node.id
+          @uniforms << ReflectedUniform.new(order, "float", "Float", offset, 4, JSON::Any.new(index.to_f64), label, "Surface layers")
+          @uniforms << ReflectedUniform.new(MaterialLayers.enabled_key(order), "float", "Float", offset + 4, 4, JSON::Any.new(true), "#{label} visible", "Surface layers", toggle: true)
+          offset += 8
+        end
       end
 
       private def collect_inline_textures(order : Array(String)) : Nil
@@ -1060,6 +1087,14 @@ module Garnet::SceneData
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
         return if @uniforms.empty? && !@canvas
+        unless @instance_stack.empty?
+          lines << "struct MGOverlay {"
+          lines << "    float mask; float strength; float rank;"
+          MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
+            lines << "    #{MaterialGraphNodes.slang_type(type)} #{key};"
+          end
+          lines << "};"
+        end
         struct_name = "#{pascal_id(@id)}Parameters"
         lines << "struct #{struct_name} {"
         @uniforms.each do |uniform|
@@ -1706,16 +1741,52 @@ module Garnet::SceneData
       end
 
       private def emit_layer_blend(lines, node, v)
-        lines << "float #{v}_mask = saturate(#{inp_expr(node, "mask", "Float")});"
-        ha = inp_expr(node, "height_a", "Float")
-        hb = inp_expr(node, "height_b", "Float")
-        strength = inp_expr(node, "height_strength", "Float")
+        if !@emitting_vertex && @instance_stack.includes?(node)
+          # The stack is unshared. At its final node every overlay input is
+          # available, and only the final result has a downstream consumer.
+          emit_instance_stack(lines, v) if node == @instance_stack.last
+        else
+          emit_blend_channels(lines, node, v)
+        end
+      end
+
+      private def emit_instance_stack(lines, v)
+        @instance_stack.each_with_index do |layer, index|
+          overlay = "mgOverlay#{index}"
+          order = MaterialLayers.order_key(layer.id)
+          lines << "MGOverlay #{overlay};"
+          lines << "#{overlay}.rank = parameters.#{order};"
+          lines << "#{overlay}.mask = parameters.#{MaterialLayers.enabled_key(order)} > 0.5 ? #{inp_expr(layer, "mask", "Float")} : 0.0;"
+          lines << "#{overlay}.strength = #{inp_expr(layer, "height_strength", "Float")};"
+          MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
+            lines << "#{overlay}.#{key} = #{inp_expr(layer, "#{key}_b", type)};"
+          end
+          # Stable insertion sort. Equal inherited ranks retain graph order.
+          index.downto(1) do |i|
+            a, b = "mgOverlay#{i - 1}", "mgOverlay#{i}"
+            lines << "if (#{a}.rank > #{b}.rank) { MGOverlay tmp = #{a}; #{a} = #{b}; #{b} = tmp; }"
+          end
+        end
+        previous = nil
+        @instance_stack.size.times do |index|
+          target = index == @instance_stack.size - 1 ? v : "mgBlend#{index}"
+          emit_blend_channels(lines, @instance_stack.first, target, previous, "mgOverlay#{index}")
+          previous = target
+        end
+      end
+
+      private def emit_blend_channels(lines, node, v, previous = nil, overlay = nil)
+        mask = overlay ? "#{overlay}.mask" : inp_expr(node, "mask", "Float")
+        lines << "float #{v}_mask = saturate(#{mask});"
+        ha = previous ? "#{previous}_height" : inp_expr(node, "height_a", "Float")
+        hb = overlay ? "#{overlay}.height" : inp_expr(node, "height_b", "Float")
+        strength = overlay ? "#{overlay}.strength" : inp_expr(node, "height_strength", "Float")
         # Fade the height bias at the endpoints so a painted 0 or 1 always wins.
         lines << "float #{v}_weight = saturate(#{v}_mask + ((#{hb}) - (#{ha})) * (#{strength}) * 4.0 * #{v}_mask * (1.0 - #{v}_mask));"
         MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
           next if @emitting_vertex && !@vertex_channels[node.id].includes?(key)
-          a = inp_expr(node, "#{key}_a", type)
-          b = inp_expr(node, "#{key}_b", type)
+          a = previous ? "#{previous}_#{key}" : inp_expr(node, "#{key}_a", type)
+          b = overlay ? "#{overlay}.#{key}" : inp_expr(node, "#{key}_b", type)
           expr = "lerp(#{a}, #{b}, #{v}_weight)"
           if key == "normal"
             lines << "float3 #{v}_n = #{expr};"

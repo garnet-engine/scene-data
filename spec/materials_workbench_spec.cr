@@ -1001,6 +1001,37 @@ describe "Materials & Shaders Workbench Mode" do
         graph.nodes.has_key?("layer2").should be_false
         editor.run_command("workspace.undo")
         graph.nodes.has_key?("layer2").should be_true
+        click.call("materials-layer-instances")
+        graph.settings.instance_layers?.should be_true
+        mode.save.should be_true
+        base = mode.create_instance("matgraph.moss") || fail "No material created"
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        mode.open_asset(base)
+        click.call("materials-visible:layer1")
+        mode.save.should be_true
+        child = mode.create_instance(base) || fail "No child created"
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        mode.open_asset(child)
+        doc = session.data(child).document
+        frame.call.accessibility.find! { |item| item.test_id == "materials-visible:layer1" }.label.should eq("Show Layer 1")
+        inherited = editor.mode_snapshot["instance_layers"][0]
+        inherited["visibility_origin"].as_s.should eq("inherited:#{base}")
+        inherited["visible"].as_bool.should be_false
+        click.call("materials-visible:layer1")
+        doc.values["mgLayerEnabled_layer1"].as_bool.should be_true
+        click.call("materials-instance-up:layer2")
+        editor.mode_snapshot["instance_layers"][0]["order_key"].as_s.should eq("mgLayerOrder_layer2")
+        doc.values["mgLayerOrder_layer2"].as_f.should eq(1.0)
+        doc.values["mgLayerOrder_layer1"].as_f.should eq(0.0)
+        editor.run_command("workspace.undo")
+        doc.values.keys.sort!.should eq(%w[base mgLayerEnabled_layer1])
+        editor.run_command("workspace.redo")
+        click.call("materials-reset-order")
+        doc.values.keys.sort!.should eq(%w[base mgLayerEnabled_layer1])
+        click.call("materials-reset:mgLayerEnabled_layer1")
+        doc.values.keys.should eq(["base"])
+        doc.values["base"].as_s.should eq(base)
+        frame.call.accessibility.find! { |item| item.test_id == "materials-visible:layer1" }.label.should eq("Show Layer 1")
       ensure
         router.close
         editor.close

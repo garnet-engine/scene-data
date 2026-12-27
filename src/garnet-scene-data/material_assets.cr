@@ -169,7 +169,7 @@ module Garnet::SceneData
       extra = fields.reject { |field| common_keys.includes?(field.key) }
       schema = Schema.new(schema_id, 1, common + extra, label: label || "#{id} Material",
         category: "Materials", description: description || "A shared 3D material backed by graph #{id}")
-      registry.register_or_replace_data(schema)
+      registry.register_or_replace_data(schema, ->MaterialLayers.control?(String))
       registry.graph_schemas << schema_id
       registry.material_render_defaults[schema_id] = render
       schema_id
@@ -269,6 +269,7 @@ module Garnet::SceneData
       def resolve_with_origins(id : String) : Tuple(String, Registry::Values, Hash(String, String))
         schema, explicit, origins = collect_origins(id, Set(String).new, is_leaf: true)
         resolved = @registry.data_values(schema, explicit, id)
+        origins.reject! { |key, _| !resolved.has_key?(key) }
         @registry.data_schema(schema).fields.each do |field|
           origins[field.key] ||= "default"
         end
@@ -978,9 +979,9 @@ module Garnet::SceneData
 
     # Registers or replaces a data schema (used by live Material Graphs and
     # `.slang` shaders as exposed parameters change).
-    def register_or_replace_data(schema : Schema) : Nil
+    def register_or_replace_data(schema : Schema, inactive : Proc(String, Bool)? = nil) : Nil
       schema.fields.each { |field| check_data_field(field, schema.id) }
-      @data[schema.id] = DataRegistration.new(schema)
+      @data[schema.id] = DataRegistration.new(schema, inactive)
     end
   end
 

@@ -272,6 +272,7 @@ module Garnet::SceneData
     property? double_sided : Bool
     property? casts_shadow : Bool
     property variant_budget : Int32
+    property? instance_layers = false
     property precision = "full"
     property quality_mode = "fixed"
     property preview_quality = "high"
@@ -284,7 +285,11 @@ module Garnet::SceneData
       end
     end
 
-    def update_quality(values)
+    def update_options(values)
+      if raw = values["instance_layers"]?
+        raise Error.new("Expected a boolean", code: "invalid_value", path: "instance_layers") if raw.as_bool?.nil?
+        @instance_layers = raw.as_bool
+      end
       @precision = choice(values, "precision", @precision, %w[full half tier])
       @quality_mode = choice(values, "quality_mode", @quality_mode, %w[fixed low high both])
       @preview_quality = choice(values, "preview_quality", @preview_quality, %w[low high])
@@ -314,6 +319,7 @@ module Garnet::SceneData
         json.field "double_sided", @double_sided
         json.field "casts_shadow", @casts_shadow
         json.field "variant_budget", @variant_budget
+        json.field "instance_layers", true if @instance_layers
         json.field "precision", @precision unless @precision == "full"
         json.field "quality_mode", @quality_mode
         json.field "preview_quality", @preview_quality
@@ -710,6 +716,7 @@ module Garnet::SceneData
     protected def restore(tree : JSON::Any) : Nil
       obj = tree.as_h? || raise Error.new("Material graph must be a JSON object", code: "invalid_json")
       restore_settings(obj["settings"]?)
+      @layer_start = obj["layer_start"]?.try(&.as_i?) || 1
       @nodes = MaterialGraphOps.parse_nodes(obj["nodes"]?)
       @edges = MaterialGraphOps.parse_edges(obj["edges"]?)
       read_annotations(obj)
@@ -742,7 +749,7 @@ module Garnet::SceneData
       casts_shadow = s["casts_shadow"]?.try(&.as_bool?) != false
       budget = s["variant_budget"]?.try(&.as_i?) || 32
       @settings = MaterialGraphSettings.new(domain, blend, double_sided, casts_shadow, budget)
-      @settings.update_quality(s)
+      @settings.update_options(s)
     end
 
     private def parse_switches(raw : JSON::Any?) : Array(StaticSwitchSpec)
@@ -808,6 +815,7 @@ module Garnet::SceneData
     private def op_remove_node(obj : Hash(String, JSON::Any)) : Nil
       id = AnimationFields.string(obj, "id")
       raise Error.new("Unknown node #{id}", code: "unknown_entity", path: "id", domain: KIND, domain_code: "unknown_node") unless @nodes.delete(id)
+      retire_layer_id(id)
       @groups.each_value(&.nodes.delete(id))
       @edges.reject!(&.touches?(id))
       @parameters.reject! { |param| param.node == id }
@@ -948,7 +956,7 @@ module Garnet::SceneData
         raise Error.new("variant_budget must be >= 1", code: "out_of_range", path: "variant_budget") if budget < 1
         @settings.variant_budget = budget
       end
-      @settings.update_quality(obj)
+      @settings.update_options(obj)
       swap_output_node(dom) if domain != old_domain
     end
 
@@ -1201,6 +1209,7 @@ module Garnet::SceneData
           json.field "version", 1
           write_annotations(json)
           json.field "settings", @settings
+          json.field "layer_start", @layer_start if @layer_start > 1
           json.field "nodes" do
             json.object do
               @nodes.keys.sort!.each { |id| json.field id, @nodes[id] }

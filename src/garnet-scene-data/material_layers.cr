@@ -1,5 +1,44 @@
 module Garnet::SceneData
+  # These keys are part of the material ABI. Escape underscores too so
+  # arbitrary UTF-8 node IDs cannot alias an already escaped identifier.
+  module MaterialLayers
+    ORDER   = "mgLayerOrder_"
+    ENABLED = "mgLayerEnabled_"
+    LIMIT   = 8
+
+    def self.order_key(id : String) : String
+      ORDER + id.gsub(/[^a-zA-Z0-9]/) { |char| "_#{char.to_slice.hexstring}" }
+    end
+
+    def self.enabled_key(order : String) : String
+      ENABLED + order.lchop(ORDER)
+    end
+
+    def self.control?(key : String) : Bool
+      key.starts_with?(ORDER) || key.starts_with?(ENABLED)
+    end
+  end
+
   class MaterialGraphDocument
+    # Retired IDs can still have dormant overrides in child materials.
+    # Never allocate them for an unrelated layer, even after reopening.
+    @layer_start = 1
+
+    private def retire_layer_id(id)
+      if match = /\Alayer([0-9]+)\z/.match(id)
+        number = match[1].to_i? || return
+        @layer_start = number + 1 if @layer_start <= number < Int32::MAX
+      end
+    end
+
+    def next_layer_number : Int64
+      index = @layer_start.to_i64.clamp(1_i64, nil)
+      while @nodes.has_key?("layer#{index}")
+        index += 1
+      end
+      index
+    end
+
     # Layers are ordinary blend nodes. Only manage complete, unshared bundles
     # so hand-wired branches remain part of the base and never get detached.
     private def layer_channels(target)

@@ -144,7 +144,11 @@ module Garnet::SceneData
       getter schema : Schema
       getter migrations = {} of Int32 => Proc(Values, Values)
 
-      def initialize(@schema : Schema)
+      # Dynamic schemas can temporarily hide authored fields. Filter only
+      # the resolved copy so saving a document preserves those overrides.
+      getter inactive : Proc(String, Bool)?
+
+      def initialize(@schema : Schema, @inactive : Proc(String, Bool)? = nil)
       end
     end
 
@@ -206,7 +210,11 @@ module Garnet::SceneData
     # with defaults filled in. Raises `Error` with the offending path.
     def data_values(id : String, values : Values, location : String) : Values
       checked = values.dup
-      validate_fields(data_schema(id).fields, checked, location, Hash(String, Set(String)).new, nil, nil)
+      schema = data_schema(id)
+      if inactive = @data[id].inactive
+        checked.reject! { |key, _| inactive.call(key) && !schema.field?(key) }
+      end
+      validate_fields(schema.fields, checked, location, Hash(String, Set(String)).new, nil, nil)
       checked
     end
 
