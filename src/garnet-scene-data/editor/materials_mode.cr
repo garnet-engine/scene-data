@@ -546,7 +546,7 @@ module Garnet::Editor
       unless result && result.ok? && result.backends.all?(&.ok)
         raise ArgumentError.new("A successful native shader build is required to bake #{ref}")
       end
-      content = D::MaterialProgram.dump(result, session.registry)
+      content = bake_content(result, session.registry)
       path = entry.path + D::MaterialProgram::EXTENSION
       id = "program.#{ref}"
       if existing = session.database.entry?(id)
@@ -561,6 +561,18 @@ module Garnet::Editor
       end
       context.log("Baked #{ref} to #{path}")
       id
+    end
+
+    private def bake_content(result, registry) : String
+      if other = result.alternate
+        alternate = D::Registry.new
+        home = MaterialBuild.home || raise ArgumentError.new("Missing material compiler")
+        MaterialBuild.compile(other, alternate, home)
+        unless other.ok? && other.backends.all?(&.ok)
+          raise ArgumentError.new("Failed to compile the alternate tier for #{result.id}. #{other.diagnostics.first?.try(&.message)}")
+        end
+      end
+      D::MaterialProgram.dump(result, registry, alternate: alternate)
     end
 
     # Creates a new `.material.json` instance backed by the currently open

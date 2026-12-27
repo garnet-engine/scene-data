@@ -1626,3 +1626,72 @@ describe "Surface layer stack" do
     graph.tree.should eq(before)
   end
 end
+
+describe "Packaged quality branches" do
+  it "selects a shared tier, hashes both programs and keeps preview choice out of bake identity" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"quality_branch","id":"detail","inputs":{"low":[1,0,0,1],"high":[0,1,0,1]}},
+       {"op":"connect","from":["detail","out"],"to":["out","color"]},
+       {"op":"set_domain","quality_mode":"both","preview_quality":"low"}]
+      JSON
+    low = SD::MaterialGraphCompiler.compile(doc)
+    low.stats.variant_count.should eq(2)
+    SD::MaterialGraphPreview.preview_material(doc).tint.red.should eq(1)
+    JSON.parse(low.to_json)["quality"].as_s.should eq("low")
+    key = SD::MaterialProgram.source_key(low)
+    doc.apply_json([JSON.parse(%({"op":"set_domain","preview_quality":"high"}))])
+    high = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(doc.to_json))
+    SD::MaterialProgram.source_key(high).should eq(key)
+    high.slang.should_not eq(low.slang)
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"detail","port":"low","value":[0,0,1,1]}))])
+    changed = SD::MaterialGraphCompiler.compile(doc)
+    changed.slang.should eq(high.slang)
+    SD::MaterialProgram.source_key(changed).should_not eq(key)
+    doc.apply_json([JSON.parse(%({"op":"set_domain","variant_budget":1}))])
+    SD::MaterialGraphCompiler.compile(doc).ok?.should be_false
+    doc.apply_json([JSON.parse(%({"op":"set_domain","quality_mode":"low"}))])
+    SD::MaterialGraphCompiler.compile(doc).ok?.should be_true
+    SD::MaterialGraphPreview.preview_material(doc).tint.blue.should eq(1)
+    expect_raises(SD::Error) { doc.apply_json([JSON.parse(%({"op":"set_domain","mobile_quality":"ultra"}))]) }
+  end
+
+  it "keeps tier-specific texture overrides while pruning inactive samples from the socket preview" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","id":"foam","type":"texture_sample","inputs":{"texture":"foam.png"}},
+       {"op":"add_node","id":"inner","type":"quality_branch"},
+       {"op":"add_node","id":"outer","type":"quality_branch"},
+       {"op":"connect","from":["foam","rgba"],"to":["inner","high"]},
+       {"op":"connect","from":["inner","out"],"to":["outer","high"]},
+       {"op":"connect","from":["outer","out"],"to":["out","color"]},
+       {"op":"set_domain","quality_mode":"both","preview_quality":"low"}]
+      JSON
+    low = SD::MaterialGraphCompiler.compile(doc)
+    low.stats.variant_count.should eq(2)
+    low.textures.should be_empty
+    low.schema_fields.map(&.key).should contain("tex_foam")
+    SD::MaterialGraphCompiler.compile_output(doc, "outer", "out").textures.should be_empty
+    doc.apply_json([JSON.parse(%({"op":"set_domain","preview_quality":"high","mobile_quality":"high"}))])
+    high = SD::MaterialGraphCompiler.compile(doc)
+    SD::MaterialProgram.source_key(high).should_not eq(SD::MaterialProgram.source_key(low))
+    high.textures.map(&.name).should eq(["tex_foam"])
+    SD::MaterialGraphCompiler.compile_output(doc, "outer", "out").textures.should eq(high.textures)
+    expect_raises(ArgumentError, /second quality tier/) { SD::MaterialProgram.dump(high, SD::Registry.new) }
+  end
+
+  it "discards duplicate programs when quality is behind a disabled switch" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","id":"q","type":"quality_branch"},
+       {"op":"add_static_switch","id":"wet","keyword":"WET","default":false},
+       {"op":"connect","from":["q","out"],"to":["wet","true_val"]},
+       {"op":"connect","from":["wet","out"],"to":["out","color"]},
+       {"op":"set_domain","quality_mode":"both","variant_budget":2}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.ok?.should be_true
+    JSON.parse(result.to_json)["packaged_tiers"].as_i.should eq(1)
+    result.stats.variant_count.should eq(2)
+  end
+end

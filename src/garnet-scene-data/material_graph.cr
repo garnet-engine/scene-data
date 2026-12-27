@@ -131,10 +131,10 @@ module Garnet::SceneData
     end
 
     # Both the thumbnail evaluator and the shader scheduler use this choice.
-    def branch_port : String?
+    def branch_port(quality : String? = nil) : String?
       case @type
       when "static_switch"  then @inputs["default"]?.try(&.as_bool?) ? "true_val" : "false_val"
-      when "quality_branch" then @inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high"
+      when "quality_branch" then quality || (@inputs["tier"]?.try(&.as_s?) == "low" ? "low" : "high")
       end
     end
 
@@ -237,6 +237,29 @@ module Garnet::SceneData
     property? double_sided : Bool
     property? casts_shadow : Bool
     property variant_budget : Int32
+    property quality_mode = "fixed"
+    property preview_quality = "high"
+    property mobile_quality = "low"
+
+    def quality : String?
+      case @quality_mode
+      when "both"        then @preview_quality
+      when "low", "high" then @quality_mode
+      end
+    end
+
+    def update_quality(values)
+      @quality_mode = choice(values, "quality_mode", @quality_mode, %w[fixed low high both])
+      @preview_quality = choice(values, "preview_quality", @preview_quality, %w[low high])
+      @mobile_quality = choice(values, "mobile_quality", @mobile_quality, %w[low high])
+    end
+
+    private def choice(values, key, current, options)
+      raw = values[key]? || return current
+      value = raw.as_s?
+      return value if value && options.includes?(value)
+      raise Error.new("Invalid #{key}", code: "invalid_value", path: key)
+    end
 
     def render_defaults : MaterialRenderDefaults
       MaterialRenderDefaults.new(@blend, @double_sided, @casts_shadow, @domain.in?("unlit", "post"))
@@ -254,6 +277,9 @@ module Garnet::SceneData
         json.field "double_sided", @double_sided
         json.field "casts_shadow", @casts_shadow
         json.field "variant_budget", @variant_budget
+        json.field "quality_mode", @quality_mode
+        json.field "preview_quality", @preview_quality
+        json.field "mobile_quality", @mobile_quality
       end
     end
   end
@@ -678,6 +704,7 @@ module Garnet::SceneData
       casts_shadow = s["casts_shadow"]?.try(&.as_bool?) != false
       budget = s["variant_budget"]?.try(&.as_i?) || 32
       @settings = MaterialGraphSettings.new(domain, blend, double_sided, casts_shadow, budget)
+      @settings.update_quality(s)
     end
 
     private def parse_switches(raw : JSON::Any?) : Array(StaticSwitchSpec)
@@ -883,6 +910,7 @@ module Garnet::SceneData
         raise Error.new("variant_budget must be >= 1", code: "out_of_range", path: "variant_budget") if budget < 1
         @settings.variant_budget = budget
       end
+      @settings.update_quality(obj)
       swap_output_node(dom) if domain != old_domain
     end
 
