@@ -80,11 +80,15 @@ describe Garnet::Editor::AssetsMode do
       editor.reveal_reference(scene.target || fail("Missing attachment target")).should be_true
       editor.mode.should eq("scenes")
       editor.mode_context.selection.should eq(["main", "door"])
+      editor.mode_snapshot["ids"].as_a.map(&.as_s).should eq(["main", "door"])
       editor.reveal_reference("garnet://assets/tex.crate/missing").should be_false
       editor.mode.should eq("scenes")
       editor.reveal_reference(asset.target || fail("Missing attachment target")).should be_true
       editor.frame(1280_f32, 820_f32).find(test_id: "assets-item:tex.crate").size.should eq(1)
       mode.selected.should eq([guid])
+      editor.mode.should eq("assets")
+      editor.mode_snapshot["ids"].as_a.map(&.as_s).should eq([guid])
+      editor.mode_snapshot("scenes")["selection"]["target"].as_s.should eq(scene.target)
       editor.mode.should eq("assets")
     end
   end

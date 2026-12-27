@@ -544,6 +544,10 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
         mode.refresh
         mode.select_timeline_item(Garnet::Editor::Profiler::TimelineSelection.new(:cpu, "0", "World", "foam", "user", 3.0, 2.0))
         selection = mode.attachment_sources.find!(&.kind.selection?).capture
+        snapshot = editor.mode_snapshot
+        snapshot["recording"].as_s.should eq("ocean.gprof")
+        snapshot["selection"]["target"].as_s.should eq(selection.target)
+        snapshot["selection"]["text"].as_s.should eq(selection.text)
         data = JSON.parse(selection.text)
         data["timing"]["allocated_kb"].should eq(2.0)
         data["timing"]["enclosing"][0]["name"].should eq("ocean")

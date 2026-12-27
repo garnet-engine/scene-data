@@ -183,6 +183,24 @@ module Garnet::Editor
       active_file.try(&.reference)
     end
 
+    def mode_state : JSON::Any
+      file = active_file
+      ids = active_clip_doc ? @timeline_selection.ids.to_a : @graph_editor.try(&.selection.nodes.to_a)
+      JSON.parse({document: file.try(&.reference), kind: file.try(&.kind), revision: file.try(&.asset_document.revision),
+                  layer: @active_layer, ids: ids, model: @preview.model_asset}.to_json)
+    end
+
+    private def clip_selection(file : EditableFile) : ModeAttachment
+      mirror = @timeline_doc || raise ArgumentError.new("Select a timeline item first")
+      items = @timeline_selection.ids.map do |id|
+        item = mirror.item?(id) || raise ArgumentError.new("Timeline selection has changed")
+        {id: id, kind: item.kind.to_s, track: item.track, time: item.time, label: item.label, value: item.value, data: item.data}
+      end
+      raise ArgumentError.new("Select a timeline item first") if items.empty?
+      ModeAttachment.new("Timeline · #{file.reference}", {clip: file.reference, revision: file.asset_document.revision, items: items}.to_json,
+        target: ModeAttachment.link("animation", [file.reference] + @timeline_selection.ids.to_a))
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [
         AttachmentSource.new(:file) { controller_attachment },
@@ -192,6 +210,10 @@ module Garnet::Editor
 
     private def controller_attachment : ModeAttachment
       file = active_file
+      if file && file.document.is_a?(D::AnimClipDocument)
+        return ModeAttachment.new(File.basename(file.path), file.document.tree.to_json, [file.path],
+          target: ModeAttachment.link("animation", [file.reference]))
+      end
       unless file && (document = file.document.as?(D::AnimGraphDocument))
         raise ArgumentError.new("Open an animation controller first.")
       end
@@ -200,6 +222,13 @@ module Garnet::Editor
     end
 
     private def node_attachment : ModeAttachment
+      if (file = active_file) && file.document.is_a?(D::AnimClipDocument)
+        return clip_selection(file)
+      end
+      graph_selection
+    end
+
+    private def graph_selection : ModeAttachment
       document = active_graph_doc || raise ArgumentError.new("Open an animation controller first.")
       editor = @graph_editor
       if !editor || editor.selection.nodes.empty? || @seen_graph_rev != {@active_reference, @active_layer, document.revision}
@@ -227,8 +256,31 @@ module Garnet::Editor
     def reveal_reference(parts : Array(String)) : Bool
       session = context.session || return false
       entry = session.database.entry?(parts.first) || return false
-      return false unless entry.kind == D::AnimGraphDocument::KIND
-      file = session.document(entry.reference)
+      case entry.kind
+      when D::AnimClipDocument::KIND
+        reveal_clip(session.document(entry.reference), parts.skip(1))
+      when D::AnimGraphDocument::KIND
+        reveal_graph(session.document(entry.reference), parts)
+      else
+        false
+      end
+    end
+
+    private def reveal_clip(file : EditableFile, ids : Array(String)) : Bool
+      clip = file.document.as(D::AnimClipDocument).clip
+      unless ids.empty?
+        items = TL::ClipProjection.contents(clip, frame_rate: clip.frame_rate)[2]
+        return false unless ids.all? { |id| items.any?(&.id.==(id)) }
+      end
+      return false unless @active_reference == file.reference || open_asset(file.reference)
+      select_panel(:timeline)
+      sync_active_projections
+      @timeline_selection.set(ids)
+      @ui_revision &+= 1
+      true
+    end
+
+    private def reveal_graph(file : EditableFile, parts : Array(String)) : Bool
       graph = file.document.as(D::AnimGraphDocument).graph
       layer = parts[1]? || graph.layers.first.name
       return false unless graph.region?(layer)

@@ -162,6 +162,11 @@ module Garnet::Editor
       split << U::SplitExtent.new(ext)
     end
 
+    def mode_state : JSON::Any
+      path = context.workspace.profile_session_path
+      JSON.parse({recording: path.try { |file| recording_name(file) }, frame: @timeline_frame, target: span_reference}.to_json)
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [
         AttachmentSource.new(:file) { profile_attachment },

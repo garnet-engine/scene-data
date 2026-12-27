@@ -406,10 +406,24 @@ module Garnet::Editor
       invalidate
     end
 
+    def mode_state : JSON::Any
+      file = current_editable
+      buffer = @shader_code_pane.try(&.active_buffer)
+      JSON.parse({document: @open_reference, kind: @open_kind, revision: file.try(&.asset_document.revision),
+                  ids: @graph_editor.try(&.selection.nodes.to_a), source_revision: buffer.try(&.revision),
+                  range: buffer.try { |buf| [buf.selection.begin, buf.selection.end] }}.to_json)
+    end
+
+    def attachment_variant : String?
+      @open_kind
+    end
+
     def attachment_sources : Array(AttachmentSource)
       sources = [AttachmentSource.new(:file) { file_attachment }]
       if @open_kind == D::MaterialGraphDocument::KIND || @open_kind == D::MaterialFunctionDocument::KIND
         sources << AttachmentSource.new(:selection) { graph_attachment }
+      elsif @open_kind == D::ShaderDocument::KIND
+        sources << AttachmentSource.new(:selection) { shader_attachment }
       end
       sources
     end
@@ -419,6 +433,32 @@ module Garnet::Editor
       file = current_editable || raise ArgumentError.new("Open a material, graph, function or shader first")
       ModeAttachment.new(File.basename(file.path), file.asset_document.to_json, [file.path],
         target: ModeAttachment.link("materials", [file.reference]))
+    end
+
+    private def shader_attachment : ModeAttachment
+      file = current_editable || raise ArgumentError.new("Open a shader first")
+      buffer = @shader_code_pane.try(&.active_buffer) || raise ArgumentError.new("Open a shader first")
+      text = buffer.selected_text || raise ArgumentError.new("Select shader source first")
+      range = buffer.selection
+      anchor = ModeAttachment.byte_anchor(range, text)
+      ModeAttachment.new("Selection · #{File.basename(file.path)}", text, source_path: file.path,
+        target: ModeAttachment.link("materials", [file.reference, anchor]))
+    end
+
+    private def reveal_shader(reference, anchor)
+      file = context.session.try(&.document(reference)) || return false
+      source = @shader_code_pane.try(&.active_buffer).try(&.text) if @open_reference == reference
+      source ||= file.asset_document.as(D::ShaderDocument).source
+      first, last = ModeAttachment.resolve_bytes(anchor, source) || return false
+      open_asset(reference) unless @open_reference == reference
+      refresh
+      pane = @shader_code_pane || return false
+      buffer = pane.active_buffer || return false
+      return false unless buffer.text == source
+      buffer.select(last, first)
+      pane.editor.ensure_cursor_visible
+      pane.editor.sync_status
+      true
     end
 
     private def graph_attachment : ModeAttachment
@@ -440,10 +480,11 @@ module Garnet::Editor
       entry = session.database.entry?(reference) || return false
       return false unless MaterialsContributionsPlugin::MATERIAL_KINDS.includes?(entry.kind)
       ids = parts.skip(1)
+      if entry.kind == D::ShaderDocument::KIND && ids.size == 1
+        return reveal_shader(entry.reference, ids.first)
+      end
       unless ids.empty?
-        doc = session.document(entry.reference).asset_document
-        return false unless doc.is_a?(D::MaterialGraphDocument) || doc.is_a?(D::MaterialFunctionDocument)
-        return false unless ids.all? { |id| doc.nodes.has_key?(id) }
+        return false unless graph_nodes_exist?(session.document(entry.reference), ids)
       end
       open_asset(entry.reference)
       refresh
@@ -453,6 +494,12 @@ module Garnet::Editor
         graph.frame_selection
       end
       true
+    end
+
+    private def graph_nodes_exist?(file : EditableFile, ids : Array(String)) : Bool
+      doc = file.asset_document
+      return false unless doc.is_a?(D::MaterialGraphDocument) || doc.is_a?(D::MaterialFunctionDocument)
+      ids.all? { |id| doc.nodes.has_key?(id) }
     end
 
     def checkpoint : Nil

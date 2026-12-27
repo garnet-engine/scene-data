@@ -15,6 +15,10 @@ module Garnet::Editor
       context.workspace.docks.entity
     end
 
+    def mode_state : JSON::Any
+      JSON.parse({document: context.session.try(&.active_id), revision: context.document.revision, ids: context.selection}.to_json)
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [AttachmentSource.new(:selection) { scene_selection }]
     end
@@ -71,6 +75,68 @@ module Garnet::Editor
       context.workspace.code_workspace
     end
 
+    def mode_state : JSON::Any
+      pane = context.workspace.code_pane
+      buffer = pane.active_buffer
+      path = pane.active_path.try { |value| project_code_path(value) }
+      JSON.parse({path: path, revision: buffer.try(&.revision), range: buffer.try { |buf| [buf.selection.begin, buf.selection.end] }}.to_json)
+    end
+
+    # Source links and selection reads stay inside the same visible project
+    # tree even if the editor is showing an engine source or a symlink.
+    private def project_code_path(path : String) : String?
+      root = context.project_root || return
+      relative = Path[File.expand_path(path)].relative_to?(root) || return
+      current = root
+      relative.each_part do |part|
+        return if part.starts_with?('.') || part.includes?(':') || part.includes?('\\') || part.ends_with?(' ') || part.ends_with?('.')
+        current = File.join(current, part)
+        return if File.symlink?(current)
+      end
+      relative.to_posix.to_s
+    end
+
+    def reveal_reference(parts : Array(String)) : Bool
+      reveal_source(parts, nil)
+    end
+
+    def reveal_source(parts : Array(String), anchor : String?) : Bool
+      root = context.project_root || return false
+      path = File.join(root, parts.join('/'))
+      return false unless project_code_path(path) == parts.join('/') && File.file?(path)
+      return false unless CodeEditor::FileKind.classify(path).text?
+      pane = context.workspace.code_pane
+      draft = pane.buffers.find { |buf| buf.path.try { |name| File.expand_path(name) == path } }
+      return false if !draft && File.size(path) > 1_048_576
+      return context.workspace.open_source(path) unless anchor
+      source = draft || CodeEditor::CodeBuffer.new(File.read(path))
+      reveal_range(path, anchor, source)
+    end
+
+    private def reveal_range(path, anchor, source)
+      return false unless source.text.valid_encoding?
+      first, last = source_range(anchor, source) || return false
+      pane = context.workspace.code_pane
+      return false unless context.workspace.open_source(path)
+      buffer = pane.active_buffer || return false
+      return false unless buffer.text == source.text
+      buffer.select(last, first)
+      pane.editor.ensure_cursor_visible
+      pane.editor.sync_status
+      true
+    end
+
+    private def source_range(anchor : String, source : CodeEditor::CodeBuffer) : Tuple(Int32, Int32)?
+      if lines = /\AL([1-9][0-9]{0,8})(?:-L?([1-9][0-9]{0,8}))?\z/.match(anchor)
+        start_line = lines[1].to_i
+        end_line = lines[2]?.try(&.to_i) || start_line
+        return unless start_line <= end_line && end_line <= source.line_count
+        {source.line_start(start_line - 1), source.line_end(end_line - 1)}
+      else
+        ModeAttachment.resolve_bytes(anchor, source.text)
+      end
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [
         AttachmentSource.new(:file) { code_attachment(:file) },
@@ -92,7 +158,7 @@ module Garnet::Editor
       in .selection?
         text = buffer.selected_text.presence || raise ArgumentError.new("Select some code first.")
         range = buffer.selection
-        target = "#{target}#B#{range.begin}-#{range.end}-#{Digest::SHA256.hexdigest(text)}" if target
+        target = "#{target}##{ModeAttachment.byte_anchor(range, text)}" if target
         ModeAttachment.new("Selection · #{name}", text, source_path: path, target: target)
       in .diagnostics?
         items = pane.editor.diagnostics

@@ -328,6 +328,10 @@ module Garnet::Editor
       invalidate_browser
     end
 
+    def mode_state : JSON::Any
+      JSON.parse({ids: @trash_view ? [] of String : @selected}.to_json)
+    end
+
     def attachment_sources : Array(AttachmentSource)
       [AttachmentSource.new(:selection) { asset_selection }]
     end
