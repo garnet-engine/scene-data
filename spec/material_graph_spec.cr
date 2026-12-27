@@ -2090,3 +2090,62 @@ end
     end
   end
 {% end %}
+
+describe SD::MaterialGraphPreview do
+  it "preserves varying inputs through a deep graph in both thumbnails and the material preview" do
+    doc = SD::MaterialGraphDocument.blank
+    operations = [JSON.parse(%({"op":"add_node","id":"clock","type":"time"}))]
+    previous = ["clock", "time"]
+    256.times do |i|
+      id = "step#{i}"
+      operations << JSON.parse({op: "add_node", type: "add", id: id, inputs: {b: 0.001}}.to_json)
+      operations << JSON.parse({op: "connect", from: previous, to: [id, "a"]}.to_json)
+      previous = [id, "out"]
+    end
+    operations << JSON.parse({op: "connect", from: previous, to: ["out", "roughness"]}.to_json)
+    doc.apply_json(operations)
+    {0.0, 0.25}.each do |time|
+      value = (time + 0.256).to_f32
+      pixel = SD::MaterialGraphPreview.render_node(doc, previous.first, size: 2, time: time)
+      pixel.bytes[0].should eq((Garnet::Color.linear_to_srgb(value) * 255).round.to_u8)
+      material = SD::MaterialGraphPreview.preview_material(doc, time: time)
+      material.physical.should_not(be_nil).roughness.should be_close(value, 0.00001)
+    end
+  end
+
+  it "keeps every UV sample through 1024 operations and a shared function boundary" do
+    doc = SD::MaterialGraphDocument.blank
+    ops = [JSON.parse(%({"op":"add_node","id":"coords","type":"uv_coords"}))]
+    previous = ["coords", "uv"]
+    1024.times do |i|
+      id = "flip#{i}"
+      ops << JSON.parse({op: "add_node", type: "one_minus", id: id}.to_json)
+      ops << JSON.parse({op: "connect", from: previous, to: [id, "x"]}.to_json)
+      previous = [id, "out"]
+    end
+    ops << JSON.parse(%({"op":"add_node","id":"pass","type":"function_call","inputs":{"function":"identity"}}))
+    ops << JSON.parse({op: "connect", from: previous, to: ["pass", "in_0"]}.to_json)
+    ops << JSON.parse(%({"op":"add_node","id":"product","type":"mul"}))
+    {"a", "b"}.each do |port|
+      ops << JSON.parse({op: "connect", from: ["pass", "out_0"], to: ["product", port]}.to_json)
+    end
+    doc.apply_json(ops)
+    functions = {"identity" => SD::MaterialFunctionDocument.blank}
+    image = SD::MaterialGraphPreview.render_node(doc, "product", functions: functions, size: 4)
+    16.times do |i|
+      u = (i % 4 + 0.5_f32) / 4
+      image.bytes[4 * i].should eq((Garnet::Color.linear_to_srgb(u * u) * 255).round.to_u8)
+    end
+  end
+
+  it "ignores inactive wires and terminates on cycles loaded directly from disk" do
+    doc = SD::MaterialGraphDocument.new(<<-JSON)
+      {"nodes":{"loop":{"type":"add","inputs":{"b":0.5}},
+                "switch":{"type":"static_switch","inputs":{"default":false,"false_val":[0.25,0.25,0.25,1]}}},
+       "edges":[{"from":["loop","out"],"to":["loop","a"]},
+                {"from":["loop","out"],"to":["switch","true_val"]}]}
+      JSON
+    SD::MaterialGraphPreview.render_node(doc, "loop", size: 2).bytes[0].should eq(0)
+    SD::MaterialGraphPreview.render_node(doc, "switch", size: 2).bytes[0].should eq(137)
+  end
+end

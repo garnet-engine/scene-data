@@ -38,12 +38,13 @@ module Garnet::SceneData
       out_node = doc.nodes.values.find(&.type.ends_with?("_output"))
       return G::Material3D.new unless out_node
       color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
-      base = evaluator.eval_input(out_node, color_port, 0.5, 0.5, 0)
-      metallic = evaluator.eval_input(out_node, "metallic", 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
-      roughness = evaluator.eval_input(out_node, "roughness", 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
-      em = evaluator.eval_input(out_node, "emission", 0.5, 0.5, 0)
       alpha_port = out_node.type == "decal_output" ? "opacity" : "alpha"
-      alpha_val = evaluator.eval_input(out_node, alpha_port, 0.5, 0.5, 0)[0].clamp(0.0, 1.0).to_f32
+      evaluator.prepare_inputs(out_node, {color_port, "metallic", "roughness", "emission", alpha_port})
+      base = evaluator.eval_input(out_node, color_port)
+      metallic = evaluator.eval_input(out_node, "metallic")[0].clamp(0.0, 1.0).to_f32
+      roughness = evaluator.eval_input(out_node, "roughness")[0].clamp(0.0, 1.0).to_f32
+      em = evaluator.eval_input(out_node, "emission")
+      alpha_val = evaluator.eval_input(out_node, alpha_port)[0].clamp(0.0, 1.0).to_f32
       tint = Garnet::Color.new(base[0].clamp(0.0, 1.0).to_f32, base[1].clamp(0.0, 1.0).to_f32, base[2].clamp(0.0, 1.0).to_f32, alpha_val)
       emission = Garnet::Color.new(em[0].clamp(0.0, 8.0).to_f32, em[1].clamp(0.0, 8.0).to_f32, em[2].clamp(0.0, 8.0).to_f32, 1_f32)
       alpha_mode = MaterialAssets::ALPHA[doc.settings.blend]? || G::Alpha3D::Opaque
@@ -55,12 +56,14 @@ module Garnet::SceneData
 
     private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?, channel : Int32?) : G::Image
       pixels = Bytes.new(size * size * 4)
+      steps = evaluator.plan(node_id, port)
       inv = 1.0 / size
       size.times do |y|
         v = (y + 0.5) * inv
         size.times do |x|
           u = (x + 0.5) * inv
-          s = evaluator.eval_node(node_id, port, u, v, 0)
+          steps.each(&.call(u, v))
+          s = evaluator.result(node_id, port)
           s = Sample.new(s[channel]) if channel
           off = (y * size + x) * 4
           pixels[off] = to_u8(s[0])
@@ -79,16 +82,26 @@ module Garnet::SceneData
 
     # CPU subgraph evaluator at a single `(u, v)` coordinate.
     private class Evaluator
-      MAX_DEPTH = 32
+      # Each call site has a separate evaluator. A shared output is computed
+      # once per pixel even when it fans out into several function instances.
+      record Step, owner : Evaluator, id : String, port : String?
+
+      private class Slot
+        property value : Sample
+        getter? uniform : Bool
+
+        def initialize(@value, @uniform)
+        end
+      end
+
       private record Wire, from_node : String, from_port : String, cast : Symbol
-      @edge_by_to = {} of Tuple(String, String) => Wire
+      @incoming = {} of String => Hash(String, Wire)
       @ramps = {} of String => MaterialColorRamp
       @swizzles = {} of String => StaticArray(Int32, 4)
 
       @nodes : Hash(String, MaterialGraphNode)
       @registry : MaterialGraphNodes::Registry
-      @samples = {} of Tuple(String, String?) => Sample
-      @uv : Tuple(Float64, Float64)?
+      @samples = {} of Tuple(String, String?) => Slot
       @texture_defaults = {} of Tuple(String, String) => JSON::Any
       @node_textures = {} of String => TextureSample?
       @calls = {} of String => Evaluator
@@ -102,7 +115,8 @@ module Garnet::SceneData
         @nodes = doc.nodes
         @registry = doc.node_registry
         doc.edges.each do |edge|
-          @edge_by_to[{edge.to_node, edge.to_port}] = Wire.new(edge.from_node, edge.from_port, wire_cast(edge))
+          wires = @incoming[edge.to_node] ||= {} of String => Wire
+          wires[edge.to_port] = Wire.new(edge.from_node, edge.from_port, wire_cast(edge))
         end
         if doc.is_a?(MaterialGraphDocument)
           doc.parameters.each do |param|
@@ -125,25 +139,130 @@ module Garnet::SceneData
         end
       end
 
-      def eval_node(node_id : String, port : String?, u : Float64, v : Float64, depth : Int32) : Sample
-        return vec(0.0) if depth > MAX_DEPTH
-        # Fan-out can revisit the same input exponentially often. Share only
-        # within a sample and this specific call site (each has its own inputs).
-        if @uv != {u, v}
-          @uv = {u, v}
-          @samples.clear
-        end
-        @samples[{node_id, port}] ||= sample_node(node_id, port, u, v, depth)
+      def prepare_inputs(node, ports) : Nil
+        roots = ports.compact_map { |port| input_step(node.id, port) }
+        schedule(roots.to_a).each(&.call(0.5, 0.5))
       end
 
-      private def sample_node(node_id, port, u, v, depth) : Sample
-        node = @nodes[node_id]? || return vec(0.0)
-        eval_const(node, port, u, v, depth) ||
-          eval_math(node, u, v, depth) ||
-          eval_vector(node, port, u, v, depth) ||
-          eval_uv_scene(node, port, u, v, depth) ||
-          eval_noise_blend(node, port, u, v, depth) ||
-          eval_output(node, u, v, depth)
+      def plan(id, port)
+        schedule([Step.new(self, id, port)])
+      end
+
+      # Bind arithmetic inputs to slots once. Each pixel updates the same
+      # slots in dependency order without resolving names or parsing JSON.
+      protected def bind(id, port) : Proc(Float64, Float64, Nil)?
+        node = @nodes[id]? || return
+        scalar = scalar_math(node)
+        uniform = (scalar || uniform_operation?(node)) && uniform_inputs?(id, port)
+        slot = @samples[{id, port}] = Slot.new(vec(0.0), uniform)
+        if uniform
+          # Preview time is fixed for this image.
+          slot.value = scalar ? vec(scalar.call) : sample_node(node, port, 0.5, 0.5)
+          return
+        end
+        if scalar
+          ->(_u : Float64, _v : Float64) { slot.value = vec(scalar.call); nil }
+        else
+          ->(u : Float64, v : Float64) { slot.value = sample_node(node, port, u, v); nil }
+        end
+      end
+
+      private def uniform_operation?(node)
+        node.type.in?("float", "vec2", "vec3", "vec4", "bool", "color", "time",
+          "function_input", "function_output", "function_call", "static_switch", "quality_branch", "vertex_interpolator")
+      end
+
+      private def uniform_inputs?(id, port)
+        dependencies(id, port) { |source| return false unless source.owner.uniform?(source.id, source.port) }
+        true
+      end
+
+      protected def uniform?(id, port)
+        @samples[{id, port}]?.try(&.uniform?)
+      end
+
+      # Walk only requested outputs. Postorder keeps the evaluation stack
+      # flat for long chains and follows function inputs back to their caller.
+      private def schedule(roots)
+        steps = [] of Proc(Float64, Float64, Nil)
+        seen = Set(Step).new
+        active = Set(Step).new
+        pending = roots.map { |root| {root, false} }
+        while item = pending.pop?
+          step, expanded = item
+          if expanded
+            active.delete(step)
+            step.owner.bind(step.id, step.port).try { |op| steps << op }
+          elsif active.includes?(step)
+            # An invalid document loaded from disk can bypass connect checks.
+            return steps.clear
+          elsif seen.add?(step)
+            active << step
+            pending << {step, true}
+            step.owner.dependencies(step.id, step.port) { |source| pending << {source, false} }
+          end
+        end
+        steps
+      end
+
+      protected def input_step(id, port) : Step?
+        if wire = wire_for(id, port)
+          Step.new(self, wire.from_node, wire.from_port)
+        end
+      end
+
+      protected def dependencies(id, port, & : Step ->) : Nil
+        node = @nodes[id]? || return
+        case node.type
+        when "function_call"
+          child = resolve_call(node) || return
+          output = child.outputs[port || "out_0"]? || return
+          yield Step.new(child, output, nil)
+        when "function_output"
+          input_step(id, "value").try { |source| yield source }
+        when "function_input"
+          bound_input(id).try { |source| yield source }
+        else
+          edges = @incoming[id]? || return
+          edges.each do |input, edge|
+            next unless reads_input?(node, port, input)
+            yield Step.new(self, edge.from_node, edge.from_port)
+          end
+        end
+      end
+
+      # Keep unused layer channels and inactive quality branches out of
+      # the plan. Textures flow through texture_source as resources.
+      private def reads_input?(node, port, input)
+        return false if input == "texture"
+        if branch = node.branch_port(@quality)
+          return input == branch
+        end
+        if node.type == "layer_blend"
+          key = port || "base_color"
+          return input.in?("mask", "height_a", "height_b", "height_strength", "#{key}_a", "#{key}_b")
+        end
+        return input == output_input(node) if node.type.ends_with?("_output")
+        true
+      end
+
+      private def bound_input(id)
+        binding = @inputs[id]? || return
+        call = @call || return
+        @caller.try &.input_step(call.id, binding[0])
+      end
+
+      def result(id, port) : Sample
+        @samples[{id, port}]?.try(&.value) || vec(0.0)
+      end
+
+      private def sample_node(node, port, u, v) : Sample
+        eval_const(node, port, u, v) ||
+          eval_interp(node) ||
+          eval_vector(node, port) ||
+          eval_uv_scene(node, port, u, v) ||
+          eval_noise_blend(node, port, u, v) ||
+          eval_output(node)
       end
 
       # Resolve conversions once per wire. A Float copied to a Vec4
@@ -163,9 +282,9 @@ module Garnet::SceneData
         :none
       end
 
-      def eval_input(node : MaterialGraphNode, port : String, u : Float64, v : Float64, depth : Int32, fallback : JSON::Any? = nil) : Sample
-        if edge = @edge_by_to[{node.id, port}]?
-          s = eval_node(edge.from_node, edge.from_port, u, v, depth + 1)
+      def eval_input(node : MaterialGraphNode, port : String, fallback : JSON::Any? = nil) : Sample
+        if edge = wire_for(node.id, port)
+          s = result(edge.from_node, edge.from_port)
           return case edge.cast
           when :bool   then vec(s[0] > 0.5 ? 1.0 : 0.0)
           when :scalar then vec(s[0])
@@ -181,9 +300,9 @@ module Garnet::SceneData
         json_to_sample(raw)
       end
 
-      private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         if branch = node.branch_port(@quality)
-          return eval_input(node, branch, u, v, depth)
+          return eval_input(node, branch)
         end
         case node.type
         when "float", "vec2", "vec3", "vec4", "bool" then json_to_sample(node.inputs["value"]?)
@@ -191,26 +310,26 @@ module Garnet::SceneData
           sample = json_to_sample(node.inputs["value"]?, [1.0, 1.0, 1.0, 1.0])
           port == "a" ? vec(sample[3]) : sample
         when "texture_param" then texture_for(node).try(&.sample(u, v)) || checker_sample(u, v, 4.0, 4.0)
-        else                      eval_fn_node(node, port, u, v, depth)
+        else                      eval_fn_node(node, port)
         end
       end
 
-      private def eval_fn_node(node, port, u, v, depth) : Sample?
+      private def eval_fn_node(node, port) : Sample?
         case node.type
         when "function_input"
           binding = @inputs[node.id]? || return json_to_sample(node.inputs["default"]?)
           if (caller = @caller) && (call = @call)
-            return caller.eval_input(call, binding[0], u, v, depth, binding[1])
+            return caller.eval_input(call, binding[0], binding[1])
           end
           json_to_sample(binding[1])
         when "vertex_interpolator"
-          eval_input(node, "in", u, v, depth)
+          eval_input(node, "in")
         when "function_output"
-          eval_input(node, "value", u, v, depth)
+          eval_input(node, "value")
         when "function_call"
           child = resolve_call(node) || return vec(0.0)
           output = child.outputs[port || "out_0"]? || return vec(0.0)
-          child.eval_node(output, nil, u, v, depth + 1)
+          child.result(output, nil)
         end
       end
 
@@ -223,115 +342,117 @@ module Garnet::SceneData
         @calls[node.id] = Evaluator.new(fn, @time, @functions, @textures, self, node)
       end
 
+      protected getter caller : Evaluator?, call : MaterialGraphNode?, nodes, inputs
+
       protected def visiting?(fn : MaterialFunctionDocument) : Bool
-        @nodes.same?(fn.nodes) || !!@caller.try(&.visiting?(fn))
-      end
-
-      private def eval_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_binary_math(node, u, v, depth) ||
-          eval_unary_math_a(node, u, v, depth) ||
-          eval_unary_math_b(node, u, v, depth) ||
-          eval_interp(node, u, v, depth)
-      end
-
-      private def eval_binary_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
-        case node.type
-        when "add" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs + rhs }
-        when "sub" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs - rhs }
-        when "mul" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs * rhs }
-        when "div" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs / {rhs, 1e-6}.max }
-        when "pow" then binary(node, "base", "exp", u, v, depth) { |lhs, rhs| {lhs, 0.0}.max ** rhs }
-        else            eval_binary_math_ext(node, u, v, depth)
+        current = self
+        loop do
+          return true if current.nodes.same?(fn.nodes)
+          current = current.caller || return false
         end
       end
 
-      private def eval_binary_math_ext(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def scalar_math(node : MaterialGraphNode) : Proc(Float64)?
+        eval_binary_math(node) ||
+          eval_unary_math_a(node) ||
+          eval_unary_math_b(node)
+      end
+
+      private def eval_binary_math(node : MaterialGraphNode) : Proc(Float64)?
         case node.type
-        when "min" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.min }
-        when "max" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| {lhs, rhs}.max }
-        when "mod" then binary(node, "a", "b", u, v, depth) { |lhs, rhs| lhs.remainder({rhs, 1e-6}.max) }
-        when "atan2"
-          y_val = eval_input(node, "y", u, v, depth)[0]
-          x_val = eval_input(node, "x", u, v, depth)[0]
-          vec(::Math.atan2(y_val, x_val))
+        when "add" then binary(node, "a", "b") { |lhs, rhs| lhs + rhs }
+        when "sub" then binary(node, "a", "b") { |lhs, rhs| lhs - rhs }
+        when "mul" then binary(node, "a", "b") { |lhs, rhs| lhs * rhs }
+        when "div" then binary(node, "a", "b") { |lhs, rhs| lhs / {rhs, 1e-6}.max }
+        when "pow" then binary(node, "base", "exp") { |lhs, rhs| {lhs, 0.0}.max ** rhs }
+        else            eval_binary_math_ext(node)
         end
       end
 
-      private def eval_unary_math_a(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_binary_math_ext(node : MaterialGraphNode) : Proc(Float64)?
         case node.type
-        when "sqrt"  then unary(node, "x", u, v, depth) { |val| ::Math.sqrt({val, 0.0}.max) }
-        when "abs"   then unary(node, "x", u, v, depth, &.abs)
-        when "neg"   then unary(node, "x", u, v, depth) { |val| -val }
-        when "floor" then unary(node, "x", u, v, depth, &.floor)
-        when "ceil"  then unary(node, "x", u, v, depth, &.ceil)
-        when "fract" then unary(node, "x", u, v, depth) { |val| val - val.floor }
+        when "min"   then binary(node, "a", "b") { |lhs, rhs| {lhs, rhs}.min }
+        when "max"   then binary(node, "a", "b") { |lhs, rhs| {lhs, rhs}.max }
+        when "mod"   then binary(node, "a", "b") { |lhs, rhs| lhs.remainder({rhs, 1e-6}.max) }
+        when "atan2" then binary(node, "y", "x") { |y, x| ::Math.atan2(y, x) }
         end
       end
 
-      private def eval_unary_math_b(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_unary_math_a(node : MaterialGraphNode) : Proc(Float64)?
         case node.type
-        when "sin"       then unary(node, "x", u, v, depth) { |val| ::Math.sin(val) }
-        when "cos"       then unary(node, "x", u, v, depth) { |val| ::Math.cos(val) }
-        when "tan"       then unary(node, "x", u, v, depth) { |val| ::Math.tan(val) }
-        when "saturate"  then unary(node, "x", u, v, depth, &.clamp(0.0, 1.0))
-        when "one_minus" then unary(node, "x", u, v, depth) { |val| 1.0 - val }
-        when "exp"       then unary(node, "x", u, v, depth) { |val| ::Math.exp(val) }
-        when "log"       then unary(node, "x", u, v, depth) { |val| ::Math.log({val, 1e-6}.max) }
+        when "sqrt"  then unary(node, "x") { |val| ::Math.sqrt({val, 0.0}.max) }
+        when "abs"   then unary(node, "x", &.abs)
+        when "neg"   then unary(node, "x") { |val| -val }
+        when "floor" then unary(node, "x", &.floor)
+        when "ceil"  then unary(node, "x", &.ceil)
+        when "fract" then unary(node, "x") { |val| val - val.floor }
         end
       end
 
-      private def eval_interp(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_unary_math_b(node : MaterialGraphNode) : Proc(Float64)?
+        case node.type
+        when "sin"       then unary(node, "x") { |val| ::Math.sin(val) }
+        when "cos"       then unary(node, "x") { |val| ::Math.cos(val) }
+        when "tan"       then unary(node, "x") { |val| ::Math.tan(val) }
+        when "saturate"  then unary(node, "x", &.clamp(0.0, 1.0))
+        when "one_minus" then unary(node, "x") { |val| 1.0 - val }
+        when "exp"       then unary(node, "x") { |val| ::Math.exp(val) }
+        when "log"       then unary(node, "x") { |val| ::Math.log({val, 1e-6}.max) }
+        end
+      end
+
+      private def eval_interp(node : MaterialGraphNode) : Sample?
         case node.type
         when "clamp"
-          val = eval_input(node, "x", u, v, depth)[0]
-          lo = eval_input(node, "min", u, v, depth)[0]
-          hi = eval_input(node, "max", u, v, depth)[0]
+          val = eval_input(node, "x")[0]
+          lo = eval_input(node, "min")[0]
+          hi = eval_input(node, "max")[0]
           vec(val.clamp(lo, hi))
         when "lerp"
-          a = eval_input(node, "a", u, v, depth)
-          b = eval_input(node, "b", u, v, depth)
-          t = eval_input(node, "t", u, v, depth)[0]
+          a = eval_input(node, "a")
+          b = eval_input(node, "b")
+          t = eval_input(node, "t")[0]
           Sample.new { |i| a[i] + (b[i] - a[i]) * t }
         when "smoothstep"
-          e0 = eval_input(node, "edge0", u, v, depth)[0]
-          e1 = eval_input(node, "edge1", u, v, depth)[0]
-          val = eval_input(node, "x", u, v, depth)[0]
+          e0 = eval_input(node, "edge0")[0]
+          e1 = eval_input(node, "edge1")[0]
+          val = eval_input(node, "x")[0]
           t = ((val - e0) / {(e1 - e0).abs, 1e-6}.max).clamp(0.0, 1.0)
           vec(t * t * (3.0 - 2.0 * t))
         when "step"
-          e = eval_input(node, "edge", u, v, depth)[0]
-          val = eval_input(node, "x", u, v, depth)[0]
+          e = eval_input(node, "edge")[0]
+          val = eval_input(node, "x")[0]
           vec(val < e ? 0.0 : 1.0)
         when "remap"
-          val = eval_input(node, "x", u, v, depth)[0]
-          i0 = eval_input(node, "in_min", u, v, depth)[0]
-          i1 = eval_input(node, "in_max", u, v, depth)[0]
-          o0 = eval_input(node, "out_min", u, v, depth)[0]
-          o1 = eval_input(node, "out_max", u, v, depth)[0]
+          val = eval_input(node, "x")[0]
+          i0 = eval_input(node, "in_min")[0]
+          i1 = eval_input(node, "in_max")[0]
+          o0 = eval_input(node, "out_min")[0]
+          o1 = eval_input(node, "out_max")[0]
           t = (val - i0) / {i1 - i0, 1e-6}.max
           vec(o0 + (o1 - o0) * t)
         end
       end
 
-      private def eval_vector(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_vector_construct(node, port, u, v, depth) || eval_vector_math(node, u, v, depth)
+      private def eval_vector(node : MaterialGraphNode, port : String?) : Sample?
+        eval_vector_construct(node, port) || eval_vector_math(node)
       end
 
-      private def eval_vector_construct(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_vector_construct(node : MaterialGraphNode, port : String?) : Sample?
         case node.type
         when "make_vec2"
-          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0], 0.0, 1.0]
+          Sample[eval_input(node, "x")[0], eval_input(node, "y")[0], 0.0, 1.0]
         when "make_vec3"
-          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0], eval_input(node, "z", u, v, depth)[0], 1.0]
+          Sample[eval_input(node, "x")[0], eval_input(node, "y")[0], eval_input(node, "z")[0], 1.0]
         when "make_vec4"
-          Sample[eval_input(node, "x", u, v, depth)[0], eval_input(node, "y", u, v, depth)[0],
-            eval_input(node, "z", u, v, depth)[0], eval_input(node, "w", u, v, depth)[0]]
+          Sample[eval_input(node, "x")[0], eval_input(node, "y")[0],
+            eval_input(node, "z")[0], eval_input(node, "w")[0]]
         when "split_vec"
-          s = eval_input(node, "in", u, v, depth)
+          s = eval_input(node, "in")
           idx = {"x" => 0, "y" => 1, "z" => 2, "w" => 3}[port || "x"]? || 0
           vec(s[idx])
         when "swizzle"
-          source = eval_input(node, "in", u, v, depth)
+          source = eval_input(node, "in")
           indices = @swizzles[node.id] ||= begin
             mask = MaterialGraphNodes.swizzle_mask(node.inputs["mask"]?)
             StaticArray(Int32, 4).new { |i| "xyzw".index!(mask[i]) }
@@ -340,32 +461,32 @@ module Garnet::SceneData
         end
       end
 
-      private def eval_vector_math(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_vector_math(node : MaterialGraphNode) : Sample?
         case node.type
         when "dot"
-          a = eval_input(node, "a", u, v, depth)
-          b = eval_input(node, "b", u, v, depth)
+          a = eval_input(node, "a")
+          b = eval_input(node, "b")
           vec(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
         when "cross"
-          a = eval_input(node, "a", u, v, depth)
-          b = eval_input(node, "b", u, v, depth)
+          a = eval_input(node, "a")
+          b = eval_input(node, "b")
           Sample[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1.0]
         when "normalize", "transform_dir"
-          a = eval_input(node, node.type == "normalize" ? "in" : "dir", u, v, depth)
+          a = eval_input(node, node.type == "normalize" ? "in" : "dir")
           # The thumbnail patch has identity tangent and world axes.
           unit_direction(a)
         when "length"
-          a = eval_input(node, "in", u, v, depth)
+          a = eval_input(node, "in")
           vec(::Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
         when "distance"
-          a = eval_input(node, "a", u, v, depth)
-          b = eval_input(node, "b", u, v, depth)
+          a = eval_input(node, "a")
+          b = eval_input(node, "b")
           dx, dy, dz = a[0] - b[0], a[1] - b[1], a[2] - b[2]
           vec(::Math.sqrt(dx * dx + dy * dy + dz * dz))
         when "reflect", "refract"
-          incident = eval_input(node, "i", u, v, depth)
-          normal = eval_input(node, "n", u, v, depth)
-          eta = eval_input(node, "eta", u, v, depth)[0] if node.type == "refract"
+          incident = eval_input(node, "i")
+          normal = eval_input(node, "n")
+          eta = eval_input(node, "eta")[0] if node.type == "refract"
           ray_direction(incident, normal, eta)
         end
       end
@@ -386,7 +507,7 @@ module Garnet::SceneData
       private def texture_for(node) : TextureSample?
         textures = @textures || return
         @node_textures.fetch(node.id) do
-          raw = texture_source(node, "texture", 0)
+          raw = texture_source(node, "texture")
           asset = raw.try(&.as_s?) || raw.try(&.as_h?).try(&.["asset"]?).try(&.as_s?)
           @node_textures[node.id] = asset ? textures.fetch(asset, normal: node.type == "normal_sample", data: node.type == "parallax_occlusion") : nil
         end
@@ -394,89 +515,103 @@ module Garnet::SceneData
 
       # Texture wires pass a resource, not the color sampled at the caller's UV.
       # Follow them before evaluating the UVs at the receiving sample node.
-      protected def texture_source(node, port, depth) : JSON::Any?
-        return if depth > MAX_DEPTH
-        if edge = @edge_by_to[{node.id, port}]?
-          source = @nodes[edge.from_node]? || return
-          if source.type == "function_input" && (binding = @inputs[source.id]?)
-            if (caller = @caller) && (call = @call)
-              return caller.texture_source(call, binding[0], depth + 1) || binding[1]
-            end
-            return binding[1]
+      private def texture_source(node, port) : JSON::Any?
+        owner = self
+        seen = Set(Step).new
+        fallback = nil
+        while seen.add?(Step.new(owner, node.id, port))
+          wire = owner.wire_for(node.id, port)
+          return owner.texture_default(node, port) || fallback unless wire
+          source = owner.nodes[wire.from_node]? || break
+          if source.type == "function_input" && (binding = owner.inputs[source.id]?)
+            fallback = binding[1] || fallback
+            node = owner.call || break
+            owner = owner.caller || break
+            port = binding[0]
+          else
+            node = source
+            port = "texture"
           end
-          return texture_source(source, "texture", depth + 1)
         end
+        fallback
+      end
+
+      protected def wire_for(id, port)
+        @incoming[id]?.try(&.[port]?)
+      end
+
+      protected def texture_default(node, port)
         @texture_defaults[{node.id, port}]? || node.inputs[port]?
       end
 
-      private def eval_uv_input(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
-        @edge_by_to.has_key?({node.id, "uv"}) ? eval_input(node, "uv", u, v, depth) : Sample[u, v, 0.0, 1.0]
+      private def eval_uv_input(node : MaterialGraphNode, u : Float64, v : Float64) : Sample
+        wire_for(node.id, "uv") ? eval_input(node, "uv") : Sample[u, v, 0.0, 1.0]
       end
 
-      private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_uv_node(node, port, u, v, depth) || eval_scene_node(node, port, u, v, depth) || eval_lighting(node, port, u, v, depth)
+      private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
+        eval_uv_node(node, port, u, v) || eval_scene_node(node, port, u, v) || eval_lighting(node, port)
       end
 
-      private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         case node.type
         when "uv_coords", "screen_uv"
           Sample[u, v, 0.0, 1.0]
         when "uv_parallax"
-          uv = eval_uv_input(node, u, v, depth)
-          view = view_direction(node, u, v, depth)
-          offset = (eval_input(node, "height", u, v, depth)[0] - 0.5) * eval_input(node, "depth", u, v, depth)[0]
+          uv = eval_uv_input(node, u, v)
+          view = view_direction(node, u, v)
+          offset = (eval_input(node, "height")[0] - 0.5) * eval_input(node, "depth")[0]
           Sample[uv[0] - view[0] * offset, uv[1] - view[1] * offset, 0.0, 1.0]
         when "panner"
-          uv = eval_uv_input(node, u, v, depth)
-          speed = eval_input(node, "speed", u, v, depth)
-          t = @edge_by_to.has_key?({node.id, "time"}) ? eval_input(node, "time", u, v, depth)[0] : @time
+          uv = eval_uv_input(node, u, v)
+          speed = eval_input(node, "speed")
+          t = wire_for(node.id, "time") ? eval_input(node, "time")[0] : @time
           Sample[uv[0] + speed[0] * t, uv[1] + speed[1] * t, 0.0, 1.0]
         when "uv_tiling_offset"
-          uv = eval_uv_input(node, u, v, depth)
-          t = eval_input(node, "tiling", u, v, depth)
-          o = eval_input(node, "offset", u, v, depth)
+          uv = eval_uv_input(node, u, v)
+          t = eval_input(node, "tiling")
+          o = eval_input(node, "offset")
           nu, nv = uv[0] * t[0] + o[0], uv[1] * t[1] + o[1]
           Sample[nu, nv, 0.0, 1.0]
         when "uv_rotate"
-          uv = eval_uv_input(node, u, v, depth)
-          ang = eval_input(node, "angle", u, v, depth)[0]
-          cen = eval_input(node, "center", u, v, depth)
+          uv = eval_uv_input(node, u, v)
+          ang = eval_input(node, "angle")[0]
+          cen = eval_input(node, "center")
           dx, dy = uv[0] - cen[0], uv[1] - cen[1]
           ca, sa = ::Math.cos(ang), ::Math.sin(ang)
           Sample[dx * ca - dy * sa + cen[0], dx * sa + dy * ca + cen[1], 0.0, 1.0]
         else
-          eval_texture(node, port, u, v, depth)
+          eval_texture(node, port, u, v)
         end
       end
 
-      private def eval_texture(node, port, u, v, depth) : Sample?
+      private def eval_texture(node, port, u, v) : Sample?
         case node.type
         when "parallax_occlusion"
-          parallax_occlusion(node, port, u, v, depth)
+          parallax_occlusion(node, port, u, v)
         when "texture_sample"
-          uv = eval_uv_input(node, u, v, depth)
+          uv = eval_uv_input(node, u, v)
           color = texture_for(node).try(&.sample(uv[0], uv[1])) || checker_sample(uv[0], uv[1], 6.0, 6.0)
           channel = {"r", "g", "b", "a"}.index(port)
           channel ? vec(color[channel]) : color
         when "scene_color"
-          uv = eval_uv_input(node, u, v, depth)
+          uv = eval_uv_input(node, u, v)
           checker_sample(uv[0], uv[1], 6.0, 6.0)
         when "triplanar_sample"
           tex = texture_for(node) || return checker_sample(u, v, 6.0, 6.0)
-          triplanar(node, tex, u, v, depth)
+          triplanar(node, tex, u, v)
         when "normal_sample"
           tex = texture_for(node) || return Sample[0.0, 0.0, 1.0, 1.0]
-          uv = eval_uv_input(node, u, v, depth)
-          normal_sample(tex.sample(uv[0], uv[1]), eval_input(node, "strength", u, v, depth)[0])
+          uv = eval_uv_input(node, u, v)
+          normal_sample(tex.sample(uv[0], uv[1]), eval_input(node, "strength")[0])
         end
       end
 
-      private def parallax_occlusion(node, port, u, v, depth) : Sample
-        uv = eval_uv_input(node, u, v, depth)
+      private def parallax_occlusion(node, port, u, v) : Sample
+        uv = eval_uv_input(node, u, v)
         tex = texture_for(node)
         return port == "hit_depth" ? vec(0.0) : uv unless tex
-        view = view_direction(node, u, v, depth)
-        scale = eval_input(node, "depth", u, v, depth)[0] / {view[2].abs, 0.15}.max
+        view = view_direction(node, u, v)
+        scale = eval_input(node, "depth")[0] / {view[2].abs, 0.15}.max
         dx, dy = view[0] * scale, view[1] * scale
         hit = trace_height(tex, uv, dx, dy, node.height_channel, node.occlusion_steps)
         return vec(hit) if port == "hit_depth"
@@ -507,11 +642,11 @@ module Garnet::SceneData
         Sample[x / length, y / length, z / length, 1.0]
       end
 
-      private def triplanar(node, tex, u, v, depth)
-        pos = @edge_by_to.has_key?({node.id, "pos"}) ? eval_input(node, "pos", u, v, depth) : Sample[u, v, 0.5, 1.0]
-        normal = @edge_by_to.has_key?({node.id, "normal"}) ? eval_input(node, "normal", u, v, depth) : Sample[0.0, 0.0, 1.0, 1.0]
-        scale = eval_input(node, "scale", u, v, depth)[0]
-        blend = eval_input(node, "blend", u, v, depth)[0]
+      private def triplanar(node, tex, u, v)
+        pos = wire_for(node.id, "pos") ? eval_input(node, "pos") : Sample[u, v, 0.5, 1.0]
+        normal = wire_for(node.id, "normal") ? eval_input(node, "normal") : Sample[0.0, 0.0, 1.0, 1.0]
+        scale = eval_input(node, "scale")[0]
+        blend = eval_input(node, "blend")[0]
         weights = StaticArray(Float64, 3).new { |i| normal[i].abs ** blend }
         total = {weights.sum, 1e-5}.max
         x = tex.sample(pos[2] * scale, pos[1] * scale)
@@ -520,26 +655,26 @@ module Garnet::SceneData
         Sample.new { |i| (x[i] * weights[0] + y[i] * weights[1] + z[i] * weights[2]) / total }
       end
 
-      private def eval_lighting(node, port, u, v, depth) : Sample?
+      private def eval_lighting(node, port) : Sample?
         case node.type
         # A white directional key on the thumbnail's +Z plane.
         when "scene_light"
           return Sample[0.6, 0.0, 0.8, 1.0] if port == "direction"
           vec(port == "ndotl" ? 0.8 : 1.0)
-        when "sum_lights"     then eval_input(node, "response", u, v, depth)
+        when "sum_lights"     then eval_input(node, "response")
         when "indirect_light" then vec(0.2)
         end
       end
 
-      private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         case node.type
         when "time"                    then eval_time_port(port)
         when "world_pos", "object_pos" then Sample[u, v, 0.5, 1.0]
         when "view_pos"                then Sample[0.5, 0.5, 1.0, 1.0]
-        when "view_dir"                then view_direction(node, u, v, depth)
+        when "view_dir"                then view_direction(node, u, v)
         when "world_normal"            then Sample[0.0, 0.0, 1.0, 1.0]
         when "vertex_color"            then Sample[1.0, 1.0, 1.0, 1.0]
-        when "fresnel"                 then eval_fresnel(node, u, v, depth)
+        when "fresnel"                 then eval_fresnel(node, u, v)
         when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
         when "facing"                  then vec(1.0)
         end
@@ -560,62 +695,62 @@ module Garnet::SceneData
       end
 
       # Eye at (0.5, 0.5, 1) over the same XY patch as World Position.
-      private def view_direction(node, u, v, depth) : Sample
-        return unit_direction(eval_input(node, "view", u, v, depth)) if @edge_by_to.has_key?({node.id, "view"})
+      private def view_direction(node, u, v) : Sample
+        return unit_direction(eval_input(node, "view")) if wire_for(node.id, "view")
         unit_direction(Sample[0.5 - u, 0.5 - v, 0.5, 1.0])
       end
 
-      private def eval_fresnel(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
-        view = view_direction(node, u, v, depth)
+      private def eval_fresnel(node : MaterialGraphNode, u : Float64, v : Float64) : Sample
+        view = view_direction(node, u, v)
         dot = view[2]
-        if @edge_by_to.has_key?({node.id, "normal"})
-          normal = unit_direction(eval_input(node, "normal", u, v, depth))
+        if wire_for(node.id, "normal")
+          normal = unit_direction(eval_input(node, "normal"))
           dot = view[0] * normal[0] + view[1] * normal[1] + view[2] * normal[2]
         end
-        vec((1.0 - dot.clamp(0.0, 1.0)) ** eval_input(node, "power", u, v, depth)[0])
+        vec((1.0 - dot.clamp(0.0, 1.0)) ** eval_input(node, "power")[0])
       end
 
-      private def eval_noise_blend(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_noise_node(node, port, u, v, depth) || eval_blend_node(node, u, v, depth) || eval_color_op(node, port, u, v, depth)
+      private def eval_noise_blend(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
+        eval_noise_node(node, port, u, v) || eval_blend_node(node) || eval_color_op(node, port)
       end
 
-      private def eval_noise_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_noise_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         case node.type
         when "noise_value", "noise_perlin", "noise_voronoi"
-          eval_lattice(node, port, u, v, depth)
+          eval_lattice(node, port, u, v)
         when "checker"
-          uv = eval_uv_input(node, u, v, depth)
-          sc = eval_input(node, "scale", u, v, depth)
+          uv = eval_uv_input(node, u, v)
+          sc = eval_input(node, "scale")
           vec(((uv[0] * sc[0]).floor + (uv[1] * sc[1]).floor).abs % 2.0)
         when "gradient_linear"
-          uv = eval_uv_input(node, u, v, depth)
-          ang = eval_input(node, "angle", u, v, depth)[0]
+          uv = eval_uv_input(node, u, v)
+          ang = eval_input(node, "angle")[0]
           vec((uv[0] * ::Math.cos(ang) + uv[1] * ::Math.sin(ang)).clamp(0.0, 1.0))
         when "gradient_radial"
-          uv = eval_uv_input(node, u, v, depth)
-          cen = eval_input(node, "center", u, v, depth)
-          rad = {eval_input(node, "radius", u, v, depth)[0], 1e-5}.max
+          uv = eval_uv_input(node, u, v)
+          cen = eval_input(node, "center")
+          rad = {eval_input(node, "radius")[0], 1e-5}.max
           d = ::Math.sqrt((uv[0] - cen[0]) ** 2 + (uv[1] - cen[1]) ** 2)
           vec((1.0 - d / rad).clamp(0.0, 1.0))
         end
       end
 
-      private def eval_blend_node(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_blend_node(node : MaterialGraphNode) : Sample?
         case node.type
         when "blend_multiply"
-          a = eval_input(node, "base", u, v, depth)
-          b = eval_input(node, "blend", u, v, depth)
-          op = eval_input(node, "opacity", u, v, depth)[0]
+          a = eval_input(node, "base")
+          b = eval_input(node, "blend")
+          op = eval_input(node, "opacity")[0]
           Sample.new { |i| i == 3 ? a[3] : a[i] + (a[i] * b[i] - a[i]) * op }
         when "blend_screen"
-          a = eval_input(node, "base", u, v, depth)
-          b = eval_input(node, "blend", u, v, depth)
-          op = eval_input(node, "opacity", u, v, depth)[0]
+          a = eval_input(node, "base")
+          b = eval_input(node, "blend")
+          op = eval_input(node, "opacity")[0]
           Sample.new { |i| i == 3 ? a[3] : a[i] + ((1.0 - (1.0 - a[i]) * (1.0 - b[i])) - a[i]) * op }
         when "blend_overlay"
-          a = eval_input(node, "base", u, v, depth)
-          b = eval_input(node, "blend", u, v, depth)
-          op = eval_input(node, "opacity", u, v, depth)[0]
+          a = eval_input(node, "base")
+          b = eval_input(node, "blend")
+          op = eval_input(node, "opacity")[0]
           Sample.new do |i|
             next a[3] if i == 3
             ov = a[i] < 0.5 ? 2.0 * a[i] * b[i] : 1.0 - 2.0 * (1.0 - a[i]) * (1.0 - b[i])
@@ -624,39 +759,39 @@ module Garnet::SceneData
         end
       end
 
-      private def eval_color_op(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
+      private def eval_color_op(node : MaterialGraphNode, port : String?) : Sample?
         case node.type
         when "color_ramp"
           ramp = @ramps[node.id] ||= MaterialColorRamp.new(node.inputs)
-          rgba = ramp.sample(eval_input(node, "factor", u, v, depth)[0])
+          rgba = ramp.sample(eval_input(node, "factor")[0])
           port == "alpha" ? vec(rgba[3]) : rgba
         when "desaturate"
-          c = eval_input(node, "rgb", u, v, depth)
-          amt = eval_input(node, "amount", u, v, depth)[0]
+          c = eval_input(node, "rgb")
+          amt = eval_input(node, "amount")[0]
           luma = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
           Sample[c[0] + (luma - c[0]) * amt, c[1] + (luma - c[1]) * amt, c[2] + (luma - c[2]) * amt, 1.0]
         when "contrast"
-          c = eval_input(node, "rgb", u, v, depth)
-          amt = eval_input(node, "amount", u, v, depth)[0]
+          c = eval_input(node, "rgb")
+          amt = eval_input(node, "amount")[0]
           Sample[((c[0] - 0.5) * amt + 0.5).clamp(0.0, 1.0), ((c[1] - 0.5) * amt + 0.5).clamp(0.0, 1.0),
             ((c[2] - 0.5) * amt + 0.5).clamp(0.0, 1.0), 1.0]
         when "hsv_to_rgb"
-          hsv = eval_input(node, "hsv", u, v, depth)
+          hsv = eval_input(node, "hsv")
           hsv_to_rgb(hsv[0], hsv[1], hsv[2])
         when "rgb_to_hsv"
-          rgb_to_hsv(eval_input(node, "rgb", u, v, depth))
+          rgb_to_hsv(eval_input(node, "rgb"))
         when "layer_blend"
-          eval_layer(node, port || "base_color", u, v, depth)
+          eval_layer(node, port || "base_color")
         end
       end
 
-      private def eval_layer(node, key, u, v, depth)
-        mask = eval_input(node, "mask", u, v, depth)[0].clamp(0.0, 1.0)
-        bias = eval_input(node, "height_b", u, v, depth)[0] - eval_input(node, "height_a", u, v, depth)[0]
-        strength = eval_input(node, "height_strength", u, v, depth)[0]
+      private def eval_layer(node, key)
+        mask = eval_input(node, "mask")[0].clamp(0.0, 1.0)
+        bias = eval_input(node, "height_b")[0] - eval_input(node, "height_a")[0]
+        strength = eval_input(node, "height_strength")[0]
         weight = (mask + bias * strength * 4 * mask * (1 - mask)).clamp(0.0, 1.0)
-        a = eval_input(node, "#{key}_a", u, v, depth)
-        b = eval_input(node, "#{key}_b", u, v, depth)
+        a = eval_input(node, "#{key}_a")
+        b = eval_input(node, "#{key}_b")
         mixed = Sample.new { |i| a[i] + (b[i] - a[i]) * weight }
         return vec(mixed[0]) if MaterialGraphNodes::LAYER_CHANNELS[key]? == "Float"
         return mixed unless key == "normal"
@@ -665,20 +800,31 @@ module Garnet::SceneData
         Sample[mixed[0] / len, mixed[1] / len, mixed[2] / len, 1.0]
       end
 
-      private def eval_output(node : MaterialGraphNode, u : Float64, v : Float64, depth : Int32) : Sample
-        port = node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
-        eval_input(node, port, u, v, depth)
+      private def eval_output(node : MaterialGraphNode) : Sample
+        eval_input(node, output_input(node))
       end
 
-      private def binary(node : MaterialGraphNode, pa : String, pb : String, u : Float64, v : Float64, depth : Int32, & : Float64, Float64 -> Float64) : Sample
-        a = eval_input(node, pa, u, v, depth)
-        b = eval_input(node, pb, u, v, depth)
-        vec(yield a[0], b[0])
+      private def output_input(node)
+        node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
       end
 
-      private def unary(node : MaterialGraphNode, px : String, u : Float64, v : Float64, depth : Int32, & : Float64 -> Float64) : Sample
-        x = eval_input(node, px, u, v, depth)
-        vec(yield x[0])
+      # All scalar math inputs consume X, including casts from larger vectors.
+      private def scalar_input(node, port)
+        if wire = wire_for(node.id, port)
+          return @samples[{wire.from_node, wire.from_port}]? || Slot.new(vec(0.0), true)
+        end
+        Slot.new(eval_input(node, port), true)
+      end
+
+      private def binary(node, pa, pb, &op : Float64, Float64 -> Float64)
+        a = scalar_input(node, pa)
+        b = scalar_input(node, pb)
+        -> { op.call(a.value[0], b.value[0]) }
+      end
+
+      private def unary(node, px, &op : Float64 -> Float64)
+        x = scalar_input(node, px)
+        -> { op.call(x.value[0]) }
       end
 
       private def vec(x : Float64) : Sample
@@ -702,10 +848,10 @@ module Garnet::SceneData
         end
       end
 
-      private def eval_lattice(node, port, u, v, depth) : Sample
-        uv = eval_uv_input(node, u, v, depth)
-        scale = eval_input(node, "scale", u, v, depth)[0]
-        seed = eval_input(node, "seed", u, v, depth)[0]
+      private def eval_lattice(node, port, u, v) : Sample
+        uv = eval_uv_input(node, u, v)
+        scale = eval_input(node, "scale")[0]
+        seed = eval_input(node, "seed")[0]
         return vec(0.0) unless scale.finite? && seed.finite?
         mode = node.noise_pattern
         scale = (scale.abs + 0.5).floor.clamp(1.0, 65536.0) if mode == "tile"
@@ -714,11 +860,11 @@ module Garnet::SceneData
         x, y = uv[0] * scale, uv[1] * scale
         return vec(0.0) unless x.finite? && y.finite?
         if node.type == "noise_voronoi"
-          jitter = eval_input(node, "jitter", u, v, depth)[0]
+          jitter = eval_input(node, "jitter")[0]
           distance, cell = voronoi(x, y, jitter, lattice)
           return vec(port == "cell" ? cell : distance)
         end
-        gain = node.noise_octaves > 1 ? eval_input(node, "gain", u, v, depth)[0].clamp(0.0, 1.0) : 0.0
+        gain = node.noise_octaves > 1 ? eval_input(node, "gain")[0].clamp(0.0, 1.0) : 0.0
         vec(fractal_noise(x, y, lattice, node.type == "noise_perlin", node.noise_octaves, gain))
       end
 

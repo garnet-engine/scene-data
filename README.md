@@ -611,6 +611,12 @@ At each call site, connected values take precedence over local overrides, then
 the declared defaults. Missing or recursive calls contribute zero in software
 previews. Check compiler diagnostics before baking.
 
+Thumbnails and the software mesh preview evaluate the connected inputs
+in dependency order, including paths through material functions. Long
+chains retain their upstream values beyond 32 connections. Each thumbnail
+reuses shared outputs within a pixel and evaluates uniform scalar math
+once per image. Scrubbing time recomputes those values for the new frame.
+
 ### Previewing motion
 
 Select **Play** beside the time slider to watch a graph that uses **Time**
