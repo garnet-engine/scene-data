@@ -59,8 +59,12 @@ module Garnet::Editor
   class MaterialsMode
     record GPUTarget, asset : String, revision : UInt64, quality : String?, view : UInt64, content : UInt64,
       width : Int32, height : Int32 do
+      def version : String
+        [quality, "r#{revision}"].compact.join(" ")
+      end
+
       def description : String
-        [quality, "r#{revision}", "#{width}×#{height}"].compact.join(" · ")
+        "#{version} · #{width}×#{height}"
       end
     end
 
@@ -200,9 +204,12 @@ module Garnet::Editor
         end
       end
       if baseline = @gpu_baseline
-        text = "Baseline · #{baseline.target.description} · %.3f ms" % baseline.stats.median
-        strip << make_label(text, size: 11_f32, muted: true, test_id: "materials-gpu-baseline")
-        strip << make_small_button("Clear", test_id: "materials-gpu-clear", accessible_name: "Clear GPU baseline") { pin_gpu }
+        target = gpu_delta ? baseline.target.version : baseline.target.description
+        text = "Baseline #{target} · %.3f ms" % baseline.stats.median
+        group = make_row
+        group << make_label(text, size: 11_f32, muted: true, test_id: "materials-gpu-baseline")
+        group << make_small_button("Clear", test_id: "materials-gpu-clear", accessible_name: "Clear GPU baseline") { pin_gpu }
+        strip << group
       elsif @gpu_result
         strip << make_small_button("Pin baseline", test_id: "materials-gpu-pin") { pin_gpu }
       end
