@@ -1552,6 +1552,13 @@ end
       Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
       fail result.diagnostics.to_json unless result.ok?
       result.backends.all?(&.ok).should be_true
+      graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"half"}))])
+      reduced = SD::MaterialGraphCompiler.compile(graph, id: "half_palette")
+      reduced.stats.half_nodes.should eq(SD::MaterialGraphNode::PRECISION_NODES.size)
+      reduced.slang.should contain("step(MGHalf(0.5), n_node_blend_overlay_a.rgb)")
+      reduced.slang.should contain("mgEpsilon")
+      Garnet::Editor::MaterialBuild.compile(reduced, SD::Registry.new, ENV["GARNET_HOME"])
+      fail reduced.diagnostics.to_json unless reduced.ok?
     end
   end
 {% end %}
@@ -1954,6 +1961,97 @@ end
       registry = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, registry, ENV["GARNET_HOME"])
       fail result.diagnostics.to_json unless result.ok?
+    end
+  end
+{% end %}
+
+private def precision_graph(domain = "unlit")
+  graph = SD::MaterialGraphDocument.blank(domain)
+  graph.apply_json(JSON.parse(<<-JSON).as_a)
+    [{"op":"add_node","type":"add","id":"sum","inputs":{"a":1.0,"b":0.00025}},
+     {"op":"expose_parameter","node":"sum","port":"b","name":"delta"},
+     {"op":"add_node","type":"sub","id":"diff","inputs":{"b":1.0,"precision":"full"}},
+     {"op":"connect","from":["sum","out"],"to":["diff","a"]},
+     {"op":"connect","from":["diff","out"],"to":["out","color"]}]
+    JSON
+  graph
+end
+
+describe "Material arithmetic precision" do
+  it "resolves graph, tier and node precision without changing the instance layout" do
+    graph = precision_graph("sprite")
+    before = SD::MaterialGraphCompiler.compile(graph)
+    before.slang.should_not contain("MGHalf")
+    graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"tier","quality_mode":"both","preview_quality":"low"}))])
+    graph = SD::MaterialGraphDocument.new(graph.to_json)
+    low = SD::MaterialGraphCompiler.compile(graph)
+    high = low.alternate || fail "Missing high quality"
+    low.slang.should contain("MGHalf(parameters.delta)")
+    low.slang.should contain("float n_diff_out = (n_sum_out - ")
+    low.canvas_slang.to_s.should contain("MGHalf(parameters.delta)")
+    low.uniforms.should eq(before.uniforms)
+    high.slang.should eq(before.slang)
+    SD::MaterialGraphCompiler.compile_output(graph, "diff", "out").slang.should contain("MGHalf(parameters.delta)")
+    JSON.parse(low.stats.to_json)["half_nodes"].as_i.should eq(1)
+    graph.apply_json([JSON.parse(%({"op":"set_input","node":"sum","port":"precision","value":"full"}))])
+    full = SD::MaterialGraphCompiler.compile(graph)
+    full.slang.should eq(before.slang)
+    SD::MaterialProgram.source_key(full).should_not eq(SD::MaterialProgram.source_key(low))
+    graph.undo.should be_true
+    SD::MaterialGraphCompiler.compile(graph).slang.should eq(low.slang)
+  end
+
+  it "applies the same precision to a calculation used by both shader stages" do
+    graph = precision_graph
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","precision":"half"},
+       {"op":"connect","from":["sum","out"],"to":["out","world_offset"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.stats.half_nodes.should eq(1)
+    result.slang.scan("MGHalf(parameters.delta)").size.should eq(2)
+    result.slang.should contain("float3 offset = float3(n_sum_out")
+  end
+
+  it "rejects unknown precision modes and ignores disconnected quality branches" do
+    graph = precision_graph
+    expect_raises(SD::Error, /precision/) do
+      graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"auto_magic"}))])
+    end
+    expect_raises(SD::Error, /precision/) do
+      graph.apply_json([JSON.parse(%({"op":"set_input","node":"sum","port":"precision","value":true}))])
+    end
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_input","node":"sum","port":"precision","value":"half"},
+       {"op":"add_node","type":"quality_branch","id":"tier"},
+       {"op":"connect","from":["diff","out"],"to":["tier","low"]},
+       {"op":"connect","from":["tier","out"],"to":["out","color"]}]
+      JSON
+    SD::MaterialGraphCompiler.compile(graph).slang.should_not contain("MGHalf")
+    graph.apply_json([JSON.parse(%({"op":"set_domain","quality_mode":"low"}))])
+    SD::MaterialGraphCompiler.compile(graph).slang.should contain("MGHalf(parameters.delta)")
+  end
+end
+
+{% if flag?(:material_native) %}
+  describe "Native material precision" do
+    it "keeps full-width uniforms and emits reduced arithmetic only on supported targets" do
+      graph = precision_graph
+      graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"half"}))])
+      result = SD::MaterialGraphCompiler.compile(graph, id: "mixed_math")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      stage = player.material_programs[schema][0]
+      stage.metal.should contain("half(")
+      stage.metal_ios.should contain("half(")
+      stage.hlsl.should contain("min16float")
+      stage.glsl.should_not contain("float16_t")
+      stage.essl.should_not contain("float16_t")
+      result.stats.uniform_bytes.should eq(16)
     end
   end
 {% end %}

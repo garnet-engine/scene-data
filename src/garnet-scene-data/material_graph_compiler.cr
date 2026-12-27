@@ -140,7 +140,8 @@ module Garnet::SceneData
       variant_budget : Int32,
       vertex_alu : Int32 = 0,
       per_light_alu : Int32 = 0,
-      per_light_samples : Int32 = 0 do
+      per_light_samples : Int32 = 0,
+      half_nodes : Int32 = 0 do
       def fragment_alu
         @alu_estimate - @vertex_alu
       end
@@ -156,6 +157,7 @@ module Garnet::SceneData
           json.field "fragment_alu", fragment_alu
           json.field "per_light_alu", @per_light_alu
           json.field "per_light_samples", @per_light_samples
+          json.field "half_nodes", @half_nodes
           json.field "texture_samples", @texture_samples
           json.field "uniform_bytes", @uniform_bytes
           json.field "variant_count", @variant_count
@@ -298,10 +300,9 @@ module Garnet::SceneData
       node = doc.nodes[node_id]? || raise Error.new("Unknown preview node #{node_id}", path: node_id)
       socket = node.output_ports(doc.node_registry, functions).find(&.name.==(port)) || raise Error.new("Unknown output #{port}", path: node_id)
       graph = MaterialGraphDocument.blank("unlit", doc.node_registry)
+      graph.apply_json([JSON.parse({op: "set_domain", variant_budget: doc.settings.variant_budget,
+                                    double_sided: true, quality_mode: doc.settings.quality || "fixed", precision: doc.settings.precision}.to_json)])
       graph.nodes.clear
-      graph.settings.variant_budget = doc.settings.variant_budget
-      graph.settings.double_sided = true
-      graph.settings.quality_mode = doc.settings.quality || "fixed"
       copy_dependencies(doc, graph, node_id)
       sink = "preview_sink"
       while graph.nodes.has_key?(sink) || graph.nodes.has_key?("#{sink}_scalar")
@@ -365,6 +366,7 @@ module Garnet::SceneData
       @canvas = false
       @canvas_animated = false
       @canvas_lines = {} of String => Int32
+      @half_nodes = Set(String).new
       @helpers = Set(String).new
       @uniforms = [] of ReflectedUniform
       @textures = [] of ReflectedTexture
@@ -381,6 +383,9 @@ module Garnet::SceneData
       def run : CompileResult
         check_graph_validity
         order = selected_order(topological_order)
+        order.each do |id|
+          @half_nodes << id if @doc.nodes[id].half_math?(@doc.settings.precision, @quality)
+        end
         collect_reflection(order)
         fragments = partition_stages(order)
         partition_lights(fragments)
@@ -390,7 +395,7 @@ module Garnet::SceneData
         fragment_alu, tex_samples = compute_costs(fragments + (@loop_nodes & @late_nodes).to_a)
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples)
+        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
             "Variant count #{stats.variant_count} exceeds budget #{stats.variant_budget}",
@@ -1013,7 +1018,28 @@ module Garnet::SceneData
         end
       end
 
+      # Metal and Direct3D share one compiler family. Its half type maps
+      # to MSL half and HLSL min16float. The other families must work without
+      # Vulkan Float16 or optional GL extensions. Keep full-width uniforms,
+      # varyings and node boundaries so a Full consumer never inherits half.
+      private def emit_precision_types(lines)
+        lines << "#if GARNET_METAL"
+        lines << "typedef half MGHalf;"
+        lines << "typedef half3 MGHalf3;"
+        lines << "typedef half4 MGHalf4;"
+        # The normal FP16 range stops at 2^-14. Smaller divisor guards
+        # may flush to zero, depending on the device.
+        lines << "static const MGHalf mgEpsilon = MGHalf(0.00006103515625);"
+        lines << "#else"
+        lines << "typedef float MGHalf;"
+        lines << "typedef float3 MGHalf3;"
+        lines << "typedef float4 MGHalf4;"
+        lines << "static const MGHalf mgEpsilon = 1e-6;"
+        lines << "#endif"
+      end
+
       private def emit_helpers(lines : Array(String)) : Nil
+        emit_precision_types(lines) unless @half_nodes.empty?
         return if @helpers.empty?
         emit_noise_helpers(lines) if @helpers.any?(&.starts_with?("noise_"))
         if @helpers.includes?("hsv")
@@ -1147,13 +1173,21 @@ module Garnet::SceneData
         "max"   => {"a", "b", "max($a, $b)"},
       }
 
+      # Only rewrite the compiler's literal constants, before substituting
+      # any user values. Untyped floats would widen mixed expressions.
+      private def half_template(template)
+        template.gsub(/\b(1e-6|0\.0|1\.0)\b/) { |value| value == "1e-6" ? "mgEpsilon" : "MGHalf(#{value})" }
+      end
+
       private def emit_math_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
         if tmpl = UNARY_MATH_OPS[node.type]?
+          tmpl = half_template(tmpl) if @half_nodes.includes?(node.id)
           lines << "float #{v}_out = #{tmpl.gsub("$x", inp_expr(node, "x", "Float"))};"
           return true
         end
         if bin = BINARY_MATH_OPS[node.type]?
           pa, pb, tmpl = bin
+          tmpl = half_template(tmpl) if @half_nodes.includes?(node.id)
           expr = tmpl.gsub("$a", inp_expr(node, pa, "Float")).gsub("$b", inp_expr(node, pb, "Float"))
           lines << "float #{v}_out = #{expr};"
           return true
@@ -1175,7 +1209,8 @@ module Garnet::SceneData
           i1 = inp_expr(node, "in_max", "Float")
           o0 = inp_expr(node, "out_min", "Float")
           o1 = inp_expr(node, "out_max", "Float")
-          lines << "float #{v}_out = lerp(#{o0}, #{o1}, (#{x} - #{i0}) / max(#{i1} - #{i0}, 1e-6));"
+          guard = @half_nodes.includes?(node.id) ? "mgEpsilon" : "1e-6"
+          lines << "float #{v}_out = lerp(#{o0}, #{o1}, (#{x} - #{i0}) / max(#{i1} - #{i0}, #{guard}));"
         when "lerp"
           lines << "float4 #{v}_out = lerp(#{inp_expr(node, "a", "Vec4")}, #{inp_expr(node, "b", "Vec4")}, #{inp_expr(node, "t", "Float")});"
         else
@@ -1473,25 +1508,34 @@ module Garnet::SceneData
         lines << "float #{v}_alpha = #{v}_out.a;"
       end
 
+      private def arithmetic_literal(scalar, literal)
+        scalar == "float" ? literal : "#{scalar}(#{literal})"
+      end
+
       private def emit_blend_mode_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
+        scalar = @half_nodes.includes?(node.id) ? "MGHalf" : "float"
         case node.type
         when "color_ramp"
           emit_color_ramp(node, v, lines)
         when "blend_overlay"
+          one = arithmetic_literal(scalar, "1.0")
+          two = arithmetic_literal(scalar, "2.0")
+          mid = arithmetic_literal(scalar, "0.5")
           a = inp_expr(node, "base", "Color")
           b = inp_expr(node, "blend", "Color")
           op = inp_expr(node, "opacity", "Float")
-          lines << "float4 #{v}_a = #{a}; float4 #{v}_b = #{b};"
-          lines << "float3 #{v}_ov = lerp(2.0 * #{v}_a.rgb * #{v}_b.rgb, 1.0 - 2.0 * (1.0 - #{v}_a.rgb) * (1.0 - #{v}_b.rgb), step(0.5, #{v}_a.rgb));"
+          lines << "#{scalar}4 #{v}_a = #{a}; #{scalar}4 #{v}_b = #{b};"
+          lines << "#{scalar}3 #{v}_ov = lerp(#{two} * #{v}_a.rgb * #{v}_b.rgb, #{one} - #{two} * (#{one} - #{v}_a.rgb) * (#{one} - #{v}_b.rgb), step(#{mid}, #{v}_a.rgb));"
           lines << "float4 #{v}_out = float4(lerp(#{v}_a.rgb, #{v}_ov, #{op}), #{v}_a.a);"
         when "blend_multiply"
           a = inp_expr(node, "base", "Color")
           b = inp_expr(node, "blend", "Color")
-          lines << "float4 #{v}_a = #{a}; float4 #{v}_out = float4(lerp(#{v}_a.rgb, #{v}_a.rgb * (#{b}).rgb, #{inp_expr(node, "opacity", "Float")}), #{v}_a.a);"
+          lines << "#{scalar}4 #{v}_a = #{a}; float4 #{v}_out = float4(lerp(#{v}_a.rgb, #{v}_a.rgb * (#{b}).rgb, #{inp_expr(node, "opacity", "Float")}), #{v}_a.a);"
         when "blend_screen"
+          one = arithmetic_literal(scalar, "1.0")
           a = inp_expr(node, "base", "Color")
           b = inp_expr(node, "blend", "Color")
-          lines << "float4 #{v}_a = #{a}; float4 #{v}_out = float4(lerp(#{v}_a.rgb, 1.0 - (1.0 - #{v}_a.rgb) * (1.0 - (#{b}).rgb), #{inp_expr(node, "opacity", "Float")}), #{v}_a.a);"
+          lines << "#{scalar}4 #{v}_a = #{a}; float4 #{v}_out = float4(lerp(#{v}_a.rgb, #{one} - (#{one} - #{v}_a.rgb) * (#{one} - (#{b}).rgb), #{inp_expr(node, "opacity", "Float")}), #{v}_a.a);"
         else
           return false
         end
@@ -1499,6 +1543,7 @@ module Garnet::SceneData
       end
 
       private def emit_color_fn_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
+        scalar = @half_nodes.includes?(node.id) ? "MGHalf" : "float"
         case node.type
         when "hsv_to_rgb"
           @helpers << "hsv"
@@ -1508,10 +1553,11 @@ module Garnet::SceneData
           lines << "float3 #{v}_hsv = mg_rgb_to_hsv(#{inp_expr(node, "rgb", "Vec3")});"
         when "desaturate"
           c = inp_expr(node, "rgb", "Vec3")
-          lines << "float3 #{v}_c = #{c}; float #{v}_l = dot(#{v}_c, float3(0.2126, 0.7152, 0.0722));"
-          lines << "float3 #{v}_out = lerp(#{v}_c, float3(#{v}_l, #{v}_l, #{v}_l), #{inp_expr(node, "amount", "Float")});"
+          lines << "#{scalar}3 #{v}_c = #{c}; #{scalar} #{v}_l = dot(#{v}_c, #{scalar}3(0.2126, 0.7152, 0.0722));"
+          lines << "float3 #{v}_out = lerp(#{v}_c, #{scalar}3(#{v}_l, #{v}_l, #{v}_l), #{inp_expr(node, "amount", "Float")});"
         when "contrast"
-          lines << "float3 #{v}_out = saturate((#{inp_expr(node, "rgb", "Vec3")} - 0.5) * #{inp_expr(node, "amount", "Float")} + 0.5);"
+          mid = arithmetic_literal(scalar, "0.5")
+          lines << "float3 #{v}_out = saturate((#{inp_expr(node, "rgb", "Vec3")} - #{mid}) * #{inp_expr(node, "amount", "Float")} + #{mid});"
         when "layer_blend"
           emit_layer_blend(lines, node, v)
         else
@@ -1613,6 +1659,13 @@ module Garnet::SceneData
       end
 
       private def inp_expr(node : MaterialGraphNode, port : String, expected_type : String) : String
+        value = input_value(node, port, expected_type)
+        return value unless @half_nodes.includes?(node.id)
+        type = MaterialGraphNodes.slang_type(expected_type).sub("float", "MGHalf")
+        "#{type}(#{value})"
+      end
+
+      private def input_value(node, port, expected_type) : String
         if edge = @edge_by_to[{node.id, port}]?
           from_node = @doc.nodes[edge.from_node]
           from_spec = @doc.node_registry.node(from_node.type)

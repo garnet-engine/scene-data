@@ -553,6 +553,44 @@
       SD::MaterialAssets.build(player, schema, SD::Registry::Values.new).vertex.should be_nil
     end
 
+    # 0.9999 rounds to one in FP16. Compare two Floor nodes fed by
+    # the same uniform in one draw. The green channel always uses Full.
+    def self.check_precision(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true,"precision":"tier","quality_mode":"both","preview_quality":"low"},
+         {"op":"add_node","type":"float","id":"level","inputs":{"value":0.9999}},
+         {"op":"expose_parameter","node":"level","port":"value","name":"level"},
+         {"op":"add_node","type":"floor","id":"tier"},
+         {"op":"add_node","type":"floor","id":"reference","inputs":{"precision":"full"}},
+         {"op":"connect","from":["level","value"],"to":["tier","x"]},
+         {"op":"connect","from":["level","value"],"to":["reference","x"]},
+         {"op":"add_node","type":"make_vec3","id":"channels","inputs":{"z":0.5}},
+         {"op":"connect","from":["tier","out"],"to":["channels","x"]},
+         {"op":"connect","from":["reference","out"],"to":["channels","y"]},
+         {"op":"connect","from":["channels","out"],"to":["out","color"]}]
+        JSON
+      low = SD::MaterialGraphCompiler.compile(doc, id: "precision_test")
+      high = low.alternate || fail "Missing high quality"
+      mobile = SD::Registry.new
+      desktop = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(low, mobile, ENV["GARNET_HOME"])
+      Garnet::Editor::MaterialBuild.compile(high, desktop, ENV["GARNET_HOME"])
+      fail low.diagnostics.to_json unless low.ok?
+      fail high.diagnostics.to_json unless high.ok?
+      bundle = SD::MaterialProgram.dump(low, mobile, alternate: desktop)
+      %w[low high].each do |tier|
+        player = SD::Registry.new
+        player.material_quality = tier
+        schema = SD::MaterialProgram.load(bundle, player)
+        {player, tier == "low" ? mobile : desktop}.each do |registry|
+          material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+          sample(gl, material).should eq([0, 0, 128])
+          sample(metal, material).should eq(tier == "low" ? [255, 0, 128] : [0, 0, 128])
+        end
+      end
+    end
+
     def self.check_custom_lighting(gl, metal)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -815,6 +853,7 @@
             MaterialPixelSpec.check_interpolator(gl, metal)
             MaterialPixelSpec.check_vertex_offset(gl, metal)
             MaterialPixelSpec.check_animated_velocity(gl, metal)
+            MaterialPixelSpec.check_precision(gl, metal)
             MaterialPixelSpec.check_custom_lighting(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)

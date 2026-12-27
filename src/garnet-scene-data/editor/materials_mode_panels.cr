@@ -692,7 +692,7 @@ module Garnet::Editor
 
     private def build_graph_inspector(inspector : Entity, doc : D::MaterialGraphDocument,
                                       compiled : D::MaterialGraphCompiler::CompileResult) : Nil
-      if doc.settings.quality_mode != "fixed" || doc.nodes.each_value.any? { |node| node.type.in?("quality_branch", "function_call") }
+      if doc.settings.precision == "tier" || doc.settings.quality_mode != "fixed" || doc.nodes.each_value.any? { |node| node.type.in?("quality_branch", "function_call") }
         quality_controls(inspector, doc.settings, compiled)
       end
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
@@ -707,6 +707,7 @@ module Garnet::Editor
       mesh_sampler_section(inspector, doc, compiled)
       add_exposed_params_section(inspector, doc)
       inspector << make_label("Graph Settings", size: 13_f32)
+      precision_controls(inspector, doc.settings, compiled.stats)
       dom_row = make_row(wrap: true)
       @node_registry.domains.each do |dom|
         dom_row << make_small_button(dom.id, marked: doc.settings.domain == dom.id, test_id: "materials-domain:#{dom.id}") do
@@ -781,6 +782,28 @@ module Garnet::Editor
       if (inactive = compiled.inactive_textures.size) > 0
         panel << make_label("#{inactive} inactive texture parameters", muted: true, size: 11_f32)
       end
+    end
+
+    private def precision_controls(panel, settings, stats)
+      row = make_row(wrap: true)
+      row << make_label("Default precision", size: 11_f32)
+      {"full" => "Full", "half" => "Half", "tier" => "By tier"}.each do |key, label|
+        row << make_small_button(label, marked: settings.precision == key, test_id: "materials-precision:#{key}") do
+          if settings.precision != key
+            apply_graph_ops([JSON.parse({op: "set_domain", precision: key}.to_json)], "Set math precision to #{label}")
+          end
+        end
+      end
+      panel << row
+      if settings.precision == "tier"
+        panel << make_label("Low uses Half. High and Fixed use Full.", muted: true, size: 11_f32)
+      end
+      return if settings.precision == "full" && stats.half_nodes.zero?
+      requests = stats.half_nodes == 1 ? "1 node requests Half" : "#{stats.half_nodes} nodes request Half"
+      panel << make_label(requests, muted: true, size: 11_f32,
+        test_id: "materials-precision-info")
+      panel << make_label("Metal uses half. Direct3D requests min16.", muted: true, size: 11_f32)
+      panel << make_label("OpenGL and Vulkan use Full.", muted: true, size: 11_f32)
     end
 
     private def quality_controls(panel, settings, compiled)
@@ -873,6 +896,7 @@ module Garnet::Editor
         doc.parameters.each { |param| keys << param.port if param.node == node.id }
       end
       keys.delete("stage") if node.type == "vertex_interpolator"
+      keys.delete("precision") if node.precision_control?
       keys.uniq!
       keys
     end
@@ -988,6 +1012,10 @@ module Garnet::Editor
         panel << branch_picker(node, "stage", choices, "Evaluate", stage)
         hint = node.interpolate? ? "Blend vertex values across each triangle." : "Evaluate the input at each pixel."
         panel << make_label(hint, muted: true, size: 11_f32)
+      end
+      if node.precision_control?
+        choices = [{"Inherit", "inherit", "inherit"}, {"Full", "full", "full"}, {"Half", "half", "half"}]
+        panel << branch_picker(node, "precision", choices, "Precision", node.precision)
       end
       lighting_inspector(panel, doc, node)
       panel << graph_node_actions(node)

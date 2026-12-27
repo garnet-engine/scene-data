@@ -959,10 +959,21 @@ describe "Materials & Shaders Workbench Mode" do
         frame.call
         graph = session.document("matgraph.moss").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
         original = graph.to_json
+        click.call("materials-precision:tier")
+        graph.settings.precision.should eq("tier")
+        frame.call.accessibility.compact_map(&.test_id).should contain("materials-quality-mode:both")
+        mode.history(true)
+        graph.to_json.should eq(original)
         mode.find_graph_node("surface output").should eq("out")
         click.call("materials-toon")
         canvas = mode.graph_editor || fail "Missing canvas"
         canvas.selection.nodes.should eq(Set{"step1"})
+        click.call("materials-branch:step1:half")
+        graph.nodes["step1"].inputs["precision"].as_s.should eq("half")
+        info = frame.call.accessibility.find! { |item| item.test_id == "materials-precision-info" }
+        info.label.to_s.should contain("1 node requests Half")
+        mode.history(true)
+        graph.nodes["step1"].inputs.has_key?("precision").should be_false
         sum = canvas.boxes["sum_lights1"].rect
         (sum.x + sum.width).should be < canvas.boxes["out"].rect.x
         frame.call.accessibility.compact_map(&.test_id).should contain("materials-light-cost")
