@@ -116,10 +116,12 @@ module Garnet::SceneData
     def initialize(@id : String, @type : String, @x : Float64 = 0.0, @y : Float64 = 0.0,
                    @title : String? = nil, inputs : Hash(String, JSON::Any) = {} of String => JSON::Any)
       @inputs = inputs.dup
+      check_precision(@inputs["precision"]?)
       MaterialColorRamp.new(@inputs) if @type == "color_ramp"
     end
 
     def set_input(port : String, value : JSON::Any?) : Nil
+      check_precision(value) if port == "precision"
       target = @type == "color_ramp" ? @inputs.dup : @inputs
       if value.nil? || value.raw.nil?
         target.delete(port)
@@ -128,6 +130,35 @@ module Garnet::SceneData
       end
       MaterialColorRamp.new(target) if @type == "color_ramp"
       @inputs = target
+    end
+
+    # Only built-in calculations can change width. Keep storage, texture
+    # coordinates, transforms and the mesh interface at their declared types.
+    PRECISION_NODES = %w[
+      add sub mul div pow mod atan2 min max sqrt abs neg floor ceil fract sin cos tan
+      saturate one_minus exp log clamp lerp smoothstep step remap dot cross normalize
+      length distance reflect refract blend_overlay blend_multiply blend_screen desaturate contrast
+    ].to_set
+
+    def precision_control? : Bool
+      PRECISION_NODES.includes?(@type)
+    end
+
+    def precision : String
+      @inputs["precision"]?.try(&.as_s?) || "inherit"
+    end
+
+    def half_math?(setting : String, quality : String?) : Bool
+      return false unless precision_control?
+      mode = precision == "inherit" ? setting : precision
+      mode == "half" || (mode == "tier" && quality == "low")
+    end
+
+    private def check_precision(value)
+      return unless precision_control? && value
+      return if value.raw.nil?
+      return if value.as_s?.in?("inherit", "full", "half")
+      raise Error.new("Invalid node precision", code: "invalid_value", path: "#{@id}.precision")
     end
 
     def interpolate? : Bool
@@ -241,6 +272,7 @@ module Garnet::SceneData
     property? double_sided : Bool
     property? casts_shadow : Bool
     property variant_budget : Int32
+    property precision = "full"
     property quality_mode = "fixed"
     property preview_quality = "high"
     property mobile_quality = "low"
@@ -253,6 +285,7 @@ module Garnet::SceneData
     end
 
     def update_quality(values)
+      @precision = choice(values, "precision", @precision, %w[full half tier])
       @quality_mode = choice(values, "quality_mode", @quality_mode, %w[fixed low high both])
       @preview_quality = choice(values, "preview_quality", @preview_quality, %w[low high])
       @mobile_quality = choice(values, "mobile_quality", @mobile_quality, %w[low high])
@@ -281,6 +314,7 @@ module Garnet::SceneData
         json.field "double_sided", @double_sided
         json.field "casts_shadow", @casts_shadow
         json.field "variant_budget", @variant_budget
+        json.field "precision", @precision unless @precision == "full"
         json.field "quality_mode", @quality_mode
         json.field "preview_quality", @preview_quality
         json.field "mobile_quality", @mobile_quality

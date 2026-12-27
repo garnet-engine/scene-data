@@ -773,6 +773,38 @@ Lighting nodes work in Surface and Unlit fragment graphs. Software node
 thumbnails use a single white light. Inspect the compiled mesh under the
 preview lighting presets to judge the material.
 
+### Choosing arithmetic precision
+
+Under **Graph Settings → Default precision**, choose **Full**, **Half**,
+or **By tier**. By tier uses Half for Low and Full for High or Fixed.
+Choose **Bake → Both** to produce both variants and switch **Preview**
+between them. Identical variants still share a single program.
+
+Select a calculation and change **Precision** to override the graph.
+**Inherit** follows the calling graph, including inside reusable functions.
+The control applies to scalar math, interpolation, vector arithmetic,
+Overlay, Multiply and Screen blends, Desaturate and Contrast. The compiler
+keeps uniform storage, texture sampling, transforms and stage interfaces
+at their existing widths. Full on a downstream node cannot recover detail
+that was rounded away earlier.
+
+- Metal uses half operands. Direct3D requests minimum 16-bit precision.
+  OpenGL, OpenGL ES and Vulkan retain full precision so the same bake
+  works without optional 16-bit arithmetic support.
+- Try Half for colors and masks. Keep world coordinates, long-running
+  clocks, fine thresholds and small divisors at Full. On reduced targets
+  the guard for division, modulo, logarithm and remapping uses the smallest
+  normal half value (about 0.000061) to avoid flushing the guard to zero.
+- Compare the compiled mesh or canvas on the intended hardware. Software
+  thumbnails do not emulate rounding. A driver can optimize operations
+  or use wider intermediates. The inspector counts graph nodes that
+  request Half in the current tier. Measure frame time separately.
+
+For document operations, use `set_domain` with `precision` set to `full`,
+`half` or `tier`. On a supported node use `set_input` with port `precision`
+and value `inherit`, `full` or `half`. The compiler reports the count in
+`stats.half_nodes`.
+
 ### Choosing where a calculation runs
 
 In a **Surface** or **Unlit** graph, insert **Vertex Interpolator** between
