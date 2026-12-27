@@ -43,6 +43,19 @@ jobs:
         working-directory: scene-data
         run: shards install
 
+      - name: Check iOS material player dependencies
+        working-directory: scene-data
+        run: |
+          stdlib=$(env -u CRYSTAL_PATH crystal env CRYSTAL_PATH)
+          export CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH):${stdlib##*:}/lib_c/aarch64-darwin"
+          crystal build .github/ios-material-player.cr --cross-compile \
+            --target aarch64-apple-ios18.0 -Ddarwin -Dunix -Dios -o "$RUNNER_TEMP/material-player"
+          xcrun nm -u "$RUNNER_TEMP/material-player.o" > "$RUNNER_TEMP/material-symbols"
+          if grep -E '_(EVP_|OPENSSL_|SSL_)' "$RUNNER_TEMP/material-symbols"; then
+            echo "The iOS player cannot link OpenSSL. Use Garnet Content for material hashes."
+            exit 1
+          fi
+
       - name: Build dynamic component loader and preview runtime
         run: bash scene-data/.github/prepare-dynamic-preview.sh
 

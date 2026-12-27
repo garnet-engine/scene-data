@@ -1058,7 +1058,9 @@ Save changes, then choose **Bake for game**. This writes a tracked
 stages, reflected layout, texture bindings, render defaults, parameters and a key
 for the expanded source. Create an instance and assign it to a mesh or, for
 a canvas bake, to a sprite or subtree. The game loads the program without
-invoking Slang.
+invoking Slang. The player checks the two stage keys and mobile default
+with Garnet Content's platform hash implementation. Existing bakes keep
+their keys, and mobile players need no OpenSSL library for this check.
 
 For a two-tier bake, desktop players use High. iOS and Android players use
 each graph's **Mobile default**, initially Low. Set
