@@ -602,9 +602,10 @@ module Garnet::Editor
       toolbar << make_small_button("Create Instance", test_id: "materials-create-instance") { create_instance }
       center << toolbar
 
+      stop_shader_tools
       pane = CodeEditor::CodePane.new(context.font, context.font, workspace_root: session.project.root)
       center << pane.entity
-      buf = CodeEditor::CodeBuffer.new(doc.source, path: file.path, language_id: "glsl")
+      buf = CodeEditor::CodeBuffer.new(doc.source, path: file.path, language_id: "slang")
       pane.open_buffer(buf)
       @shader_code_pane = pane
       @shader_synced_rev = buf.revision
@@ -1330,9 +1331,8 @@ module Garnet::Editor
         code_box << U::BoxStyle.new(fill: CARD_BG, radius: 4_f32, border: U::Border.new(1_f32, :border))
         source = canvas_preview? ? (compiled.canvas_slang || compiled.slang) : compiled.slang
         code_box << U::Semantics.new(:text, source, test_id: "materials-generated-slang")
-        source.each_line do |line|
-          code_box << make_label(line, size: 11_f32)
-        end
+        label = context.workspace.code_pane.snippet(source, "slang", size: 11_f32).with_word_breaks
+        code_box << U::Widgets.rich_text(label, U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32), clip: true))
         panel << code_box
       end
     end

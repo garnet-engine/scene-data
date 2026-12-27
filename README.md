@@ -434,6 +434,22 @@ so compute kernels and includes stay out of the material library.
 Use the mesh shader interface
 in `garnet.lighting` and binding 9 for the parameter block.
 
+#### Editing Slang source
+
+Open a shader in Materials for syntax highlighting, local completions and
+compiler diagnostics. **Show Generated Slang** uses the same highlighting.
+With `slangd` ready, hover for types and signatures or use **F12** or
+Cmd/Ctrl-click to jump to a definition. A local definition selects the
+declaration in the draft. An imported project or engine shader opens in
+Code and the Materials draft remains unsaved. Both live diagnostics and
+build errors refer to the active source revision.
+
+The editor starts the engine SDK's pinned `slangd` on demand and otherwise
+looks on PATH. Set `GARNET_SLANGD` to a specific executable or `0` to use
+only local completions. **Restart Slang Language Server** retries startup.
+Leaving Materials or closing the shader stops its server. The palette and
+MCP expose `materials.go_to_definition` and `materials.restart_slangd`.
+
 #### Surface layers
 
 In a surface graph, **+ Add layer** inserts a Material Layer Blend ahead of

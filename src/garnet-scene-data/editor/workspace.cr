@@ -801,6 +801,7 @@ class Garnet::Editor::Workspace
     sync_animations
     apply_pending_material_slots
     poll_code_tools
+    visible_mode.as?(E::MaterialsMode).try(&.poll_shader_tools) if @mode_context
     @poll_sidebar.try &.call
     poll_game_sources
     process_mcp
@@ -1025,6 +1026,7 @@ class Garnet::Editor::Workspace
 
   def close : Nil
     visible_mode.checkpoint if @mode_context
+    visible_mode.as?(E::MaterialsMode).try(&.stop_shader_tools) if @mode_context
     @poll_sidebar = nil
     @close_sidebar.try { |shutdown| @close_sidebar = nil; command { shutdown.call } }
     @dynamic_components.try &.request_stop

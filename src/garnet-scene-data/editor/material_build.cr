@@ -15,8 +15,12 @@ module Garnet::Editor
     end
 
     # Use the installed engine or this checkout. Never search the game directory.
+    def self.engine_root : String
+      File.expand_path(ENV["GARNET_HOME"]? || File.expand_path("../../../..", __DIR__))
+    end
+
     def self.home : String?
-      root = ENV["GARNET_HOME"]? || File.expand_path("../../../..", __DIR__)
+      root = engine_root
       root if File::Info.executable?(compiler(root))
     end
 
