@@ -158,7 +158,7 @@ module Garnet::Editor
       c.register("materials.arrange", "Arrange Material Nodes", category: "Materials", mode: m) { arrange_graph }
       c.register("materials.group", "Group Selected Material Nodes", category: "Materials", mode: m) { group_nodes }
       c.register("materials.note", "Add Material Graph Note", category: "Materials", mode: m) { add_note }
-      c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { @graph_editor.try(&.frame_all) }
+      c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { frame_material_graph }
       c.register("materials.measure_gpu", "Measure / Cancel Material Preview GPU Time", category: "Materials", mode: m) { toggle_gpu_capture }
       c.register("materials.pin_gpu", "Pin / Clear Material GPU Baseline", category: "Materials", mode: m) { pin_gpu }
       c.register("materials.go_to_definition", "Go to Shader Definition", keys: ["f12"], category: "Materials", mode: m,
@@ -294,6 +294,7 @@ module Garnet::Editor
         @open_kind = nil
       end
       sync_texture_cache
+      sync_preview_layout
       signature = compute_signature(file)
       unless signature == @seen
         @seen = signature
@@ -305,6 +306,7 @@ module Garnet::Editor
         rebuild_active_workspace(file)
         rebuild_bottom_panel
       end
+      fit_graph_viewport
       refresh_preview_time(file) if @time_dirty
       schedule_output_preview
       schedule_build
@@ -535,6 +537,8 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      clear_preview_menus
+      @preview_panel_key = nil
       stop_shader_tools
       if @gpu_capture
         # Hidden modes retain their UI tree. Remove the sampling clock now

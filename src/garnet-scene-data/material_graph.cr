@@ -1359,13 +1359,13 @@ module Garnet::SceneData
 
     private def self.stock_wind_sway(reg : MaterialGraphNodes::Registry) : self
       nodes = {
-        "in_amp"  => MaterialGraphNode.new("in_amp", "function_input", 40.0, 100.0, "Amplitude", {"name" => JSON::Any.new("amplitude"), "data_type" => JSON::Any.new("Float")}),
+        "in_amp"  => MaterialGraphNode.new("in_amp", "function_input", 40.0, 360.0, "Amplitude", {"name" => JSON::Any.new("amplitude"), "data_type" => JSON::Any.new("Float")}),
         "in_freq" => MaterialGraphNode.new("in_freq", "function_input", 40.0, 200.0, "Frequency", {"name" => JSON::Any.new("frequency"), "data_type" => JSON::Any.new("Float")}),
-        "t"       => MaterialGraphNode.new("t", "time", 40.0, 300.0),
-        "phase"   => MaterialGraphNode.new("phase", "mul", 220.0, 220.0),
-        "wave"    => MaterialGraphNode.new("wave", "sin", 380.0, 220.0),
-        "scaled"  => MaterialGraphNode.new("scaled", "mul", 540.0, 140.0),
-        "out_0"   => MaterialGraphNode.new("out_0", "function_output", 700.0, 140.0, "Offset", {"name" => JSON::Any.new("offset"), "data_type" => JSON::Any.new("Float")}),
+        "t"       => MaterialGraphNode.new("t", "time", 40.0, 40.0),
+        "phase"   => MaterialGraphNode.new("phase", "mul", 268.0, 120.0),
+        "wave"    => MaterialGraphNode.new("wave", "sin", 496.0, 120.0),
+        "scaled"  => MaterialGraphNode.new("scaled", "mul", 724.0, 200.0),
+        "out_0"   => MaterialGraphNode.new("out_0", "function_output", 952.0, 200.0, "Offset", {"name" => JSON::Any.new("offset"), "data_type" => JSON::Any.new("Float")}),
       }
       edges = [
         MaterialGraphEdge.new("t", "time", "phase", "a"),
@@ -1384,11 +1384,11 @@ module Garnet::SceneData
 
     private def self.stock_detail_blend(reg : MaterialGraphNodes::Registry) : self
       nodes = {
-        "in_base"   => MaterialGraphNode.new("in_base", "function_input", 40.0, 80.0, "Base", {"name" => JSON::Any.new("base"), "data_type" => JSON::Any.new("Color")}),
+        "in_base"   => MaterialGraphNode.new("in_base", "function_input", 40.0, 40.0, "Base", {"name" => JSON::Any.new("base"), "data_type" => JSON::Any.new("Color")}),
         "in_detail" => MaterialGraphNode.new("in_detail", "function_input", 40.0, 180.0, "Detail", {"name" => JSON::Any.new("detail"), "data_type" => JSON::Any.new("Color")}),
-        "in_str"    => MaterialGraphNode.new("in_str", "function_input", 40.0, 280.0, "Strength", {"name" => JSON::Any.new("strength"), "data_type" => JSON::Any.new("Float")}),
-        "overlay"   => MaterialGraphNode.new("overlay", "blend_overlay", 260.0, 140.0),
-        "out_0"     => MaterialGraphNode.new("out_0", "function_output", 480.0, 140.0, "Result", {"name" => JSON::Any.new("result"), "data_type" => JSON::Any.new("Color")}),
+        "in_str"    => MaterialGraphNode.new("in_str", "function_input", 40.0, 320.0, "Strength", {"name" => JSON::Any.new("strength"), "data_type" => JSON::Any.new("Float")}),
+        "overlay"   => MaterialGraphNode.new("overlay", "blend_overlay", 280.0, 160.0),
+        "out_0"     => MaterialGraphNode.new("out_0", "function_output", 520.0, 160.0, "Result", {"name" => JSON::Any.new("result"), "data_type" => JSON::Any.new("Color")}),
       }
       edges = [
         MaterialGraphEdge.new("in_base", "value", "overlay", "base"),
@@ -1406,13 +1406,13 @@ module Garnet::SceneData
 
     private def self.stock_height_blend(reg : MaterialGraphNodes::Registry) : self
       nodes = {
-        "in_ha"   => MaterialGraphNode.new("in_ha", "function_input", 40.0, 80.0, "Height A", {"name" => JSON::Any.new("height_a"), "data_type" => JSON::Any.new("Float")}),
-        "in_hb"   => MaterialGraphNode.new("in_hb", "function_input", 40.0, 170.0, "Height B", {"name" => JSON::Any.new("height_b"), "data_type" => JSON::Any.new("Float")}),
-        "in_mask" => MaterialGraphNode.new("in_mask", "function_input", 40.0, 260.0, "Mask", {"name" => JSON::Any.new("mask"), "data_type" => JSON::Any.new("Float")}),
-        "diff"    => MaterialGraphNode.new("diff", "sub", 240.0, 120.0),
-        "bias"    => MaterialGraphNode.new("bias", "add", 400.0, 180.0),
-        "sharp"   => MaterialGraphNode.new("sharp", "smoothstep", 560.0, 180.0, inputs: {"edge0" => JSON::Any.new(0.35), "edge1" => JSON::Any.new(0.65)}),
-        "out_0"   => MaterialGraphNode.new("out_0", "function_output", 740.0, 180.0, "Weight", {"name" => JSON::Any.new("weight"), "data_type" => JSON::Any.new("Float")}),
+        "in_ha"   => MaterialGraphNode.new("in_ha", "function_input", 40.0, 180.0, "Height A", {"name" => JSON::Any.new("height_a"), "data_type" => JSON::Any.new("Float")}),
+        "in_hb"   => MaterialGraphNode.new("in_hb", "function_input", 40.0, 40.0, "Height B", {"name" => JSON::Any.new("height_b"), "data_type" => JSON::Any.new("Float")}),
+        "in_mask" => MaterialGraphNode.new("in_mask", "function_input", 40.0, 320.0, "Mask", {"name" => JSON::Any.new("mask"), "data_type" => JSON::Any.new("Float")}),
+        "diff"    => MaterialGraphNode.new("diff", "sub", 268.0, 100.0),
+        "bias"    => MaterialGraphNode.new("bias", "add", 496.0, 180.0),
+        "sharp"   => MaterialGraphNode.new("sharp", "smoothstep", 724.0, 180.0, inputs: {"edge0" => JSON::Any.new(0.35), "edge1" => JSON::Any.new(0.65)}),
+        "out_0"   => MaterialGraphNode.new("out_0", "function_output", 952.0, 180.0, "Weight", {"name" => JSON::Any.new("weight"), "data_type" => JSON::Any.new("Float")}),
       }
       edges = [
         MaterialGraphEdge.new("in_hb", "value", "diff", "a"),
@@ -1432,12 +1432,12 @@ module Garnet::SceneData
 
     private def self.stock_parallax_pom(reg : MaterialGraphNodes::Registry) : self
       nodes = {
-        "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 80.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
+        "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 40.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
         "in_h"     => MaterialGraphNode.new("in_h", "function_input", 40.0, 180.0, "Height Map", {"name" => JSON::Any.new("height_map"), "data_type" => JSON::Any.new("Texture2D")}),
-        "in_depth" => MaterialGraphNode.new("in_depth", "function_input", 40.0, 280.0, "Depth", {"name" => JSON::Any.new("depth"), "data_type" => JSON::Any.new("Float")}),
-        "pom"      => MaterialGraphNode.new("pom", "parallax_occlusion", 280.0, 160.0),
-        "out_0"    => MaterialGraphNode.new("out_0", "function_output", 520.0, 160.0, "Parallax UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
-        "out_1"    => MaterialGraphNode.new("out_1", "function_output", 520.0, 270.0, "Hit Depth", {"name" => JSON::Any.new("hit_depth"), "data_type" => JSON::Any.new("Float")}),
+        "in_depth" => MaterialGraphNode.new("in_depth", "function_input", 40.0, 320.0, "Depth", {"name" => JSON::Any.new("depth"), "data_type" => JSON::Any.new("Float")}),
+        "pom"      => MaterialGraphNode.new("pom", "parallax_occlusion", 280.0, 140.0),
+        "out_0"    => MaterialGraphNode.new("out_0", "function_output", 536.0, 100.0, "Parallax UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
+        "out_1"    => MaterialGraphNode.new("out_1", "function_output", 536.0, 240.0, "Hit Depth", {"name" => JSON::Any.new("hit_depth"), "data_type" => JSON::Any.new("Float")}),
       }
       edges = [
         MaterialGraphEdge.new("in_uv", "value", "pom", "uv"),
@@ -1456,11 +1456,11 @@ module Garnet::SceneData
 
     private def self.stock_stochastic_anti_tile(reg : MaterialGraphNodes::Registry) : self
       nodes = {
-        "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 80.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
-        "in_scale" => MaterialGraphNode.new("in_scale", "function_input", 40.0, 180.0, "Scale", {"name" => JSON::Any.new("scale"), "data_type" => JSON::Any.new("Float")}),
-        "vor"      => MaterialGraphNode.new("vor", "noise_voronoi", 240.0, 140.0, inputs: {"pattern" => JSON::Any.new("free")}),
-        "rot"      => MaterialGraphNode.new("rot", "uv_rotate", 460.0, 100.0),
-        "out_0"    => MaterialGraphNode.new("out_0", "function_output", 680.0, 100.0, "Varied UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
+        "in_uv"    => MaterialGraphNode.new("in_uv", "function_input", 40.0, 40.0, "UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
+        "in_scale" => MaterialGraphNode.new("in_scale", "function_input", 40.0, 200.0, "Scale", {"name" => JSON::Any.new("scale"), "data_type" => JSON::Any.new("Float")}),
+        "vor"      => MaterialGraphNode.new("vor", "noise_voronoi", 280.0, 180.0, inputs: {"pattern" => JSON::Any.new("free")}),
+        "rot"      => MaterialGraphNode.new("rot", "uv_rotate", 520.0, 40.0),
+        "out_0"    => MaterialGraphNode.new("out_0", "function_output", 760.0, 40.0, "Varied UV", {"name" => JSON::Any.new("uv"), "data_type" => JSON::Any.new("Vec2")}),
       }
       edges = [
         MaterialGraphEdge.new("in_uv", "value", "vor", "uv"),

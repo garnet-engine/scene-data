@@ -64,6 +64,7 @@ module Garnet::Editor
         end
       end
       preview = make_scroll(200_f32)
+      preview << U::Semantics.new(:scroll_view, "Material preview", test_id: "materials-preview-panel")
       @preview_panel = preview
       inspector = make_scroll(248_f32)
       @inspector_panel = inspector
