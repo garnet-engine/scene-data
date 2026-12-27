@@ -414,7 +414,7 @@ module Garnet::SceneData
       end
 
       private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
-        eval_uv_node(node, port, u, v, depth) || eval_scene_node(node, port, u, v, depth)
+        eval_uv_node(node, port, u, v, depth) || eval_scene_node(node, port, u, v, depth) || eval_lighting(node, port, u, v, depth)
       end
 
       private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?
@@ -518,6 +518,17 @@ module Garnet::SceneData
         y = tex.sample(pos[0] * scale, pos[2] * scale)
         z = tex.sample(pos[0] * scale, pos[1] * scale)
         Sample.new { |i| (x[i] * weights[0] + y[i] * weights[1] + z[i] * weights[2]) / total }
+      end
+
+      private def eval_lighting(node, port, u, v, depth) : Sample?
+        case node.type
+        # A white directional key on the thumbnail's +Z plane.
+        when "scene_light"
+          return Sample[0.6, 0.0, 0.8, 1.0] if port == "direction"
+          vec(port == "ndotl" ? 0.8 : 1.0)
+        when "sum_lights"     then eval_input(node, "response", u, v, depth)
+        when "indirect_light" then vec(0.2)
+        end
       end
 
       private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64, depth : Int32) : Sample?

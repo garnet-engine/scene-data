@@ -77,10 +77,10 @@ module Garnet::Editor
       free_space(editor, spec.width, height)
     end
 
-    def free_space(editor : Canvas, width : Float64, height : Float64) : Point
+    def free_space(editor : Canvas, width : Float64, height : Float64, *, before : UIGraph::Rect? = nil) : Point
       cx, cy = editor.to_graph(editor.viewport_width / 2, editor.viewport_height / 2)
-      x = (cx - width / 2).round
-      y = (cy - height / 2).round
+      x = before ? before.x - width - X_GAP : (cx - width / 2).round
+      y = before ? before.y + before.height - height / 2 : (cy - height / 2).round
       rects = editor.boxes.values.map(&.rect)
       rects.concat(editor.graph.comments.map(&.rect))
       editor.graph.groups.each do |group|
@@ -88,7 +88,8 @@ module Garnet::Editor
         rects << UIGraph::Rect.new(box.x, box.y, box.width, Canvas::GROUP_HEADER)
       end
       extra = MaterialsMode::NODE_PREVIEW_H - editor.preview_height
-      [0, 1, -1, 2, -2].each do |column|
+      columns = before ? [0, -1, -2] : [0, 1, -1, 2, -2]
+      columns.each do |column|
         [0, 1, -1, 2, -2].each do |row|
           left = x + column * (width + X_GAP)
           top = y + row * (height + Y_GAP)
@@ -96,6 +97,7 @@ module Garnet::Editor
           return {left, top} if rects.none?(&.intersects?(slot))
         end
       end
+      return {x, rects.max_of { |rect| rect.y + rect.height } + extra + Y_GAP} if before
       {rects.max_of { |rect| rect.x + rect.width } + X_GAP, y}
     end
   end

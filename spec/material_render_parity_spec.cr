@@ -553,6 +553,64 @@
       SD::MaterialAssets.build(player, schema, SD::Registry::Values.new).vertex.should be_nil
     end
 
+    def self.check_custom_lighting(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("surface")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"set_input","node":"out","port":"base_color","value":[1,1,1]},
+         {"op":"add_node","type":"scene_light","id":"light"},
+         {"op":"add_node","type":"dot","id":"axis","inputs":{"b":[1,0,0]}},
+         {"op":"connect","from":["light","direction"],"to":["axis","a"]},
+         {"op":"add_node","type":"step","id":"band","inputs":{"edge":0.5}},
+         {"op":"connect","from":["axis","out"],"to":["band","x"]},
+         {"op":"add_node","type":"sum_lights","id":"sun"},
+         {"op":"connect","from":["band","out"],"to":["sun","response"]},
+         {"op":"connect","from":["sun","rgb"],"to":["out","diffuse_light"]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "custom_lighting")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      vec = Garnet::Math::Vec3
+      black = Garnet::Color.new(0_f32, 0_f32, 0_f32)
+      red = Garnet::Color.new(1_f32, 0_f32, 0_f32)
+      green = Garnet::Color.new(0_f32, 1_f32, 0_f32)
+      right = vec.new(1_f32, 0_f32, 0_f32)
+      pos = vec.new(2_f32, 0_f32, -2_f32)
+      sun = G::Light3D.directional(right, red)
+      rejected = G::Light3D.directional(-right, green)
+      point = G::Light3D.point(pos, 4_f32, green)
+      away = G::Light3D.spot(pos, right, 5_f32, inner: 0.25, outer: 0.5, color: green)
+      {live, player}.each do |registry|
+        material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        {gl, metal}.each do |renderer|
+          sample(renderer, material, environment: G::Environment3D.new(black)).should eq([0, 0, 0])
+          shadow = lighting_shadow
+          lit = G::Environment3D.new(black, [sun, G::Light3D.directional(right, green)])
+          sample(renderer, material, environment: lit, shadow: shadow).should eq([0, 255, 0])
+          excluded = G::Environment3D.new(black, [rejected, sun, away, G::Light3D.point(pos, 1_f32, green)])
+          sample(renderer, material, environment: excluded).should eq([255, 0, 0])
+          mixed = G::Environment3D.new(black, [sun, point])
+          rgb = sample(renderer, material, environment: mixed)
+          rgb[0].should eq(255)
+          rgb[1].should be_close(64, 6)
+          rgb[2].should eq(0)
+        end
+      end
+    end
+
+    # A blocker in the directional light's view covers the receiver.
+    # It should shadow only the first directional light in the frame.
+    private def self.lighting_shadow
+      matrix = Garnet::Math::Mat4
+      camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32)
+      pose = matrix.identity.translate(-1_f32, 1_f32, -1_f32).scale(2_f32, 2_f32, 1_f32)
+      blocker = G::Draw3D.new(G::Mesh3D::PLANE, pose, material: G::Material3D.new(double_sided: true))
+      G::Shadow3D.new(camera, G::RenderTarget.new(64, 64), [blocker])
+    end
+
     def self.check_ramp(gl, metal)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -703,12 +761,12 @@
       end
     end
 
-    def self.sample(renderer, material, mesh = G::Mesh3D::PLANE)
+    def self.sample(renderer, material, mesh = G::Mesh3D::PLANE, *, environment = G::Environment3D.new(Garnet::Color::WHITE), shadow = nil)
       matrix = Garnet::Math::Mat4
       transform = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(2_f32, 2_f32, 1_f32)
       draw = G::Draw3D.new(mesh, transform, material: material)
       frame = G::Frame3D.new([draw], matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32),
-        G::RenderTarget.new(16, 16), Garnet::Color.new(0_f32, 0_f32, 1_f32), environment: G::Environment3D.new(Garnet::Color::WHITE))
+        G::RenderTarget.new(16, 16), Garnet::Color.new(0_f32, 0_f32, 1_f32), environment: environment, shadow: shadow)
       image = renderer.readback(renderer.render(frame))
       offset = image.row_stride * 8 + 8 * 4
       Array(Int32).new(3) { |i| image.pixels[offset + i].to_i }
@@ -757,6 +815,7 @@
             MaterialPixelSpec.check_interpolator(gl, metal)
             MaterialPixelSpec.check_vertex_offset(gl, metal)
             MaterialPixelSpec.check_animated_velocity(gl, metal)
+            MaterialPixelSpec.check_custom_lighting(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
             MaterialPixelSpec.check_function_inputs(gl, metal)

@@ -138,7 +138,9 @@ module Garnet::SceneData
       uniform_bytes : Int32,
       variant_count : Int32,
       variant_budget : Int32,
-      vertex_alu : Int32 = 0 do
+      vertex_alu : Int32 = 0,
+      per_light_alu : Int32 = 0,
+      per_light_samples : Int32 = 0 do
       def fragment_alu
         @alu_estimate - @vertex_alu
       end
@@ -152,6 +154,8 @@ module Garnet::SceneData
           json.field "alu_estimate", @alu_estimate
           json.field "vertex_alu", @vertex_alu
           json.field "fragment_alu", fragment_alu
+          json.field "per_light_alu", @per_light_alu
+          json.field "per_light_samples", @per_light_samples
           json.field "texture_samples", @texture_samples
           json.field "uniform_bytes", @uniform_bytes
           json.field "variant_count", @variant_count
@@ -352,6 +356,10 @@ module Garnet::SceneData
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
       @vertex_entry : String?
+      @sums = Set(String).new
+      @loop_nodes = Set(String).new
+      @late_nodes = Set(String).new
+      @first_light = false
       @vertex_order = [] of String
       @interpolators = {} of String => Int32
       @canvas = false
@@ -375,10 +383,14 @@ module Garnet::SceneData
         order = selected_order(topological_order)
         collect_reflection(order)
         fragments = partition_stages(order)
+        partition_lights(fragments)
         vertex_alu, _ = compute_costs(@vertex_order)
-        fragment_alu, tex_samples = compute_costs(fragments)
+        # The baseline estimate includes one iteration. A chain shared
+        # between the first light and the loop actually runs in both places.
+        fragment_alu, tex_samples = compute_costs(fragments + (@loop_nodes & @late_nodes).to_a)
+        per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu)
+        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
             "Variant count #{stats.variant_count} exceeds budget #{stats.variant_budget}",
@@ -570,11 +582,117 @@ module Garnet::SceneData
       private def check_vertex_node(node)
         spec = @doc.node_registry.node(node.type)
         return unless spec.slang_template || spec.texture_samples > 0 ||
-                      node.type.in?("vertex_interpolator", "texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
+                      node.type.in?("scene_light", "sum_lights", "indirect_light", "vertex_interpolator", "texture_param", "transform_dir", "uv_parallax", "parallax_occlusion",
                         "screen_uv", "facing", "scene_color", "depth_fade")
         @diagnostics << CompileDiagnostic.new("error",
           "#{spec.title} needs the fragment stage and cannot feed a vertex calculation. Use vertex attributes, parameters or procedural math.",
           node_id: node.id, code: "vertex_stage")
+      end
+
+      # In topological order, tag values that change with the current light.
+      # A sum stops that dependency. Nodes downstream of a sum run after the
+      # loop, and light-independent inputs (including textures) run before it.
+      private def partition_lights(order)
+        return if @diagnostics.any?(&.error?)
+        return unless order.any? { |id| @doc.nodes[id].type.in?("scene_light", "sum_lights", "indirect_light") }
+        inputs = Hash(String, Array(String)).new { |map, id| map[id] = [] of String }
+        @doc.edges.each do |edge|
+          branch = @doc.nodes[edge.to_node].branch_port(@quality)
+          inputs[edge.to_node] << edge.from_node unless branch && edge.to_port != branch
+        end
+        varying, after = light_dependencies(order, inputs)
+        schedule_lights(order, inputs, varying, after)
+      end
+
+      private def light_dependencies(order, inputs)
+        varying = Set(String).new
+        after = Set(String).new
+        order.each do |id|
+          node = @doc.nodes[id]
+          if node.type.in?("scene_light", "sum_lights", "indirect_light") && !@doc.settings.domain.in?("surface", "unlit")
+            @diagnostics << CompileDiagnostic.new("error", "Lighting nodes require a Surface or Unlit graph.",
+              node_id: id, code: "lighting_domain")
+          end
+          after << id if inputs[id].any? { |src| after.includes?(src) }
+          if node.type == "sum_lights"
+            if after.includes?(id)
+              @diagnostics << CompileDiagnostic.new("error", "Sum Lights cannot feed another Sum Lights. Combine their results after summing.",
+                node_id: id, code: "nested_lights")
+            end
+            @sums << id
+            after << id
+          elsif node.type == "scene_light" || inputs[id].any? { |src| varying.includes?(src) }
+            varying << id
+          end
+        end
+
+        {varying, after}
+      end
+
+      private def schedule_lights(order, inputs, varying, after)
+        # Only duplicate a chain if it also drives a first-light output.
+        # Ignore inactive switch ports even when their sources are shared.
+        @loop_nodes.concat(@sums)
+        order.reverse_each do |id|
+          if @loop_nodes.includes?(id)
+            inputs[id].each { |src| @loop_nodes << src if varying.includes?(src) }
+          end
+          next if @sums.includes?(id) || (@loop_nodes.includes?(id) && !@late_nodes.includes?(id))
+          @late_nodes << id if varying.includes?(id) || after.includes?(id)
+          inputs[id].each { |src| @late_nodes << src if varying.includes?(src) }
+        end
+        @first_light = @late_nodes.any? { |id| @doc.nodes[id].type == "scene_light" }
+      end
+
+      private def emit_fragment_nodes(order, output, lines)
+        order.each do |id|
+          next if id == output || @loop_nodes.includes?(id) || @late_nodes.includes?(id)
+          emit_node_code(@doc.nodes[id], lines)
+        end
+        emit_light_loop(order, lines) unless @sums.empty?
+        if @first_light
+          lines << "float3 mgDirection = float3(0.0);"
+          lines << "float3 mgRadiance = float3(0.0);"
+          lines << "float mgVisibility = 0.0;"
+          lines << "float mgDirectional = 0.0;"
+          lines << "if (garnetLightCount() > 0) {"
+          lines << "    garnetLight(0, worldPos, mgDirection, mgRadiance);"
+          lines << "    mgDirectional = garnetDirectional(0) ? 1.0 : 0.0;"
+          lines << "    mgVisibility = garnetDirectional(0) ? garnetShadowPCSS(worldPos, worldN, mgDirection, input.position.xy) : 1.0;"
+          lines << "}"
+        end
+        order.each do |id|
+          emit_node_code(@doc.nodes[id], lines) if id != output && @late_nodes.includes?(id)
+        end
+      end
+
+      private def emit_light_loop(order, lines)
+        @sums.each { |id| lines << "float3 #{var_prefix(id)}_rgb = float3(0.0);" }
+        lines << "bool mgShadowed = false;"
+        lines << "for (int mgIndex = 0; mgIndex < garnetLightCount(); mgIndex++) {"
+        lines << "    float3 mgDirection, mgRadiance;"
+        lines << "    garnetLight(mgIndex, worldPos, mgDirection, mgRadiance);"
+        lines << "    float mgDirectional = garnetDirectional(mgIndex) ? 1.0 : 0.0;"
+        lines << "    float mgVisibility = 1.0;"
+        lines << "    if (!mgShadowed && garnetDirectional(mgIndex)) {"
+        lines << "        mgVisibility = garnetShadowPCSS(worldPos, worldN, mgDirection, input.position.xy);"
+        lines << "        mgShadowed = true;"
+        lines << "    }"
+        body = [] of String
+        order.each do |id|
+          next unless @loop_nodes.includes?(id)
+          node = @doc.nodes[id]
+          if @sums.includes?(id)
+            body << "// @node:#{id}"
+            response = inp_expr(node, "response", "Vec3")
+            shadow = inp_expr(node, "shadow", "Float")
+            body << "#{var_prefix(id)}_rgb += #{response} * mgRadiance * lerp(1.0, mgVisibility, saturate(#{shadow}));"
+          else
+            emit_node_code(node, body)
+          end
+        end
+        body.each { |line| lines << (line.starts_with?("// @node:") ? line : "    #{line}") }
+        lines << "}"
       end
 
       private def collect_reflection(order : Array(String)) : Nil
@@ -705,12 +823,8 @@ module Garnet::SceneData
           vertex_lines << "mgLink#{slot} = #{inp_expr(@doc.nodes[id], "in", "Vec4")};"
         end
         body_lines = [] of String
-        order.each do |nid|
-          node = @doc.nodes[nid]
-          next if node.type == dom.output_node
-          emit_node_code(node, body_lines)
-        end
         out_node = @doc.nodes.values.find! { |node| node.type == dom.output_node }
+        emit_fragment_nodes(order, out_node.id, body_lines)
         out_lines = @canvas ? canvas_output(out_node) : emit_domain_output(dom, out_node)
         source_lines = @canvas ? @canvas_lines : @node_lines
 
@@ -1246,15 +1360,17 @@ module Garnet::SceneData
       end
 
       SCENE_CONST_NODES = {
-        "time"         => "float $v_time = garnetTime(); float $v_sin_time = sin($v_time); float $v_cos_time = cos($v_time);",
-        "world_pos"    => "float3 $v_xyz = worldPos;",
-        "object_pos"   => "float3 $v_xyz = input.objectPosition;",
-        "view_pos"     => "float3 $v_xyz = garnetEyePosition();",
-        "world_normal" => "float3 $v_xyz = worldN;",
-        "view_dir"     => "float3 $v_xyz = viewDir;",
-        "vertex_color" => "float4 $v_rgba = input.vertexColor; float3 $v_rgb = $v_rgba.rgb; float $v_a = $v_rgba.a;",
-        "screen_uv"    => "float2 $v_uv = input.position.xy * draw.sceneDepthParams.xy;",
-        "facing"       => "bool $v_is_front = front; float $v_front = front ? 1.0 : -1.0;",
+        "time"           => "float $v_time = garnetTime(); float $v_sin_time = sin($v_time); float $v_cos_time = cos($v_time);",
+        "scene_light"    => "float3 $v_direction = mgDirection; float $v_ndotl = saturate(dot(worldN, mgDirection)); float3 $v_radiance = mgRadiance; float $v_visibility = mgVisibility; float $v_directional = mgDirectional;",
+        "indirect_light" => "float3 $v_rgb = garnetIndirect(input);",
+        "world_pos"      => "float3 $v_xyz = worldPos;",
+        "object_pos"     => "float3 $v_xyz = input.objectPosition;",
+        "view_pos"       => "float3 $v_xyz = garnetEyePosition();",
+        "world_normal"   => "float3 $v_xyz = worldN;",
+        "view_dir"       => "float3 $v_xyz = viewDir;",
+        "vertex_color"   => "float4 $v_rgba = input.vertexColor; float3 $v_rgb = $v_rgba.rgb; float $v_a = $v_rgba.a;",
+        "screen_uv"      => "float2 $v_uv = input.position.xy * draw.sceneDepthParams.xy;",
+        "facing"         => "bool $v_is_front = front; float $v_front = front ? 1.0 : -1.0;",
       }
 
       private def emit_scene_noise_node(node : MaterialGraphNode, v : String, lines : Array(String)) : Bool
@@ -1474,14 +1590,18 @@ module Garnet::SceneData
           lines << "float ao = saturate(#{ao});"
           lines << "float alpha = saturate(#{a});"
           lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
-          lines << "float3 direct = float3(0.0, 0.0, 0.0);"
-          lines << "int lightCount = garnetLightCount();"
-          lines << "for (int i = 0; i < lightCount; i++) {"
-          lines << "    float3 L; float3 radiance;"
-          lines << "    garnetLight(i, worldPos, L, radiance);"
-          lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
-          lines << "    direct += brdf * radiance;"
-          lines << "}"
+          if has_edge?(out_node.id, "diffuse_light")
+            lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"
+          else
+            lines << "float3 direct = float3(0.0, 0.0, 0.0);"
+            lines << "int lightCount = garnetLightCount();"
+            lines << "for (int i = 0; i < lightCount; i++) {"
+            lines << "    float3 L; float3 radiance;"
+            lines << "    garnetLight(i, worldPos, L, radiance);"
+            lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
+            lines << "    direct += brdf * radiance;"
+            lines << "}"
+          end
           lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
           lines << "return mg_output(lit, alpha);"
         end
