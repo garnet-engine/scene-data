@@ -29,7 +29,7 @@ module Garnet::SceneData
 
     def self.stage_key(result : MaterialGraphCompiler::CompileResult) : String
       source = result.slang.gsub("\r\n", "\n").rstrip
-      inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.textures}
+      inputs = {result.id, result.domain, result.entry_point, source, result.uniforms, result.texture_fields}
       if canvas = result.canvas_slang
         return Digest::SHA256.hexdigest({inputs, result.render_defaults, canvas.gsub("\r\n", "\n").rstrip}.to_json)
       end
@@ -66,7 +66,7 @@ module Garnet::SceneData
     private def self.dump_stage(result, program, defaults, *, canvas, vertex)
       raise ArgumentError.new("Mismatched vertex program for #{result.id}") unless vertex.try(&.name) == result.vertex_entry
       raise ArgumentError.new("Missing canvas program for #{result.id}") if result.canvas_slang && !canvas
-      dump(result.id, program, defaults, result.textures, canvas: canvas, vertex: vertex, animated: result.canvas_animated?,
+      dump(result.id, program, defaults, result.textures, inactive_textures: result.inactive_textures, canvas: canvas, vertex: vertex, animated: result.canvas_animated?,
         source_key: stage_key(result), render_defaults: result.render_defaults)
     end
 
@@ -77,7 +77,7 @@ module Garnet::SceneData
     end
 
     def self.dump(id : String, program : G::Fragment3D, defaults : G::ShaderParameters?, textures = [] of MaterialGraphCompiler::ReflectedTexture,
-                  *, source_key : String? = nil, render_defaults : MaterialRenderDefaults? = nil, canvas : G::Fragment2D? = nil, vertex : G::Vertex3D? = nil, animated : Bool = true) : String
+                  *, inactive_textures = [] of MaterialGraphCompiler::ReflectedTexture, source_key : String? = nil, render_defaults : MaterialRenderDefaults? = nil, canvas : G::Fragment2D? = nil, vertex : G::Vertex3D? = nil, animated : Bool = true) : String
       if vertex && (vertex.parameter_size != program.parameter_size || vertex.parameter_fields != program.parameter_fields)
         raise ArgumentError.new("Vertex and fragment parameters disagree for #{id}")
       end
@@ -86,7 +86,7 @@ module Garnet::SceneData
       end
       encode(program).merge({version: vertex ? 2 : 1, vertex: vertex.try { |stage| encode(stage) }, id: id, source_key: source_key, render_defaults: render_defaults,
                              canvas: canvas.try { |fragment| encode(fragment).merge({animated: animated}) }, size: program.parameter_size,
-                             textures: textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}).to_json
+                             textures: textures, inactive_textures: inactive_textures, fields: fields, defaults: Base64.strict_encode(defaults.try(&.bytes) || Bytes.empty)}).to_json
     end
 
     private def self.decode(data, kind = :fragment)
@@ -114,8 +114,12 @@ module Garnet::SceneData
     end
 
     record Variant, id : String, program : G::Fragment3D, defaults : G::ShaderParameters?,
-      textures : Array(MaterialGraphCompiler::ReflectedTexture), render : MaterialRenderDefaults?,
+      textures : Array(MaterialGraphCompiler::ReflectedTexture), inactive_textures : Array(MaterialGraphCompiler::ReflectedTexture), render : MaterialRenderDefaults?,
       canvas : G::Fragment2D?, vertex : G::Vertex3D?, animated : Bool, key : String? do
+      def texture_fields
+        textures + inactive_textures
+      end
+
       def install(registry, schema)
         registry.material_samplers[schema] = textures
         registry.install_material_program(schema, {program, defaults}, canvas, vertex: vertex, animated: animated)
@@ -149,10 +153,10 @@ module Garnet::SceneData
       if data["version"].as_i == 3
         tiers = decode_tiers(data)
         active = tiers.select(registry.material_quality)
-        textures = (tiers.high.textures + tiers.low.textures).uniq(&.name)
+        textures = (tiers.high.texture_fields + tiers.low.texture_fields).uniq(&.name)
       else
         active = decode_variant(data)
-        textures = active.textures
+        textures = active.texture_fields
       end
       schema = MaterialAssets::PREFIX + active.id
       params = ShaderMaterials.schema(schema, active.program, defaults: active.defaults).fields
@@ -165,6 +169,16 @@ module Garnet::SceneData
       active.install(registry, schema)
       registry.material_bakes[active.id] = data["source_key"]?.try(&.as_s?)
       schema
+    end
+
+    private def self.decode_textures(entries, *, inactive = false)
+      entries.map do |tex|
+        binding = tex["binding"].as_i
+        valid = inactive ? binding == -1 : MaterialAssets::SAMPLERS.has_key?(binding)
+        raise ArgumentError.new("Unsupported sampler #{binding}") unless valid
+        MaterialGraphCompiler::ReflectedTexture.new(tex["name"].as_s, binding, tex["default_asset"].as_s,
+          tex["label"].as_s, tex["group"]?.try(&.as_s?) || "General", tex["linear"]?.try(&.as_bool))
+      end
     end
 
     private def self.decode_variant(data) : Variant
@@ -181,11 +195,8 @@ module Garnet::SceneData
       vertex = decode_vertex(data, id, size, fields, version)
       program = G::Fragment3D.new(stage, size, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       defaults = G::ShaderParameters.new(Block.new(bytes)) if size > 0
-      textures = data["textures"].as_a.map do |tex|
-        binding = tex["binding"].as_i
-        raise ArgumentError.new("Unsupported sampler #{binding}") unless MaterialAssets::SAMPLERS.has_key?(binding)
-        MaterialGraphCompiler::ReflectedTexture.new(tex["name"].as_s, binding, tex["default_asset"].as_s, tex["label"].as_s, tex["group"]?.try(&.as_s?) || "General")
-      end
+      textures = decode_textures(data["textures"].as_a)
+      inactive = decode_textures(data["inactive_textures"]?.try(&.as_a) || [] of JSON::Any, inactive: true)
       if raw = data["render_defaults"]?
         render = MaterialRenderDefaults.from_json(raw.to_json) unless raw.raw.nil?
       end
@@ -195,7 +206,7 @@ module Garnet::SceneData
         raise ArgumentError.new("Invalid canvas sampler count") if textures.size > 1
         canvas = G::Fragment2D.new(decode(raw), size + 16, fields, metal: nil, metal_ios: nil, glsl: nil, essl: nil, hlsl: nil)
       end
-      Variant.new(id, program, defaults, textures, render, canvas, vertex, animated != false, data["source_key"]?.try(&.as_s?))
+      Variant.new(id, program, defaults, textures, inactive, render, canvas, vertex, animated != false, data["source_key"]?.try(&.as_s?))
     end
   end
 

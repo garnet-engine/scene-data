@@ -531,6 +531,42 @@
       end
     end
 
+    def self.check_mesh_samplers(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json([JSON.parse(%({"op":"set_domain","double_sided":true}))])
+      previous = ["t0", "r"]
+      5.times do |i|
+        doc.apply_json([JSON.parse(%({"op":"add_node","id":"t#{i}","type":"texture_sample","inputs":{"texture":"white"}}))])
+        next if i == 0
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","id":"mul#{i}","type":"mul"},
+           {"op":"connect","from":#{previous.to_json},"to":["mul#{i}","a"]},
+           {"op":"connect","from":["t#{i}","r"],"to":["mul#{i}","b"]}]
+          JSON
+        previous = ["mul#{i}", "out"]
+      end
+      doc.apply_json([JSON.parse(%({"op":"connect","from":#{previous.to_json},"to":["out","color"]}))])
+      result = SD::MaterialGraphCompiler.compile(doc, id: "many_colors")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      gray = G::Texture.new(G::Image.new(1, 1, Bytes[128, 128, 128, 255], color_space: :srgb))
+      player.material_textures = ->(id : String) { {"gray" => gray, "white" => G::Drawing.white}[id]? }
+      # Moving the same override across all five slots must produce the
+      # same midtone. Missing bindings give white and double decoding darkens it.
+      result.textures.size.should eq(5)
+      {gl, metal}.each do |renderer|
+        samples = result.textures.map do |tex|
+          material = SD::MaterialAssets.build(player, schema, {tex.name => JSON::Any.new("gray")})
+          sample(renderer, material).first
+        end
+        (1..254).includes?(samples.first).should be_true
+        samples.each { |red| red.should be_close(samples.first, 1) }
+      end
+    end
+
     def self.check_quality(gl, metal)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -661,6 +697,7 @@
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_layers(gl, metal)
             MaterialPixelSpec.check_quality(gl, metal)
+            MaterialPixelSpec.check_mesh_samplers(gl, metal)
             MaterialPixelSpec.check_switch(gl, metal)
             MaterialPixelSpec.check_output(gl, metal)
             MaterialPixelSpec.check_spaces(gl, metal)

@@ -322,23 +322,38 @@ module Garnet::SceneData
       end
     end
 
+    private def self.bind_samplers(registry, textures, values)
+      bound = values.dup
+      overrides = {} of Int32 => G::MaterialMap3D
+      textures.each do |tex|
+        target = SAMPLERS[tex.binding][1]
+        source = values[tex.name]?.try(&.as_s?) || tex.default_asset.presence
+        if tex.linear_override == false && tex.binding.in?(3, 4, 5)
+          # A color image borrowed a physical data slot. Preserve the image's
+          # native transfer function and keep the fallback PBR maps intact.
+          if map = resolve_map(registry, source ? JSON::Any.new(source) : values[target]?, 0, linear: false)
+            overrides[tex.binding] = map
+          end
+        elsif source
+          bound[target] = JSON::Any.new(source)
+        end
+      end
+      maps = G::ShaderMaps3D.new(slot3: overrides[3]?, slot4: overrides[4]?, slot5: overrides[5]?) unless overrides.empty?
+      {bound, maps}
+    end
+
     # The material of schema *schema* with resolved *values*.
     def self.build(registry : Registry, schema : String, values : Registry::Values) : G::Material3D
       if textures = registry.material_samplers[schema]?
-        values = values.dup
-        textures.each do |tex|
-          target = SAMPLERS[tex.binding][1]
-          if source = values[tex.name]?.try(&.as_s?) || tex.default_asset.presence
-            values[target] = JSON::Any.new(source)
-          end
-        end
+        values, maps = bind_samplers(registry, textures, values)
       end
       tint = color_value(values["tint"]?, Garnet::Color::WHITE)
       texture = resolve_texture(registry, values["texture"]?)
+      texture = ensure_linear(texture) if texture && textures.try(&.any? { |tex| tex.binding == 0 && tex.linear? })
       render = registry.material_render_defaults[schema]? || MaterialRenderDefaults.new
       alpha = ALPHA[values["alpha"]?.try(&.as_s?) || render.alpha]? || G::Alpha3D::Opaque
       program, parameters = program_parameters(registry, schema, values)
-      physical = build_physical(registry, values)
+      physical = build_physical(registry, values, maps, textures.try(&.any? { |tex| tex.binding == 6 && tex.linear? }) || false)
       G::Material3D.new(tint, texture, alpha: alpha, cutoff: float_value(values["cutoff"]?, 0.5),
         unlit: bool_value(values["unlit"]?, render.unlit),
         double_sided: bool_value(values["double_sided"]?, render.double_sided),
@@ -416,7 +431,7 @@ module Garnet::SceneData
       Garnet::Scene::Material2D.new(effect, color_value(values["tint"]?, Garnet::Color::WHITE), blend)
     end
 
-    private def self.build_physical(registry : Registry, values : Registry::Values) : G::PhysicalMaterial3D
+    private def self.build_physical(registry : Registry, values : Registry::Values, maps, linear_emissive) : G::PhysicalMaterial3D
       metallic = float_value(values["metallic"]?, 0.0).clamp(0.0, 1.0)
       roughness = float_value(values["roughness"]?, 0.5).clamp(0.0, 1.0)
       base_emission = color_value(values["emission"]?, Garnet::Color::BLACK)
@@ -432,11 +447,11 @@ module Garnet::SceneData
       normal_map = resolve_map(registry, values["normal_map"]?, uv_set(values["normal_uv_set"]?), linear: true)
       orm_map = resolve_map(registry, values["orm_map"]?, uv_set(values["orm_uv_set"]?), linear: true)
       occlusion_map = resolve_map(registry, values["occlusion_map"]?, uv_set(values["occlusion_uv_set"]?), linear: true)
-      emissive_map = resolve_map(registry, values["emissive_map"]?, uv_set(values["emissive_uv_set"]?), linear: false)
+      emissive_map = resolve_map(registry, values["emissive_map"]?, uv_set(values["emissive_uv_set"]?), linear: linear_emissive)
       G::PhysicalMaterial3D.new(metallic, roughness, emission,
         metallic_roughness_map: orm_map, normal_map: normal_map,
         occlusion_map: occlusion_map, emissive_map: emissive_map,
-        normal_scale: normal_scale, occlusion_strength: occlusion_strength)
+        normal_scale: normal_scale, occlusion_strength: occlusion_strength, shader_maps: maps)
     end
 
     private def self.resolve_texture(registry : Registry, value : JSON::Any?) : G::Texture?

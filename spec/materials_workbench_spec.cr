@@ -683,6 +683,11 @@ describe "Materials & Shaders Workbench Mode" do
         mode.history(true)
         document.tree["settings"]["mobile_quality"].as_s.should eq("low")
         click.call("materials-quality-mode:fixed")
+        mode.apply_graph_ops([JSON.parse(%({"op":"add_node","type":"texture_sample","id":"grain","inputs":{"texture":"wood"}}))])
+        frame.call.accessibility.find! { |item| item.test_id == "materials-mesh-samplers" }.label.to_s.should contain("1 / 5")
+        click.call("materials-sampler:tex_grain")
+        (mode.graph_editor || fail "Missing graph canvas").selection.nodes.should eq(Set{"grain"})
+        mode.history(true)
 
         mode.palette_query = "swizzle"
         click.call("materials-add-node:swizzle")

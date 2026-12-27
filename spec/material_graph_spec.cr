@@ -1695,3 +1695,68 @@ describe "Packaged quality branches" do
     result.stats.variant_count.should eq(2)
   end
 end
+
+describe "Mesh sampler allocation" do
+  it "uses every slot for a color or data map and preserves sampler roles through a bake" do
+    (0..5).each do |colors|
+      doc = SD::MaterialGraphDocument.blank
+      5.times do |i|
+        type = i < colors ? "texture_sample" : "normal_sample"
+        doc.apply_json([JSON.parse(%({"op":"add_node","id":"t#{i}","type":"#{type}","inputs":{"texture":"map#{i}"}}))])
+      end
+      result = SD::MaterialGraphCompiler.compile(doc)
+      result.ok?.should be_true
+      result.textures.map(&.binding).sort!.should eq([0, 3, 4, 5, 6])
+
+      texture = G::Texture.new(G::Image.new(1, 1, Bytes[64, 128, 192, 255], color_space: :srgb))
+      registry = SD::Registry.new
+      registry.material_textures = ->(id : String) { texture if id.starts_with?("map") }
+      program = G::Fragment3D.new(G::Shaders::Mesh3D::MESH3D_FRAGMENT)
+      packed = SD::MaterialProgram.dump(result, program, nil)
+      schema = SD::MaterialProgram.load(packed, registry)
+      material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+      result.textures.each_with_index do |tex, i|
+        resolved = tex.binding == 0 ? material.texture : material.physical_maps[tex.binding - 3].try(&.texture)
+        (resolved || fail "Missing #{tex.name}").resource.info.color_space.linear?.should eq(i >= colors)
+      end
+      doc.apply_json([JSON.parse(%({"op":"add_node","id":"sixth","type":"texture_sample","inputs":{"texture":"extra"}}))])
+      over = SD::MaterialGraphCompiler.compile(doc)
+      over.diagnostics.count { |item| item.code == "texture_budget" }.should eq(1)
+    end
+  end
+end
+
+describe "Quality texture budgets" do
+  it "counts only selected samples but keeps both tiers' editable texture defaults in the player" do
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    ops = [JSON.parse(%({"op":"set_domain","quality_mode":"both"}))]
+    5.times do |i|
+      ops << JSON.parse(%({"op":"add_node","type":"quality_branch","id":"q#{i}"}))
+      %w[low high].each do |tier|
+        id = "#{tier}#{i}"
+        ops << JSON.parse(%({"op":"add_node","type":"texture_sample","id":"#{id}"}))
+        ops << JSON.parse(%({"op":"expose_parameter","node":"#{id}","port":"texture","name":"image_#{id}","default":"#{id}"}))
+        ops << JSON.parse(%({"op":"connect","from":["#{id}","rgba"],"to":["q#{i}","#{tier}"]}))
+      end
+    end
+    ops << JSON.parse(%({"op":"connect","from":["q0","out"],"to":["out","color"]}))
+    doc.apply_json(ops)
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.ok?.should be_true
+    result.textures.size.should eq(5)
+    result.schema_fields.size.should eq(10)
+    program = G::Fragment3D.new(G::Shaders::Mesh3D::MESH3D_FRAGMENT)
+    schema = SD::MaterialAssets::PREFIX + result.id
+    live = SD::Registry.new
+    live.install_material_program(schema, {program, nil}, nil)
+    packed = SD::MaterialProgram.dump(result, live, alternate: live)
+    player = SD::Registry.new
+    SD::MaterialProgram.load(packed, player)
+    %w[high low].each do |tier|
+      player.material_quality = tier
+      player.material_samplers[schema].map(&.name).should eq(Array.new(5) { |i| "image_#{tier}#{i}" })
+      player.data_schema(schema).field?("image_low0").should_not be_nil
+      player.data_schema(schema).field?("image_high0").should_not be_nil
+    end
+  end
+end

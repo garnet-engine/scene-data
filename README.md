@@ -502,9 +502,18 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   compiled mesh shaders. Graph thumbnails and the PNG returned by
   `render_material_preview` use a software approximation. Raw Slang needs
   the GPU viewport.
-- Graph textures use the renderer's two color and three linear mesh
-  samplers. A graph that exhausts them reports a diagnostic. A shader
-  requiring additional descriptors needs renderer support.
+- **Mesh textures** shows how many of the five material bindings the
+  current shader uses. Click a texture to frame its node or the enclosing
+  function call. Color samples keep the texture's color space. Normal
+  and parallax samples use linear data. Any combination fits up to five.
+  The canvas path still supports one auxiliary image.
+- Each quality tier has its own budget. A texture parameter on an inactive
+  branch stays editable and keeps its instance overrides without reserving
+  a sampler. Changing the default still requires a new bake.
+- To sample one image at several UVs, connect a **Texture Parameter** to
+  multiple sample nodes. This uses one binding. Each sample still counts
+  toward the estimated shader work. For separate masks, pack them into
+  channels of one linear image and use the channel outputs.
 
 ### Navigating material graphs and functions
 
@@ -991,7 +1000,8 @@ GLFW and graphics-testing shards on the Crystal search path. The test compiles a
 program for each built-in graph domain, draws four instances on both backends
 and checks the center pixel against the expected color. It also checks
 height-blended layers and instance masks before and after packaging,
-compares desktop, mobile and manually selected quality tiers, and renders
+compares desktop, mobile and manually selected quality tiers, checks
+color decoding on all five mesh texture bindings, and renders
 a sprite, a post-processing effect chain and an animated sprite with an
 auxiliary texture. For live and baked vertex graphs, the test checks a
 displaced plane in the albedo, mask, depth, shadow and velocity passes and

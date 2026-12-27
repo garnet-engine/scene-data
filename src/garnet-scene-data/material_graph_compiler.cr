@@ -105,7 +105,12 @@ module Garnet::SceneData
     end
 
     # Reflected texture slot from a Material Graph or `.slang` shader.
-    record ReflectedTexture, name : String, binding : Int32, default_asset : String = "", label : String = "", group : String = "General" do
+    record ReflectedTexture, name : String, binding : Int32, default_asset : String = "", label : String = "", group : String = "General",
+      linear_override : Bool? = nil do
+      def linear? : Bool
+        @linear_override.nil? ? @binding.in?(3, 4, 5) : @linear_override == true
+      end
+
       def to_field : Field
         Field.asset(@name, "texture", required: false, default: @default_asset.presence.try { |asset| JSON::Any.new(asset) }, label: @label.empty? ? @name : @label).describe(group: @group)
       end
@@ -113,6 +118,7 @@ module Garnet::SceneData
       def to_json(json : JSON::Builder) : Nil
         json.object do
           json.field "name", @name
+          json.field "linear", @linear_override unless @linear_override.nil?
           json.field "binding", @binding
           json.field "default_asset", @default_asset
           json.field "group", @group unless @group == "General"
@@ -156,6 +162,13 @@ module Garnet::SceneData
       getter vertex_entry : String?
       getter uniforms : Array(ReflectedUniform)
       getter textures : Array(ReflectedTexture)
+      getter inactive_textures : Array(ReflectedTexture)
+      getter texture_nodes : Hash(String, String)
+
+      def texture_fields : Array(ReflectedTexture)
+        @inactive_textures.empty? ? @textures : @textures + @inactive_textures
+      end
+
       getter stats : ShaderStats
       getter diagnostics : Array(CompileDiagnostic)
       getter backends : Array(BackendResult)
@@ -197,7 +210,8 @@ module Garnet::SceneData
                      @backends : Array(BackendResult),
                      @node_lines : Hash(String, Int32) = {} of String => Int32,
                      @render_defaults : MaterialRenderDefaults? = nil,
-                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false, @vertex_entry : String? = nil)
+                     @canvas_slang : String? = nil, @canvas_lines = {} of String => Int32, @canvas_animated = false, @vertex_entry : String? = nil,
+                     @inactive_textures = [] of ReflectedTexture, @texture_nodes = {} of String => String)
       end
 
       def ok? : Bool
@@ -209,7 +223,7 @@ module Garnet::SceneData
       def schema_fields : Array(Field)
         fields = [] of Field
         @uniforms.each { |uniform| fields << uniform.to_field }
-        textures = @textures + (@alternate.try(&.textures) || [] of ReflectedTexture)
+        textures = texture_fields + (@alternate.try(&.texture_fields) || [] of ReflectedTexture)
         textures.uniq(&.name).each { |tex| fields << tex.to_field }
         fields
       end
@@ -230,6 +244,7 @@ module Garnet::SceneData
           @alternate.try { |other| json.field "alternate_stats", other.stats }
           json.field "uniforms", @uniforms
           json.field "textures", @textures
+          json.field "inactive_textures", @inactive_textures unless @inactive_textures.empty?
           json.field "diagnostics", @diagnostics
           json.field "backends", @backends
         end
@@ -330,6 +345,8 @@ module Garnet::SceneData
       @helpers = Set(String).new
       @uniforms = [] of ReflectedUniform
       @textures = [] of ReflectedTexture
+      @inactive_textures = [] of ReflectedTexture
+      @texture_nodes = {} of String => String
       @param_by_port = {} of Tuple(String, String) => String
       @tex_by_node = {} of String => String
       @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
@@ -359,7 +376,7 @@ module Garnet::SceneData
         end
         backends = evaluate_backends(slang, entry)
         CompileResult.new(@id, @doc.settings.domain, slang, entry, @uniforms, @textures, stats,
-          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry)
+          @diagnostics, backends, @node_lines, @doc.settings.render_defaults, canvas, @canvas_lines, @canvas_animated, @vertex_entry, @inactive_textures, @texture_nodes)
       end
 
       private def check_graph_validity : Nil
@@ -521,13 +538,17 @@ module Garnet::SceneData
       private def collect_reflection(order : Array(String)) : Nil
         # Exposed inputs are part of the instance schema even when unused.
         offset = 0
-        tex_binding = 0
+        active = order.to_set
         @doc.parameters.sort_by(&.binding).each do |param|
           if param.data_type == "Texture2D"
             asset = extract_asset(param.default)
-            @textures << ReflectedTexture.new(param.binding, tex_binding, asset, param.label, param.group)
-            @tex_by_node[param.node] = param.binding
-            tex_binding += 1
+            texture = ReflectedTexture.new(param.binding, -1, asset, param.label, param.group)
+            if active.includes?(param.node)
+              @textures << texture
+              @tex_by_node[param.node] = param.binding
+            else
+              @inactive_textures << texture
+            end
           else
             stype = MaterialGraphNodes.slang_type(param.data_type)
             sz, align = slang_layout(stype)
@@ -539,12 +560,11 @@ module Garnet::SceneData
             offset += sz
           end
         end
-        collect_inline_textures(tex_binding, order)
-        assign_samplers(order.to_set)
+        collect_inline_textures(order)
+        assign_samplers(active)
       end
 
-      private def collect_inline_textures(next_binding : Int32, order : Array(String)) : Nil
-        binding = next_binding
+      private def collect_inline_textures(order : Array(String)) : Nil
         order.sort.each do |nid|
           node = @doc.nodes[nid]
           next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "parallax_occlusion", "texture_param")
@@ -554,9 +574,8 @@ module Garnet::SceneData
           asset = extract_asset(node.inputs["texture"]?)
           next if asset.empty?
           slot = "tex_#{sanitize(nid)}"
-          @textures << ReflectedTexture.new(slot, binding, asset, node.title || slot)
+          @textures << ReflectedTexture.new(slot, -1, asset, node.title || slot)
           @tex_by_node[nid] = slot
-          binding += 1
         end
       end
 
@@ -781,7 +800,7 @@ module Garnet::SceneData
       end
 
       # Mesh programs share the standard five texture slots on every backend.
-      # Keep color maps in sRGB slots and data maps in linear slots.
+      # Prefer the original layout so existing source keys stay valid.
       private def linear_sampler?(id, active)
         types = {"normal_sample", "parallax_occlusion"}
         return true if types.includes?(@doc.nodes[id].type)
@@ -793,15 +812,20 @@ module Garnet::SceneData
       private def assign_samplers(active : Set(String)) : Nil
         color = [0, 6]
         linear = [4, 3, 5]
+        @texture_nodes = @tex_by_node.invert
         @textures.map! do |tex|
-          node = @tex_by_node.key_for(tex.name)
+          node = @texture_nodes[tex.name]
           data = linear_sampler?(node, active)
-          slot = data ? linear.shift? : color.shift?
+          # Borrow from the far end to leave the other role's preferred slots free.
+          slot = data ? (linear.shift? || color.pop?) : (color.shift? || linear.pop?)
           if slot
             @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
-            ReflectedTexture.new(tex.name, slot, tex.default_asset, tex.label, tex.group)
+            override = data if data != slot.in?(3, 4, 5)
+            tex.copy_with(binding: slot, linear_override: override)
           else
-            @diagnostics << CompileDiagnostic.new("error", "No free #{data ? "linear" : "color"} sampler for #{tex.name}", node_id: node, code: "texture_budget")
+            @diagnostics << CompileDiagnostic.new("error",
+              "Mesh sampler limit reached (5). Share a Texture Parameter across samples or pack channels to fit #{tex.name}.",
+              node_id: node, code: "texture_budget")
             tex
           end
         end
