@@ -168,6 +168,9 @@ module Garnet::Editor
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
+      c.register("materials.new_soft_particle", "Create Soft Particle Graph", category: "Materials", mode: m) do
+        create_new_graph("soft_particle", "unlit", template: "soft_particle")
+      end
       c.register("materials.new_terrain_blend", "Create Terrain Blend Graph", category: "Materials", mode: m) do
         create_new_graph("terrain_blend", "terrain_layer", template: "terrain_blend")
       end

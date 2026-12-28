@@ -63,13 +63,15 @@ class Garnet::Editor::Workspace
       check_projector_material(reference)
       return D::MaterialAssets::MaterialComponent::ID
     end
+    # Stopped emitters have no drawables until they resume.
+    return D::MaterialAssets::MaterialComponent::ID if entity[Garnet::Scene::Components::ParticleEmitter3D]?
     # Terrain drawables may still be on the worker when an asset is dropped.
     return D::MaterialAssets::MaterialComponent::ID if entity[Garnet::Scene::Components::Terrain3D]?
     sprite = entity[G::Components::Sprite]?
     if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
       return D::MaterialAssets::MaterialComponent::ID
     end
-    raise ArgumentError.new("Select a 3D camera, sprite, mesh, terrain or projected decal in the active scene") unless sprite
+    raise ArgumentError.new("Select a 3D camera, particle emitter, sprite, mesh, terrain or projected decal in the active scene") unless sprite
     canvas_target(reference, D::Standard2D::SpriteMaterial::ID)
   end
 

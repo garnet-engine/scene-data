@@ -1905,9 +1905,38 @@ module Garnet::SceneData
     end
 
     def create_blank(registry : Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : AssetDocument
-      return terrain_blend if options["template"]?.try(&.as_s?) == "terrain_blend"
+      case options["template"]?.try(&.as_s?)
+      when "terrain_blend" then return terrain_blend
+      when "soft_particle" then return soft_particle
+      end
       domain = options["domain"]?.try(&.as_s?) || "surface"
       MaterialGraphDocument.blank(domain)
+    end
+
+    private def soft_particle
+      graph = MaterialGraphDocument.blank("unlit")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_domain","blend":"blend","double_sided":true,"casts_shadow":false},
+          {"op":"add_node","type":"particle_info","id":"particle","position":[-270,30]},
+          {"op":"add_node","type":"gradient_radial","id":"shape","position":[-270,310]},
+          {"op":"add_node","type":"depth_fade","id":"depth","position":[-270,510]},
+          {"op":"add_node","type":"mul","id":"life","position":[0,80]},
+          {"op":"add_node","type":"mul","id":"edge","position":[0,340]},
+          {"op":"add_node","type":"mul","id":"opacity","position":[260,200]},
+          {"op":"connect","from":["particle","remaining"],"to":["life","a"]},
+          {"op":"connect","from":["particle","intensity"],"to":["life","b"]},
+          {"op":"connect","from":["shape","out"],"to":["edge","a"]},
+          {"op":"connect","from":["depth","out"],"to":["edge","b"]},
+          {"op":"connect","from":["life","out"],"to":["opacity","a"]},
+          {"op":"connect","from":["edge","out"],"to":["opacity","b"]},
+          {"op":"connect","from":["opacity","out"],"to":["out","alpha"]},
+          {"op":"expose_parameter","node":"out","port":"color","name":"particle_color","label":"Color","group":"Particle","color":true,"default":[1,0.6,0.2]},
+          {"op":"expose_parameter","node":"shape","port":"radius","name":"radius","label":"Radius","group":"Particle","range":[0.01,0.5]},
+          {"op":"expose_parameter","node":"depth","port":"distance","name":"softness","label":"Fade distance","group":"Particle","default":0.45,"range":[0.01,5.0]}
+        ]
+        JSON
+      MaterialGraphDocument.new(graph.tree)
     end
 
     private def terrain_blend

@@ -543,6 +543,35 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     result.slang.split("[shader(\"fragment\")]").last.should_not contain("n_wave_time")
   end
 
+  it "previews a repeating particle lifetime and binds it in vertex and fragment stages" do
+    graph = SD::MaterialGraphDocument.blank("unlit")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"particle_info","id":"p"},
+       {"op":"connect","from":["p","age"],"to":["out","world_offset"]},
+       {"op":"connect","from":["p","remaining"],"to":["out","color"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.stats.uniform_bytes.should eq(16)
+    result.uniforms.should be_empty
+    result.slang.should contain("parameters.mgParticleState")
+    result.vertex_entry.should_not be_nil
+    age = SD::MaterialGraphPreview.render_node(graph, "p", port: "age", size: 1, time: 1.25)
+    life = SD::MaterialGraphPreview.render_node(graph, "p", port: "remaining", size: 1, time: 0.75)
+    age.bytes.should eq(life.bytes)
+    age.bytes[0].should eq((Garnet::Color.linear_to_srgb(0.25_f32) * 255).round.to_u8)
+    SD::MaterialGraphCompiler.compile_output(graph, "p", "seed").ok?.should be_true
+  end
+
+  it "diagnoses particle state on incompatible draw types" do
+    %w[post sprite decal terrain_layer unlit].each do |domain|
+      graph = SD::MaterialGraphDocument.blank(domain)
+      graph.apply_json([JSON.parse(%({"op":"add_node","type":"particle_info","id":"p"}))])
+      graph.apply_json([JSON.parse(%({"op":"add_node","type":"terrain_splat","id":"t"}))]) if domain == "unlit"
+      SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("particle_domain")
+    end
+  end
+
   it "shares painted weights across terrain height and surface channels with four-corner previews" do
     graph = SD::MaterialGraphDocument.blank("terrain_layer")
     graph.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1826,23 +1855,27 @@ end
 {% if flag?(:material_native) %}
   describe "Material node palette" do
     it "generates valid shader code for the built-in processing nodes together" do
-      palette = SD::MaterialGraphNodes::Registry.default.nodes
-      ops = palette.reject { |node| node.id.ends_with?("_output") || node.id.starts_with?("function_") }.map do |node|
-        JSON.parse({op: "add_node", id: "node_#{node.id}", type: node.id}.to_json)
+      # Terrain and particles have distinct per-draw inputs. Exercise the
+      # entire compatible palette in both contexts at both precisions.
+      %w[terrain_splat particle_info].each do |excluded|
+        palette = SD::MaterialGraphNodes::Registry.default.nodes
+        ops = palette.reject { |node| node.id == excluded || node.id.ends_with?("_output") || node.id.starts_with?("function_") }.map do |node|
+          JSON.parse({op: "add_node", id: "node_#{node.id}", type: node.id}.to_json)
+        end
+        graph = SD::MaterialGraphDocument.blank
+        graph.apply_json(ops)
+        result = SD::MaterialGraphCompiler.compile(graph, id: "palette")
+        Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        result.backends.all?(&.ok).should be_true
+        graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"half"}))])
+        reduced = SD::MaterialGraphCompiler.compile(graph, id: "half_palette")
+        reduced.stats.half_nodes.should eq(SD::MaterialGraphNode::PRECISION_NODES.size)
+        reduced.slang.should contain("step(MGHalf(0.5), n_node_blend_overlay_a.rgb)")
+        reduced.slang.should contain("mgEpsilon")
+        Garnet::Editor::MaterialBuild.compile(reduced, SD::Registry.new, ENV["GARNET_HOME"])
+        fail reduced.diagnostics.to_json unless reduced.ok?
       end
-      graph = SD::MaterialGraphDocument.blank
-      graph.apply_json(ops)
-      result = SD::MaterialGraphCompiler.compile(graph, id: "palette")
-      Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
-      fail result.diagnostics.to_json unless result.ok?
-      result.backends.all?(&.ok).should be_true
-      graph.apply_json([JSON.parse(%({"op":"set_domain","precision":"half"}))])
-      reduced = SD::MaterialGraphCompiler.compile(graph, id: "half_palette")
-      reduced.stats.half_nodes.should eq(SD::MaterialGraphNode::PRECISION_NODES.size)
-      reduced.slang.should contain("step(MGHalf(0.5), n_node_blend_overlay_a.rgb)")
-      reduced.slang.should contain("mgEpsilon")
-      Garnet::Editor::MaterialBuild.compile(reduced, SD::Registry.new, ENV["GARNET_HOME"])
-      fail reduced.diagnostics.to_json unless reduced.ok?
     end
   end
 {% end %}

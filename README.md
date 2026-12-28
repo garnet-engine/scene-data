@@ -835,6 +835,24 @@ controls blending and cutout, and Emission stays visible in the dark.
 Terrain AO affects indirect light. Rebuild old programs after upgrading.
 Terrain now follows scene lighting without a fixed brightness boost.
 
+**Create Soft Particle Graph** in the Materials command palette makes
+an Unlit effect with an editable color, radius and fade distance. Compile
+it, create an instance and use **Apply to selection** on a **Particle
+Emitter 3D**. You can assign the material while emission is stopped.
+The graph fades toward the edges and as each particle ages. Depth Fade
+softens intersections with opaque surfaces. Choose Blend or Additive
+when using depth fade. Bake the graph to use it in a player build.
+
+Use **Particle Info** in a Surface or Unlit graph to drive vertex offsets
+and shading together. Age runs from 0 to 1 and Remaining runs from 1 to 0.
+Seed stays fixed for each particle. Intensity comes from the emitter.
+Style is 0 for flame, 1 for spark, 2 for smoke and 3 for ember. Embers are
+stationary at age 0.5. Emitter tint multiplies the instance tint. Shape
+previews and ordinary meshes cycle through a one-second lifetime with
+seed 0.5 and intensity 1. Particle Info and Terrain Splat require different
+draw inputs and cannot share a graph. These inputs belong to the scene
+emitter. Standalone `.vfx.json` batches have their own rendering path.
+
 In the Materials command palette, **Create Terrain Blend Graph** creates
 a Terrain Layer graph wired for sand, grass, earth and rock. Compile it,
 create an instance, then use **Apply to selection** on a Terrain 3D node.
