@@ -568,6 +568,22 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.unit_box3d", version: 1, label: "Unit Box 3D", category: "Rendering",
+      description: "Centered box for a Fog Volume or surface material. Set its dimensions with Transform 3D.")]
+    struct UnitBox3D
+      include Authored
+
+      @[Property(label: "Fallback tint")]
+      getter tint : Garnet::Color = Garnet::Color::WHITE
+
+      def initialize(@tint = Garnet::Color::WHITE)
+      end
+
+      def component : S::MeshDrawable3D
+        S::MeshDrawable3D.new(G::Mesh3D::UNIT_BOX, G::Material3D.new(tint))
+      end
+    end
+
     @[Component(id: "garnet.decal3d", version: 1, label: "Projected Decal", category: "Rendering",
       description: "Scene-depth PBR projected box decal (Albedo+Alpha, Normal, ORM, angle & depth fade)")]
     struct Decal3D
@@ -665,6 +681,7 @@ module Garnet::SceneData
                       texture_resolver : Proc(String, G::Texture?)? = nil) : Nil
       Transform3D.register(registry)
       Triggers.register(registry)
+      registry.register(UnitBox3D, S::MeshDrawable3D, live: true) { |box| box.component }
       registry.register(Visibility, S::Visibility, live: true) { |v| S::Visibility.new(v.visible?) }
       registry.register(WorldPanel, live: true)
       registry.register(Billboard3D, S::Billboard3D, live: true) { |b| S::Billboard3D.new(b.upright?) }

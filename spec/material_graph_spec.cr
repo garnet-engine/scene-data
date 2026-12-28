@@ -1584,6 +1584,40 @@ describe Garnet::Editor::MaterialBuild do
     registry.material_programs["garnet.material_asset.test"].should eq(previous)
   end
 
+  it "Fog volume integrates density in world units and accounts for the full quality cost" do
+    # Ordinary graph bake keys include the serialized defaults.
+    SD::MaterialGraphDocument.blank.settings.render_defaults.to_json.should_not contain("volume")
+    doc = SD::MaterialGraphDocument.blank("volume")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"set_input","node":"out","port":"density","value":0.69314718},
+        {"op":"set_domain","quality_mode":"both","preview_quality":"low"}
+      ]
+      JSON
+    SD::MaterialGraphPreview.preview_material(doc).tint.alpha.should be_close(0.5, 0.001)
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","id":"p","type":"volume_uvw"},
+        {"op":"add_node","id":"map","type":"volume_sample","inputs":{"texture":"mist","columns":2,"rows":2}},
+        {"op":"connect","from":["p","out"],"to":["map","uvw"]},
+        {"op":"connect","from":["map","r"],"to":["out","density"]}
+      ]
+      JSON
+    low = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(doc.to_json))
+    low.ok?.should be_true
+    low.reads_scene_depth?.should be_true
+    low.stats.texture_samples.should eq(17)
+    high = low.alternate || fail "Missing high quality volume"
+    high.stats.texture_samples.should eq(49)
+    high.stats.alu_estimate.should be > low.stats.alu_estimate
+    high.slang.should contain("input.objectPosition + 0.5")
+    doc.apply_json([JSON.parse(%({"op":"set_domain","domain":"unlit"}))])
+    doc.apply_json([JSON.parse(%({"op":"set_domain","domain":"volume"}))])
+    doc.settings.blend.should eq("blend")
+    doc.settings.double_sided?.should be_true
+    doc.settings.casts_shadow?.should be_false
+  end
+
   {% if flag?(:material_native) %}
     it "builds every mesh output with per-instance cutout" do
       SD::MaterialGraphNodes.builtin_domains.each do |domain|
@@ -1595,7 +1629,7 @@ describe Garnet::Editor::MaterialBuild do
         fail compiled.diagnostics.to_json unless compiled.ok?
         compiled.backends.all?(&.ok).should be_true
         stages = compiled.compiled_stages
-        stages.size.should eq(compiled.canvas_slang ? 2 : 1)
+        stages.size.should eq(compiled.canvas_slang || domain.id == "volume" ? 2 : 1)
         stages.first.name.should eq(compiled.entry_point)
         stages.first.stage.should eq("fragment")
         stages.last.program.should eq("canvas") if compiled.canvas_slang
@@ -1607,8 +1641,8 @@ describe Garnet::Editor::MaterialBuild do
         report[0]["spirv"]["metal"]["instructions"].should eq(stages.first.spirv["metal"].instructions)
         report[0]["directory"]?.should be_nil
         material = SD::MaterialAssets.build(registry, SD::MaterialAssets::PREFIX + compiled.id, SD::Registry::Values.new)
-        material.double_sided?.should be_false
-        material.unlit?.should eq(domain.id.in?("unlit", "post"))
+        material.double_sided?.should eq(domain.id == "volume")
+        material.unlit?.should eq(domain.id.in?("unlit", "post", "volume"))
       end
     end
 

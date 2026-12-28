@@ -1520,6 +1520,82 @@
       end
     end
 
+    def self.check_volume(gl, peer)
+      live = SD::Registry.new
+      template = {"template" => JSON::Any.new("fog_volume")}
+      graph = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
+      result = SD::MaterialGraphCompiler.compile(graph, id: "local_mist")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      values = JSON.parse(%({"fog_density":0.69314718,"fog_color":[1,0,0]})).as_h
+      {live, player}.each do |registry|
+        fog = SD::MaterialAssets.build(registry, schema, values)
+        {gl, peer}.each do |renderer|
+          # Each world unit transmits half of the blue background.
+          volume_pixels(renderer, fog, -2_f32, 1_f32, 0.5)
+          volume_pixels(renderer, fog, -2_f32, 2_f32, 0.25)
+          # The near plane is inside the volume.
+          volume_pixels(renderer, fog, -0.1_f32, 2_f32, 0.5)
+          volume_pixels(renderer, fog, -0.05_f32, 0.05_f32, 1.0)
+        end
+      end
+      check_volume_map(gl, peer)
+    end
+
+    # A density ramp from zero to one has integral 1/2 along the whole
+    # ray and 3/8 along the near half. A single sample cannot satisfy both.
+    private def self.check_volume_map(gl, peer)
+      graph = SD::MaterialGraphDocument.blank("volume")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_domain","quality_mode":"low"},
+          {"op":"add_node","id":"p","type":"volume_uvw"},
+          {"op":"add_node","id":"map","type":"volume_sample","inputs":{"texture":"ramp","columns":2,"rows":1}},
+          {"op":"connect","from":["p","out"],"to":["map","uvw"]},
+          {"op":"connect","from":["map","r"],"to":["out","density"]},
+          {"op":"set_input","node":"out","port":"base_color","value":[0,0,0]},
+          {"op":"set_input","node":"out","port":"emission","value":[1,0,0]}
+        ]
+        JSON
+      live = SD::Registry.new
+      result = SD::MaterialGraphCompiler.compile(graph, id: "mapped_mist")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      atlas = G::Texture.new(G::Image.new(2, 1, Bytes[0, 0, 0, 255, 255, 0, 0, 255], color_space: :linear))
+      player.material_textures = ->(id : String) { atlas if id == "ramp" }
+      fog = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
+      {gl, peer}.each do |renderer|
+        volume_pixels(renderer, fog, -2_f32, 1_f32, Math.exp(-0.5), Math.exp(-0.375))
+      end
+    end
+
+    private def self.volume_pixels(renderer, material, z, thickness, transmission, partial = nil)
+      matrix = Garnet::Math::Mat4
+      blue = Garnet::Color.new(0_f32, 0_f32, 1_f32)
+      box = matrix.identity.translate(0_f32, 0_f32, z).scale(1_f32, 1_f32, thickness)
+      draws = [G::Draw3D.new(G::Mesh3D::UNIT_BOX, box, material: material)]
+      if z < -1
+        # Opaque geometry cuts off the left half of the fog at its midpoint.
+        wall = matrix.identity.translate(-1_f32, 1_f32, z).scale(1_f32, 2_f32, 1_f32)
+        draws << G::Draw3D.new(G::Mesh3D::PLANE, wall, material: G::Material3D.new(blue, unlit: true))
+      end
+      frame = G::Frame3D.new(draws, matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32),
+        G::RenderTarget.new(32, 32), blue, environment: G::Environment3D.new(Garnet::Color::WHITE))
+      image = renderer.readback(renderer.render(frame))
+      left = partial || (z < -1 ? Math.sqrt(transmission) : transmission)
+      {4 => 1.0, 12 => left, 20 => transmission}.each do |x, t|
+        actual = Array(Int32).new(3) { |i| image.pixels[16 * image.row_stride + x * 4 + i].to_i }
+        expected = [(255 * (1 - t)).round.to_i, 0, (255 * t).round.to_i]
+        actual.zip(expected).each do |pixel, value|
+          pixel.should be_close(value, 2), "#{renderer.class} fog at #{x} z=#{z} thickness=#{thickness} got #{actual} vs #{expected}"
+        end
+      end
+    end
+
     def self.check_projector(gl, peer)
       registry, schema = baked_registry("decal")
       registry.data_schema(schema).fields.map(&.key).should_not contain("mgDecalProjector")
@@ -1609,6 +1685,7 @@
             MaterialPixelSpec.check_particles(gl, peer)
             MaterialPixelSpec.check_terrain_preset(gl, peer)
             MaterialPixelSpec.check_terrain(gl, peer)
+            MaterialPixelSpec.check_volume(gl, peer)
             MaterialPixelSpec.check_projector(gl, peer)
             %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, peer, mode) }
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, peer, domain) }

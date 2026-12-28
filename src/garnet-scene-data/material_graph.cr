@@ -259,7 +259,7 @@ module Garnet::SceneData
   # Mesh state lives outside the shader stages. Capture it by value so a
   # background build cannot pick up settings from a later edit.
   record MaterialRenderDefaults, alpha : String = "opaque", double_sided : Bool = true,
-    casts_shadow : Bool = true, unlit : Bool = false do
+    casts_shadow : Bool = true, unlit : Bool = false, volume : Bool? = nil do
     include JSON::Serializable
   end
 
@@ -303,8 +303,17 @@ module Garnet::SceneData
       raise Error.new("Invalid #{key}", code: "invalid_value", path: key)
     end
 
+    # A volume draws its exit faces and integrates to opaque scene depth.
+    # Writing depth or culling the back faces would invalidate that interval.
+    def enforce_volume_state
+      return unless @domain == "volume"
+      @blend = "blend"
+      @double_sided = true
+      @casts_shadow = false
+    end
+
     def render_defaults : MaterialRenderDefaults
-      MaterialRenderDefaults.new(@blend, @double_sided, @casts_shadow, @domain.in?("unlit", "post"))
+      MaterialRenderDefaults.new(@blend, @double_sided, @casts_shadow, @domain.in?("unlit", "post", "volume"), @domain == "volume" ? true : nil)
     end
 
     def initialize(@domain : String = "surface", @blend : String = "opaque",
@@ -750,6 +759,7 @@ module Garnet::SceneData
       budget = s["variant_budget"]?.try(&.as_i?) || 32
       @settings = MaterialGraphSettings.new(domain, blend, double_sided, casts_shadow, budget)
       @settings.update_options(s)
+      @settings.enforce_volume_state
     end
 
     private def parse_switches(raw : JSON::Any?) : Array(StaticSwitchSpec)
@@ -941,11 +951,20 @@ module Garnet::SceneData
       end
     end
 
+    private def change_domain(domain)
+      if @settings.domain == "volume" && domain != "volume"
+        @settings.blend = domain.in?("sprite", "post") ? "blend" : "opaque"
+        @settings.double_sided = false
+        @settings.casts_shadow = true
+      end
+      @settings.domain = domain
+    end
+
     private def op_set_domain(obj : Hash(String, JSON::Any)) : Nil
       domain = obj["domain"]?.try(&.as_s?) || @settings.domain
       dom = @node_registry.domain(domain)
       old_domain = @settings.domain
-      @settings.domain = dom.id
+      change_domain(dom.id)
       if blend = obj["blend"]?.try(&.as_s?)
         raise Error.new("Invalid blend mode #{blend}", code: "invalid_value", path: "blend") unless MaterialGraphSettings::BLEND_MODES.includes?(blend)
         @settings.blend = blend
@@ -957,6 +976,7 @@ module Garnet::SceneData
         @settings.variant_budget = budget
       end
       @settings.update_options(obj)
+      @settings.enforce_volume_state
       swap_output_node(dom) if domain != old_domain
     end
 
@@ -1909,6 +1929,7 @@ module Garnet::SceneData
       when "terrain_blend" then return terrain_blend
       when "sky"           then return sky
       when "soft_particle" then return soft_particle
+      when "fog_volume"    then return fog_volume
       end
       domain = options["domain"]?.try(&.as_s?) || "surface"
       MaterialGraphDocument.blank(domain)
@@ -1929,6 +1950,18 @@ module Garnet::SceneData
           {"op":"expose_parameter","node":"rise","port":"edge1","name":"falloff","label":"Gradient height","group":"Sky","range":[0.01,1.0],"default":0.65},
           {"op":"expose_parameter","node":"gradient","port":"a","name":"horizon","label":"Horizon","group":"Sky","color":true,"default":[0.78,0.9,1,1]},
           {"op":"expose_parameter","node":"gradient","port":"b","name":"zenith","label":"Zenith","group":"Sky","color":true,"default":[0.04,0.23,0.68,1]}
+        ]
+        JSON
+      MaterialGraphDocument.new(graph.tree)
+    end
+
+    private def fog_volume
+      graph = MaterialGraphDocument.blank("volume")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"expose_parameter","node":"out","port":"density","name":"fog_density","label":"Density","group":"Fog","range":[0.0,8.0]},
+          {"op":"expose_parameter","node":"out","port":"base_color","name":"fog_color","label":"Albedo","group":"Fog"},
+          {"op":"expose_parameter","node":"out","port":"emission","name":"fog_emission","label":"Emission","group":"Fog"}
         ]
         JSON
       MaterialGraphDocument.new(graph.tree)

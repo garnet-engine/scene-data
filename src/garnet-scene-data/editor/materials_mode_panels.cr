@@ -182,6 +182,7 @@ module Garnet::Editor
     private def shape_options
       shapes = {} of Symbol => String
       shapes[:canvas] = "Canvas" if @canvas_schema
+      return {:cube => "Volume box"} if @preview_domain == "volume"
       shapes.merge!({:sphere => "Sphere", :cube => "Cube", :plane => "Plane", :quad => "Quad", :cylinder => "Cyl"})
       @plugin_shapes.each_value { |entry| shapes[entry.id] = entry.label }
       shapes
@@ -199,7 +200,7 @@ module Garnet::Editor
 
     private def add_preview_menus(panel)
       row = make_row(wrap: true)
-      row << preview_menu("shape", shape_options, @preview_shape) { |shape| choose_shape(shape) }
+      row << preview_menu("shape", shape_options, @preview_domain == "volume" ? :cube : @preview_shape) { |shape| choose_shape(shape) }
       row << preview_menu("lighting", LIGHTING_OPTIONS, @preview_lighting) { |rig| self.preview_lighting = rig }
       row << preview_menu("debug", DEBUG_OPTIONS.select { |mode, _| channel_available?(mode) }, @preview_debug_view) { |mode| self.preview_debug_view = mode }
       panel << row
@@ -925,6 +926,13 @@ module Garnet::Editor
         end
       end
       inspector << dom_row
+      if doc.settings.domain == "volume"
+        inspector << make_label("Assign to a unit box. Scale it to fit the fog.", size: 11_f32, muted: true)
+        inspector << make_label("Volume Coordinates → Volume Sample → Density", size: 11_f32, muted: true)
+        inspector << make_label("Low · 8 steps     High · 24 steps", size: 11_f32, muted: true)
+        add_backend_badges(inspector, compiled)
+        return
+      end
 
       blend_row = make_row(wrap: true)
       D::MaterialGraphSettings::BLEND_MODES.each do |mode|
@@ -959,6 +967,7 @@ module Garnet::Editor
       stats = compiled.stats
       panel << make_label("Estimated ALU · Vertex #{stats.vertex_alu} · Fragment #{stats.fragment_alu}",
         size: 11_f32, muted: true, test_id: "materials-stage-cost")
+      return if doc.settings.domain == "volume"
       slots = compiled.interpolators
       return if slots.empty?
       panel << make_label("Interpolators · #{slots.size} / #{D::MaterialGraphCompiler::MAX_INTERPOLATORS}",
