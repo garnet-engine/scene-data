@@ -492,9 +492,9 @@ module Garnet::Editor
       if preview = @output_preview
         show_output_preview(session, preview)
       elsif !@compiler_home && !@preview_debug_view.in?(:lit, :complexity) && !canvas_preview?
-        @material = software_material(doc)
+        @material = D::MaterialGraphPreview.mesh_defaults(doc)
       else
-        show_program_preview(session, file.reference, software_material(doc))
+        show_program_preview(session, file.reference, D::MaterialGraphPreview.mesh_defaults(doc))
       end
       @material_key = {file.reference, doc.revision, @preview_function_stamp, @texture_stamp, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"

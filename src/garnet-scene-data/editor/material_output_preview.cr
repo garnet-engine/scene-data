@@ -20,6 +20,7 @@ module Garnet::Editor
     @output_busy = false
     @output_stamp : Tuple(UInt64, UInt64, UInt64?, Symbol)?
     @preview_domain : String?
+    @preview_graph : D::MaterialGraphDocument?
     @output_channels = [] of String
     getter preview_channel : Int32?
 
@@ -78,7 +79,7 @@ module Garnet::Editor
         return
       end
       source = preview_source(file)
-      graph = source.as?(D::MaterialGraphDocument)
+      graph = @preview_graph = source.as?(D::MaterialGraphDocument)
       domain = source.is_a?(D::ShaderDocument) ? "slang" : graph.try(&.settings.domain)
       @preview_panel_key = nil if @preview_domain != domain
       @preview_domain = domain

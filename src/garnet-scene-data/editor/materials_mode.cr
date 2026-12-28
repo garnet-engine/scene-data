@@ -969,12 +969,7 @@ module Garnet::Editor
     end
 
     private def all_material_sources(session : ProjectSession) : Hash(String, String)
-      open_ids = session.data_ids
-      session.database.entries(D::MaterialAssets::KIND).to_h do |entry|
-        id = entry.reference
-        source = open_ids.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)
-        {id, source}
-      end
+      Workspace.material_sources(session)
     end
 
     @preview_textures : D::MaterialGraphPreview::TextureCache?
@@ -1017,15 +1012,16 @@ module Garnet::Editor
       material = @material || return
       return if live_preview?(material)
       dragging = dragging?
-      return if preview_up_to_date?(dragging)
+      compact = dragging || (@preview_playing && !@preview_graph.nil?)
+      return if preview_up_to_date?(compact)
       now = @clock.call
       return if dragging && (at = @rendered_at) && now - at < PREVIEW_INTERVAL
-      size = dragging ? DRAG_PREVIEW_SIZE : PREVIEW_SIZE
+      size = compact ? DRAG_PREVIEW_SIZE : PREVIEW_SIZE
       custom_mesh = @plugin_shapes[@preview_shape]?.try(&.mesh) || @custom_preview_mesh
       alu = @last_compile.try(&.stats.alu_estimate) || 18
       image = D::MaterialAssets.preview(material, shape: @preview_shape, size: size,
         lighting: @preview_lighting, debug_view: @preview_debug_view,
-        yaw: @preview_yaw, pitch: @preview_pitch, mesh: custom_mesh, alu_estimate: alu)
+        yaw: @preview_yaw, pitch: @preview_pitch, mesh: custom_mesh, alu_estimate: alu, surface: software_surface)
       @preview_image = image
       @rendered = {@material_key, size}
       @rendered_at = now
@@ -1033,9 +1029,9 @@ module Garnet::Editor
       show_preview(image)
     end
 
-    private def preview_up_to_date?(dragging : Bool) : Bool
+    private def preview_up_to_date?(compact : Bool) : Bool
       shown = @rendered
-      shown == {@material_key, PREVIEW_SIZE} || (dragging && shown.try(&.[0]) == @material_key)
+      shown == {@material_key, PREVIEW_SIZE} || (compact && shown.try(&.[0]) == @material_key)
     end
 
     private def show_preview(image : G::Image) : Nil
