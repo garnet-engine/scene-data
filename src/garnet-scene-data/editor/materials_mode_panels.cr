@@ -897,6 +897,17 @@ module Garnet::Editor
       surface_stack(inspector, doc) if doc.settings.domain == "surface"
       add_selected_node_section(inspector, doc)
       inspector << variant_budget_row(compiled.stats) if compiled.stats.variant_count > 1
+      unless compiled.stats.branches.empty?
+        inspector << make_label("Active branches", size: 12_f32)
+        compiled.stats.branches.each do |node, port|
+          label = {"true_val" => "On", "false_val" => "Off"}[port]? || port.capitalize
+          if doc.nodes.has_key?(node)
+            inspector << make_small_button("#{node} · #{label}", test_id: "materials-branch:#{node}") { focus_graph_node(node) }
+          else
+            inspector << make_label("#{node} · #{label}", muted: true)
+          end
+        end
+      end
       if compiled.stats.per_light_alu > 0
         stats = compiled.stats
         inspector << make_label("Each extra light · #{stats.per_light_alu} ALU · #{stats.per_light_samples} samples",
@@ -1566,15 +1577,23 @@ module Garnet::Editor
     end
 
     private def show_generated_source(panel, compiled)
-      if @show_generated && !compiled.slang.empty?
-        code_box = U::Widgets.scroll_view(L::Style.new(height: L::Length.points(140_f32), padding: 6_f32, gap: 2_f32, shrink: 0_f32))
-        code_box << U::BoxStyle.new(fill: CARD_BG, radius: 4_f32, border: U::Border.new(1_f32, :border))
+      if (target = @target_source) && (stage = selected_stage(compiled))
+        source = compiled.target_sources["#{stage.program}:#{stage.stage}"]?.try(&.[target]?) || return
+        language = target.in?("glsl", "essl") ? "glsl" : "slang"
+        id = "materials-target-source"
+      elsif @show_generated && !compiled.slang.empty?
         source = canvas_preview? ? (compiled.canvas_slang || compiled.slang) : compiled.slang
-        code_box << U::Semantics.new(:text, source, test_id: "materials-generated-slang")
-        label = context.workspace.code_pane.snippet(source, "slang", size: 11_f32).with_word_breaks
-        code_box << U::Widgets.rich_text(label, U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32), clip: true))
-        panel << code_box
+        language = "slang"
+        id = "materials-generated-slang"
+      else
+        return
       end
+      code_box = U::Widgets.scroll_view(L::Style.new(height: L::Length.points(140_f32), padding: 6_f32, gap: 2_f32, shrink: 0_f32))
+      code_box << U::BoxStyle.new(fill: CARD_BG, radius: 4_f32, border: U::Border.new(1_f32, :border))
+      code_box << U::Semantics.new(:text, source, test_id: id)
+      label = context.workspace.code_pane.snippet(source, language, size: 11_f32).with_word_breaks
+      code_box << U::Widgets.rich_text(label, U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32), clip: true))
+      panel << code_box
     end
 
     private def field_control(gui : U::Builder, session : ProjectSession, reference : String, field : D::Field) : Nil

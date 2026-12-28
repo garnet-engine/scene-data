@@ -326,6 +326,8 @@ class Garnet::Editor::Workspace
     if cached && cached[0] == doc.object_id && reusable_program?(cached[2], result, registry)
       result.backends.replace(cached[2].backends)
       result.compiled_stages.replace(cached[2].compiled_stages)
+      result.target_sources.merge!(cached[2].target_sources)
+      result.target_bytes.merge!(cached[2].target_bytes)
       @material_builds[ref] = {doc.object_id, doc.revision, result}
       return result
     end

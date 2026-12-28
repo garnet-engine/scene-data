@@ -32,6 +32,8 @@ module Garnet::Editor
 
     def self.compile(result : C::CompileResult, registry : SceneData::Registry, home : String) : Nil
       result.compiled_stages.clear
+      result.target_sources.clear
+      result.target_bytes.clear
       return unless result.ok?
       tool = compiler(home)
       unless File::Info.executable?(tool)
@@ -192,6 +194,25 @@ module Garnet::Editor
       SceneData::MaterialAssets.register_graph_schema(registry, result.id, result.schema_fields, render_defaults: result.render_defaults)
       registry.material_samplers[schema] = result.textures
       registry.install_material_program(schema, {program, defaults}, canvas, vertex: vertex, animated: result.canvas_animated?)
+      record_targets(result, stage, vertex_stage, fragment)
+    end
+
+    private def self.record_targets(result, stage, vertex_stage, fragment)
+      record_target(result, "surface", stage)
+      record_target(result, "surface", vertex_stage) if vertex_stage
+      record_target(result, "canvas", fragment) if fragment
+    end
+
+    # Share the installed strings, including the final linked HLSL interface.
+    # Only sizes go over MCP. Never include binary SPIR-V in a text view.
+    private def self.record_target(result, program, stage)
+      key = "#{program}:#{stage.stage}"
+      sources = {"metal" => stage.metal, "ios" => stage.metal_ios, "hlsl" => stage.hlsl,
+                 "glsl" => stage.glsl, "essl" => stage.essl}
+      result.target_sources[key] = sources
+      sizes = sources.transform_values(&.bytesize)
+      sizes["vulkan"] = stage.spirv.size
+      result.target_bytes[key] = sizes
     end
   end
 end

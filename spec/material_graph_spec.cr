@@ -1297,6 +1297,7 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     off.canvas_slang.should_not be_nil
     off.textures.should be_empty
     off.stats.texture_samples.should eq(0)
+    JSON.parse(off.to_json)["stats"]["branches"].should eq(JSON.parse(%({"wet":"false_val"})))
     off.node_lines.keys.sort!.should eq(%w[out wet])
     off.slang.should_not contain("#ifdef WET")
 
@@ -1318,6 +1319,7 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     low.canvas_slang.should_not be_nil
     low.stats.texture_samples.should eq(1)
     low.textures.size.should eq(1)
+    JSON.parse(low.to_json)["stats"]["branches"].should eq(JSON.parse(%({"wet":"true_val","quality":"low"})))
     low.node_lines.keys.should_not contain("world")
 
     saved.apply_json(JSON.parse(<<-JSON).as_a)
@@ -2826,5 +2828,102 @@ describe "Software graph surfaces" do
     surface.sample(1.25, 0.5).roughness.should eq(1_f32)
     surface.prepare(32)
     surface.sample(0.25, 0.5).roughness.should eq(0.25_f32)
+  end
+end
+
+describe "Packed material textures" do
+  it "isolates array cells, blends adjacent volume slices and follows Garnet's cube face order" do
+    image = G::Image.new(3, 2, Bytes[
+      255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+      255, 255, 0, 255, 255, 0, 255, 255, 0, 255, 255, 255,
+    ])
+    cache = SD::MaterialGraphPreview::TextureCache.new(->(id : String) { G::Texture.new(image) if id == "atlas" })
+    doc = SD::MaterialGraphDocument.blank("unlit")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","id":"bank","type":"texture_param","inputs":{"texture":"atlas"}},
+        {"op":"add_node","id":"sheet","type":"array_sample","inputs":{"columns":3,"rows":2,"index":4}},
+        {"op":"connect","from":["bank","texture"],"to":["sheet","texture"]},
+        {"op":"add_node","id":"cloud","type":"volume_sample","inputs":{"texture":"atlas","columns":3,"rows":2,"uvw":[1,0,0.5]}},
+        {"op":"add_node","id":"sky","type":"cube_sample","inputs":{"texture":"atlas"}}
+      ]
+      JSON
+    render = ->(id : String) { SD::MaterialGraphPreview.render_node(doc, id, size: 2, textures: cache).bytes[0, 3] }
+    render.call("sheet").should eq(Bytes[255, 0, 255])
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"sheet","port":"index","value":100}))])
+    render.call("sheet").should eq(Bytes[0, 255, 255])
+    render.call("cloud").should eq(Bytes[188, 188, 188])
+    directions = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+    directions.each_with_index do |dir, i|
+      doc.apply_json([JSON.parse({op: "set_input", node: "sky", port: "direction", value: dir}.to_json)])
+      render.call("sky").should eq(image.bytes[i*4, 3])
+    end
+  end
+
+  it "rejects an unbound atlas even behind a texture wire" do
+    doc = SD::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","id":"bank","type":"texture_param"},
+        {"op":"add_node","id":"sheet","type":"array_sample"},
+        {"op":"connect","from":["bank","texture"],"to":["sheet","texture"]},
+        {"op":"connect","from":["sheet","rgb"],"to":["out","color"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.diagnostics.any? { |diagnostic| diagnostic.code == "missing_atlas" && diagnostic.node_id == "sheet" }.should be_true
+  end
+
+  it "separates displacement fetches from the fragment texture bandwidth model" do
+    doc = SD::MaterialGraphDocument.blank("terrain_layer")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","id":"cloud","type":"volume_sample","inputs":{"texture":"atlas","columns":3,"rows":2}},
+        {"op":"connect","from":["cloud","r"],"to":["out","height"]},
+        {"op":"connect","from":["cloud","rgb"],"to":["out","base_color"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc, id: "cliffs")
+    fail result.diagnostics.to_json unless result.ok?
+    stats = JSON.parse(result.to_json)["stats"]
+    stats["vertex_samples"].as_i.should eq(2)
+    stats["fragment_samples"].as_i.should eq(2)
+    stats["rgba8_bytes_per_fragment"].as_i.should eq(8)
+    {% if flag?(:material_native) %}
+      Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      report = JSON.parse(result.to_json)["target_bytes"]["surface:vertex"]
+      %w[vulkan metal ios hlsl glsl essl].each { |key| report[key].as_i.should be > 0 }
+    {% end %}
+  end
+
+  it "builds all three samplers with one shared binding and charges both volume reads" do
+    doc = SD::MaterialGraphDocument.blank("sprite")
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [
+        {"op":"add_node","id":"bank","type":"texture_param","inputs":{"texture":"atlas"}},
+        {"op":"add_node","id":"sheet","type":"array_sample"},
+        {"op":"add_node","id":"cloud","type":"volume_sample"},
+        {"op":"add_node","id":"sky","type":"cube_sample"},
+        {"op":"connect","from":["bank","texture"],"to":["sheet","texture"]},
+        {"op":"connect","from":["bank","texture"],"to":["cloud","texture"]},
+        {"op":"connect","from":["bank","texture"],"to":["sky","texture"]},
+        {"op":"add_node","id":"combine","type":"make_vec3"},
+        {"op":"connect","from":["sheet","r"],"to":["combine","x"]},
+        {"op":"connect","from":["cloud","g"],"to":["combine","y"]},
+        {"op":"connect","from":["sky","b"],"to":["combine","z"]},
+        {"op":"connect","from":["combine","out"],"to":["out","color"]}
+      ]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(doc, id: "packed")
+    fail result.diagnostics.to_json unless result.ok?
+    result.textures.map(&.default_asset).should eq(["atlas"])
+    result.stats.texture_samples.should eq(4)
+    result.canvas_slang.should_not be_nil
+    {% if flag?(:material_native) %}
+      Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      result.compiled_stages.size.should eq(2)
+    {% end %}
   end
 end

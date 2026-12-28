@@ -569,6 +569,23 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   material appear. Each row counts static SPIR-V instructions, image
   operations, conditional branches, loops and functions before driver
   optimization. Metal and Direct3D share the same compiler input.
+- Below the counts, select **macOS**, **iOS**, **D3D12**, **OpenGL**
+  or **GLES** to inspect the installed stage's translated shader. Select
+  the same button again to close it. Sizes are source bytes, except for
+  Vulkan which reports the size of the SPIR-V binary. The MCP result
+  includes these sizes in `target_bytes` per program and stage.
+- The RGBA8 estimate assumes four bytes per graph sample, one lighting
+  iteration and one fragment per pixel at 1920 × 1080 and 60 frames/s.
+  Vertex fetches have a separate per-vertex estimate. A volume lookup
+  costs two samples even when it uses one texture binding. This model
+  excludes fixed renderer work, cache behavior, filtering taps, compression
+  and overdraw. Use hardware counters to measure memory traffic.
+- **Active branches** in the graph inspector lists the switch and quality
+  decisions that reach the output. Click a local branch to frame its node.
+  A switch nested in a pruned branch is omitted. MCP exposes the selected
+  input ports under `stats.branches` and, for a distinct second tier,
+  `alternate_stats.branches`. The variant budget still counts possible
+  combinations, including switches inactive in the current preview.
 - **Pin counts** snapshots all stages of the current revision and quality.
   Edit or switch quality to see signed differences beside each count.
   Only matching entries are compared. **Clear pin** or opening a different
@@ -630,6 +647,33 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   multiple sample nodes. This uses one binding. Each sample still counts
   toward the estimated shader work. For separate masks, pack them into
   channels of one linear image and use the channel outputs.
+
+### Packed texture sampling
+
+Use one ordinary image of equal-sized cells, ordered left to right and
+then top to bottom. Choose the image on the node or connect a shared
+**Texture Parameter**. A shared parameter consumes one binding even if
+several nodes use different indices, positions or directions. This works
+in mesh and canvas programs, including on devices with one auxiliary
+canvas image. Use the original atlas without sprite trimming or rotation.
+
+- **Sample 2D Array Atlas** uses **Columns** × **Rows** and a zero-based
+  **Slice**. The index rounds down and clamps to the available cells. UV
+  defaults to the mesh or sprite UV. Wire an animated index for a flipbook.
+- **Sample 3D Volume Atlas** interpolates through the same grid along W.
+  UVW ranges from zero to one. W of zero selects the first slice, one
+  selects the last, and intermediate depths blend adjacent slices.
+- **Sample Cubemap Atlas** accepts a direction and uses the same 3 × 2
+  layout as `CubeMapData#to_atlas_2d`. The top row is +X, −X, +Y and
+  the bottom row is −Y, +Z, −Z. Connect a reflected view direction for
+  an environment lookup.
+
+Make the image dimensions exact multiples of the grid. The shader clamps
+coordinates to the outer texel centers and samples mip zero so filtering
+does not mix adjacent cells. These nodes use packed 2D images. They do
+not allocate native array or volume resources or filter across cube seams.
+The software thumbnail cache can downscale large atlases. Use the compiled
+viewport to inspect fine detail.
 
 ### Navigating material graphs and functions
 
@@ -1496,10 +1540,13 @@ Metal, OpenGL and GLFW shards to the editor spec environment. With
 This renders a compiled Slang shader through the editor capture path on
 both backends and checks the resulting pixels.
 
-On macOS, run the GPU spec separately with `-Dwithout_mt` to keep GLFW on
-the process main thread. The flag `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
-Run from this shard with the workspace compiler and the Metal, OpenGL,
-GLFW, particles and graphics-testing shards on the Crystal search path. The test compiles and reloads a
+The flag `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
+Run from this shard with the workspace compiler, OpenGL, GLFW, particles,
+graphics-testing and the comparison renderer on the Crystal search path.
+By default the comparison uses Metal on macOS and Direct3D 12 on Windows.
+Add `-Dmaterial_vulkan` to select Vulkan instead. On macOS keep GLFW on
+the main thread with Crystal 1.19.1 and `CRYSTAL_WORKERS=1`, or use
+`-Dwithout_mt` on a compiler supporting that flag. The test compiles and reloads a
 program for each built-in graph domain, draws four instances on both backends
 and checks the center pixel against the expected color. It also checks
 height-blended layers and instance masks before and after packaging,

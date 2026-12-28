@@ -1,8 +1,18 @@
-# Requires a macOS session with OpenGL and Metal plus a built shader tool.
-{% if flag?(:material_gpu) && flag?(:darwin) %}
+# Compare baked draws with OpenGL as the reference. Vulkan can also run on
+# macOS via MoltenVK. All paths require the installed shader compiler.
+{% if flag?(:material_gpu) && (flag?(:darwin) || flag?(:win32) || flag?(:material_vulkan)) %}
   require "spec"
   require "garnet-graphics-testing"
-  require "garnet-renderer-metal"
+  {% if flag?(:material_vulkan) %}
+    require "garnet-renderer-vulkan"
+    private alias PeerRenderer = Garnet::Vulkan::Renderer
+  {% elsif flag?(:win32) %}
+    require "garnet-renderer-d3d12"
+    private alias PeerRenderer = Garnet::D3D12::Renderer
+  {% else %}
+    require "garnet-renderer-metal"
+    private alias PeerRenderer = Garnet::Metal::Renderer
+  {% end %}
   require "garnet-renderer-gl"
   require "garnet-platform-glfw"
   require "garnet-particles"
@@ -40,7 +50,7 @@
       {player, schema}
     end
 
-    def self.check_canvas(gl, metal, domain)
+    def self.check_canvas(gl, peer, domain)
       doc = SD::MaterialGraphDocument.blank(domain)
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -57,10 +67,10 @@
       player = SD::Registry.new
       schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
       if domain == "post"
-        {live, player}.each { |registry| check_camera(gl, metal, registry, schema) }
+        {live, player}.each { |registry| check_camera(gl, peer, registry, schema) }
       end
       texture = G::Texture.new(G::Image.new(1, 1, Bytes[255, 0, 0, 128]))
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         {"blend" => 64, "cutout" => 0, "opaque" => 255}.each do |mode, expected|
           values = JSON.parse({opacity: 0.5, alpha: mode}.to_json).as_h
           target = G::RenderTarget.new(8, 8)
@@ -105,7 +115,7 @@
     # An opaque red-tinted object disappears into green fog. A blended
     # object preserves the blue background, and an additive object at
     # full extinction contributes no scattered light of its own.
-    def self.check_fog(gl, metal)
+    def self.check_fog(gl, peer)
       dense = G::Fog3D.new(Garnet::Color.new(0, 1, 0), 4_f32)
       air = G::Environment3D.new(Garnet::Color::WHITE, fog: dense)
       ground = G::Environment3D.new(Garnet::Color::WHITE, ground_fog: dense)
@@ -125,7 +135,7 @@
         {live, player}.each do |registry|
           values = JSON.parse(%({"tint":[1,0,0,1],"alpha":"opaque","mist":1})).as_h
           mat = SD::MaterialAssets.build(registry, schema, values)
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             sample(renderer, mat, environment: air).should eq([0, 255, 0])
             sample(renderer, mat, environment: ground).should eq([0, 255, 0])
             next unless domain == "unlit"
@@ -136,7 +146,7 @@
       end
     end
 
-    def self.check_fog_mask(gl, metal)
+    def self.check_fog_mask(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true,"precision":"half"},
@@ -160,7 +170,7 @@
       frame = G::Frame3D.new([G::Draw3D.new(mesh, transform, material: material)],
         matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32), G::RenderTarget.new(16, 16),
         environment: G::Environment3D.new(ground_fog: ground))
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         image = renderer.readback(renderer.render(frame))
         # Fog is negligible at the top. At the bottom it is dense enough
         # that each pixel's green channel equals the painted weight.
@@ -183,7 +193,7 @@
       end
     end
 
-    def self.check_sky(gl, metal)
+    def self.check_sky(gl, peer)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("sky")}
       doc = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
@@ -207,7 +217,7 @@
           rotation = Garnet::Math::Quaternion.axis_angle(Garnet::Math::Vec3.new(1, 0, 0), pitch)
           camera << Garnet::Scene::Components::Transform3D.new(rotation: rotation)
           drawing = G::Drawing.record { |canvas| scene.draw_3d(canvas, root, camera, target, rect, Garnet::Color::BLACK) }
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             image = renderer.readback(renderer.render(drawing, target, samples: 1))
             image.pixels[image.row_stride + 8 * 4 + 2].to_i.should be_close(255, 1)
             channel = pitch.zero? ? 0 : 2
@@ -219,7 +229,7 @@
       world.try &.close
     end
 
-    def self.check_camera(gl, metal, registry, schema)
+    def self.check_camera(gl, peer, registry, schema)
       world = Garnet::World.new
       world.add_plugin(Garnet::Scene::Plugin.new)
       world.resource(Garnet::Scene::Screen).resize(8_f32, 8_f32)
@@ -236,7 +246,7 @@
         drawing = G::Drawing.record do |canvas|
           scene.draw_3d(canvas, root, camera, target, rect, Garnet::Color.new(0, 1, 0, 1))
         end
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           image = renderer.readback(renderer.render(drawing, target, samples: 1))
           pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
           unless pixel.zip([0, expected, 0, expected]).all? { |pair| (pair[0] - pair[1]).abs <= 1 }
@@ -252,7 +262,7 @@
       camera << Garnet::Scene::Components::ScreenCamera3D.new(viewport: {0.5, 0, 0.5, 1}, clear_color: Garnet::Color.new(0, 1, 0, 1))
       world.frame(1_f32 / 60_f32)
       split = world.resource(Garnet::Scene::RenderQueue).compose
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         image = renderer.readback(renderer.render(split, target, samples: 1))
         offset = 4 * image.row_stride
         image.pixels[offset + 8 + 3].should eq(0)
@@ -262,7 +272,7 @@
       world.try &.close
     end
 
-    def self.check_screen_inputs(gl, metal, mode)
+    def self.check_screen_inputs(gl, peer, mode)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json([JSON.parse(%({"op":"set_domain","blend":"blend","double_sided":true}))])
       if mode.in?("depth", "both")
@@ -296,7 +306,7 @@
         material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new).with_texture(blue)
         material.reads_scene_color?.should eq(mode != "depth")
         material.reads_scene_depth?.should eq(mode.in?("depth", "both"))
-        {gl, metal}.each { |renderer| screen_pixels(renderer, material, mode) }
+        {gl, peer}.each { |renderer| screen_pixels(renderer, material, mode) }
       end
     end
 
@@ -327,7 +337,7 @@
       end
     end
 
-    def self.check_sprite_normal(gl, metal)
+    def self.check_sprite_normal(gl, peer)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"add_node","type":"normal_sample","id":"bump","inputs":{"texture":"stone"}},
@@ -350,7 +360,7 @@
           values = JSON.parse({sun: [dir, 0, 0]}.to_json).as_h
           material = SD::MaterialAssets.build(registry, schema, values)
           draw = SD::MaterialAssets.canvas_draw(registry, schema, values, G::Testing.quad, G::TextureRegion.new(G::Drawing.white))
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             image = renderer.readback(renderer.render([draw], G::RenderTarget.new(8, 8)))
             canvas = Array(Int32).new(3) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
             {canvas, sample(renderer, material)}.each do |pixel|
@@ -363,7 +373,50 @@
       end
     end
 
-    def self.check_aux(gl, metal)
+    # Each sampler targets a different cell in a shared, unpadded atlas.
+    # A missing texture binding, a flipped row or a neighboring texel changes RGB.
+    def self.check_atlas(gl, peer)
+      doc = SD::MaterialGraphDocument.blank("sprite")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_domain","double_sided":true},
+          {"op":"add_node","id":"bank","type":"texture_param","inputs":{"texture":"atlas"}},
+          {"op":"add_node","id":"sheet","type":"array_sample","inputs":{"columns":3,"rows":2,"index":1}},
+          {"op":"add_node","id":"cloud","type":"volume_sample","inputs":{"columns":3,"rows":2,"uvw":[0,1,0.5]}},
+          {"op":"add_node","id":"sky","type":"cube_sample","inputs":{"direction":[0,0,-1]}},
+          {"op":"connect","from":["bank","texture"],"to":["sheet","texture"]},
+          {"op":"connect","from":["bank","texture"],"to":["cloud","texture"]},
+          {"op":"connect","from":["bank","texture"],"to":["sky","texture"]},
+          {"op":"add_node","id":"combine","type":"make_vec3"},
+          {"op":"connect","from":["sheet","r"],"to":["combine","x"]},
+          {"op":"connect","from":["cloud","g"],"to":["combine","y"]},
+          {"op":"connect","from":["sky","b"],"to":["combine","z"]},
+          {"op":"connect","from":["combine","out"],"to":["out","color"]}
+        ]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "atlas_sprite")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      atlas = G::Texture.new(G::Image.new(3, 2, Bytes[
+        0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+        0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+      ], color_space: :linear))
+      player.material_textures = ->(id : String) { atlas if id == "atlas" }
+      draw = SD::MaterialAssets.canvas_draw(player, schema, SD::Registry::Values.new, G::Testing.quad, G::TextureRegion.new(G::Drawing.white))
+      {gl, peer}.each do |renderer|
+        image = renderer.readback(renderer.render([draw], G::RenderTarget.new(8, 8)))
+        pixel = image.bytes[4 * image.row_stride + 16, 4]
+        pixel[0].should eq(255)
+        pixel[1].to_i.should be_close(128, 1)
+        pixel[2].should eq(0)
+        pixel[3].should eq(255)
+      end
+    end
+
+    def self.check_aux(gl, peer)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -374,13 +427,13 @@
           {"op":"connect","from":["clock","time"],"to":["out","alpha"]}
         ]
         JSON
-      check_overlay(gl, metal, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite"))
+      check_overlay(gl, peer, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite"))
       doc.apply_json([JSON.parse(%({"op":"collapse_to_function","nodes":["t"],"path":"layer"}))])
       functions = {"layer" => SD::MaterialFunctionDocument.new(doc.collapsed_functions["layer"])}
-      check_overlay(gl, metal, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite", functions: functions))
+      check_overlay(gl, peer, SD::MaterialGraphCompiler.compile(doc, id: "overlay_sprite", functions: functions))
     end
 
-    def self.check_overlay(gl, metal, result)
+    def self.check_overlay(gl, peer, result)
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
       fail result.diagnostics.to_json unless result.ok?
@@ -390,15 +443,15 @@
       player.material_textures = ->(id : String) { green if id == "foam" }
       values = JSON.parse(%({"tint":[1,1,1,0.5]})).as_h
       draw = SD::MaterialAssets.canvas_draw(player, schema, values, G::Testing.quad, G::TextureRegion.new(G::Drawing.white), time: 0.5_f32)
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         image = renderer.readback(renderer.render([draw], G::RenderTarget.new(8, 8)))
         pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
         pixel.should eq([0, 64, 0, 64])
       end
-      check_scene(gl, metal, player, schema)
+      check_scene(gl, peer, player, schema)
     end
 
-    def self.check_scene(gl, metal, player, schema)
+    def self.check_scene(gl, peer, player, schema)
       SD::Standard2D.register(player)
       player.asset("foam", "texture")
       world = Garnet::World.new
@@ -416,7 +469,7 @@
       [32, 64].each do |expected|
         library.advance(0.25)
         drawing = scene.extract(instance.root)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           image = renderer.readback(renderer.render(drawing, G::RenderTarget.new(8, 8), samples: 1))
           pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
           pixel.should eq([0, expected, 0, expected])
@@ -426,7 +479,7 @@
       world.try &.close
     end
 
-    def self.check_extracted_binding(gl, metal)
+    def self.check_extracted_binding(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -451,12 +504,12 @@
           values["gain"] = JSON::Any.new(1.0) if level == 255
           material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, values)
           sample(gl, material).should eq([level, level, level])
-          sample(metal, material).should eq([level, level, level])
+          sample(peer, material).should eq([level, level, level])
         end
       end
     end
 
-    def self.check_wide_call(gl, metal)
+    def self.check_wide_call(gl, peer)
       fn = SD::MaterialFunctionDocument.blank("Packed")
       ops = [] of JSON::Any
       %w[a b c].each { |name| ops << JSON.parse({op: "add_input", name: name}.to_json) }
@@ -487,11 +540,11 @@
         fail result.diagnostics.to_json unless result.ok?
         material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
-    def self.check_function_inputs(gl, metal)
+    def self.check_function_inputs(gl, peer)
       fn = SD::MaterialFunctionDocument.blank("Brightness")
       fn.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -515,11 +568,11 @@
         material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
         expected = value.nil? ? [255, 255, 255] : [0, 0, 0]
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
-    def self.check_output(gl, metal)
+    def self.check_output(gl, peer)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -556,11 +609,11 @@
         fail result.diagnostics.to_json unless result.ok?
         material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
-    def self.check_spaces(gl, metal)
+    def self.check_spaces(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -598,7 +651,7 @@
         Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
         fail result.diagnostics.to_json unless result.ok?
         material = SD::MaterialAssets.build(scratch, SD::MaterialAssets::PREFIX + result.id, SD::Registry::Values.new)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           sample(renderer, material, rotated).should eq(rgb)
           if id == "forward"
             sample(renderer, material, derived).should eq([255, 0, 0])
@@ -608,7 +661,7 @@
       end
     end
 
-    def self.check_occlusion(gl, metal)
+    def self.check_occlusion(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -642,14 +695,14 @@
         values = SD::Registry::Values.new
         values["relief"] = JSON::Any.new(id) unless id == "ridge"
         material = SD::MaterialAssets.build(player, schema, values)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           rgb = sample(renderer, material, mesh)
           rgb.zip(expected).each { |actual, target| actual.should be_close(target, 1) }
         end
       end
     end
 
-    def self.check_noise(gl, metal)
+    def self.check_noise(gl, peer)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -671,7 +724,7 @@
           JSON.parse({op: "connect", from: ["variation", "value"], to: [id, "seed"]}.to_json),
         ])
       end
-      check_sprite_preview(gl, metal, doc, "cell_patterns", "result")
+      check_sprite_preview(gl, peer, doc, "cell_patterns", "result")
     end
 
     # The offset moves the plane from the center to the right quarter.
@@ -704,7 +757,7 @@
       end
     end
 
-    def self.check_animated_velocity(gl, metal)
+    def self.check_animated_velocity(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -731,7 +784,7 @@
         material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
         draw = G::Draw3D.new(G::Mesh3D::PLANE, pose, material: material)
         frame = G::Frame3D.new([draw], camera, target, environment: G::Environment3D.new(time: 0.5_f32))
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           # Half a world unit across a two-unit view is a quarter UV.
           {0_f32, 0.25_f32, 0.5_f32}.each do |previous|
             velocity = frame.velocity_frame(target, previous_time: previous)
@@ -746,7 +799,7 @@
 
     # On the plane U is either zero or one at each corner. Interpolating U²
     # gives U at the center, while squaring interpolated U gives about 0.25.
-    def self.check_interpolator(gl, metal)
+    def self.check_interpolator(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true},
@@ -760,14 +813,14 @@
          {"op":"connect","from":["smooth","out"],"to":["threshold","x"]},
          {"op":"connect","from":["threshold","out"],"to":["out","color"]}]
         JSON
-      check_interpolated_pixels(gl, metal, doc, [255, 255, 255])
+      check_interpolated_pixels(gl, peer, doc, [255, 255, 255])
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_input","node":"smooth","port":"stage","value":"pixel"}]
         JSON
-      check_interpolated_pixels(gl, metal, doc, [0, 0, 0])
+      check_interpolated_pixels(gl, peer, doc, [0, 0, 0])
     end
 
-    def self.check_interpolated_pixels(gl, metal, doc, expected)
+    def self.check_interpolated_pixels(gl, peer, doc, expected)
       result = SD::MaterialGraphCompiler.compile(doc, id: "interpolated")
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
@@ -777,11 +830,11 @@
       {live, player}.each do |registry|
         material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
-    def self.check_vertex_offset(gl, metal)
+    def self.check_vertex_offset(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -809,7 +862,7 @@
         shifted = SD::MaterialAssets.build(registry, schema, values)
         values["travel"] = JSON::Any.new(0.5)
         moved = SD::MaterialAssets.build(registry, schema, values)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           check_displaced_passes(renderer, moved)
           sample(renderer, centered).should eq([255, 0, 0])
           sample(renderer, shifted).should eq([0, 0, 255])
@@ -825,7 +878,7 @@
       SD::MaterialProgram.load(SD::MaterialProgram.dump(extended, live), player)
       displaced = SD::MaterialAssets.build(player, schema, {"travel" => JSON::Any.new(0.5)})
       check_displaced_passes(gl, displaced)
-      check_displaced_passes(metal, displaced)
+      check_displaced_passes(peer, displaced)
       doc.apply_json([JSON.parse(%({"op":"remove_node","id":"through"}))])
       doc.apply_json([JSON.parse(%({"op":"disconnect","to":["out","world_offset"]}))])
       flat = SD::MaterialGraphCompiler.compile(doc, id: "shift")
@@ -838,7 +891,7 @@
 
     # 0.9999 rounds to one in FP16. Compare two Floor nodes fed by
     # the same uniform in one draw. The green channel always uses Full.
-    def self.check_precision(gl, metal)
+    def self.check_precision(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true,"precision":"tier","quality_mode":"both","preview_quality":"low"},
@@ -869,12 +922,23 @@
         {player, tier == "low" ? mobile : desktop}.each do |registry|
           material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
           sample(gl, material).should eq([0, 0, 128])
-          sample(metal, material).should eq(tier == "low" ? [255, 0, 128] : [0, 0, 128])
+          pixel = sample(peer, material)
+          {% if flag?(:material_vulkan) %}
+            # Vulkan uses Full for both tiers, including on MoltenVK.
+            pixel.should eq([0, 0, 128])
+          {% elsif flag?(:win32) %}
+            # HLSL min16float also permits the driver to retain full precision.
+            allowed = [[0, 0, 128]]
+            allowed << [255, 0, 128] if tier == "low"
+            allowed.should contain(pixel)
+          {% else %}
+            pixel.should eq(tier == "low" ? [255, 0, 128] : [0, 0, 128])
+          {% end %}
         end
       end
     end
 
-    def self.check_domain_channels(gl, metal, domain)
+    def self.check_domain_channels(gl, peer, domain)
       doc = SD::MaterialGraphDocument.blank(domain)
       ops = JSON.parse(<<-JSON).as_a
         [{"op":"set_domain","double_sided":true},
@@ -906,7 +970,7 @@
         height = G::Texture.new(G::Image.new(1, 1, Bytes[0, 255, 255, 255], color_space: G::ColorSpace::Linear))
         registry.material_textures = ->(id : String) { height if id == "cliffs" }
         original = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           reference = sample(renderer, original, environment: light)
           reference.first.should be > 5
           build = ->(json : String) { SD::MaterialAssets.build(registry, schema, JSON.parse(json).as_h) }
@@ -950,7 +1014,7 @@
       renderer.readback(renderer.render(drawing, frame.target, samples: 1))
     end
 
-    def self.check_debug_channels(gl, metal)
+    def self.check_debug_channels(gl, peer)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true},
@@ -973,7 +1037,7 @@
         values = JSON.parse(%({"width":0.25,"tint":[0.5,0.5,0.5,1]})).as_h
         surface = SD::MaterialAssets.build(scratch, schema, values)
         masked = SD::MaterialAssets.build(scratch, schema, JSON.parse(%({"alpha":"cutout","coverage":0.1})).as_h)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           pixel = sample(renderer, surface)
           fail "#{renderer.class} #{view}: #{pixel}" unless pixel.zip(rgb).all? { |a, b| (a - b).abs <= 1 }
           sample(renderer, masked).should eq([0, 0, 255])
@@ -981,7 +1045,7 @@
       end
     end
 
-    def self.check_preview_shadows(gl, metal)
+    def self.check_preview_shadows(gl, peer)
       matrix = Garnet::Math::Mat4
       vec = Garnet::Math::Vec3
       doc = SD::MaterialGraphDocument.blank("surface")
@@ -1001,7 +1065,7 @@
       shadow = Garnet::Editor::MaterialPreviewShadows.apply(:split, draws, rig, vec.new, 1.415_f32)
       draws.size.should eq(1)
       frame = G::Frame3D.new(draws, camera, G::RenderTarget.new(64, 64), Garnet::Color::BLACK, environment: rig, eye: eye, shadow: shadow)
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         image = preview_pixels(renderer, frame)
         image.pixels[32 * image.row_stride + 16 * 4].should eq(0)
         image.pixels[32 * image.row_stride + 48 * 4].should be > 30
@@ -1034,7 +1098,7 @@
       darker.should be > 20
     end
 
-    def self.check_custom_lighting(gl, metal)
+    def self.check_custom_lighting(gl, peer)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true},
@@ -1066,7 +1130,7 @@
       away = G::Light3D.spot(pos, right, 5_f32, inner: 0.25, outer: 0.5, color: green)
       {live, player}.each do |registry|
         material = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           sample(renderer, material, environment: G::Environment3D.new(black)).should eq([0, 0, 0])
           shadow = lighting_shadow
           lit = G::Environment3D.new(black, [sun, G::Light3D.directional(right, green)])
@@ -1092,7 +1156,7 @@
       G::Shadow3D.new(camera, G::RenderTarget.new(64, 64), [blocker])
     end
 
-    def self.check_ramp(gl, metal)
+    def self.check_ramp(gl, peer)
       doc = SD::MaterialGraphDocument.blank("sprite")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -1101,10 +1165,10 @@
           {"op":"connect","from":["palette","alpha"],"to":["out","alpha"]}
         ]
         JSON
-      check_sprite_preview(gl, metal, doc, "palette", "palette")
+      check_sprite_preview(gl, peer, doc, "palette", "palette")
     end
 
-    def self.check_deep_preview(gl, metal)
+    def self.check_deep_preview(gl, peer)
       doc = SD::MaterialGraphDocument.blank("sprite")
       ops = [JSON.parse(%({"op":"add_node","type":"float","id":"seed","inputs":{"value":0.125}}))]
       source = ["seed", "value"]
@@ -1118,10 +1182,10 @@
       ops << JSON.parse({op: "connect", from: source, to: ["ramp", "factor"]}.to_json)
       ops << JSON.parse(%({"op":"connect","from":["ramp","out"],"to":["out","color"]}))
       doc.apply_json(ops)
-      check_sprite_preview(gl, metal, doc, "deep_preview", "ramp")
+      check_sprite_preview(gl, peer, doc, "deep_preview", "ramp")
     end
 
-    private def self.check_sprite_preview(gl, metal, doc, id, node)
+    private def self.check_sprite_preview(gl, peer, doc, id, node)
       result = SD::MaterialGraphCompiler.compile(doc, id: id)
       result.canvas_slang.should_not be_nil
       live = SD::Registry.new
@@ -1131,7 +1195,7 @@
       schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
       material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
       preview = SD::MaterialGraphPreview.render_node(doc, node, size: 1).bytes
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         sample(renderer, material).each_with_index do |value, i|
           linear = Garnet::Color.srgb_to_linear(preview[i] / 255.0)
           value.should be_close(linear * 255, 2)
@@ -1139,7 +1203,7 @@
       end
     end
 
-    def self.check_mesh_samplers(gl, metal)
+    def self.check_mesh_samplers(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json([JSON.parse(%({"op":"set_domain","double_sided":true}))])
       previous = ["t0", "r"]
@@ -1165,7 +1229,7 @@
       # Moving the same override across all five slots must produce the
       # same midtone. Missing bindings give white and double decoding darkens it.
       result.textures.size.should eq(5)
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         samples = result.textures.map do |tex|
           material = SD::MaterialAssets.build(player, schema, {tex.name => JSON::Any.new("gray")})
           sample(renderer, material).first
@@ -1175,7 +1239,7 @@
       end
     end
 
-    def self.check_quality(gl, metal)
+    def self.check_quality(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","quality_mode":"both","double_sided":true},
@@ -1198,11 +1262,11 @@
         material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
         expected = quality.in?("mobile", "low") ? [255, 0, 0] : [0, 255, 0]
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
-    def self.check_layers(gl, metal)
+    def self.check_layers(gl, peer)
       doc = SD::MaterialGraphDocument.blank
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true},
@@ -1225,17 +1289,17 @@
       {live, player}.each do |registry|
         {0.0 => [191, 0, 64], 0.5 => [0, 191, 64]}.each do |coverage, expected|
           material = SD::MaterialAssets.build(registry, schema, {"coverage" => JSON::Any.new(coverage)})
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
           end
         end
       end
       doc.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
-      check_instance_layers(doc, gl, metal)
-      check_full_stack(doc, gl, metal)
+      check_instance_layers(doc, gl, peer)
+      check_full_stack(doc, gl, peer)
     end
 
-    def self.check_instance_layers(doc, gl, metal)
+    def self.check_instance_layers(doc, gl, peer)
       result = SD::MaterialGraphCompiler.compile(doc, id: "layered_cliff")
       live = SD::Registry.new
       Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
@@ -1252,7 +1316,7 @@
       {live, player}.each do |registry|
         cases.each do |overrides, expected|
           material = SD::MaterialAssets.build(registry, schema, JSON.parse(overrides).as_h)
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
           end
         end
@@ -1261,7 +1325,7 @@
 
     # Pull the bottom layer all the way through a full stack, then send
     # the top layer back through it. Every intermediate overlay is opaque.
-    def self.check_full_stack(doc, gl, metal)
+    def self.check_full_stack(doc, gl, peer)
       6.times do |index|
         doc.apply_json(JSON.parse(<<-JSON).as_a)
           [{"op":"add_layer","id":"coat#{index}"},
@@ -1282,13 +1346,13 @@
       }
       cases.each do |overrides, expected|
         material = SD::MaterialAssets.build(player, schema, JSON.parse(overrides).as_h)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           sample(renderer, material).zip(expected) { |value, target| value.should be_close(target, 1) }
         end
       end
     end
 
-    def self.check_switch(gl, metal)
+    def self.check_switch(gl, peer)
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [
@@ -1311,7 +1375,7 @@
         thumbnail = SD::MaterialGraphPreview.render_node(doc, "wet", size: 1)
         Array(Int32).new(3) { |i| thumbnail.pixels[i].to_i }.should eq(expected)
         sample(gl, material).should eq(expected)
-        sample(metal, material).should eq(expected)
+        sample(peer, material).should eq(expected)
       end
     end
 
@@ -1328,7 +1392,7 @@
 
     # The left and right billboards sample different flipbook tiles and
     # have distinct ages and colors. Both masks must stay centered.
-    def self.check_vfx(gl, metal, effects)
+    def self.check_vfx(gl, peer, effects)
       emitter = Garnet::Particles::EmitterSpec.new("mist", material: "soft", tiles_x: 2)
       inst = Garnet::Particles::EffectSpec.new(emitters: [emitter]).instantiate
       list = inst.emitter_states.first[1]
@@ -1343,7 +1407,7 @@
       draws.size.should eq(1)
       projection = Garnet::Math::Mat4.orthographic(2_f32, 1_f32, 0.1_f32, 10_f32)
       frame = G::Frame3D.new(draws, projection, G::RenderTarget.new(32, 16), Garnet::Color::BLACK)
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         image = renderer.readback(renderer.render(frame))
         offset = image.row_stride * 8
         image.pixels[offset + 8 * 4].to_i.should be_close(174, 2)
@@ -1351,7 +1415,7 @@
       end
     end
 
-    def self.check_particles(gl, metal)
+    def self.check_particles(gl, peer)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("soft_particle")}
       preset = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
@@ -1365,12 +1429,12 @@
       {live, player}.each do |registry|
         effects = Garnet::Scene::MaterialLibrary3D.new
         effects["soft"] = SD::MaterialAssets.build(registry, schema, values)
-        check_vfx(gl, metal, effects)
+        check_vfx(gl, peer, effects)
         material = effects.apply(Garnet::Scene::Components::MaterialRef3D.new("soft"), 0, G::Materials3D.fire_particle(age: 0.5))
         material.reads_scene_depth?.should be_true
         material.double_sided?.should be_true
         material.depth_write?.should be_false
-        {gl, metal}.each { |renderer| screen_pixels(renderer, material, "particle") }
+        {gl, peer}.each { |renderer| screen_pixels(renderer, material, "particle") }
       end
       doc = SD::MaterialGraphDocument.blank("unlit")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1390,14 +1454,14 @@
         {0.5_f32 => 128, 0_f32 => 255}.each do |age, expected|
           native = G::Materials3D.fire_particle(age: age, intensity: 0, seed: 0)
           particle = library.apply(ref, 0, native)
-          {gl, metal}.each do |renderer|
+          {gl, peer}.each do |renderer|
             sample(renderer, particle).should eq([expected] * 3)
           end
         end
       end
     end
 
-    def self.check_terrain_preset(gl, metal)
+    def self.check_terrain_preset(gl, peer)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("terrain_blend")}
       doc = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
@@ -1412,12 +1476,12 @@
       # The preview uses the four-corner blend, even without a terrain.
       values = JSON.parse(%({"double_sided":true,"layer_sand":[1,0,0],"layer_grass":[1,0,0],"layer_earth":[1,0,0],"layer_rock":[1,0,0]})).as_h
       material = SD::MaterialAssets.build(player, schema, values)
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         sample(renderer, material).should eq([255, 0, 0])
       end
     end
 
-    def self.check_terrain(gl, metal)
+    def self.check_terrain(gl, peer)
       doc = SD::MaterialGraphDocument.blank("terrain_layer")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
         [{"op":"set_domain","double_sided":true},
@@ -1447,7 +1511,7 @@
       {live, player}.each do |registry|
         library["ground"] = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
         material = library.apply(ref, 0, G::Material3D.new, tile)
-        {gl, metal}.each do |renderer|
+        {gl, peer}.each do |renderer|
           rgb = sample(renderer, material)
           rgb.zip([63, 191, 64]).each do |pixel, expected|
             pixel.should be_close(expected, 2), "#{renderer.class} terrain weights got #{rgb}"
@@ -1456,12 +1520,12 @@
       end
     end
 
-    def self.check_projector(gl, metal)
+    def self.check_projector(gl, peer)
       registry, schema = baked_registry("decal")
       registry.data_schema(schema).fields.map(&.key).should_not contain("mgDecalProjector")
       shared = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
       # 25% graph opacity at 50% projector strength.
-      projected_pixels(gl, metal, shared, [32, 0, 223])
+      projected_pixels(gl, peer, shared, [32, 0, 223])
 
       doc = SD::MaterialGraphDocument.blank("decal")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1478,11 +1542,11 @@
       {live, player}.each do |registry|
         material = SD::MaterialAssets.build(registry, schema, {"strength" => JSON::Any.new(1.0)})
         # Pixel (12, 16) on the 16-pixel projector is at UV (4.5, 8.5) / 16.
-        projected_pixels(gl, metal, material, [36, 68, 128])
+        projected_pixels(gl, peer, material, [36, 68, 128])
       end
     end
 
-    private def self.projected_pixels(gl, metal, shared, inside)
+    private def self.projected_pixels(gl, peer, shared, inside)
       library = Garnet::Scene::MaterialLibrary3D.new
       library["ink"] = shared
       ref = Garnet::Scene::Components::MaterialRef3D.new("ink")
@@ -1496,7 +1560,7 @@
       draws = [G::Draw3D.new(G::Mesh3D::PLANE, receiver, material: blue),
                G::Draw3D.new(G::Mesh3D::PLANE, behind, material: blue),
                G::Draw3D.new(G::Mesh3D::UNIT_BOX, box, material: material)]
-      {gl, metal}.each do |renderer|
+      {gl, peer}.each do |renderer|
         frame = G::Frame3D.new(draws, matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32),
           G::RenderTarget.new(32, 32), environment: G::Environment3D.new(Garnet::Color::WHITE))
         image = renderer.readback(renderer.render(frame))
@@ -1510,7 +1574,7 @@
       end
     end
 
-    def self.check(gl, metal, domain)
+    def self.check(gl, peer, domain)
       registry, schema = baked_registry(domain)
       expected = {
         "cutout"   => [0, 0, 255],
@@ -1524,8 +1588,8 @@
         values["tint"] = JSON.parse("[1,1,1,0.25]") if domain == "terrain_layer"
         material = SD::MaterialAssets.build(registry, schema, values)
         rgb = sample(gl, material)
-        actual = sample(metal, material)
-        {"OpenGL" => rgb, "Metal" => actual}.each do |backend, pixel|
+        actual = sample(peer, material)
+        {gl.class.name => rgb, peer.class.name => actual}.each do |backend, pixel|
           unless pixel.zip(target).all? { |pair| (pair[0] - pair[1]).abs <= 1 }
             fail "#{backend} #{domain} #{mode} expected #{target}, got #{pixel}"
           end
@@ -1535,47 +1599,48 @@
   end
 
   describe "Baked material render state" do
-    it "checks mesh, sprite and post-chain output on OpenGL and Metal" do
+    it "checks mesh, sprite and post-chain output on OpenGL and #{PeerRenderer.name}" do
       Garnet::Platform::GLFWHost.open(32, 32, "Material parity", visible: false) do |_host|
         gl = Garnet::OpenGL::Renderer.new
         begin
-          metal = Garnet::Metal::Renderer.new
+          peer = PeerRenderer.new
           begin
-            MaterialPixelSpec.check_particles(gl, metal)
-            MaterialPixelSpec.check_terrain_preset(gl, metal)
-            MaterialPixelSpec.check_terrain(gl, metal)
-            MaterialPixelSpec.check_projector(gl, metal)
-            %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, metal, mode) }
-            %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
-            %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
-            MaterialPixelSpec.check_sky(gl, metal)
-            MaterialPixelSpec.check_fog(gl, metal)
-            MaterialPixelSpec.check_fog_mask(gl, metal)
-            MaterialPixelSpec.check_sprite_normal(gl, metal)
-            MaterialPixelSpec.check_aux(gl, metal)
-            MaterialPixelSpec.check_layers(gl, metal)
-            MaterialPixelSpec.check_quality(gl, metal)
-            MaterialPixelSpec.check_mesh_samplers(gl, metal)
-            MaterialPixelSpec.check_switch(gl, metal)
-            MaterialPixelSpec.check_output(gl, metal)
-            MaterialPixelSpec.check_spaces(gl, metal)
-            MaterialPixelSpec.check_occlusion(gl, metal)
-            MaterialPixelSpec.check_interpolator(gl, metal)
-            MaterialPixelSpec.check_vertex_offset(gl, metal)
-            MaterialPixelSpec.check_animated_velocity(gl, metal)
-            MaterialPixelSpec.check_precision(gl, metal)
-            MaterialPixelSpec.check_custom_lighting(gl, metal)
-            MaterialPixelSpec.check_debug_channels(gl, metal)
-            MaterialPixelSpec.check_preview_shadows(gl, metal)
-            MaterialPixelSpec.check_ramp(gl, metal)
-            MaterialPixelSpec.check_deep_preview(gl, metal)
-            MaterialPixelSpec.check_noise(gl, metal)
-            MaterialPixelSpec.check_function_inputs(gl, metal)
-            MaterialPixelSpec.check_extracted_binding(gl, metal)
-            MaterialPixelSpec.check_wide_call(gl, metal)
-            %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, metal, domain) }
+            MaterialPixelSpec.check_atlas(gl, peer)
+            MaterialPixelSpec.check_particles(gl, peer)
+            MaterialPixelSpec.check_terrain_preset(gl, peer)
+            MaterialPixelSpec.check_terrain(gl, peer)
+            MaterialPixelSpec.check_projector(gl, peer)
+            %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, peer, mode) }
+            %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, peer, domain) }
+            %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, peer, domain) }
+            MaterialPixelSpec.check_sky(gl, peer)
+            MaterialPixelSpec.check_fog(gl, peer)
+            MaterialPixelSpec.check_fog_mask(gl, peer)
+            MaterialPixelSpec.check_sprite_normal(gl, peer)
+            MaterialPixelSpec.check_aux(gl, peer)
+            MaterialPixelSpec.check_layers(gl, peer)
+            MaterialPixelSpec.check_quality(gl, peer)
+            MaterialPixelSpec.check_mesh_samplers(gl, peer)
+            MaterialPixelSpec.check_switch(gl, peer)
+            MaterialPixelSpec.check_output(gl, peer)
+            MaterialPixelSpec.check_spaces(gl, peer)
+            MaterialPixelSpec.check_occlusion(gl, peer)
+            MaterialPixelSpec.check_interpolator(gl, peer)
+            MaterialPixelSpec.check_vertex_offset(gl, peer)
+            MaterialPixelSpec.check_animated_velocity(gl, peer)
+            MaterialPixelSpec.check_precision(gl, peer)
+            MaterialPixelSpec.check_custom_lighting(gl, peer)
+            MaterialPixelSpec.check_debug_channels(gl, peer)
+            MaterialPixelSpec.check_preview_shadows(gl, peer)
+            MaterialPixelSpec.check_ramp(gl, peer)
+            MaterialPixelSpec.check_deep_preview(gl, peer)
+            MaterialPixelSpec.check_noise(gl, peer)
+            MaterialPixelSpec.check_function_inputs(gl, peer)
+            MaterialPixelSpec.check_extracted_binding(gl, peer)
+            MaterialPixelSpec.check_wide_call(gl, peer)
+            %w[unlit surface sprite decal post terrain_layer].each { |domain| MaterialPixelSpec.check(gl, peer, domain) }
           ensure
-            metal.close
+            peer.close
           end
         ensure
           gl.close
