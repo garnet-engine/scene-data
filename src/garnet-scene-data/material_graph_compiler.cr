@@ -449,6 +449,8 @@ module Garnet::SceneData
       @uniforms = [] of ReflectedUniform
       @textures = [] of ReflectedTexture
       @inactive_textures = [] of ReflectedTexture
+      @layer_maps = {} of String => Tuple(String, Bool)
+      @layer_bindings = {} of String => String
       @texture_nodes = {} of String => String
       @param_by_port = {} of Tuple(String, String) => String
       @tex_by_node = {} of String => String
@@ -527,6 +529,8 @@ module Garnet::SceneData
         # The baseline estimate includes one iteration. A chain shared
         # between the first light and the loop actually runs in both places.
         fragment_alu, tex_samples = compute_costs(fragments + (@loop_nodes & @late_nodes).to_a)
+        tex_samples += @layer_maps.size
+        fragment_alu += @layer_maps.size * 6
         count = @instance_stack.size
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
@@ -963,7 +967,7 @@ module Garnet::SceneData
             node_id: output.id, code: "instance_layer_limit")
           return
         end
-        if conflict = @doc.parameters.find { |param| MaterialLayers.control?(param.binding) }
+        if conflict = @doc.parameters.find { |param| MaterialLayers.control?(param.binding) || param.binding.starts_with?(MaterialLayers::INTERNAL) }
           @diagnostics << CompileDiagnostic.new("error", "Parameter #{conflict.binding} uses a reserved layer prefix",
             node_id: conflict.node, code: "instance_layer_binding")
           return
@@ -975,6 +979,26 @@ module Garnet::SceneData
           @uniforms << ReflectedUniform.new(MaterialLayers.enabled_key(order), "float", "Float", offset + 4, 4, JSON::Any.new(true), "#{label} visible", "Surface layers", toggle: true)
           offset += 8
         end
+        offset = align16(offset)
+        @instance_stack.each do |layer|
+          if slot = MaterialLayers::Slot.for(layer)
+            offset = collect_layer_asset(layer, slot, offset)
+          end
+        end
+      end
+
+      private def collect_layer_asset(layer, slot, offset)
+        %w[tint surface glow uv].each do |part|
+          name = slot.field(part)
+          @uniforms << ReflectedUniform.new(name, "float4", "Vec4", offset, 16, JSON.parse("[0,0,0,0]"), name, "Layer inputs")
+          offset += 16
+        end
+        MaterialLayers::MAPS.first(slot.count).each do |part|
+          name = slot.field(part)
+          @textures << ReflectedTexture.new(name, -1, label: "#{layer.title || layer.id} · #{part}", group: "Layer inputs")
+          @layer_maps[name] = {layer.id, part.in?("normal_map", "orm_map", "occlusion_map")}
+        end
+        offset
       end
 
       private def collect_inline_textures(order : Array(String)) : Nil
@@ -1442,18 +1466,35 @@ module Garnet::SceneData
         ([(5 - reserved.size).to_s] + reserved).join(" plus ")
       end
 
+      private def sampler_linear?(texture, node, active, reserved)
+        if map = @layer_maps[texture.name]?
+          return map[1]
+        end
+        reserved.has_key?(node) || linear_sampler?(node, active)
+      end
+
+      private def bind_sampler(name, node, slot)
+        sampler = MaterialAssets::SAMPLERS[slot][0]
+        if @layer_maps.has_key?(name)
+          @layer_bindings[name] = sampler
+        else
+          @tex_by_node[node] = sampler
+        end
+      end
+
       private def assign_samplers(active : Set(String)) : Nil
         color = @reads_scene_color ? [0] : [0, 6]
         linear = @terrain ? [4, 3] : [4, 3, 5]
         @texture_nodes = @tex_by_node.invert
+        @layer_maps.each { |name, map| @texture_nodes[name] = map[0] }
         reserved = reserve_vertex_slots(linear, color)
         @textures.map! do |tex|
           node = @texture_nodes[tex.name]
-          data = reserved.has_key?(node) || linear_sampler?(node, active)
+          data = sampler_linear?(tex, node, active, reserved)
           # Borrow from the far end to leave the other role's preferred slots free.
           slot = reserved[node]? || (data ? (linear.shift? || color.pop?) : (color.shift? || linear.pop?))
           if slot
-            @tex_by_node[node] = MaterialAssets::SAMPLERS[slot][0]
+            bind_sampler(tex.name, node, slot)
             override = data if data != slot.in?(3, 4, 5)
             tex.copy_with(binding: slot, linear_override: override)
           else
@@ -2193,6 +2234,44 @@ module Garnet::SceneData
         end
       end
 
+      # Evaluate the graph first so removing the reference restores any
+      # connected B inputs. Masks, height and sorting stay on the graph.
+      private def emit_layer_asset(lines, overlay, slot)
+        lines << "if (parameters.#{slot.field("glow")}.w > 0.5) {"
+        lines << "    float4 layerColor = parameters.#{slot.field("tint")};"
+        lines << "    float4 layerSurface = parameters.#{slot.field("surface")};"
+        lines << "    float4 layerGlow = parameters.#{slot.field("glow")};"
+        lines << "    float4 layerUV = parameters.#{slot.field("uv")};"
+        lines << "    #{overlay}.normal = worldN;"
+        lines << "    #{overlay}.ao = 1.0;"
+        MaterialLayers::MAPS.first(slot.count).each_with_index do |part, i|
+          sampler = @layer_bindings[slot.field(part)]
+          uv = i == 0 ? "layerGlow.w - 2.0" : "layerUV[#{i - 1}]"
+          lines << "    if (#{uv} >= 0.0) {"
+          lines << "        float2 uv = uvSet(input, #{uv});"
+          lines << "        float4 texel = #{sampler}.Sample(uv);"
+          lines << "        " + layer_map_code(part, overlay)
+          lines << "    }"
+        end
+        lines << "    #{overlay}.base_color = layerColor.rgb;"
+        lines << "    #{overlay}.alpha = layerColor.a;"
+        lines << "    #{overlay}.metallic = layerSurface.x;"
+        lines << "    #{overlay}.roughness = layerSurface.y;"
+        lines << "    #{overlay}.emission = layerGlow.rgb;"
+        lines << "}"
+      end
+
+      private def layer_map_code(part, overlay)
+        case part
+        when "texture"       then "layerColor *= texel;"
+        when "normal_map"    then "#{overlay}.normal = dot(input.worldTangent.xyz, input.worldTangent.xyz) > 1e-8 ? mappedNormalTangent(worldN, input.worldTangent, texel.xyz, layerSurface.z) : mappedNormal(worldN, ddx(worldPos), ddy(worldPos), ddx(uv), ddy(uv), texel.xyz, layerSurface.z);"
+        when "orm_map"       then "layerSurface.xy *= texel.bg;"
+        when "occlusion_map" then "#{overlay}.ao = lerp(1.0, texel.r, layerSurface.w);"
+        when "emissive_map"  then "layerGlow.rgb *= texel.rgb;"
+        else                      raise ArgumentError.new("Unknown material map #{part}")
+        end
+      end
+
       private def emit_instance_stack(lines, v)
         @instance_stack.each_with_index do |layer, index|
           overlay = "mgOverlay#{index}"
@@ -2203,6 +2282,9 @@ module Garnet::SceneData
           lines << "#{overlay}.strength = #{inp_expr(layer, "height_strength", "Float")};"
           MaterialGraphNodes::LAYER_CHANNELS.each do |key, type|
             lines << "#{overlay}.#{key} = #{inp_expr(layer, "#{key}_b", type)};"
+          end
+          if slot = MaterialLayers::Slot.for(layer)
+            emit_layer_asset(lines, overlay, slot)
           end
           # Stable insertion sort. Equal inherited ranks retain graph order.
           index.downto(1) do |i|

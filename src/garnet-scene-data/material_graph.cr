@@ -117,10 +117,20 @@ module Garnet::SceneData
                    @title : String? = nil, inputs : Hash(String, JSON::Any) = {} of String => JSON::Any)
       @inputs = inputs.dup
       check_precision(@inputs["precision"]?)
+      check_layer_source(@inputs["layer_source"]?)
       MaterialColorRamp.new(@inputs) if @type == "color_ramp"
     end
 
+    private def check_layer_source(value)
+      return unless @type == "layer_blend" && value
+      return if value.raw.nil?
+      unless MaterialLayers::SOURCES.has_key?(value.as_s? || "")
+        raise Error.new("Unknown layer source", code: "invalid_value", path: "layer_source")
+      end
+    end
+
     def set_input(port : String, value : JSON::Any?) : Nil
+      check_layer_source(value) if port == "layer_source"
       check_precision(value) if port == "precision"
       target = @type == "color_ramp" ? @inputs.dup : @inputs
       if value.nil? || value.raw.nil?

@@ -199,6 +199,18 @@ describe Garnet::SceneData::DataDocument do
     document.values("sword")["icon"].should eq(JSON::Any.new("icons/sword"))
   end
 
+  it "distinguishes a null asset override from an omitted set value and unset" do
+    document = Garnet::SceneData::DataDocument.new(DataSpec.registry, DataSpec::TABLE)
+    operation = Garnet::SceneData::DataOperation.set("sword", "icon", JSON::Any.new(nil))
+    document.apply_json([JSON.parse(operation.to_json)])
+    document.values("sword")["icon"].raw.should be_nil
+    expect_raises(Garnet::SceneData::Error, /set needs a value/) do
+      document.apply_json([JSON.parse(%({"op":"set","row":"sword","key":"icon"}))])
+    end
+    document.apply(Garnet::SceneData::DataOperation.unset("sword", "icon"))
+    document.values("sword").has_key?("icon").should be_false
+  end
+
   it "edits a record document and parses operations from JSON" do
     document = Garnet::SceneData::DataDocument.blank(DataSpec.registry, "spec.settings", table: false)
     document.table?.should be_false

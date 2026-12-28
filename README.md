@@ -511,12 +511,41 @@ Leave it off for fixed stacks. Turning it off or disconnecting a layer
 keeps its overrides in the material file, inactive until that layer ID
 returns. Give a replacement layer a new ID to start with fresh defaults.
 
+To let artists swap a layer, enable **Instance editing**, select its name
+and choose an **Instance source**. Each choice reserves space in the shader
+even when the instance still uses the graph.
+
+| Source | Standard material inputs | Texture slots |
+| --- | --- | ---: |
+| Graph | Keep the graph's B inputs fixed | 0 |
+| Values | Tint with alpha, metallic, roughness and emission | 0 |
+| Color | Values plus the base color map | 1 |
+| PBR | Color plus normal and metallic-roughness maps | 3 |
+| Full | PBR plus separate occlusion and emissive maps | 5 |
+
+Save and rebuild the graph. In the instance, choose or drop a standard
+material under the layer. The picker filters out materials whose maps
+would exceed the selected layout, including maps inherited from a parent.
+All layers and the rest of the graph share the mesh sampler budget.
+The material supplies surface values. The graph still controls the mask,
+height blend and render state. The GPU uses each map's UV set. The
+software swatch samples all maps on the same UV plane.
+
+The instance stores a reference, so editing the source changes every
+layer that uses it. **Use graph** overrides a parent's material with the
+original B inputs. **Reset** removes that override and follows the parent
+again. A layer can use a standard material or a child of one. Arbitrary
+graph and shader programs cannot be used as layer sources.
+
 For automation, use `set_domain` with `instance_layers` set to true on the
 graph. With a material open, `get_mode_context` lists `instance_layers`
 top first, including the keys and origins of each value. Use those keys
 in `apply_document_operations` on the material. Higher numbers appear
 above lower numbers. Equal ranks follow graph order. The prefixes
-`mgLayerOrder_` and `mgLayerEnabled_` are reserved for these controls.
+`mgLayerOrder_`, `mgLayerEnabled_`, `mgLayerAsset_` and `mgLayerData_` are reserved.
+Use `set_input` on the layer's `layer_source` port with `graph`, `values`,
+`color`, `pbr` or `full`. For a replaceable layer, set its reported `asset_key`
+to a material ID or to JSON null for **Use graph**. Unset it to inherit.
 
 The graph operations are `add_layer` with a unique `id` and optional `title`,
 `move_layer` with `id` and `direction` (`up` or `down`), and `remove_layer` with

@@ -1296,7 +1296,42 @@
       end
       doc.apply_json([JSON.parse(%({"op":"set_domain","instance_layers":true}))])
       check_instance_layers(doc, gl, peer)
+      check_layer_sources(doc, gl, peer)
       check_full_stack(doc, gl, peer)
+    end
+
+    def self.check_layer_sources(original, gl, peer)
+      doc = SD::MaterialGraphDocument.new(original.to_json)
+      doc.apply_json([JSON.parse(%({"op":"set_input","node":"moss","port":"layer_source","value":"full"}))])
+      result = SD::MaterialGraphCompiler.compile(doc, id: "swappable")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      standard = SD::MaterialAssets::STANDARD
+      sources = {
+        "gold" => {version: 1, schema: standard, value: {tint: [1,1,0,1]}}.to_json,
+        "paint" => {version: 1, schema: standard, value: {base: "gold", texture: "red"}}.to_json,
+        "rock" => {version: 1, schema: schema, value: {mgLayerAsset_moss: "gold"}}.to_json,
+        "brick" => {version: 1, schema: schema, value: {base: "rock", mgLayerAsset_moss: "paint"}}.to_json,
+        "top" => {version: 1, schema: schema, value: {base: "rock", mgLayerOrder_moss: 2}}.to_json,
+        "off" => {version: 1, schema: schema, value: {base: "rock", mgLayerAsset_moss: nil}}.to_json,
+      }
+      red = G::Texture.new(G::Image.new(1, 1, Bytes[255,0,0,255], color_space: :linear))
+      {live, player}.each do |registry|
+        SD::MaterialAssets.register(registry)
+        registry.asset("red", "texture")
+        registry.material_textures = ->(id : String) { red if id == "red" }
+        resolver = SD::MaterialAssets::Resolver.new(registry, sources)
+        {"rock" => [191,191,64], "brick" => [191,0,64], "top" => [255,255,0], "off" => [0,191,64]}.each do |id, expected|
+          material = resolver.material(id)
+          {gl, peer}.each do |renderer|
+            actual = sample(renderer, material)
+            actual.zip(expected) { |value, target| value.should be_close(target, 1), "#{renderer.class} #{id} got #{actual} vs #{expected}" }
+          end
+        end
+      end
     end
 
     def self.check_instance_layers(doc, gl, peer)
