@@ -559,6 +559,10 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     age = SD::MaterialGraphPreview.render_node(graph, "p", port: "age", size: 1, time: 1.25)
     life = SD::MaterialGraphPreview.render_node(graph, "p", port: "remaining", size: 1, time: 0.75)
     age.bytes.should eq(life.bytes)
+    local = SD::MaterialGraphPreview.render_node(graph, "p", port: "uv", size: 2)
+    local.bytes[0].should_not eq(local.bytes[4])
+    result.slang.should contain("input.texcoord1")
+    result.slang.should contain("input.texcoord2")
     age.bytes[0].should eq((Garnet::Color.linear_to_srgb(0.25_f32) * 255).round.to_u8)
     SD::MaterialGraphCompiler.compile_output(graph, "p", "seed").ok?.should be_true
   end

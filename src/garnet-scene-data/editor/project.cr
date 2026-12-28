@@ -290,6 +290,9 @@ module Garnet::Editor
       database.entries("scene").each do |entry|
         check.scene(entry.path, File.read(local_asset_path(entry.path)))
       end
+      database.entries("vfx").each do |entry|
+        check.vfx(entry.path, File.read(local_asset_path(entry.path)))
+      end
       MaterialPreflight.new(registry).validate_package(File.expand_path(manifest, root), programs) if manifest
     end
 

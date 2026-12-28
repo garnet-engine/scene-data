@@ -1129,6 +1129,7 @@ module Garnet::Editor
       case node.type
       when "particle_info"
         panel << make_label("Age runs from 0 to 1 over a lifetime.", muted: true, size: 11_f32)
+        panel << make_label("Local UV ignores flipbook tiles.", muted: true, size: 11_f32)
         panel << make_label("Preview loops once per second.", muted: true, size: 11_f32)
       when "terrain_splat"
         panel << make_label("Connect Weights to Terrain Blend.", muted: true, size: 11_f32)

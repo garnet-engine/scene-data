@@ -81,6 +81,25 @@ module Garnet::Editor
       issue(path, "invalid_scene", error.message || "Invalid JSON")
     end
 
+    # Keep the optional particles shard out of the editor dependency tree.
+    def vfx(path : String, source : String) : Nil
+      data = JSON.parse(source).as_h
+      return unless emitters = data["emitters"]?
+      emitters.as_a.each_with_index do |raw, index|
+        emitter = raw.as_h
+        owner = emitter["name"]?.try(&.as_s?) || "emitter #{index}"
+        {"material", "sprite_material"}.each do |key|
+          next unless value = emitter[key]?
+          unless value.as_s?.try(&.presence)
+            issue(path, "invalid_vfx", "#{owner} needs a nonblank material ID for #{key}")
+          end
+          assignment(path, owner, value, key == "material")
+        end
+      end
+    rescue error : JSON::ParseException | TypeCastError
+      issue(path, "invalid_vfx", error.message || "Invalid VFX document")
+    end
+
     private def assignment(path, owner, value, mesh) : Nil
       ref = value.try(&.as_s?).try(&.presence) || return
       schema = @schemas[ref]? || issue(path, "missing_material", "#{owner} references missing material #{ref}")
@@ -94,8 +113,8 @@ module Garnet::Editor
     def validate_package(file : String, saved : D::Registry) : Nil
       root = File.dirname(file)
       manifest = Content::Manifest.from_json(File.read(file))
-      entries = manifest.assets.select { |asset| asset.kind.in?("scene", D::MaterialAssets::KIND, D::MaterialProgram::KIND) }
-      issue(file, "empty_package", "Expected a scene, material or material_program entry") if entries.empty?
+      entries = manifest.assets.select { |asset| asset.kind.in?("scene", "vfx", D::MaterialAssets::KIND, D::MaterialProgram::KIND) }
+      issue(file, "empty_package", "Expected a scene, vfx, material or material_program entry") if entries.empty?
       sources = manifest.resolve(root, entries.map(&.id))
       manifest.ids("texture").each { |id| @registry.asset(id, "texture") }
       entries.each do |asset|
@@ -113,7 +132,10 @@ module Garnet::Editor
       end
       manifest.resolve(root, validate_instances)
       entries.each do |asset|
-        scene(asset.path, sources[asset.id].open(&.gets_to_end)) if asset.kind == "scene"
+        case asset.kind
+        when "scene" then scene(asset.path, sources[asset.id].open(&.gets_to_end))
+        when "vfx"   then vfx(asset.path, sources[asset.id].open(&.gets_to_end))
+        end
       end
     rescue error : IO::Error | Content::Error | ArgumentError | JSON::Error | TypeCastError | KeyError
       issue(file, "missing_dependency", error.message || "Cannot resolve package assets")

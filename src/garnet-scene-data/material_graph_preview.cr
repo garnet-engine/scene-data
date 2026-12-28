@@ -153,7 +153,7 @@ module Garnet::SceneData
       protected def bind(id, port) : Proc(Float64, Float64, Nil)?
         node = @nodes[id]? || return
         scalar = scalar_math(node)
-        uniform = (scalar || uniform_operation?(node)) && uniform_inputs?(id, port)
+        uniform = (scalar || uniform_operation?(node, port)) && uniform_inputs?(id, port)
         slot = @samples[{id, port}] = Slot.new(vec(0.0), uniform)
         if uniform
           # Preview time is fixed for this image.
@@ -167,8 +167,9 @@ module Garnet::SceneData
         end
       end
 
-      private def uniform_operation?(node)
-        node.type.in?("float", "vec2", "vec3", "vec4", "bool", "color", "time", "particle_info",
+      private def uniform_operation?(node, port)
+        return port != "uv" if node.type == "particle_info"
+        node.type.in?("float", "vec2", "vec3", "vec4", "bool", "color", "time",
           "function_input", "function_output", "function_call", "static_switch", "quality_branch", "vertex_interpolator")
       end
 
@@ -550,6 +551,7 @@ module Garnet::SceneData
       end
 
       private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
+        return Sample[u, v, 0.0, 1.0] if node.type == "particle_info" && port == "uv"
         return terrain_preview(port, u, v) if node.type == "terrain_splat"
         eval_uv_node(node, port, u, v) || eval_scene_node(node, port, u, v) || eval_lighting(node, port)
       end

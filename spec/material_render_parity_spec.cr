@@ -5,6 +5,7 @@
   require "garnet-renderer-metal"
   require "garnet-renderer-gl"
   require "garnet-platform-glfw"
+  require "garnet-particles"
   require "../src/garnet-scene-data/standard_3d"
   require "../src/garnet-scene-data/editor/material_view"
 
@@ -72,6 +73,9 @@
           else
             draw = SD::MaterialAssets.canvas_draw(player, schema, values, G::Testing.quad, region)
             image = renderer.readback(renderer.render([draw], target))
+            {live, player}.each do |registry|
+              check_vfx_sprite(renderer, registry, schema, values, texture, expected)
+            end
           end
           pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
           target = [expected, 0, 0, expected]
@@ -80,6 +84,21 @@
           end
         end
       end
+    end
+
+    private def self.check_vfx_sprite(renderer, registry, schema, values, texture, expected)
+      library = Garnet::Scene::MaterialLibrary2D.new
+      library["glow"] = Garnet::Scene::Material2D.new(SD::MaterialAssets.canvas_pass(registry, schema, values))
+      emitter = Garnet::Particles::EmitterSpec.new("mist", sprite_material: "glow", texture: "atlas")
+      inst = Garnet::Particles::EffectSpec.new(emitters: [emitter]).instantiate
+      zero = Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32)
+      inst.emitter_states.first[1] << Garnet::Particles::Particle.new(zero, zero, 1_f32, size: 1_f32)
+      drawing = inst.to_drawing(origin_x: 4_f32, origin_y: 4_f32, pixels_per_unit: 8_f32,
+        textures: {"atlas" => texture}, materials: library)
+      image = renderer.readback(renderer.render(drawing, G::RenderTarget.new(8, 8), samples: 1))
+      offset = 4 * image.row_stride + 16
+      image.pixels[offset].to_i.should be_close(expected, 1)
+      image.pixels[offset + 3].to_i.should be_close(expected, 1)
     end
 
     def self.check_camera(gl, metal, registry, schema)
@@ -1075,6 +1094,31 @@
       Array(Int32).new(3) { |i| image.pixels[offset + i].to_i }
     end
 
+    # The left and right billboards sample different flipbook tiles and
+    # have distinct ages and colors. Both masks must stay centered.
+    def self.check_vfx(gl, metal, effects)
+      emitter = Garnet::Particles::EmitterSpec.new("mist", material: "soft", tiles_x: 2)
+      inst = Garnet::Particles::EffectSpec.new(emitters: [emitter]).instantiate
+      list = inst.emitter_states.first[1]
+      {Garnet::Color.new(1, 0, 0, 1), Garnet::Color.new(0, 1, 0, 0.5)}.each_with_index do |color, index|
+        position = Garnet::Math::Vec3.new(index - 0.5_f32, 0_f32, -2_f32)
+        part = Garnet::Particles::Particle.new(position, Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32), 1_f32, size: 1_f32, color: color)
+        part.age = 0.25_f32 + index * 0.5_f32
+        part.frame_index = index
+        list << part
+      end
+      draws = inst.to_draws_3d(materials: effects)
+      draws.size.should eq(1)
+      projection = Garnet::Math::Mat4.orthographic(2_f32, 1_f32, 0.1_f32, 10_f32)
+      frame = G::Frame3D.new(draws, projection, G::RenderTarget.new(32, 16), Garnet::Color::BLACK)
+      {gl, metal}.each do |renderer|
+        image = renderer.readback(renderer.render(frame))
+        offset = image.row_stride * 8
+        image.pixels[offset + 8 * 4].to_i.should be_close(174, 2)
+        image.pixels[offset + 24 * 4 + 1].to_i.should be_close(29, 2)
+      end
+    end
+
     def self.check_particles(gl, metal)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("soft_particle")}
@@ -1089,6 +1133,7 @@
       {live, player}.each do |registry|
         effects = Garnet::Scene::MaterialLibrary3D.new
         effects["soft"] = SD::MaterialAssets.build(registry, schema, values)
+        check_vfx(gl, metal, effects)
         material = effects.apply(Garnet::Scene::Components::MaterialRef3D.new("soft"), 0, G::Materials3D.fire_particle(age: 0.5))
         material.reads_scene_depth?.should be_true
         material.double_sided?.should be_true
