@@ -2618,9 +2618,11 @@ describe "material viewport capture" do
         save = editor.take_ui_capture || fail "Missing export"
         save.finish(Garnet::Graphics::Image.new(save.width, save.height, Bytes.new(save.width * save.height * 4, 255_u8)))
         tick.call
-        paths = Dir.glob(File.join(root, ".garnet/material-previews/*.png"))
-        paths.size.should eq(1)
-        File.read(paths.first).to_slice[0, 4].should eq(Bytes[137, 80, 78, 71])
+        # A glob would interpret Windows separators and brackets in the project path.
+        folder = File.join(root, ".garnet", "material-previews")
+        files = Dir.children(folder).select(&.ends_with?(".png"))
+        files.size.should eq(1)
+        File.read(File.join(folder, files.first)).to_slice[0, 8].should eq(Bytes[137, 80, 78, 71, 13, 10, 26, 10])
         # Let the channel reset to Lit, but keep the idle compiler paused.
         mode.clock = -> { Time::Span.zero }
         mode.open_asset("shader.glow")
