@@ -52,7 +52,7 @@ module Garnet::SceneData
     LIGHTING_RIGS = {:studio, :outdoor_sun, :dusk, :unlit}
 
     # Built-in preview debug views.
-    DEBUG_VIEWS = {:lit, :albedo, :normals, :roughness, :metallic, :uvs, :complexity}
+    DEBUG_VIEWS = {:lit, :albedo, :normals, :roughness, :metallic, :uvs, :occlusion, :emission, :complexity}
 
     # Wraps an image decoder so data maps (normal, ORM, occlusion) are always
     # read in linear color space, matching `PhysicalMaterial3D` requirements.
@@ -520,7 +520,7 @@ module Garnet::SceneData
     # `:plane` / `:quad`, `:cylinder`, or custom *mesh*, with selectable
     # *lighting* rig (`:studio`, `:outdoor_sun`, `:dusk`, `:unlit`),
     # *debug_view* (`:lit`, `:albedo`, `:normals`, `:roughness`, `:metallic`,
-    # `:uvs`, `:complexity`), orbit angles (*yaw*, *pitch*), and optional
+    # `:uvs`, `:occlusion`, `:emission`, `:complexity`), orbit angles (*yaw*, *pitch*), and optional
     # *alu_estimate* for the complexity heatmap.
     def self.preview(material : G::Material3D, *, shape : Symbol = :sphere, size : Int32 = 160,
                      lighting : Symbol = :studio, debug_view : Symbol = :lit,
@@ -622,12 +622,14 @@ module Garnet::SceneData
                                         yaw : Float32, pitch : Float32, alu_estimate : Int32) : G::Image
       pixels = Bytes.new(size * size * 4)
       depth = Array(Float32).new(size * size, Float32::INFINITY)
+      channel = preview_channel_map(material, debug_view)
+      debug_map = channel.try { |map| MaterialGraphPreview::TextureCache.decode(map.texture, normal: false, data: debug_view != :emission) }
       # Stream#[] reopens its source and scans to the requested element.
       # Read each stream once before indexing triangles and vertices.
       positions = mesh.positions.to_a
       indices = mesh.indices.to_a
       normals = mesh.normals.try(&.to_a)
-      uvs = mesh.uvs.try(&.to_a)
+      uvs = (mesh.uv_set(channel.try(&.uv_set) || material.uv_set) || mesh.uvs).try(&.to_a)
       vertex_count = positions.size // 3
       return G::Image.new(size, size, pixels) if vertex_count == 0 || indices.size < 3
 
@@ -659,7 +661,7 @@ module Garnet::SceneData
         a = projected[indices[tri * 3]]
         b = projected[indices[tri * 3 + 1]]
         c = projected[indices[tri * 3 + 2]]
-        raster_pbr_tri(a, b, c, size, pixels, depth, material, rig, debug_view, alu_estimate)
+        raster_pbr_tri(a, b, c, size, pixels, depth, material, rig, debug_view, alu_estimate, debug_map)
       end
       G::Image.new(size, size, pixels)
     end
@@ -676,7 +678,7 @@ module Garnet::SceneData
     private def self.raster_pbr_tri(a : ScreenVertex, b : ScreenVertex, c : ScreenVertex,
                                     size : Int32, pixels : Bytes, depth : Array(Float32),
                                     material : G::Material3D, rig : LightingRig,
-                                    debug_view : Symbol, alu_estimate : Int32) : Nil
+                                    debug_view : Symbol, alu_estimate : Int32, debug_map) : Nil
       area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
       return if area.abs < 1e-6_f32
       left = {a.x, b.x, c.x}.min.floor.to_i.clamp(0, size - 1)
@@ -706,7 +708,7 @@ module Garnet::SceneData
           normal = Garnet::Math::Vec3.new(nx / nlen, ny / nlen, nz / nlen)
           u = w0 * a.u + w1 * b.u + w2 * c.u
           v = w0 * a.v + w1 * b.v + w2 * c.v
-          r, g, bl = shade_pixel(material, rig, normal, u, v, debug_view, alu_estimate)
+          r, g, bl = shade_pixel(material, rig, normal, u, v, debug_view, alu_estimate, debug_map)
           offset = index * 4
           pixels[offset] = (Garnet::Color.linear_to_srgb(r.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
           pixels[offset + 1] = (Garnet::Color.linear_to_srgb(g.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
@@ -716,13 +718,25 @@ module Garnet::SceneData
       end
     end
 
+    # Sample a single data map for a software channel preview. Decode once
+    # per image, outside the triangle and pixel loops.
+    private def self.preview_channel_map(material, view)
+      phys = material.physical || return
+      case view
+      when :occlusion            then phys.occlusion_map
+      when :emission             then phys.emissive_map
+      when :metallic, :roughness then phys.metallic_roughness_map
+      end
+    end
+
     private def self.shade_pixel(material : G::Material3D, rig : LightingRig, normal : Garnet::Math::Vec3,
-                                 u : Float32, v : Float32, debug_view : Symbol, alu_estimate : Int32) : Tuple(Float32, Float32, Float32)
+                                 u : Float32, v : Float32, debug_view : Symbol, alu_estimate : Int32, debug_map) : Tuple(Float32, Float32, Float32)
       phys = material.physical
       metallic = phys.try(&.metallic) || 0_f32
       roughness = phys.try(&.roughness) || 0.5_f32
       tint = material.tint
-      if debug_color = shade_debug_view(debug_view, tint, normal, roughness, metallic, u, v, alu_estimate)
+      sample = debug_map.try(&.sample(u.to_f64, v.to_f64))
+      if debug_color = shade_debug_view(debug_view, tint, normal, roughness, metallic, u, v, alu_estimate, phys, sample)
         return debug_color
       end
       return {tint.red, tint.green, tint.blue} if material.unlit? || rig.unlit
@@ -731,15 +745,34 @@ module Garnet::SceneData
 
     private def self.shade_debug_view(debug_view : Symbol, tint : Garnet::Color, normal : Garnet::Math::Vec3,
                                       roughness : Float32, metallic : Float32, u : Float32, v : Float32,
-                                      alu_estimate : Int32) : Tuple(Float32, Float32, Float32)?
+                                      alu_estimate : Int32, phys, sample) : Tuple(Float32, Float32, Float32)?
       case debug_view
-      when :albedo     then {tint.red, tint.green, tint.blue}
-      when :normals    then {normal.x * 0.5_f32 + 0.5_f32, normal.y * 0.5_f32 + 0.5_f32, normal.z * 0.5_f32 + 0.5_f32}
-      when :roughness  then {roughness, roughness, roughness}
-      when :metallic   then {metallic, metallic, metallic}
+      when :albedo  then {tint.red, tint.green, tint.blue}
+      when :normals then {normal.x * 0.5_f32 + 0.5_f32, normal.y * 0.5_f32 + 0.5_f32, normal.z * 0.5_f32 + 0.5_f32}
+      when :roughness
+        roughness *= sample[1].to_f32 if sample
+        {roughness, roughness, roughness}
+      when :metallic
+        metallic *= sample[2].to_f32 if sample
+        {metallic, metallic, metallic}
+      when :occlusion
+        debug_occlusion(phys, sample)
+      when :emission
+        debug_emission(phys, sample)
       when :uvs        then {u - u.floor, v - v.floor, 0.2_f32}
       when :complexity then complexity_color(alu_estimate)
       end
+    end
+
+    private def self.debug_occlusion(phys, sample)
+      ao = sample && phys ? 1_f32 + (sample[0].to_f32 - 1_f32) * phys.occlusion_strength : 1_f32
+      {ao, ao, ao}
+    end
+
+    private def self.debug_emission(phys, sample)
+      em = phys.try(&.emission) || Garnet::Color::BLACK
+      return {em.red, em.green, em.blue} unless sample
+      {em.red * sample[0].to_f32, em.green * sample[1].to_f32, em.blue * sample[2].to_f32}
     end
 
     private def self.shade_lit(tint : Garnet::Color, metallic : Float32, roughness : Float32,

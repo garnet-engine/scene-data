@@ -18,11 +18,13 @@ module Garnet::Editor
     getter preview_output : Tuple(String, String)?
     @output_preview : OutputPreview?
     @output_busy = false
-    @output_stamp : Tuple(UInt64, UInt64, UInt64?)?
+    @output_stamp : Tuple(UInt64, UInt64, UInt64?, Symbol)?
+    @preview_domain : String?
     @output_channels = [] of String
     getter preview_channel : Int32?
 
     private def select_output(target : Tuple(String, String)?, channel : Int32? = nil) : Nil
+      @preview_debug_view = :lit if target
       @preview_channel = channel
       @output_stamp = nil
       @preview_output = target
@@ -71,11 +73,57 @@ module Garnet::Editor
     end
 
     private def sync_output_preview(file) : Nil
-      target = @preview_output || return
+      if target = @preview_output
+        sync_socket_preview(file, target)
+        return
+      end
+      source = preview_source(file)
+      graph = source.as?(D::MaterialGraphDocument)
+      domain = source.is_a?(D::ShaderDocument) ? "slang" : graph.try(&.settings.domain)
+      @preview_panel_key = nil if @preview_domain != domain
+      @preview_domain = domain
+      @preview_debug_view = :lit unless channel_available?(@preview_debug_view)
+      if graph && @compiler_home && !canvas_preview? && !@preview_debug_view.in?(:lit, :complexity)
+        sync_preview_functions(graph)
+        stamp = {graph.object_id, graph.revision, @preview_function_stamp, @preview_debug_view}
+        return if stamp == @output_stamp
+        @output_stamp = stamp
+        result = D::MaterialGraphCompiler.compile_debug(graph, @preview_debug_view, functions: @preview_functions)
+        prepare_output(result)
+      elsif @output_preview
+        @output_stamp = nil
+        @output_preview = nil
+        @preview_panel_key = nil
+      end
+    end
+
+    # Graph-backed instances use the same preview program for both sides of
+    # a comparison. Only their resolved parameter values differ.
+    private def preview_source(file)
+      return unless file
+      return file.asset_document unless file.is_a?(DataFile)
+      session = context.session || return
+      schema = file.document.schema.id
+      return unless schema.starts_with?(D::MaterialAssets::PREFIX)
+      source = session.database.entry?(schema.lchop(D::MaterialAssets::PREFIX))
+      return unless source && source.kind.in?(D::MaterialGraphDocument::KIND, D::ShaderDocument::KIND)
+      session.document(source.reference).asset_document
+    rescue D::Error | IO::Error
+      # A missing source should still allow the last baked program to run.
+      nil
+    end
+
+    private def channel_available?(mode)
+      return true if mode.in?(:lit, :complexity)
+      domain = @preview_domain || return true
+      domain != "slang" && D::MaterialGraphCompiler.debug_channel?(domain, mode)
+    end
+
+    private def sync_socket_preview(file, target) : Nil
       doc = file.try(&.asset_document).as?(D::MaterialGraphDocument)
       return select_output(nil) unless doc && (node = doc.nodes[target[0]]?)
       sync_preview_functions(doc)
-      stamp = {doc.object_id, doc.revision, @preview_function_stamp}
+      stamp = {doc.object_id, doc.revision, @preview_function_stamp, :socket}
       return if stamp == @output_stamp
       @output_stamp = stamp
       port = node.output_ports(doc.node_registry, @preview_functions).find(&.name.==(target[1]))
@@ -83,17 +131,24 @@ module Garnet::Editor
       @output_channels = D::MaterialGraphNodes.preview_channels(port.data_type)
       @preview_channel = nil if @preview_channel.try { |index| index >= @output_channels.size }
       result = D::MaterialGraphCompiler.compile_output(doc, target[0], target[1], functions: @preview_functions, channel: @preview_channel)
+      if (preview = prepare_output(result)) && result.ok? && !@compiler_home
+        preview.image = software_output(doc, target)
+        preview.status = "Software approximation · shader tool unavailable"
+      end
+    end
+
+    private def prepare_output(result)
       key = result.ok? ? D::MaterialProgram.source_key(result) : result.diagnostics.to_json
       return if @output_preview.try(&.key) == key
       preview = OutputPreview.new(key, result, @clock.call + 200.milliseconds)
       @output_preview = preview
       @preview_panel_key = nil
-      if !result.ok?
-        preview.status = result.diagnostics.first.message
-      elsif !@compiler_home
-        preview.image = software_output(doc, target)
-        preview.status = "Software approximation · shader tool unavailable"
-      end
+      preview.status = result.diagnostics.first.message unless result.ok?
+      preview
+    end
+
+    private def completed_output_status(result)
+      @preview_output ? "Unlit · #{result.stats.texture_samples} texture samples" : ""
     end
 
     private def schedule_output_preview : Nil
@@ -113,7 +168,7 @@ module Garnet::Editor
         next unless preview.same?(@output_preview)
         if result.ok?
           preview.registry = scratch
-          preview.status = "Unlit · #{result.stats.texture_samples} texture samples"
+          preview.status = completed_output_status(result)
         else
           preview.status = "Preview failed · see console"
           context.log(result.diagnostics.first.message)
@@ -130,6 +185,16 @@ module Garnet::Editor
         @output_busy = false
         @preview_panel_key = nil
         invalidate
+      end
+    end
+
+    private def preview_instance(session, schema, values)
+      if preview = @output_preview
+        registry = preview.registry || return
+        registry.material_textures = session.registry.material_textures
+        D::MaterialAssets.build(registry, D::MaterialAssets::PREFIX + preview.result.id, values)
+      else
+        D::MaterialAssets.build(session.registry, schema, values)
       end
     end
 

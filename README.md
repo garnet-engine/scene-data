@@ -1039,6 +1039,31 @@ The command palette and MCP expose `materials.preview_shadow_split`,
 Read `material_preview.shadows` for the selected mode (`split`, `ground`
 or `off`).
 
+### Inspecting material channels
+
+Choose a mesh in **Materials** and switch from **Lit** to a channel.
+**Rough** and **Metal** show the final scalar values as grayscale. **AO**
+shows indirect light visibility, with white for full visibility. **Emission**
+shows light added by the material. **UVs** repeats the mesh coordinates in
+red and green before texture transforms. **Albedo** includes instance tint.
+**Norm** encodes normals as RGB. Switch back to **Lit** for lighting and fog.
+
+Graph channels compile in the background using a temporary program. They
+keep the graph's vertex stage, texture inputs, instance overrides and alpha
+coverage. The same program shows both sides of a base/instance comparison.
+Inspection leaves the project registry and game bake unchanged. Only channels
+available in the current domain appear. Handwritten Slang has no declared
+material channels, so its mesh preview offers Lit and Complexity.
+
+**Complexity** uses the renderer's static fragment instruction heatmap.
+Use **Measure** in Lit mode for GPU time. The command palette and MCP
+`run_command` support `materials.preview_view_<name>` with `lit`, `albedo`,
+`normals`, `roughness`, `metallic`, `uvs`, `occlusion`, `emission` or
+`complexity`. Read the selection in `material_preview.debug_view` from
+`get_mode_context`. The separate `render_material_preview` tool produces a
+software approximation using representative graph values at the center UV
+and an ALU estimate for complexity.
+
 ### Custom lighting
 
 Select **Surface Output** and choose **+ Toon lighting**. The editor adds
@@ -1630,8 +1655,8 @@ for those buttons, so the host has no mouse callbacks. Scroll to zoom, press F t
 a drag. The Scene view menu switches between perspective and front views
 of the same scene and can outline UI bounds. Its **View Mode** entries
 show the 3D scene lit (the default) or as a renderer debug view:
-Wireframe, Albedo, Normals, Depth, Overdraw, Shadow Cascades or Shader
-Complexity. Debug views skip the camera's post-processing stack. The game
+Wireframe, Albedo, Normals, Depth, Overdraw, Shadow Cascades, Shader
+Complexity, Roughness, Metallic, UVs, Occlusion or Emission. Debug views skip the camera's post-processing stack. The game
 view always renders lit. The same modes are the `scene.view_mode.<name>` commands
 (`scene.view_mode.shadow_cascades`, for example), so the command palette
 and MCP's `run_command` reach them.

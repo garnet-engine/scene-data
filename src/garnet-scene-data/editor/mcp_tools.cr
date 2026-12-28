@@ -104,11 +104,11 @@ class Garnet::Editor::Workspace
       end,
       tool("render_material_preview", "Renders a software preview PNG of a material or material graph on a chosen shape " \
                                       "(sphere, cube, plane, quad, cylinder) with a lighting rig (studio, outdoor_sun, dusk, unlit) " \
-                                      "and debug view (lit, albedo, normals, roughness, metallic, uvs, complexity).",
+                                      "and debug view (lit, albedo, normals, roughness, metallic, uvs, occlusion, emission, complexity).",
         {"asset"      => {"type" => "string", "description" => "Asset id, GUID, or path"},
          "shape"      => {"type" => "string", "enum" => ["sphere", "cube", "plane", "quad", "cylinder"]},
          "lighting"   => {"type" => "string", "enum" => ["studio", "outdoor_sun", "dusk", "unlit"]},
-         "debug_view" => {"type" => "string", "enum" => ["lit", "albedo", "normals", "roughness", "metallic", "uvs", "complexity"]},
+         "debug_view" => {"type" => "string", "enum" => D::MaterialAssets::DEBUG_VIEWS.to_a.map(&.to_s)},
          "size"       => {"type" => "integer", "minimum" => 16, "maximum" => 1024}}, ["asset"]) do |args, reply|
         asset = args["asset"].as_s
         shape = parse_preview_symbol(args["shape"]?.try(&.as_s?), D::MaterialAssets::PREVIEW_SHAPES, :sphere)
