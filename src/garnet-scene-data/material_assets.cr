@@ -3,6 +3,7 @@ require "digest/crc32"
 require "garnet-scene"
 require "./shader_materials"
 require "./material_graph_preview"
+require "./material_preview_maps"
 
 module Garnet::SceneData
   # Material assets: shared `Graphics::Material3D`s stored as data assets
@@ -614,23 +615,21 @@ module Garnet::SceneData
       end
     end
 
-    private record ScreenVertex, x : Float32, y : Float32, z : Float32,
-      nx : Float32, ny : Float32, nz : Float32, u : Float32, v : Float32
-
     private def self.render_pbr_preview(mesh : G::Mesh3D, material : G::Material3D, *, size : Int32,
                                         lighting : Symbol, debug_view : Symbol,
                                         yaw : Float32, pitch : Float32, alu_estimate : Int32, surface : MaterialGraphPreview::Surface?) : G::Image
       pixels = Bytes.new(size * size * 4)
       depth = Array(Float32).new(size * size, Float32::INFINITY)
       surface.try(&.prepare(size))
-      channel = preview_channel_map(material, debug_view) unless surface
-      debug_map = channel.try { |map| MaterialGraphPreview::TextureCache.decode(map.texture, normal: false, data: debug_view != :emission) }
+      sampler = surface || PreviewMaps.new(material, debug_view)
       # Stream#[] reopens its source and scans to the requested element.
       # Read each stream once before indexing triangles and vertices.
       positions = mesh.positions.to_a
       indices = mesh.indices.to_a
       normals = mesh.normals.try(&.to_a)
-      uvs = (mesh.uv_set(channel.try(&.uv_set) || material.uv_set) || mesh.uvs).try(&.to_a)
+      uvs = mesh.uvs.try(&.to_a)
+      extra = mesh.extra_uvs.map(&.to_a)
+      tangents = mesh.tangents.try(&.to_a) if sampler.is_a?(PreviewMaps) && sampler.normal
       vertex_count = positions.size // 3
       return G::Image.new(size, size, pixels) if vertex_count == 0 || indices.size < 3
 
@@ -641,8 +640,16 @@ module Garnet::SceneData
         vx, vy, vz = rotate_vec(px, py, pz, cy, sy, cp, sp)
         nx, ny, nz = normals ? {normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]} : {0_f32, 0_f32, 1_f32}
         rnx, rny, rnz = rotate_vec(nx, ny, nz, cy, sy, cp, sp)
-        u, v = uvs ? {uvs[i * 2], uvs[i * 2 + 1]} : {px * 0.5_f32 + 0.5_f32, py * 0.5_f32 + 0.5_f32}
-        ScreenVertex.new(vx, vy, vz, rnx, rny, rnz, u, v)
+        primary = uvs ? V2.new(uvs[i * 2], uvs[i * 2 + 1]) : V2.new(px * 0.5_f32 + 0.5_f32, py * 0.5_f32 + 0.5_f32)
+        coords = Coordinates.new(primary)
+        extra.each_with_index { |set, j| coords[j + 1] = V2.new(set[i * 2], set[i * 2 + 1]) }
+        sign = 1_f32
+        if tangents
+          offset = 4 * i
+          tangent = V3.new(*rotate_vec(tangents[offset], tangents[offset + 1], tangents[offset + 2], cy, sy, cp, sp))
+          sign = tangents[offset + 3]
+        end
+        ScreenVertex.new(vx, vy, V3.new(vx, vy, vz), V3.new(rnx, rny, rnz), coords, tangent, sign)
       end
 
       min_x, max_x = verts.min_of(&.x), verts.max_of(&.x)
@@ -652,9 +659,8 @@ module Garnet::SceneData
       cx = (max_x + min_x) * 0.5_f32
       mid_y = (max_y + min_y) * 0.5_f32
       half = size * 0.5_f32
-      projected = verts.map do |v|
-        ScreenVertex.new((v.x - cx) * scale + half, (mid_y - v.y) * scale + half, v.z,
-          v.nx, v.ny, v.nz, v.u, v.v)
+      projected = verts.map! do |v|
+        v.copy_with(x: (v.x - cx) * scale + half, y: (mid_y - v.y) * scale + half)
       end
 
       rig = lighting_rig(lighting)
@@ -662,7 +668,7 @@ module Garnet::SceneData
         a = projected[indices[tri * 3]]
         b = projected[indices[tri * 3 + 1]]
         c = projected[indices[tri * 3 + 2]]
-        raster_pbr_tri(a, b, c, size, pixels, depth, material, rig, debug_view, alu_estimate, debug_map, surface)
+        raster_pbr_tri(a, b, c, size, pixels, depth, material, rig, debug_view, alu_estimate, sampler)
       end
       G::Image.new(size, size, pixels)
     end
@@ -679,7 +685,7 @@ module Garnet::SceneData
     private def self.raster_pbr_tri(a : ScreenVertex, b : ScreenVertex, c : ScreenVertex,
                                     size : Int32, pixels : Bytes, depth : Array(Float32),
                                     material : G::Material3D, rig : LightingRig,
-                                    debug_view : Symbol, alu_estimate : Int32, debug_map, surface) : Nil
+                                    debug_view : Symbol, alu_estimate : Int32, sampler) : Nil
       area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
       return if area.abs < 1e-6_f32
       left = {a.x, b.x, c.x}.min.floor.to_i.clamp(0, size - 1)
@@ -688,6 +694,9 @@ module Garnet::SceneData
       bottom = {a.y, b.y, c.y}.max.ceil.to_i.clamp(0, size - 1)
       inv_area = 1_f32 / area
 
+      if sampler.is_a?(PreviewMaps) && (normal_map = sampler.normal)
+        derived = TangentFrame.derive(a, b, c, normal_map.uv_set)
+      end
       (top..bottom).each do |y|
         py = y + 0.5_f32
         (left..right).each do |x|
@@ -696,24 +705,23 @@ module Garnet::SceneData
           w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inv_area
           w2 = 1_f32 - w0 - w1
           next if w0 < 0_f32 || w1 < 0_f32 || w2 < 0_f32
-          z = -(w0 * a.z + w1 * b.z + w2 * c.z)
+          z = -(w0 * a.position.z + w1 * b.position.z + w2 * c.position.z)
           index = y * size + x
           next if z >= depth[index]
 
-          nx = w0 * a.nx + w1 * b.nx + w2 * c.nx
-          ny = w0 * a.ny + w1 * b.ny + w2 * c.ny
-          nz = w0 * a.nz + w1 * b.nz + w2 * c.nz
-          nlen = ::Math.sqrt(nx * nx + ny * ny + nz * nz).to_f32
-          nlen = 1_f32 if nlen < 1e-6_f32
-          normal = Garnet::Math::Vec3.new(nx / nlen, ny / nlen, nz / nlen)
-          u = w0 * a.u + w1 * b.u + w2 * c.u
-          v = w0 * a.v + w1 * b.v + w2 * c.v
-          texel = surface.try(&.sample(u, v))
-          alpha = material.tint.alpha * (texel.try(&.color.alpha) || 1_f32)
+          normal = (a.normal * w0 + b.normal * w1 + c.normal * w2).normalized
+          set = material.uv_set
+          uv = a.uvs[set] * w0 + b.uvs[set] * w1 + c.uvs[set] * w2
+          if sampler.is_a?(PreviewMaps)
+            texel = sampler.interpolate(a, b, c, w0, w1, w2, uv, normal, derived)
+          else
+            texel = sampler.sample(uv.x, uv.y)
+          end
+          alpha = material.tint.alpha * texel.color.alpha
           next if material.alpha.cutout? && alpha < material.cutoff
           depth[index] = z
           alpha = 1_f32 unless material.alpha.translucent?
-          r, g, bl = shade_pixel(material, rig, normal, u, v, debug_view, alu_estimate, debug_map, texel)
+          r, g, bl = shade_pixel(material, rig, normal, uv.x, uv.y, debug_view, alu_estimate, texel)
           offset = index * 4
           pixels[offset] = (Garnet::Color.linear_to_srgb(r.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
           pixels[offset + 1] = (Garnet::Color.linear_to_srgb(g.clamp(0_f32, 1_f32)) * 255).round.clamp(0, 255).to_u8
@@ -723,51 +731,17 @@ module Garnet::SceneData
       end
     end
 
-    # Sample a single data map for a software channel preview. Decode once
-    # per image, outside the triangle and pixel loops.
-    private def self.preview_channel_map(material, view)
-      phys = material.physical || return
-      case view
-      when :occlusion            then phys.occlusion_map
-      when :emission             then phys.emissive_map
-      when :metallic, :roughness then phys.metallic_roughness_map
-      end
-    end
-
     private def self.shade_pixel(material : G::Material3D, rig : LightingRig, normal : Garnet::Math::Vec3,
-                                 u : Float32, v : Float32, debug_view : Symbol, alu_estimate : Int32, debug_map, texel) : Tuple(Float32, Float32, Float32)
-      if texel
-        tint = material.tint
-        color = texel.color
-        tint = Garnet::Color.new(tint.red * color.red, tint.green * color.green, tint.blue * color.blue)
-        normal = texel.normal || normal
-      else
-        tint = material.tint
-        texel = standard_pixel(material, debug_view, debug_map.try(&.sample(u.to_f64, v.to_f64)))
-      end
+                                 u : Float32, v : Float32, debug_view : Symbol, alu_estimate : Int32, texel) : Tuple(Float32, Float32, Float32)
+      tint = material.tint
+      color = texel.color
+      tint = Garnet::Color.new(tint.red * color.red, tint.green * color.green, tint.blue * color.blue)
+      normal = texel.normal || normal
       if debug_color = shade_debug_view(debug_view, tint, normal, u, v, alu_estimate, texel)
         return debug_color
       end
       return {tint.red, tint.green, tint.blue} if material.unlit? || rig.unlit
       shade_lit(tint, texel.metallic, texel.roughness, texel.emission, rig, normal, texel.ao)
-    end
-
-    private def self.standard_pixel(material, view, sample)
-      phys = material.physical
-      metallic = phys.try(&.metallic) || 0_f32
-      roughness = phys.try(&.roughness) || 0.5_f32
-      emission = phys.try(&.emission) || Garnet::Color::BLACK
-      ao = 1_f32
-      if sample && phys
-        case view
-        when :roughness then roughness *= sample[1].to_f32
-        when :metallic  then metallic *= sample[2].to_f32
-        when :occlusion then ao += (sample[0].to_f32 - 1_f32) * phys.occlusion_strength
-        when :emission
-          emission = Garnet::Color.new(emission.red * sample[0].to_f32, emission.green * sample[1].to_f32, emission.blue * sample[2].to_f32)
-        end
-      end
-      MaterialGraphPreview::Surface::Pixel.new(material.tint, metallic, roughness, emission, ao, nil)
     end
 
     private def self.shade_debug_view(debug_view : Symbol, tint : Garnet::Color, normal : Garnet::Math::Vec3,

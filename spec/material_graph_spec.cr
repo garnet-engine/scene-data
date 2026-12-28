@@ -2628,12 +2628,85 @@ describe SD::MaterialGraphPreview do
 end
 
 describe "Material channel inspection" do
+  it "uses base texture color and opacity in lit and channel views" do
+    texture = G::Texture.new(G::Image.new(2, 1, Bytes[128, 0, 0, 255, 0, 255, 0, 0]))
+    tint = Garnet::Color.new(1_f32, 0.5_f32, 0.5_f32, 0.75_f32)
+    mat = G::Material3D.new(tint, texture, alpha: G::Alpha3D::Cutout, unlit: true)
+    draw = ->(view : Symbol) { SD::MaterialAssets.preview(mat, shape: :quad, size: 32, debug_view: view, pitch: 0_f32, yaw: 0_f32).bytes }
+    [:lit, :albedo, :roughness, :normals].each do |view|
+      image = draw.call(view)
+      image[4 * (16 * 32 + 22) + 3].should eq(0)
+      image[4 * (16 * 32 + 9) + 3].should eq(255)
+      image[4 * (16 * 32 + 9), 3].should eq(Bytes[128, 0, 0]) if view.in?(:lit, :albedo)
+    end
+  end
+
+  it "applies the atlas region and combines texture and tint alpha once" do
+    texture = G::Texture.new(G::Image.new(2, 1, Bytes[0, 255, 0, 255, 255, 0, 0, 128]))
+    mat = G::Material3D.new(Garnet::Color.new(0.5_f32, 1_f32, 1_f32, 0.5_f32),
+      region: G::TextureRegion.new(texture, x: 1, width: 1), alpha: G::Alpha3D::Blend, unlit: true)
+    image = SD::MaterialAssets.preview(mat, shape: :quad, size: 31, pitch: 0_f32, yaw: 0_f32)
+    image.bytes[4 * (15 * 31 + 15), 4].should eq(Bytes[188, 0, 0, 64])
+  end
+
+  it "respects map clamp, mirror, repeat and nearest filtering at tile boundaries" do
+    plane = G::Mesh3D::PLANE
+    texture = G::Texture.new(G::Image.new(2, 1, Bytes[0, 0, 0, 255, 255, 0, 0, 255], color_space: G::ColorSpace::Linear))
+    sample = ->(wrap : G::Wrap3D, u : Float32) {
+      mesh = G::Mesh3D.new(plane.positions, plane.indices, G::Stream(Float32).new([u, 0.5_f32] * 4))
+      map = G::MaterialMap3D.new(texture, G::Sampler3D.new(G::Filter::Nearest, wrap))
+      mat = G::Material3D.new(physical: G::PhysicalMaterial3D.new(occlusion_map: map))
+      SD::MaterialAssets.preview(mat, mesh: mesh, size: 32, pitch: 0_f32, yaw: 0_f32, debug_view: :occlusion).bytes[4 * (16 * 32 + 16)]
+    }
+    sample.call(G::Wrap3D::Clamp, 1.125_f32).should eq(255)
+    sample.call(G::Wrap3D::Mirror, 1.125_f32).should eq(255)
+    sample.call(G::Wrap3D::Mirror, 2.125_f32).should eq(0)
+    sample.call(G::Wrap3D::Repeat, 1.125_f32).should eq(0)
+  end
+
+  it "combines maps from independent UV sets in the lit view with primary fallback" do
+    plane = G::Mesh3D::PLANE
+    left = G::Stream(Float32).new([0.25_f32, 0.5_f32] * 4)
+    right = G::Stream(Float32).new([0.75_f32, 0.5_f32] * 4)
+    mesh = G::Mesh3D.new(plane.positions, plane.indices, left, extra_uvs: [right])
+    texture = G::Texture.new(G::Image.new(2, 1, Bytes[0, 128, 0, 255, 255, 0, 255, 255], color_space: G::ColorSpace::Linear))
+    data = G::MaterialMap3D.new(texture, uv_set: 3)
+    emission = Garnet::Color.new(0.1_f32, 0.1_f32, 0.1_f32)
+    maps = G::PhysicalMaterial3D.new(1, 1, emission, metallic_roughness_map: data, occlusion_map: data,
+      emissive_map: G::MaterialMap3D.new(texture, uv_set: 1))
+    mapped = G::Material3D.new(texture: texture, uv_set: 1, physical: maps)
+    flat = G::Material3D.new(Garnet::Color.new(1_f32, 0_f32, 1_f32), physical: G::PhysicalMaterial3D.new(
+      0, 128_f32 / 255, Garnet::Color.new(0.1_f32, 0_f32, 0.1_f32), occlusion_map: data))
+    draw = ->(mat : G::Material3D) { SD::MaterialAssets.preview(mat, mesh: mesh, size: 32, pitch: 0_f32, yaw: 0_f32).bytes[4 * (16 * 32 + 16), 3] }
+    draw.call(mapped).should eq(draw.call(flat))
+    draw.call(mapped).should_not eq(draw.call(G::Material3D.new(flat.tint, physical: G::PhysicalMaterial3D.new(
+      0, 128_f32 / 255, Garnet::Color.new(0.1_f32, 0_f32, 0.1_f32)))))
+  end
+
+  it "maps normals through UV gradients or authored tangent handedness" do
+    quad = SD::MaterialAssets.preview_mesh(:quad)
+    texture = G::Texture.new(G::Image.new(1, 1, Bytes[128, 255, 128, 255], color_space: G::ColorSpace::Linear))
+    tangents = G::Stream(Float32).new([1_f32, 0_f32, 0_f32, -1_f32] * 4)
+    flipped = G::Mesh3D.new(quad.positions, quad.indices, quad.uvs, quad.normals, tangents: tangents)
+    degenerate = G::Mesh3D.new(quad.positions, quad.indices, G::Stream(Float32).new([0_f32] * 8), quad.normals)
+    draw = ->(mesh : G::Mesh3D, scale : Float32, view : Symbol) {
+      phys = G::PhysicalMaterial3D.new(normal_map: G::MaterialMap3D.new(texture), normal_scale: scale)
+      SD::MaterialAssets.preview(G::Material3D.new(physical: phys), mesh: mesh, debug_view: view, size: 32, pitch: 0_f32, yaw: 0_f32).bytes[4 * (16 * 32 + 16), 3]
+    }
+    draw.call(quad, 1_f32, :normals)[1].should eq(255)
+    draw.call(flipped, 1_f32, :normals)[1].should eq(0)
+    draw.call(quad, 0_f32, :normals).should eq(Bytes[188, 188, 255])
+    draw.call(degenerate, 1_f32, :normals).should eq(Bytes[188, 188, 255])
+    draw.call(quad, 1_f32, :lit).should_not eq(draw.call(flipped, 1_f32, :lit))
+  end
+
   it "decodes packed data once and samples the UV set selected by each map" do
     plane = G::Mesh3D::PLANE
     coords = G::Stream(Float32).new([1.25_f32, -0.25_f32] * 4)
     mesh = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, extra_uvs: [coords])
     pixels = Bytes[0, 128, 255, 255, 255, 0, 0, 255]
-    map = G::MaterialMap3D.new(G::Texture.new(G::Image.new(2, 1, pixels, color_space: G::ColorSpace::Linear)), uv_set: 1)
+    sampler = G::Sampler3D.new(wrap_u: G::Wrap3D::Repeat)
+    map = G::MaterialMap3D.new(G::Texture.new(G::Image.new(2, 1, pixels, color_space: G::ColorSpace::Linear)), sampler, uv_set: 1)
     physical = G::PhysicalMaterial3D.new(0.5, 0.5, Garnet::Color::WHITE,
       metallic_roughness_map: map, occlusion_map: map, occlusion_strength: 0.5, emissive_map: map)
     material = G::Material3D.new(physical: physical)

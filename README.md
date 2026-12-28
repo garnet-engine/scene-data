@@ -1067,6 +1067,14 @@ materials. Exposed controls keep their bindings after a rename. Instance
 layer visibility and order affect the preview without editing the graph.
 Cutout pixels reveal the background. Complexity uses an ALU estimate.
 
+For standard materials, Lit combines the base texture and tint with
+metallic, roughness, occlusion, emission and normal maps. Each map uses
+its assigned UV set or falls back to the primary coordinates. Normal
+maps use authored mesh tangents when present and UV gradients otherwise.
+The channel views retain the base texture's cutouts. Software sampling
+respects atlas regions, clamp, repeat, mirror and the magnification
+filter. It uses a single image level up to 256 pixels per edge.
+
 The software preview uses the same UV evaluator as graph thumbnails.
 It approximates lighting and scene inputs, leaves the mesh undisplaced
 and cannot execute custom Slang. For large images and deep graphs it
