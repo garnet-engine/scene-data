@@ -1276,6 +1276,17 @@ describe "Materials & Shaders Workbench Mode" do
         router.activate(sun).should be_true
         frame.call
         mode.preview_lighting.should eq(:outdoor_sun)
+        view = frame.call
+        router.present(view)
+        router.activate(item.call("materials-lighting-menu")).should be_true
+        menu = frame.call
+        router.present(menu)
+        router.activate(menu.find(role: :menu_item, label: "Split light").first).should be_true
+        frame.call
+        mode.preview_shadow.should eq(:split)
+        mode.preview_lighting.should eq(:outdoor_sun)
+        mode.preview_lighting = :unlit
+        mode.preview_shadow.should eq(:off)
 
         mode.open_asset("matgraph.moss")
         3.times { frame.call }
@@ -2007,6 +2018,24 @@ end
           status = editor.mode_snapshot["material_preview"]
           status["reads_scene_color"].as_bool.should be_true
           status["reads_scene_depth"].as_bool.should be_false
+          view.shadow.should be_nil
+          editor.run_command("materials.preview_shadow_split")
+          split = MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame
+          split.draws.size.should eq(view.draws.size)
+          split.shadow.not_nil!.frames.first.draws.size.should eq(1)
+          editor.mode_snapshot["material_preview"]["shadows"].as_s.should eq("split")
+          router = Garnet::UI::Router.new
+          controls = frame.call
+          router.present(controls)
+          router.activate(controls.accessibility.find! { |item| item.test_id == "materials-shadows-menu" }.entity).should be_true
+          menu = frame.call
+          router.present(menu)
+          router.activate(menu.find(role: :menu_item, label: "Ground shadow").first).should be_true
+          ground = MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame
+          ground.draws.size.should eq(view.draws.size + 1)
+          ground.draws[1].material.casts_shadow?.should be_false
+          editor.run_command("materials.preview_shadow_off")
+          MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame.shadow.should be_nil
           view.environment.fog.should be_nil
           editor.run_command("materials.preview_fog")
           fog_frame = frame.call

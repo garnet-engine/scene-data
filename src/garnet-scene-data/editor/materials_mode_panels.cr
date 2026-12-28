@@ -172,6 +172,7 @@ module Garnet::Editor
     end
 
     private LIGHTING_OPTIONS = {:studio => "Studio", :outdoor_sun => "Sun", :dusk => "Dusk", :unlit => "Unlit"}
+    private SHADOW_OPTIONS   = {:off => "Shadows off", :split => "Split light", :ground => "Ground shadow"}
     private DEBUG_OPTIONS    = {:lit => "Lit", :albedo => "Albedo", :normals => "Norm", :roughness => "Rough",
                                 :metallic => "Metal", :uvs => "UVs", :complexity => "ALU"}
 
@@ -211,6 +212,11 @@ module Garnet::Editor
         actions << U::MenuAction.new(U::Label.new(title, context.font, 12_f32, FOREGROUND),
           -> { context.workspace.command { toggle_preview_fog }; nil })
         label += " + fog" if @preview_fog
+        SHADOW_OPTIONS.each do |mode, text|
+          actions << U::MenuAction.new(U::Label.new(text, context.font, 12_f32, FOREGROUND),
+            -> { context.workspace.command { choose_shadow(mode) }; nil })
+        end
+        label += @preview_shadow == :split ? " · Split" : " · Ground" unless @preview_shadow == :off
       end
       context.workspace.toolbar_menu(label, "Preview #{name}: #{label}", "materials-#{name}-menu", actions, menus: @preview_menus)
     end
@@ -234,6 +240,7 @@ module Garnet::Editor
         end
       end
       rig_row << make_small_button("Fog", marked: @preview_fog, test_id: "materials-preview-fog") { toggle_preview_fog }
+      rig_row << preview_menu("shadows", SHADOW_OPTIONS, @preview_shadow) { |mode| choose_shadow(mode) }
       panel << rig_row
 
       dbg_row = make_row(wrap: true)

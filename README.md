@@ -997,8 +997,7 @@ an exposed parameter.
   scene's shadow map, including cascades. Fill lights, ambient light and
   emission stay visible. Lower the value to soften the darkening, or use a
   constant zero to compile out this shadow lookup. **Casts shadows** controls
-  whether the mesh blocks light for other objects. Check reception in a
-  scene with shadows enabled. The preview rig has no shadow caster.
+  whether the mesh blocks light for other objects.
 - **Clear Coat** adds a dielectric highlight over the base surface and
   attenuates the underlying direct light by the reflected fraction. Try
   a wetness mask here to make only parts of a rough stone glossy. A constant
@@ -1013,6 +1012,32 @@ The inspector includes an estimate for the additional work per light.
 Connecting **Diffuse Light** on a Surface replaces physical direct lighting.
 The inspector hides the inactive controls and keeps their values and wiring
 for **Use PBR**. Rebuild existing bakes to pick up directional shadows.
+
+### Checking shadows in the material preview
+
+Use the shadow menu beside **Fog** in the mesh preview. In a compact
+panel, open the lighting menu instead. The following choices apply to
+the compiled mesh and to both sides of a base and instance comparison.
+
+- **Split light** blocks part of the key light with a card visible only to
+  the shadow camera. Orbit the mesh to compare lit and shaded areas. Use
+  this to check **Receive Shadow** or custom lighting. An unlit shader
+  ignores shadows unless it reads the lighting nodes itself.
+- **Ground shadow** places a neutral floor beneath the mesh. The mesh
+  casts onto it using its current material and vertex stage. Turning off
+  **Casts shadows** or using a translucent material leaves the floor lit.
+- **Shadows off** removes the extra geometry and shadow pass. This is the
+  default. Selecting Unlit lighting or a debug view also turns shadows off.
+
+Enabling either test selects Lit and switches an Unlit rig to Studio.
+The shadow map is 512 × 512 and follows the mesh bounds. The test does
+not edit scene lights, move the mesh or change the material. Canvas and
+software thumbnails do not render the shadow map.
+
+The command palette and MCP expose `materials.preview_shadow_split`,
+`materials.preview_shadow_ground` and `materials.preview_shadow_off`.
+Read `material_preview.shadows` for the selected mode (`split`, `ground`
+or `off`).
 
 ### Custom lighting
 

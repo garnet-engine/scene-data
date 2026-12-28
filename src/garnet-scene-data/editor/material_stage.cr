@@ -1,3 +1,5 @@
+require "./material_preview_shadows"
+
 module Garnet::Editor
   class MaterialsMode
     private alias V3 = Garnet::Math::Vec3
@@ -189,6 +191,14 @@ module Garnet::Editor
       end
     end
 
+    private def stage_debug_view
+      case @preview_output ? :lit : @preview_debug_view
+      when :albedo  then G::DebugView3D::Albedo
+      when :normals then G::DebugView3D::Normals
+      else               G::DebugView3D::Lit
+      end
+    end
+
     private def paint_mesh_stage(stage, material, primary)
       mesh = @custom_preview_mesh || @plugin_shapes[@preview_shape]?.try(&.mesh) || D::MaterialAssets.preview_mesh(@preview_shape)
       center = mesh.bounds.center
@@ -198,11 +208,11 @@ module Garnet::Editor
       eye = center + V3.new(::Math.sin(@preview_yaw)*horizontal, ::Math.sin(@preview_pitch), ::Math.cos(@preview_yaw)*horizontal) * distance
       view = M4.look_at(eye, center)
       rig = stage_environment(center, radius)
-      debug = case @preview_output ? :lit : @preview_debug_view
-              when :albedo  then G::DebugView3D::Albedo
-              when :normals then G::DebugView3D::Normals
-              else               G::DebugView3D::Lit
-              end
+      debug = stage_debug_view
+      subjects = [G::Draw3D.new(mesh, material: material)]
+      shadow = if debug.lit? && !@preview_output
+                 MaterialPreviewShadows.apply(@preview_shadow, subjects, rig, center, radius)
+               end
       stage << U::ContentPaint.new do |canvas, width, height|
         next if width < 1 || height < 1
         rig = stage_environment(center, radius) if rig.time != @preview_time
@@ -210,12 +220,12 @@ module Garnet::Editor
         fov = 0.75_f32/aspect.clamp(0.4_f32, 1_f32)
         projection = M4.perspective(fov, aspect, radius*0.01_f32, distance + radius*3)
         target = G::RenderTarget.new(width.to_i, height.to_i)
-        draws = [G::Draw3D.new(mesh, material: material)]
+        draws = subjects
         if show_backdrop?(debug, material)
-          draws << backdrop_draw(view, distance + radius * 1.2_f32, fov, aspect)
+          draws = subjects + [backdrop_draw(view, distance + radius * 1.2_f32, fov, aspect)]
         end
         frame = G::Frame3D.new(draws, projection*view, target,
-          Garnet::Color.srgb(0.105_f32, 0.122_f32, 0.15_f32), environment: rig, eye: eye, debug_view: debug)
+          Garnet::Color.srgb(0.105_f32, 0.122_f32, 0.15_f32), environment: rig, eye: eye, shadow: shadow, debug_view: debug)
         if primary
           @gpu_size = {target.width, target.height}
           frame.profile_label = @gpu_capture.try(&.label)

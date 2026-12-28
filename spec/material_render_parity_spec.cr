@@ -8,6 +8,7 @@
   require "garnet-particles"
   require "../src/garnet-scene-data/standard_3d"
   require "../src/garnet-scene-data/editor/material_view"
+  require "../src/garnet-scene-data/editor/material_preview_shadows"
 
   private module MaterialPixelSpec
     alias G = Garnet::Graphics
@@ -940,6 +941,68 @@
       end
     end
 
+    # Exercise the nested 3D pass used by the editor's UI, including its
+    # shadow target lifetime, before reading the final composited pixels.
+    private def self.preview_pixels(renderer, frame)
+      drawing = G::Drawing.record do |canvas|
+        canvas.draw_view(frame, Garnet::Math::Rect.new(0_f32, 0_f32, 64_f32, 64_f32))
+      end
+      renderer.readback(renderer.render(drawing, frame.target, samples: 1))
+    end
+
+    def self.check_preview_shadows(gl, metal)
+      matrix = Garnet::Math::Mat4
+      vec = Garnet::Math::Vec3
+      doc = SD::MaterialGraphDocument.blank("surface")
+      doc.apply_json([JSON.parse(%({"op":"set_domain","double_sided":true}))])
+      result = SD::MaterialGraphCompiler.compile(doc, id: "shadow_preview")
+      registry = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, registry, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, registry), player)
+      material = SD::MaterialAssets.build(player, schema, SD::Registry::Values.new)
+      sun = G::Light3D.directional(vec.new(0_f32, 0_f32, 1_f32))
+      rig = G::Environment3D.new(Garnet::Color::BLACK, [sun])
+      eye = vec.new(0_f32, 0_f32, 3_f32)
+      camera = matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32) * matrix.look_at(eye, vec.new)
+      draws = [G::Draw3D.new(SD::MaterialAssets.preview_mesh(:quad), material: material)]
+      shadow = Garnet::Editor::MaterialPreviewShadows.apply(:split, draws, rig, vec.new, 1.415_f32)
+      draws.size.should eq(1)
+      frame = G::Frame3D.new(draws, camera, G::RenderTarget.new(64, 64), Garnet::Color::BLACK, environment: rig, eye: eye, shadow: shadow)
+      {gl, metal}.each do |renderer|
+        image = preview_pixels(renderer, frame)
+        image.pixels[32 * image.row_stride + 16 * 4].should eq(0)
+        image.pixels[32 * image.row_stride + 48 * 4].should be > 30
+        check_ground(renderer)
+      end
+    end
+
+    private def self.check_ground(renderer)
+      vec = Garnet::Math::Vec3
+      matrix = Garnet::Math::Mat4
+      sun = G::Light3D.directional(vec.new(-1_f32, 1_f32, 0.25_f32))
+      rig = G::Environment3D.new(Garnet::Color::BLACK, [sun])
+      eye = vec.new(0_f32, 3_f32, 3_f32)
+      camera = matrix.orthographic(4_f32, 4_f32, 0.1_f32, 10_f32) * matrix.look_at(eye, vec.new)
+      lit, shaded = {false, true}.map do |casts|
+        draws = [G::Draw3D.new(G::Mesh3D::UNIT_BOX, material: G::Material3D.new(casts_shadow: casts))]
+        shadow = Garnet::Editor::MaterialPreviewShadows.apply(:ground, draws, rig, vec.new, 0.87_f32)
+        draws.size.should eq(2)
+        frame = G::Frame3D.new(draws, camera, G::RenderTarget.new(64, 64), Garnet::Color::BLACK, environment: rig, eye: eye, shadow: shadow)
+        preview_pixels(renderer, frame)
+      end
+      # The projected box shadow falls on the floor to the right of the box.
+      darker = 0
+      64.times do |y|
+        (42...60).each do |x|
+          offset = y * lit.row_stride + x * 4
+          darker += 1 if lit.pixels[offset].to_i - shaded.pixels[offset] > 10
+        end
+      end
+      darker.should be > 20
+    end
+
     def self.check_custom_lighting(gl, metal)
       doc = SD::MaterialGraphDocument.blank("surface")
       doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1471,6 +1534,7 @@
             MaterialPixelSpec.check_animated_velocity(gl, metal)
             MaterialPixelSpec.check_precision(gl, metal)
             MaterialPixelSpec.check_custom_lighting(gl, metal)
+            MaterialPixelSpec.check_preview_shadows(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_deep_preview(gl, metal)
             MaterialPixelSpec.check_noise(gl, metal)
