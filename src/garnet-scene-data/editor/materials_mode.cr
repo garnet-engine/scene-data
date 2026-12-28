@@ -114,7 +114,7 @@ module Garnet::Editor
     @overrides_only = false
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
-    @center_key : Tuple(String, String, Array(String), Bool, Bool, String, Bool)?
+    @center_key : Tuple(String, String, Array(String), Bool, Bool, String, Symbol)?
     @preview_panel_key : Tuple(Symbol, Symbol, Symbol, Array(Symbol), String?, Bool)?
     @header = ""
     @picture : Entity?
@@ -168,6 +168,9 @@ module Garnet::Editor
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
+      c.register("materials.new_sky", "Create Sky Graph", category: "Materials", mode: m) do
+        create_new_graph("sky", "post", template: "sky")
+      end
       c.register("materials.new_soft_particle", "Create Soft Particle Graph", category: "Materials", mode: m) do
         create_new_graph("soft_particle", "unlit", template: "soft_particle")
       end

@@ -195,6 +195,11 @@ describe "Materials & Shaders Workbench Mode" do
       begin
         editor.frame(1280_f32, 840_f32)
         editor.run_command("workspace.mode.materials")
+        editor.run_command("materials.new_sky")
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        sky = session.document("matgraph.sky").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        sky.parameters.map(&.name).should eq(%w[falloff horizon zenith])
+        Garnet::SceneData::MaterialGraphCompiler.compile(sky).canvas_slang.should_not be_nil
         editor.run_command("materials.new_soft_particle")
         MaterialsWorkbenchFixture.wait_import(editor, session)
         effect = session.document("matgraph.soft_particle").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
@@ -295,7 +300,10 @@ describe "Materials & Shaders Workbench Mode" do
       error.path.should eq("level.json")
       error.message.to_s.should contain("lamp")
       error.domain_code.should eq("missing_canvas")
-      File.write(path, File.read(path).sub("garnet.material2d", "garnet.camera_material3d"))
+      File.write(path, File.read(path).sub("garnet.material2d", "garnet.sky_material3d"))
+      error = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(database) }
+      error.domain_code.should eq("missing_canvas")
+      File.write(path, File.read(path).sub("garnet.sky_material3d", "garnet.camera_material3d"))
       error = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(database) }
       error.domain_code.should eq("missing_canvas")
       error.message.to_s.should contain("lamp")
@@ -1818,6 +1826,19 @@ end
         File.write(source + ".matprog.json", Garnet::SceneData::MaterialProgram.dump(result, live))
         File.write(File.join(root, "assets", "materials", "wood_dark.material.json"),
           %({"version":1,"schema":"garnet.material_asset.matgraph.moss","schema_version":1,"value":{}}))
+        template = {"template" => JSON::Any.new("sky")}
+        sky = Garnet::SceneData::MaterialGraphDocumentType.new.create_blank(live, template).as(Garnet::SceneData::MaterialGraphDocument)
+        sky_source = File.join(root, "assets", "materials", "sky.matgraph.json")
+        File.write(sky_source, sky.to_json)
+        File.write(sky_source + Garnet::Content::AssetDatabase::SIDECAR,
+          {guid: UUID.random.to_s, kind: "material_graph", id: "matgraph.sky", settings: {} of String => String}.to_json)
+        File.write(File.join(root, "assets", "materials", "sky.material.json#{Garnet::Content::AssetDatabase::SIDECAR}"),
+          {guid: UUID.random.to_s, kind: "material", id: "mat.sky", settings: {} of String => String}.to_json)
+        sky_result = Garnet::SceneData::MaterialGraphCompiler.compile(sky, id: "matgraph.sky")
+        Garnet::Editor::MaterialBuild.compile(sky_result, live, ENV["GARNET_HOME"])
+        File.write(sky_source + ".matprog.json", Garnet::SceneData::MaterialProgram.dump(sky_result, live))
+        File.write(File.join(root, "assets", "materials", "sky.material.json"),
+          %({"version":1,"schema":"garnet.material_asset.matgraph.sky","schema_version":1,"value":{}}))
         File.write(File.join(root, "assets", "level.json"), <<-JSON)
           {"version":1,"root":{"id":"level","children":[
             {"id":"cam","components":[{"type":"garnet.camera3d","version":1,"values":{}},
@@ -1871,7 +1892,14 @@ end
           editor.select_node("cam")
           expect_raises(ArgumentError, /compiled Sprite/) { editor.assign_material("cam", "mat.wood") }
           click.call("materials-assign")
+          mode.open_asset("mat.sky")
+          frame.call.accessibility.find! { |item| item.test_id == "materials-assign" }.label.should eq("Apply as sky")
+          click.call("materials-assign")
+          mode.open_asset("mat.wood_dark")
+          doc.preview["cam"][Garnet::Scene::Components::SkyMaterial3D].material.should eq("mat.sky")
           doc.preview["cam"][Garnet::Scene::Components::PostProcessRef3D].material.should eq("mat.wood_dark")
+          doc.undo.should be_true
+          doc.component_types("cam").should_not contain("garnet.sky_material3d")
           frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-assign-post")
           editor.run_command("workspace.mode.scenes")
           frame.call

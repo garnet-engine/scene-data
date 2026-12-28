@@ -333,12 +333,12 @@ module Garnet::Editor
 
       status = file.dirty? ? "unsaved" : "saved"
       @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      camera = !@canvas_schema.nil? && camera_selected?
-      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, canvas_preview?, comparison_mode, camera}
+      target = assignment_target(session.registry, schema_id)
+      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, canvas_preview?, comparison_mode, target}
       unless ckey == @center_key
         @center_key = ckey
         clear_children(center)
-        build_material_center(center, camera)
+        build_material_center(center, target)
       end
       update_stage
       if canvas_preview?
@@ -375,6 +375,12 @@ module Garnet::Editor
       {file.reference, schema_id, {schema.object_id, fixed, filtered, @last_chain}.hash}
     end
 
+    private def assignment_target(registry, schema_id) : Symbol
+      return :selection unless @canvas_schema && camera_selected?
+      fragment = registry.material_canvases[schema_id]?
+      fragment && Garnet::Scene::Components::SkyMaterial3D.basis_field(fragment) ? :sky : :camera
+    end
+
     private def camera_selected? : Bool
       return false unless @open_kind == D::MaterialAssets::KIND
       target = context.workspace.selection || return false
@@ -391,15 +397,20 @@ module Garnet::Editor
       context.report(error)
     end
 
-    private def build_material_center(center : Entity, camera : Bool) : Nil
+    private def build_material_center(center : Entity, target : Symbol) : Nil
       U.build(center, context.font, text_size: 15, text_color: FOREGROUND) do |gui|
         gui.label(padding: 2, shrink: 0, revision: -> { @resolution }) { @header }
       end
       actions = make_row(wrap: true)
       actions << make_button("Batch edit…", test_id: "materials-batch") { batch_edit_current }
       actions << make_button("Create Instance", test_id: "materials-create-instance") { create_instance }
-      actions << make_button(camera ? "Apply to camera" : "Apply to selection", test_id: "materials-assign") { assign_selection }
-      if @canvas_schema && !camera
+      label = case target
+              when :sky    then "Apply as sky"
+              when :camera then "Apply to camera"
+              else              "Apply to selection"
+              end
+      actions << make_button(label, test_id: "materials-assign") { assign_selection }
+      if @canvas_schema && target == :selection
         actions << make_button("Apply to subtree", test_id: "materials-assign-post") { assign_selection(post_process: true) }
       end
       if @instance_base
@@ -459,7 +470,7 @@ module Garnet::Editor
       @material_key = {file.reference, doc.revision, @preview_function_stamp, @texture_stamp, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, false}
+      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, :selection}
       if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
@@ -486,7 +497,7 @@ module Garnet::Editor
       show_function_preview(doc)
       @header = "#{file.reference} (function: #{doc.name} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, false}
+      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, :selection}
       if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
@@ -656,7 +667,7 @@ module Garnet::Editor
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (.slang · #{doc.domain} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, false, false, "", false}
+      ckey = {file.reference, file.kind, [] of String, false, false, "", :selection}
       if ckey == @center_key
         if buffer = @shader_code_pane.try(&.active_buffer)
           buffer.replace_contents(doc.source)
@@ -1127,6 +1138,8 @@ module Garnet::Editor
 
     private def graph_input_hints(panel, node)
       case node.type
+      when "sky_direction"
+        panel << make_label("Apply to a 3D camera for a sky behind the scene.", size: 11_f32, muted: true)
       when "particle_info"
         panel << make_label("Age runs from 0 to 1 over a lifetime.", muted: true, size: 11_f32)
         panel << make_label("Local UV ignores flipbook tiles.", muted: true, size: 11_f32)

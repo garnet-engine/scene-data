@@ -80,6 +80,9 @@ class Garnet::Editor::Workspace
     unless @canvas_library.ids.includes?(reference)
       raise ArgumentError.new("Choose a compiled Sprite or Post-Process material")
     end
+    if type == D::Standard3D::CameraMaterial3D::ID && (sprite = @canvas_library[reference]?)
+      type = D::Standard3D::SkyMaterial3D::ID if Garnet::Scene::Components::SkyMaterial3D.basis_field(sprite.pass.fragment)
+    end
     raise ArgumentError.new("This project has no #{type} component") unless @registry.schema?(type)
     type
   end

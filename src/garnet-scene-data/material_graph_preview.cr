@@ -551,6 +551,14 @@ module Garnet::SceneData
       end
 
       private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
+        if node.type == "sky_direction"
+          ray = unit_direction(Sample[2.0 * u - 1.0, 1.0 - 2.0 * v, -1.0, 1.0])
+          return vec(ray[1]) if port == "height"
+          if port == "uv"
+            return Sample[0.5 + ::Math.atan2(ray[0], -ray[2]) / (2 * ::Math::PI), 0.5 - ::Math.asin(ray[1]) / ::Math::PI, 0.0, 1.0]
+          end
+          return ray
+        end
         return Sample[u, v, 0.0, 1.0] if node.type == "particle_info" && port == "uv"
         return terrain_preview(port, u, v) if node.type == "terrain_splat"
         eval_uv_node(node, port, u, v) || eval_scene_node(node, port, u, v) || eval_lighting(node, port)
