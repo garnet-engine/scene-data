@@ -2293,10 +2293,15 @@ end
           mode.compile_current
           view = click.call("materials-toggle-counts")
           view.accessibility.find! { |item| item.test_id == "materials-counts:metal:instructions" }.label.should_not be_nil
+          view.accessibility.find! { |item| item.test_id == "materials-sample-cost" }.label.to_s.should contain("RGBA8")
+          view = click.call("materials-source:hlsl")
+          view.accessibility.find! { |item| item.test_id == "materials-target-source" }.label.to_s.should contain("SV_Target")
+          click.call("materials-source:hlsl")
           click.call("materials-pin-counts")
           mode.arrange_graph
           view = frame.call
           view.accessibility.find! { |item| item.test_id == "materials-counts-baseline" }.label.to_s.should contain("Unchanged")
+          view.accessibility.any? { |item| item.test_id == "materials-source:hlsl" }.should be_true
           mode.apply_graph_ops([JSON.parse(%({"op":"disconnect","to":["out","roughness"]}))])
           frame.call
           mode.compile_current

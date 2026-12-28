@@ -526,7 +526,22 @@ module Garnet::SceneData
     end
 
     private def self.texture_uv_nodes : Array(NodeSpec)
+      atlas_outputs = [out("rgba", "Color", "RGBA"), out("rgb", "Vec3", "RGB"), out("r", "Float", "R"),
+                       out("g", "Float", "G"), out("b", "Float", "B"), out("a", "Float", "A")]
+      grid = [inp("columns", "Float", "Columns"), inp("rows", "Float", "Rows")]
       [
+        NodeSpec.new("array_sample", "Sample 2D Array Atlas", "Textures & UVs",
+          [inp("texture", "Texture2D", "Atlas"), inp("uv", "Vec2", "UV"), inp("index", "Float", "Slice")] + grid,
+          atlas_outputs.dup, defaults: {"texture" => j(""), "columns" => j(1.0), "rows" => j(1.0), "index" => j(0.0)},
+          keywords: %w[flipbook sheet frame tile texture], alu_cost: 15, texture_samples: 1),
+        NodeSpec.new("volume_sample", "Sample 3D Volume Atlas", "Textures & UVs",
+          [inp("texture", "Texture2D", "Atlas"), inp("uvw", "Vec3", "UVW")] + grid,
+          atlas_outputs.dup, defaults: {"texture" => j(""), "columns" => j(1.0), "rows" => j(1.0), "uvw" => jv(0.5, 0.5, 0.5)},
+          keywords: %w[texture slices density trilinear], alu_cost: 30, texture_samples: 2),
+        NodeSpec.new("cube_sample", "Sample Cubemap Atlas", "Textures & UVs",
+          [inp("texture", "Texture2D", "3 × 2 atlas"), inp("direction", "Vec3", "Direction")],
+          atlas_outputs.dup, defaults: {"texture" => j(""), "direction" => jv(0.0, 0.0, 1.0)},
+          keywords: %w[environment sky reflection texture cube], alu_cost: 27, texture_samples: 1),
         NodeSpec.new("texture_sample", "Sample Texture 2D", "Textures & UVs",
           [inp("texture", "Texture2D", "Texture"), inp("uv", "Vec2", "UV")],
           [out("rgba", "Color", "RGBA"), out("rgb", "Vec3", "RGB"), out("r", "Float", "R"),

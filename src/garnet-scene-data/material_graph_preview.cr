@@ -773,9 +773,8 @@ module Garnet::SceneData
         case node.type
         when "parallax_occlusion"
           parallax_occlusion(node, port, u, v)
-        when "texture_sample"
-          uv = eval_uv_input(node, u, v)
-          color = texture_for(node).try(&.sample(uv[0], uv[1])) || checker_sample(uv[0], uv[1], 6.0, 6.0)
+        when "array_sample", "volume_sample", "cube_sample", "texture_sample"
+          color = sample_color(node, u, v)
           channel = {"r", "g", "b", "a"}.index(port)
           channel ? vec(color[channel]) : color
         when "scene_color"
@@ -789,6 +788,40 @@ module Garnet::SceneData
           uv = eval_uv_input(node, u, v)
           normal_sample(tex.sample(uv[0], uv[1]), eval_input(node, "strength")[0])
         end
+      end
+
+      private def sample_color(node, u, v)
+        if node.type == "texture_sample"
+          uv = eval_uv_input(node, u, v)
+          return texture_for(node).try(&.sample(uv[0], uv[1])) || checker_sample(uv[0], uv[1], 6.0, 6.0)
+        end
+        tex = texture_for(node) || return checker_sample(u, v, 6.0, 6.0)
+        return cube_color(tex, eval_input(node, "direction")) if node.type == "cube_sample"
+        cols, rows = tex.grid_size(eval_input(node, "columns")[0], eval_input(node, "rows")[0])
+        if node.type == "array_sample"
+          uv = eval_uv_input(node, u, v)
+          return tex.cell(uv[0], uv[1], cols, rows, eval_input(node, "index")[0])
+        end
+        uvw = eval_input(node, "uvw")
+        z = uvw[2].clamp(0.0, 1.0) * (cols * rows - 1)
+        a = tex.cell(uvw[0], uvw[1], cols, rows, z)
+        b = tex.cell(uvw[0], uvw[1], cols, rows, z + 1)
+        Sample.new { |i| a[i] + (b[i] - a[i]) * (z - z.floor) }
+      end
+
+      # Same axes and tie breaking as Garnet's reflection probe cubemaps.
+      private def cube_color(tex, dir)
+        x, y, z = dir[0], dir[1], dir[2]
+        axis = {x.abs, y.abs, z.abs}.max
+        face, s, t = if x.abs == axis
+                       x >= 0 ? {0.0, -z, -y} : {1.0, z, -y}
+                     elsif y.abs == axis
+                       y >= 0 ? {2.0, x, z} : {3.0, x, -z}
+                     else
+                       z >= 0 ? {4.0, x, -y} : {5.0, -x, -y}
+                     end
+        scale = 0.5 / axis.clamp(1e-6, nil)
+        tex.cell(0.5 + s * scale, 0.5 + t * scale, 3.0, 2.0, face)
       end
 
       private def parallax_occlusion(node, port, u, v) : Sample

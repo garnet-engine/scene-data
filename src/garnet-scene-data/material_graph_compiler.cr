@@ -141,7 +141,17 @@ module Garnet::SceneData
       vertex_alu : Int32 = 0,
       per_light_alu : Int32 = 0,
       per_light_samples : Int32 = 0,
-      half_nodes : Int32 = 0 do
+      half_nodes : Int32 = 0,
+      vertex_samples : Int32 = 0,
+      branches : Hash(String, String) = {} of String => String do
+      def fragment_samples
+        @texture_samples - @vertex_samples
+      end
+
+      def rgba8_bytes_per_fragment
+        fragment_samples.to_i64 * 4
+      end
+
       def fragment_alu
         @alu_estimate - @vertex_alu
       end
@@ -159,6 +169,10 @@ module Garnet::SceneData
           json.field "per_light_samples", @per_light_samples
           json.field "half_nodes", @half_nodes
           json.field "texture_samples", @texture_samples
+          json.field "vertex_samples", @vertex_samples
+          json.field "fragment_samples", fragment_samples
+          json.field "rgba8_bytes_per_fragment", rgba8_bytes_per_fragment
+          json.field "branches", @branches
           json.field "uniform_bytes", @uniform_bytes
           json.field "variant_count", @variant_count
           json.field "variant_budget", @variant_budget
@@ -205,6 +219,8 @@ module Garnet::SceneData
 
       getter stats : ShaderStats
       getter compiled_stages = [] of CompiledStage
+      getter target_sources = {} of String => Hash(String, String)
+      getter target_bytes = {} of String => Hash(String, Int32)
       getter diagnostics : Array(CompileDiagnostic)
       getter backends : Array(BackendResult)
       getter node_lines : Hash(String, Int32)
@@ -279,6 +295,7 @@ module Garnet::SceneData
           json.field "canvas_slang", @canvas_slang if @canvas_slang
           json.field "stats", @stats
           json.field "compiled_stages", @compiled_stages
+          json.field "target_bytes", @target_bytes
           json.field "quality", @quality if @quality
           json.field "packaged_tiers", @alternate ? 2 : 1
           @alternate.try { |other| json.field "alternate_stats", other.stats }
@@ -428,6 +445,7 @@ module Garnet::SceneData
       @canvas_lines = {} of String => Int32
       @half_nodes = Set(String).new
       @helpers = Set(String).new
+      @branches = {} of String => String
       @uniforms = [] of ReflectedUniform
       @textures = [] of ReflectedTexture
       @inactive_textures = [] of ReflectedTexture
@@ -519,7 +537,7 @@ module Garnet::SceneData
           uniform_bytes += PROJECTOR_SIZE * 16
           tex_samples += 1 # receiver depth
         end
-        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples + vertex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
+        stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples + vertex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size, vertex_samples, @branches)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
             "Variant count #{stats.variant_count} exceeds budget #{stats.variant_budget}",
@@ -654,7 +672,6 @@ module Garnet::SceneData
       # allocate an opaque capture or depth copy in the resulting game.
       private def collect_scene_inputs(order)
         return if @diagnostics.any?(&.error?)
-        return unless order.any? { |id| @doc.nodes[id].type.in?("scene_color", "depth_fade") }
         incoming = @doc.edges.group_by(&.to_node)
         sink = @doc.node_registry.domain(@doc.settings.domain).output_node
         live = Set(String).new
@@ -663,6 +680,7 @@ module Garnet::SceneData
           next unless node.type == sink || live.includes?(id)
           mark_scene_input(node)
           branch = node.branch_port(@quality)
+          @branches[id] = branch if branch
           incoming[id]?.try &.each do |edge|
             live << edge.from_node unless branch && branch != edge.to_port
           end
@@ -671,6 +689,11 @@ module Garnet::SceneData
 
       private def mark_scene_input(node)
         case node.type
+        when "array_sample", "cube_sample", "volume_sample"
+          owner = @edge_by_to[{node.id, "texture"}]?.try(&.from_node) || node.id
+          unless @tex_by_node.has_key?(owner)
+            @diagnostics << CompileDiagnostic.new("error", "Choose an atlas or assign the connected texture parameter.", node_id: node.id, code: "missing_atlas")
+          end
         when "scene_color"
           @reads_scene_color = true unless @doc.settings.domain.in?("sprite", "post")
         when "depth_fade"
@@ -760,7 +783,7 @@ module Garnet::SceneData
 
       private def check_vertex_node(node)
         return if node.type == "terrain_splat"
-        if node.type == "texture_sample"
+        if node.type.in?("texture_sample", "array_sample", "cube_sample", "volume_sample")
           owner = @edge_by_to[{node.id, "texture"}]?.try(&.from_node) || node.id
           if @tex_by_node.has_key?(owner)
             @vertex_samplers << owner
@@ -940,7 +963,7 @@ module Garnet::SceneData
       private def collect_inline_textures(order : Array(String)) : Nil
         order.sort.each do |nid|
           node = @doc.nodes[nid]
-          next unless node.type.in?("texture_sample", "normal_sample", "triplanar_sample", "parallax_occlusion", "texture_param")
+          next unless node.type == "texture_param" || @doc.node_registry.node?(node.type).try(&.input?("texture")).try(&.data_type) == "Texture2D"
           # A connected sampler already owns its texture binding. The local
           # asset is only a fallback if that wire is disconnected.
           next if @tex_by_node.has_key?(nid) || has_edge?(nid, "texture")
@@ -1362,6 +1385,7 @@ module Garnet::SceneData
       private def emit_helpers(lines : Array(String)) : Nil
         emit_precision_types(lines) unless @half_nodes.empty?
         return if @helpers.empty?
+        emit_atlas_helpers(lines) if @helpers.includes?("atlas")
         emit_noise_helpers(lines) if @helpers.any?(&.starts_with?("noise_"))
         if @helpers.includes?("hsv")
           lines << "float3 mg_hsv_to_rgb(float3 c) {"
@@ -1623,9 +1647,9 @@ module Garnet::SceneData
                    else
                      "#{tex}.Sample(#{uv})"
                    end
-          lines << "float4 #{v}_rgba = #{sample};"
-          lines << "float3 #{v}_rgb = #{v}_rgba.rgb;"
-          lines << "float #{v}_r = #{v}_rgba.r; float #{v}_g = #{v}_rgba.g; float #{v}_b = #{v}_rgba.b; float #{v}_a = #{v}_rgba.a;"
+          emit_sample_outputs(lines, v, sample)
+        when "array_sample", "volume_sample", "cube_sample"
+          emit_atlas(node, v, lines)
         when "normal_sample"
           emit_normal_sample(node, v, lines)
         when "parallax_occlusion"
@@ -1636,6 +1660,68 @@ module Garnet::SceneData
           return false
         end
         true
+      end
+
+      # Explicit level zero keeps neighboring cells out of the filter footprint.
+      # Match CubeMapData and cubeAtlasUV in the reflection probe shader.
+      private def emit_atlas_helpers(lines)
+        lines.concat(<<-SLANG.lines)
+          float2 mg_cell(float2 uv, float slice, float2 grid, float2 size) {
+              float i = clamp(floor(slice), 0.0, grid.x * grid.y - 1.0);
+              float y = floor(i / grid.x);
+              float2 margin = 0.5 * saturate(grid / size);
+              return (float2(i - y * grid.x, y) + clamp(uv, margin, 1.0 - margin)) / grid;
+          }
+          SLANG
+        return unless @helpers.includes?("cube_atlas")
+        lines.concat(<<-SLANG.lines)
+          float2 mg_cubeUV(float3 d, float2 size) {
+              float3 a = abs(d);
+              float axis = max(a.x, max(a.y, a.z));
+              float3 face;
+              if (a.x == axis) face = d.x >= 0 ? float3(-d.z,-d.y,0) : float3(d.z,-d.y,1);
+              else if (a.y == axis) face = d.y >= 0 ? float3(d.x,d.z,2) : float3(d.x,-d.z,3);
+              else face = d.z >= 0 ? float3(d.x,-d.y,4) : float3(-d.x,-d.y,5);
+              return mg_cell(0.5 + face.xy * (0.5 / max(axis, 1e-6)), face.z, float2(3,2), size);
+          }
+          SLANG
+      end
+
+      private def atlas_read(tex, uv)
+        return "#{tex}.SampleLevel(#{uv}, 0.0)" unless @canvas
+        "mg_straight(auxImage.SampleLevel(draw.target.z != 0.0 ? float2(#{uv}.x, 1.0 - #{uv}.y) : #{uv}, 0.0), parameters.mgCanvasState.w > 0.0)"
+      end
+
+      private def emit_atlas(node, v, lines)
+        @helpers << "atlas"
+        tex = texture_name_for(node)
+        size = @canvas ? "float2(imageSize(auxImage))" : "textureExtent(#{tex})"
+        lines << "float2 #{v}_size = #{size};"
+        if node.type == "cube_sample"
+          @helpers << "cube_atlas"
+          lines << "float2 #{v}_uv = mg_cubeUV(#{inp_expr(node, "direction", "Vec3")}, #{v}_size);"
+        else
+          cols = inp_expr(node, "columns", "Float")
+          rows = inp_expr(node, "rows", "Float")
+          lines << "float2 #{v}_grid = clamp(floor(float2(#{cols}, #{rows})), float2(1.0), #{v}_size);"
+          if node.type == "volume_sample"
+            lines << "float3 #{v}_uvw = saturate(#{inp_expr(node, "uvw", "Vec3")});"
+            lines << "float #{v}_z = #{v}_uvw.z * (#{v}_grid.x * #{v}_grid.y - 1.0);"
+            lines << "float2 #{v}_uv = mg_cell(#{v}_uvw.xy, #{v}_z, #{v}_grid, #{v}_size);"
+            lines << "float2 #{v}_next = mg_cell(#{v}_uvw.xy, floor(#{v}_z) + 1.0, #{v}_grid, #{v}_size);"
+          else
+            lines << "float2 #{v}_uv = mg_cell(#{uv_expr(node)}, #{inp_expr(node, "index", "Float")}, #{v}_grid, #{v}_size);"
+          end
+        end
+        sample = atlas_read(tex, "#{v}_uv")
+        sample = "lerp(#{sample}, #{atlas_read(tex, "#{v}_next")}, frac(#{v}_z))" if node.type == "volume_sample"
+        emit_sample_outputs(lines, v, sample)
+      end
+
+      private def emit_sample_outputs(lines, v, sample)
+        lines << "float4 #{v}_rgba = #{sample};"
+        lines << "float3 #{v}_rgb = #{v}_rgba.rgb;"
+        lines << "float #{v}_r = #{v}_rgba.r; float #{v}_g = #{v}_rgba.g; float #{v}_b = #{v}_rgba.b; float #{v}_a = #{v}_rgba.a;"
       end
 
       private def emit_normal_sample(node, v, lines)

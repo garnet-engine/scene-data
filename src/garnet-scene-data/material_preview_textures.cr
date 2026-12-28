@@ -81,6 +81,23 @@ module Garnet::SceneData::MaterialGraphPreview
       color
     end
 
+    # Keep both bilinear taps inside the selected cell, even at UV 0 or 1.
+    def cell(u, v, columns, rows, index)
+      slice = index.floor.clamp(0.0, columns * rows - 1.0)
+      x = (slice % columns + inset(u, columns, @width)) / columns
+      y = ((slice / columns).floor + inset(v, rows, @height)) / rows
+      sample(x, y)
+    end
+
+    private def inset(value, count, size)
+      margin = 0.5 * (count / size).clamp(0.0, 1.0)
+      value.clamp(margin, 1.0 - margin)
+    end
+
+    def grid_size(columns, rows)
+      {columns.floor.clamp(1.0, @width.to_f64), rows.floor.clamp(1.0, @height.to_f64)}
+    end
+
     private def coordinate(value, wrap)
       return value.clamp(0.0, 1.0) if wrap.clamp?
       return 1.0 - ((value % 2.0) - 1.0).abs if wrap.mirror?

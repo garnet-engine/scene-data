@@ -5,11 +5,14 @@ module Garnet::Editor
     private record CountBaseline, version : String, stages : Array(CompiledStage)
 
     @show_counts = false
+    @target_source : String?
+    TARGET_NAMES = {"metal" => "macOS", "ios" => "iOS", "hlsl" => "D3D12", "glsl" => "OpenGL", "essl" => "GLES"}
     @count_stage : Tuple(String, String)?
     @count_baseline : CountBaseline?
 
     private def toggle_counts : Nil
       @show_counts = !@show_counts
+      @target_source = nil
       invalidate
     end
 
@@ -29,9 +32,14 @@ module Garnet::Editor
       show_counts(panel, compiled) if @show_counts
     end
 
+    private def selected_stage(compiled)
+      stages = compiled.compiled_stages
+      stages.find { |item| {item.program, item.stage} == @count_stage } || stages.first?
+    end
+
     private def show_counts(panel, compiled)
       stages = compiled.compiled_stages
-      stage = stages.find { |item| {item.program, item.stage} == @count_stage } || stages.first
+      stage = selected_stage(compiled) || return
       baseline = @count_baseline
       previous = baseline.try(&.stages.find { |item| item.key == stage.key })
       U.build(panel, context.font, text_color: FOREGROUND, text_size: 11) do |gui|
@@ -69,7 +77,31 @@ module Garnet::Editor
             count_cells(gui, key, stage.spirv[key], previous.try(&.spirv[key]))
           end
         end
+        show_artifacts(gui, compiled, stage)
       end
+    end
+
+    private def show_artifacts(gui, compiled, stage)
+      bytes = compiled.target_bytes["#{stage.program}:#{stage.stage}"]? || return
+      gui.row(wrap: true, align: :center, gap: 5, shrink: 0) do
+        gui.label("SPIR-V #{bytes["vulkan"]} B", color: MUTED)
+        TARGET_NAMES.each do |key, title|
+          gui.add(make_small_button("#{title} #{bytes[key]} B", marked: @target_source == key, test_id: "materials-source:#{key}") do
+            @target_source = @target_source == key ? nil : key
+            @show_generated = false
+            invalidate
+          end)
+        end
+      end
+      return unless @open_kind == D::MaterialGraphDocument::KIND
+      stats = compiled.stats
+      text = if stage.stage == "vertex"
+               "RGBA8 estimate · #{stats.vertex_samples * 4} B / vertex"
+             else
+               rate = stats.rgba8_bytes_per_fragment * 1920 * 1080 * 60 / 1e9
+               "RGBA8 estimate · #{stats.rgba8_bytes_per_fragment} B / fragment · #{rate.round(2)} GB/s at 1080p60"
+             end
+      gui.label(text, U::Semantics.new(:text, text, test_id: "materials-sample-cost"), color: MUTED)
     end
 
     private def count_cells(gui, key, current : Counts, previous : Counts?)

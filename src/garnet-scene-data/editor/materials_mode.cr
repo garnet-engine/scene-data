@@ -279,6 +279,7 @@ module Garnet::Editor
     end
 
     def toggle_generated : Bool
+      @target_source = nil
       @show_generated = !@show_generated
       invalidate
       @show_generated
@@ -430,6 +431,7 @@ module Garnet::Editor
         @gpu_baseline = nil
         @count_baseline = nil
         @count_stage = nil
+        @target_source = nil
       end
       @stage = nil
       @base_stage = nil
