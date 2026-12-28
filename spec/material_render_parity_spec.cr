@@ -54,6 +54,9 @@
       fail result.diagnostics.to_json unless result.ok?
       player = SD::Registry.new
       schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      if domain == "post"
+        {live, player}.each { |registry| check_camera(gl, metal, registry, schema) }
+      end
       texture = G::Texture.new(G::Image.new(1, 1, Bytes[255, 0, 0, 128]))
       {gl, metal}.each do |renderer|
         {"blend" => 64, "cutout" => 0, "opaque" => 255}.each do |mode, expected|
@@ -77,6 +80,49 @@
           end
         end
       end
+    end
+
+    def self.check_camera(gl, metal, registry, schema)
+      world = Garnet::World.new
+      world.add_plugin(Garnet::Scene::Plugin.new)
+      world.resource(Garnet::Scene::Screen).resize(8_f32, 8_f32)
+      library = world.resource(Garnet::Scene::MaterialLibrary2D) { Garnet::Scene::MaterialLibrary2D.new }
+      values = JSON.parse({opacity: 0.5, alpha: "blend"}.to_json).as_h
+      library["film"] = Garnet::Scene::Material2D.new(SD::MaterialAssets.canvas_pass(registry, schema, values))
+      root = world.spawn(Garnet::Scene::Components::Scene3DRoot.new)
+      camera = world.spawn(Garnet::Scene::Components::Camera3D.perspective(1_f32))
+      scene = Garnet::Scene.new
+      target = G::RenderTarget.new(8, 8)
+      rect = Garnet::Math::Rect.new(0_f32, 0_f32, 8_f32, 8_f32)
+      {true => 128, false => 255}.each do |enabled, expected|
+        camera << Garnet::Scene::Components::PostProcessRef3D.new("film", enabled: enabled)
+        drawing = G::Drawing.record do |canvas|
+          scene.draw_3d(canvas, root, camera, target, rect, Garnet::Color.new(0, 1, 0, 1))
+        end
+        {gl, metal}.each do |renderer|
+          image = renderer.readback(renderer.render(drawing, target, samples: 1))
+          pixel = Array(Int32).new(4) { |i| image.pixels[4 * image.row_stride + 16 + i].to_i }
+          unless pixel.zip([0, expected, 0, expected]).all? { |pair| (pair[0] - pair[1]).abs <= 1 }
+            fail "#{renderer.class} camera enabled=#{enabled} expected green and alpha #{expected}, got #{pixel}"
+          end
+        end
+      end
+      # An opaque pass would turn the other half black if evaluated over
+      # the destination instead of in camera-local coordinates.
+      opaque = JSON.parse({opacity: 1.0, alpha: "opaque"}.to_json).as_h
+      library["film"] = Garnet::Scene::Material2D.new(SD::MaterialAssets.canvas_pass(registry, schema, opaque))
+      camera << Garnet::Scene::Components::PostProcessRef3D.new("film")
+      camera << Garnet::Scene::Components::ScreenCamera3D.new(viewport: {0.5, 0, 0.5, 1}, clear_color: Garnet::Color.new(0, 1, 0, 1))
+      world.frame(1_f32 / 60_f32)
+      split = world.resource(Garnet::Scene::RenderQueue).compose
+      {gl, metal}.each do |renderer|
+        image = renderer.readback(renderer.render(split, target, samples: 1))
+        offset = 4 * image.row_stride
+        image.pixels[offset + 8 + 3].should eq(0)
+        image.pixels[offset + 24 + 1].should eq(255)
+      end
+    ensure
+      world.try &.close
     end
 
     def self.check_screen_inputs(gl, metal, mode)

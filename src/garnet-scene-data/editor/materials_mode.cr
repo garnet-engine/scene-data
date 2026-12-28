@@ -114,7 +114,7 @@ module Garnet::Editor
     @overrides_only = false
     @resolution = 0_u64
     @last_resolved = {} of String => JSON::Any
-    @center_key : Tuple(String, String, Array(String), Bool, Bool, String)?
+    @center_key : Tuple(String, String, Array(String), Bool, Bool, String, Bool)?
     @preview_panel_key : Tuple(Symbol, Symbol, Symbol, Array(Symbol), String?, Bool)?
     @header = ""
     @picture : Entity?
@@ -968,7 +968,7 @@ module Garnet::Editor
       {@open_reference, @open_kind, session.try(&.registry.object_id), file.try(&.asset_document.revision) || 0_u64, file.try(&.dirty?) || false,
        @preview_shape, @preview_lighting, @preview_debug_view, @show_generated, @show_palette,
        @show_node_previews, @search_query, @palette_query, @selected_node_id,
-       entries.map(&.reference), revisions}.hash
+       entries.map(&.reference), revisions, camera_selected?}.hash
     end
 
     private def update_preview : Nil

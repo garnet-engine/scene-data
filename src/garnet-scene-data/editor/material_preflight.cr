@@ -1,3 +1,4 @@
+require "../standard_3d"
 require "../standard_2d"
 
 module Garnet::Editor
@@ -68,7 +69,7 @@ module Garnet::Editor
       root = JSON.parse(source).as_h?.try(&.["root"]?) || issue(path, "invalid_scene", "Expected a scene root")
       D::SceneImporter.each_component(root) do |owner, entry, override|
         type = entry[override ? "component" : "type"]?.try(&.as_s?)
-        next unless type.in?(D::Standard2D::SpriteMaterial::ID, D::Standard2D::PostProcess::ID, D::MaterialAssets::MaterialComponent::ID)
+        next unless type.in?(D::Standard2D::SpriteMaterial::ID, D::Standard2D::PostProcess::ID, D::Standard3D::CameraMaterial3D::ID, D::MaterialAssets::MaterialComponent::ID)
         values = entry["values"]?.try(&.as_h?) || next
         mesh = type == D::MaterialAssets::MaterialComponent::ID
         assignment(path, owner, values["material"]?, mesh)

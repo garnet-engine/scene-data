@@ -8,7 +8,7 @@ describe Garnet::SceneData::LoaderPlugin do
     Dir.mkdir_p(root)
     registry = Garnet::SceneData::Registry.new
     Garnet::SceneData::Standard2D.register(registry)
-    Garnet::SceneData::MaterialAssets.register(registry)
+    Garnet::SceneData::Standard3D.register(registry)
     program, defaults = registry.material_programs["garnet.material_asset.stylized_lit"]
     canvas = Garnet::Graphics::Fragment2D.custom("leafCanvas", spirv: program.spirv, parameter_size: program.parameter_size + 16)
     packed = Garnet::SceneData::MaterialProgram.dump("leaf", program, defaults, canvas: canvas)
@@ -18,7 +18,10 @@ describe Garnet::SceneData::LoaderPlugin do
     File.write(File.join(root, "scene.json"), <<-JSON)
       {"version":1,"root":{"id":"group","components":[
         {"type":"garnet.post_process2d","version":1,"values":{"material":"parent"}}],
-        "children":[{"id":"leaf","components":[
+        "children":[{"id":"cam","components":[
+          {"type":"garnet.camera3d","version":1,"values":{}},
+          {"type":"garnet.camera_material3d","version":1,"values":{"material":"child"}}]},
+          {"id":"leaf","components":[
           {"type":"garnet.sprite2d","version":1,"values":{"width":8,"height":8}},
           {"type":"garnet.material2d","version":1,"values":{"material":"child"}}]}]}}
       JSON
@@ -35,6 +38,8 @@ describe Garnet::SceneData::LoaderPlugin do
     scene = Garnet::Scene.new
     library = world.resource(Garnet::Scene::MaterialLibrary2D)
     library.advance(0.75)
+    camera = instance["cam"]
+    camera[Garnet::Scene::Components::PostProcessRef3D].resolve(camera).should be((library["child"]? || fail "Missing child").pass)
     effect = scene.extract(instance.root)[0].as(Garnet::Graphics::EffectsOp)
     effect.chain.effects.first.should be((library["parent"]? || fail "Missing parent").pass)
     effect.content[0].as(Garnet::Graphics::PrimitiveOp).primitive.each_draw do |draw|

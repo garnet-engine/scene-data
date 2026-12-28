@@ -432,6 +432,22 @@ module Garnet::SceneData
       end
     end
 
+    @[Component(id: "garnet.camera_material3d", version: 1, label: "Camera Material", category: "Camera",
+      description: "Filter the combined 3D camera image after lens effects and antialiasing")]
+    struct CameraMaterial3D
+      include Authored
+      ID = "garnet.camera_material3d"
+
+      @[Property(label: "Material", asset: "material")]
+      getter material : String? = nil
+
+      @[Property(label: "Enabled")]
+      getter? enabled : Bool = true
+
+      def initialize(@material = nil, @enabled = true)
+      end
+    end
+
     @[Component(id: "garnet.post_process3d", version: 1, label: "Post-Processing", category: "Camera",
       description: "Per-camera lens & film effects (HDR Bloom, Bokeh DoF, Tone Mapping, 3D Color LUT, Skybox)")]
     struct PostProcess3D
@@ -645,6 +661,7 @@ module Garnet::SceneData
       registry.register(SSAO3D, S::SSAO3D, live: true) { |s| s.component }
       registry.register(Edges3D, S::Edges3D, live: true) { |e| e.component }
       registry.register(PlanarReflection3D, S::PlanarReflection3D, live: true) { |r| r.component }
+      registry.register(CameraMaterial3D, S::PostProcessRef3D, live: true) { |p| S::PostProcessRef3D.new(p.material || "", p.enabled?) }
       registry.register(PostProcess3D, S::PostProcess3D, live: true) { |p| p.component(texture_resolver) }
       registry.register(Decal3D, S::Decal3D, live: true) { |d| d.component(texture_resolver) }
       ShaderMaterials.register_builtin(registry)
