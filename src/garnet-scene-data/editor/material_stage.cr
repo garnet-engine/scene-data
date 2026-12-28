@@ -214,6 +214,7 @@ module Garnet::Editor
 
     private def mesh_paint(material, primary)
       mesh = @custom_preview_mesh || @plugin_shapes[@preview_shape]?.try(&.mesh) || D::MaterialAssets.preview_mesh(@preview_shape)
+      mesh = G::Mesh3D::UNIT_BOX if @preview_domain == "volume"
       center = mesh.bounds.center
       radius = (mesh.bounds.maximum - center).length.clamp(0.001_f32, 1e6_f32)
       distance = radius * 2.5_f32 / @zoom

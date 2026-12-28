@@ -76,7 +76,7 @@ module Garnet::SceneData
     def self.mesh_defaults(doc : MaterialGraphDocument, tint = Garnet::Color::WHITE, physical : G::PhysicalMaterial3D? = nil) : G::Material3D
       settings = doc.settings
       G::Material3D.new(tint, physical: physical, alpha: MaterialAssets::ALPHA[settings.blend]? || G::Alpha3D::Opaque,
-        unlit: settings.domain.in?("unlit", "post"), double_sided: settings.double_sided?, casts_shadow: settings.casts_shadow?)
+        unlit: settings.render_defaults.unlit, double_sided: settings.double_sided?, casts_shadow: settings.casts_shadow?)
     end
 
     # A single render owns its evaluation slots. The plan visits shared
@@ -87,6 +87,7 @@ module Garnet::SceneData
         emission : Garnet::Color, ao : Float32, normal : V3?
 
       @solid : Pixel?
+      @volume : Bool
       @grid : Array(Pixel?)?
       @edge = 0
       @steps : Array(Proc(Float64, Float64, Nil))
@@ -105,7 +106,8 @@ module Garnet::SceneData
         output = doc.nodes.values.find(&.type.ends_with?("_output")) || raise Error.new("Missing material output")
         evaluator = Evaluator.new(doc, time, functions, textures)
         color = output.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
-        alpha = output.type == "decal_output" ? "opacity" : "alpha"
+        @volume = output.type == "volume_output"
+        alpha = @volume ? "density" : (output.type == "decal_output" ? "opacity" : "alpha")
         @steps = evaluator.plan_inputs(output, ports(view, color, alpha))
         @color = evaluator.reader(output, color)
         @alpha = output.type == "terrain_layer_output" ? -> { Sample.new(1.0) } : evaluator.reader(output, alpha)
@@ -215,7 +217,10 @@ module Garnet::SceneData
       end
 
       private def evaluate
-        color = rgb(@color.call, channel(@alpha.call[0]))
+        # The software swatch represents a unit path through the center slice.
+        alpha = @alpha.call[0]
+        alpha = 1.0 - ::Math.exp(-alpha.clamp(0.0, nil)) if @volume
+        color = rgb(@color.call, channel(alpha))
         normal = @normal.try do |read|
           xyz = read.call
           V3.new(xyz[0].to_f32, xyz[1].to_f32, xyz[2].to_f32).normalized?
@@ -886,16 +891,16 @@ module Garnet::SceneData
 
       private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         case node.type
-        when "particle_info"           then particle_preview(port)
-        when "time"                    then eval_time_port(port)
-        when "world_pos", "object_pos" then Sample[u, v, 0.5, 1.0]
-        when "view_pos"                then Sample[0.5, 0.5, 1.0, 1.0]
-        when "view_dir"                then view_direction(node, u, v)
-        when "world_normal"            then Sample[0.0, 0.0, 1.0, 1.0]
-        when "vertex_color"            then Sample[1.0, 1.0, 1.0, 1.0]
-        when "fresnel"                 then eval_fresnel(node, u, v)
-        when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
-        when "facing"                  then vec(1.0)
+        when "particle_info"                         then particle_preview(port)
+        when "time"                                  then eval_time_port(port)
+        when "world_pos", "object_pos", "volume_uvw" then Sample[u, v, 0.5, 1.0]
+        when "view_pos"                              then Sample[0.5, 0.5, 1.0, 1.0]
+        when "view_dir"                              then view_direction(node, u, v)
+        when "world_normal"                          then Sample[0.0, 0.0, 1.0, 1.0]
+        when "vertex_color"                          then Sample[1.0, 1.0, 1.0, 1.0]
+        when "fresnel"                               then eval_fresnel(node, u, v)
+        when "depth_fade"                            then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
+        when "facing"                                then vec(1.0)
         end
       end
 

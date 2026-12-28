@@ -224,6 +224,7 @@ describe "Materials & Shaders Workbench Mode" do
       plugins = Garnet::Editor::PluginSet.discover
       make_registry = ->(proj : Garnet::Editor::Project) {
         registry = factory.call(proj)
+        Garnet::SceneData::Standard3D.register(registry)
         Garnet::SceneData::World3D.register(registry)
         registry
       }
@@ -238,6 +239,20 @@ describe "Materials & Shaders Workbench Mode" do
         sky = session.document("matgraph.sky").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
         sky.parameters.map(&.name).should eq(%w[falloff horizon zenith])
         Garnet::SceneData::MaterialGraphCompiler.compile(sky).canvas_slang.should_not be_nil
+        editor.run_command("materials.new_fog_volume")
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        fog = session.document("matgraph.fog_volume").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        fog.settings.domain.should eq("volume")
+        fog.parameters.map(&.name).should eq(%w[fog_color fog_density fog_emission])
+        Garnet::SceneData::MaterialGraphCompiler.compile(fog).ok?.should be_true
+        doc = editor.document
+        doc.apply(Garnet::SceneData::Operation.add_component("box", "garnet.unit_box3d", {} of String => JSON::Any))
+        doc.preview["box"][Garnet::Scene::Components::MeshDrawable3D].mesh.should eq(Garnet::Graphics::Mesh3D::UNIT_BOX)
+        editor.assign_material("box", "mat.wood_dark")
+        doc.preview["box"][Garnet::Scene::Components::MaterialRef3D].material.should eq("mat.wood_dark")
+        doc.undo.should be_true
+        doc.undo.should be_true
+        doc.preview["box"][Garnet::Scene::Components::MeshDrawable3D]?.should be_nil
         editor.run_command("materials.new_soft_particle")
         MaterialsWorkbenchFixture.wait_import(editor, session)
         effect = session.document("matgraph.soft_particle").asset_document.as(Garnet::SceneData::MaterialGraphDocument)

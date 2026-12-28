@@ -862,6 +862,31 @@ the previous frequency. **Gain** controls how much each successive layer
 contributes, from 0 to 1. More layers increase shader cost. Start with
 one and add detail while viewing the material at its intended size.
 
+### Local fog volumes
+
+Use **Create Fog Volume Graph** in the command palette. Compile it, make a
+material from the graph and add **Unit Box 3D** to an empty scene node.
+Assign the material to the node. Move, rotate or scale it to place fog in a room, over a
+marsh or along a shoreline. The preview automatically uses the box.
+
+- **Density** controls extinction per world unit. At 0.693, roughly half
+  of the light from behind the fog reaches the camera per unit of fog.
+- **Albedo** scatters the scene ambient color. **Emission** supplies color
+  in darkness. Both contribute in proportion to the fog density.
+- To shape the fog, connect **Volume Coordinates** to **UVW** on a
+  **Volume Sample**. Set the slice atlas, columns and rows, then wire
+  its red channel to **Density**. Use **World Position** instead for a
+  pattern that stays fixed when the box moves.
+
+The shader samples between the box entrance and exit, clipped to the
+camera near plane and opaque scene depth. Low quality uses 8 samples per
+ray and High uses 24. Texture costs multiply by that count, so use the
+smallest box that covers the effect. The software swatch approximates a
+unit path at the center slice. Use the compiled preview for depth.
+Volumes use transparent draw ordering. Intersecting transparent objects
+and overlapping volumes have no per-sample depth sorting. This effect
+does not cast volumetric shadows.
+
 ### Matching scene fog
 
 Select the output node in a Surface, Terrain Layer, Decal or Unlit graph.
@@ -1562,6 +1587,8 @@ center pixels in both live and reloaded materials. Terrain and decal
 coverage uses the mesh interface, including per-channel changes under a
 directional light and displaced terrain in auxiliary passes. Sprite tests
 compare normal lighting, ambient and emission in canvas and mesh draws.
+Fog volume tests measure transmission through scaled boxes, inside the
+volume and at an opaque wall, including a packed density gradient.
 
 ## Loading scenes in a game
 

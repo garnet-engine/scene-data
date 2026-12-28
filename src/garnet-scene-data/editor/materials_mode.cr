@@ -174,6 +174,9 @@ module Garnet::Editor
       c.register("materials.new_sky", "Create Sky Graph", category: "Materials", mode: m) do
         create_new_graph("sky", "post", template: "sky")
       end
+      c.register("materials.new_fog_volume", "Create Fog Volume Graph", category: "Materials", mode: m) do
+        create_new_graph("fog_volume", "volume", template: "fog_volume")
+      end
       c.register("materials.new_soft_particle", "Create Soft Particle Graph", category: "Materials", mode: m) do
         create_new_graph("soft_particle", "unlit", template: "soft_particle")
       end

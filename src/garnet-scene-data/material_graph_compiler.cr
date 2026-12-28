@@ -333,7 +333,7 @@ module Garnet::SceneData
       case view
       when :albedo, :normals, :uvs then true
       when :roughness, :metallic   then domain.in?("surface", "terrain_layer", "decal")
-      when :emission               then domain.in?("surface", "sprite", "decal")
+      when :emission               then domain.in?("surface", "sprite", "decal", "volume")
       when :occlusion              then domain.in?("surface", "terrain_layer")
       else                              false
       end
@@ -501,7 +501,7 @@ module Garnet::SceneData
         end
       end
 
-      def run : CompileResult
+      private def check_inputs
         check_graph_validity
         check_terrain_inputs
         check_sky_inputs
@@ -510,6 +510,10 @@ module Garnet::SceneData
           @diagnostics << CompileDiagnostic.new("error", "#{PROJECTOR} is reserved for the decal projector",
             node_id: conflict.node, code: "projector_binding")
         end
+      end
+
+      def run : CompileResult
+        check_inputs
         order = selected_order(topological_order)
         order.each do |id|
           @half_nodes << id if @doc.nodes[id].half_math?(@doc.settings.precision, @quality)
@@ -530,6 +534,13 @@ module Garnet::SceneData
           # One additional GGX evaluation and Fresnel blend per light.
           per_light_alu += 48
           fragment_alu += 48
+        end
+        if @doc.settings.domain == "volume"
+          vertex_alu += 45 # inverse basis
+          fragment_alu = 55 + volume_steps * fragment_alu
+          tex_samples = 1 + volume_steps * tex_samples
+          per_light_alu *= volume_steps
+          per_light_samples *= volume_steps
         end
         uniform_bytes = parameter_bytes
         # Include the worst-case projector path, even for shape previews.
@@ -726,6 +737,12 @@ module Garnet::SceneData
       # stage. Detached chains stay in the fragment source for inspection.
       private def partition_stages(order : Array(String)) : Array(String)
         collect_interpolators(order)
+        if @doc.settings.domain == "volume"
+          @vertex_entry = "#{camel_id(@id)}Vertex"
+          @reads_scene_depth = true
+          3.times { |row| @interpolators["volume_basis_#{row}"] = row }
+          return order
+        end
         return order if @diagnostics.any?(&.error?) || !@doc.settings.domain.in?("surface", "unlit", "terrain_layer")
         kind = @doc.node_registry.domain(@doc.settings.domain).output_node
         output = @doc.nodes.values.find! { |node| node.type == kind }
@@ -1002,7 +1019,7 @@ module Garnet::SceneData
       private def canvas_supported?(order) : Bool
         unsupported = order.find do |id|
           node = @doc.nodes[id]
-          node.type.in?("triplanar_sample", "parallax_occlusion", "uv_parallax", "transform_dir", "world_pos", "object_pos", "view_pos",
+          node.type.in?("triplanar_sample", "parallax_occlusion", "uv_parallax", "transform_dir", "world_pos", "object_pos", "volume_uvw", "view_pos",
             "world_normal", "view_dir", "facing", "depth_fade", "fresnel") ||
             (node.type == "normal_sample" && @doc.settings.domain != "sprite")
         end
@@ -1063,6 +1080,7 @@ module Garnet::SceneData
         @vertex_order.each { |id| emit_node_code(@doc.nodes[id], vertex_lines) }
         @emitting_vertex = false
         @interpolators.each do |id, slot|
+          next if dom.id == "volume"
           vertex_lines << "mgLink#{slot} = #{inp_expr(@doc.nodes[id], "in", "Vec4")};"
         end
         body_lines = [] of String
@@ -1120,7 +1138,36 @@ module Garnet::SceneData
         "void #{entry}(#{args}, out Varyings mgMesh#{link_params("out ")}) {"
       end
 
+      private def volume_steps
+        @quality == "low" ? 8 : 24
+      end
+
+      # Rasterize the box even when opaque geometry lies in front of the
+      # exit face. The fragment program clips against the original depth.
+      private def emit_volume_vertex(lines, entry)
+        source = <<-SLANG
+          [shader("vertex")]
+          #{vertex_signature(entry)}
+              mgMesh = meshVertex(mesh, instance, vertexId);
+              mgMesh.position.z = 0.0;
+              float4x4 model = draw.instanceParams.x > 0.5
+                  ? transpose(float4x4(mesh.instanceCol0, mesh.instanceCol1, mesh.instanceCol2, mesh.instanceCol3))
+                  : draw.models[instance];
+              float3 x = mul(model, float4(1,0,0,0)).xyz;
+              float3 y = mul(model, float4(0,1,0,0)).xyz;
+              float3 z = mul(model, float4(0,0,1,0)).xyz;
+              float det = dot(x, cross(y,z));
+              float inv = abs(det) > 1e-12 ? 1.0 / det : 0.0;
+              mgLink0 = float4(cross(y,z) * inv, 0.0);
+              mgLink1 = float4(cross(z,x) * inv, 0.0);
+              mgLink2 = float4(cross(x,y) * inv, 0.0);
+          }
+          SLANG
+        source.each_line { |line| lines << line }
+      end
+
       private def emit_vertex(lines, entry, body, output)
+        return emit_volume_vertex(lines, entry) if output.type == "volume_output"
         # Time and Panner use the same built-in clock. Keep the vertex
         # expression in one function so node diagnostics point to one source.
         displaced = vertex_offset?(output)
@@ -1185,9 +1232,66 @@ module Garnet::SceneData
         lines << "    float3 worldN = length(input.worldNormal) > 1e-4 ? normalize(input.worldNormal) : float3(0.0, 1.0, 0.0);"
         lines << "    if (!front) worldN = -worldN;"
         emit_projector(lines) if dom.id == "decal"
+        emit_volume_ray(lines) if dom.id == "volume"
         lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
         lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
         emit_tangent_frame(lines) if @helpers.includes?("tangent_frame")
+      end
+
+      # Anchor the ray at the near plane for both perspective and orthographic
+      # views. Its local direction is intentionally not normalized, so step
+      # lengths remain in world units even on non-uniformly scaled boxes.
+      private def emit_volume_ray(lines)
+        source = <<-SLANG
+          float2 ndc = input.position.xy * draw.sceneDepthParams.xy * 2.0 - 1.0;
+          ndc.y *= draw.sceneDepthParams.w;
+          float4 nearH = mul(draw.inverseViewProjection, float4(ndc, 0.0, 1.0));
+          float3 rayStart = nearH.xyz / nearH.w;
+          float3 ray = worldPos - rayStart;
+          float rayEnd = length(ray);
+          if (input.currClip.z < 0.0 || dot(input.worldNormal, ray) <= 0.0 || rayEnd <= 1e-6) discard;
+          float3 rayDir = ray / rayEnd;
+          float3 localDir = float3(dot(mgLink0.xyz,rayDir), dot(mgLink1.xyz,rayDir), dot(mgLink2.xyz,rayDir));
+          float3 localStart = input.objectPosition - localDir * rayEnd;
+          float3 side = step(float3(0.0), localDir) * 2.0 - 1.0;
+          float3 entries = (-0.5 - side * localStart) / max(abs(localDir), float3(1e-8));
+          float rayEntry = max(0.0, max(entries.x, max(entries.y, entries.z)));
+          float depth = garnetSceneDepth(input.position.xy);
+          float4 hit = mul(draw.inverseViewProjection, float4(ndc, depth, 1.0));
+          if (abs(hit.w) > 1e-7) rayEnd = min(rayEnd, dot(hit.xyz / hit.w - rayStart, rayDir));
+          if (rayEnd <= rayEntry) discard;
+          float stepSize = (rayEnd - rayEntry) / #{volume_steps}.0;
+          float transmission = 1.0;
+          float3 accumulated = float3(0.0);
+          for (int sampleIndex = 0; sampleIndex < #{volume_steps}; ++sampleIndex) {
+              float distanceAlongRay = rayEntry + (float(sampleIndex) + 0.5) * stepSize;
+              worldPos = rayStart + rayDir * distanceAlongRay;
+              input.worldPosition = worldPos;
+              input.objectPosition = localStart + localDir * distanceAlongRay;
+              input.texcoord = float2(0.5 + input.objectPosition.x, 0.5 - input.objectPosition.y);
+          SLANG
+        source.each_line { |line| lines << "    #{line}" }
+      end
+
+      private def volume_output(node)
+        density = inp_expr(node, "density", "Float")
+        color = inp_expr(node, "base_color", "Vec3")
+        emission = inp_expr(node, "emission", "Vec3")
+        light = case @debug
+                when :albedo   then color
+                when :emission then emission
+                when :uvs      then "float3(input.texcoord, 0.2)"
+                when :normals  then "worldN * 0.5 + 0.5"
+                else                "(#{color}) * garnetAmbient() + (#{emission})"
+                end
+        [
+          "float opacity = 1.0 - exp(-max(0.0, #{density}) * stepSize);",
+          "accumulated += transmission * opacity * (#{light});",
+          "transmission *= 1.0 - opacity;",
+          "}",
+          "float coverage = 1.0 - transmission;",
+          "return mg_output(accumulated / max(coverage, 1e-6), coverage);",
+        ]
       end
 
       # A zero-filled tail keeps ordinary meshes and preview shapes on the
@@ -1849,6 +1953,7 @@ module Garnet::SceneData
         "scene_light"    => "float3 $v_direction = mgDirection; float $v_ndotl = saturate(dot(worldN, mgDirection)); float3 $v_radiance = mgRadiance; float $v_visibility = mgVisibility; float $v_directional = mgDirectional;",
         "indirect_light" => "float3 $v_rgb = garnetIndirect(input);",
         "world_pos"      => "float3 $v_xyz = worldPos;",
+        "volume_uvw"     => "float3 $v_out = input.objectPosition + 0.5;",
         "object_pos"     => "float3 $v_xyz = input.objectPosition;",
         "view_pos"       => "float3 $v_xyz = garnetEyePosition();",
         "world_normal"   => "float3 $v_xyz = worldN;",
@@ -2192,6 +2297,7 @@ module Garnet::SceneData
           return lines
         end
         case dom.id
+        when "volume" then return volume_output(out_node)
         when "unlit", "post"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")

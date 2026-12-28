@@ -166,6 +166,7 @@ module Garnet::SceneData
       render = render_defaults || MaterialRenderDefaults.new
       raise ArgumentError.new("Unknown material alpha mode #{render.alpha}") unless ALPHA.has_key?(render.alpha)
       common = common_fields(render)
+      common.select!(&.key.in?("base", "tint")) if render.volume
       common_keys = common.map(&.key).to_set
       extra = fields.reject { |field| common_keys.includes?(field.key) }
       schema = Schema.new(schema_id, 1, common + extra, label: label || "#{id} Material",
@@ -353,6 +354,7 @@ module Garnet::SceneData
       texture = resolve_texture(registry, values["texture"]?)
       texture = ensure_linear(texture) if texture && textures.try(&.any? { |tex| tex.binding == 0 && tex.linear? })
       render = registry.material_render_defaults[schema]? || MaterialRenderDefaults.new
+      values = values.reject("alpha", "unlit", "double_sided", "casts_shadow") if render.volume
       alpha = ALPHA[values["alpha"]?.try(&.as_s?) || render.alpha]? || G::Alpha3D::Opaque
       program, parameters = program_parameters(registry, schema, values)
       physical = build_physical(registry, values, maps, textures.try(&.any? { |tex| tex.binding == 6 && tex.linear? }) || false)
