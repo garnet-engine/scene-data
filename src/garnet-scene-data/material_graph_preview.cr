@@ -550,7 +550,21 @@ module Garnet::SceneData
       end
 
       private def eval_uv_scene(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
+        return terrain_preview(port, u, v) if node.type == "terrain_splat"
         eval_uv_node(node, port, u, v) || eval_scene_node(node, port, u, v) || eval_lighting(node, port)
+      end
+
+      private def terrain_preview(port, u, v)
+        weights = Sample[(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v]
+        case port
+        when "sand"  then vec(weights[0])
+        when "grass" then vec(weights[1])
+        when "earth" then vec(weights[2])
+        when "rock"  then vec(weights[3])
+        when "wet"   then vec(0.0)
+        when "uv"    then Sample[u, v, 0.0, 1.0]
+        else              weights
+        end
       end
 
       private def eval_uv_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
@@ -781,9 +795,23 @@ module Garnet::SceneData
           hsv_to_rgb(hsv[0], hsv[1], hsv[2])
         when "rgb_to_hsv"
           rgb_to_hsv(eval_input(node, "rgb"))
+        when "terrain_blend"
+          eval_terrain_blend(node, port)
         when "layer_blend"
           eval_layer(node, port || "base_color")
         end
+      end
+
+      private def eval_terrain_blend(node, port)
+        weights = eval_input(node, "weights").map(&.clamp(0.0, 1.0))
+        sum = weights.sum
+        weights = sum > 1e-5 ? weights.map { |weight| weight / sum } : Sample[1.0, 0.0, 0.0, 0.0]
+        if port == "value"
+          values = eval_input(node, "values")
+          return vec(4.times.sum { |i| values[i] * weights[i] })
+        end
+        colors = {"sand", "grass", "earth", "rock"}.map { |key| eval_input(node, key) }
+        Sample.new { |i| i == 3 ? 1.0 : 4.times.sum { |layer| colors[layer][i] * weights[layer] } }
       end
 
       private def eval_layer(node, key)

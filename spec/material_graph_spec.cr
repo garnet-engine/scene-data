@@ -543,6 +543,52 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     result.slang.split("[shader(\"fragment\")]").last.should_not contain("n_wave_time")
   end
 
+  it "shares painted weights across terrain height and surface channels with four-corner previews" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"terrain_splat","id":"paint"},
+       {"op":"add_node","type":"terrain_blend","id":"mix","inputs":{"values":[0,1,0,0]}},
+       {"op":"connect","from":["paint","weights"],"to":["mix","weights"]},
+       {"op":"connect","from":["mix","rgb"],"to":["out","base_color"]},
+       {"op":"connect","from":["mix","value"],"to":["out","height"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.slang.should contain("occlusionMap.SampleLevel(input.texcoord, 0.0)")
+    result.slang.should contain("occlusionMap.Sample(input.texcoord)")
+    result.stats.uniform_bytes.should eq(16)
+    result.stats.texture_samples.should eq(2)
+    result.uniforms.should be_empty
+    image = SD::MaterialGraphPreview.render_node(graph, "mix", port: "value", size: 2)
+    mask = SD::MaterialGraphPreview.render_node(graph, "paint", port: "grass", size: 2)
+    image.bytes.should eq(mask.bytes)
+    image.bytes[4].should eq((Garnet::Color.linear_to_srgb(0.5625_f32) * 255).round.to_u8)
+    SD::MaterialGraphCompiler.compile_output(graph, "paint", "grass").ok?.should be_true
+    # A fragment-only layer color must not prevent height displacement.
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"screen_uv","id":"screen"},
+       {"op":"connect","from":["screen","uv"],"to":["mix","earth"]}]
+      JSON
+    separated = SD::MaterialGraphCompiler.compile(graph)
+    separated.ok?.should be_true
+    separated.slang.scan("float3 n_mix_rgb =").size.should eq(1)
+  end
+
+  it "reserves the splat sampler and rejects incompatible domains" do
+    graph = SD::MaterialGraphDocument.blank("terrain_layer")
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"terrain_splat","id":"paint"}))])
+    4.times do |i|
+      graph.apply_json([JSON.parse(%({"op":"add_node","type":"texture_sample","id":"layer#{i}","inputs":{"texture":"map#{i}"}}))])
+    end
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.textures.map(&.binding).sort!.should eq([0, 3, 4, 6])
+    graph.apply_json([JSON.parse(%({"op":"add_node","type":"texture_sample","id":"extra","inputs":{"texture":"fifth"}}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("texture_budget")
+    graph.apply_json([JSON.parse(%({"op":"set_domain","domain":"sprite"}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("terrain_domain")
+  end
+
   it "samples terrain heightmaps at explicit LOD and preserves shared fragment reads" do
     graph = SD::MaterialGraphDocument.blank("terrain_layer")
     graph.apply_json(JSON.parse(<<-JSON).as_a)

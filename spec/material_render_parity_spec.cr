@@ -1027,8 +1027,68 @@
       Array(Int32).new(3) { |i| image.pixels[offset + i].to_i }
     end
 
+    def self.check_terrain_preset(gl, metal)
+      live = SD::Registry.new
+      template = {"template" => JSON::Any.new("terrain_blend")}
+      doc = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
+      result = SD::MaterialGraphCompiler.compile(doc, id: "terrain_preset")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      fields = player.data_schema(schema).fields
+      fields.find!(&.key.==("layer_roughness")).label.should eq("Roughness · sand, grass, earth, rock")
+      fields.map(&.key).should_not contain("mgTerrainState")
+      # The preview uses the four-corner blend, even without a terrain.
+      values = JSON.parse(%({"double_sided":true,"layer_sand":[1,0,0],"layer_grass":[1,0,0],"layer_earth":[1,0,0],"layer_rock":[1,0,0]})).as_h
+      material = SD::MaterialAssets.build(player, schema, values)
+      {gl, metal}.each do |renderer|
+        sample(renderer, material).should eq([255, 0, 0])
+      end
+    end
+
+    def self.check_terrain(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("terrain_layer")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"add_node","type":"terrain_splat","id":"paint"},
+         {"op":"add_node","type":"terrain_blend","id":"layers",
+          "inputs":{"sand":[1,0,0],"grass":[0,1,0],"earth":[0,0,1],"rock":[1,1,0],"values":[0.5,0.5,0.5,0.5]}},
+         {"op":"connect","from":["paint","weights"],"to":["layers","weights"]},
+         {"op":"connect","from":["layers","rgb"],"to":["out","base_color"]},
+         {"op":"connect","from":["layers","value"],"to":["out","height"]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "painted_ground")
+      live = SD::Registry.new
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      world = Garnet::World.new
+      world.add_plugin(Garnet::Scene::Terrain3DPlugin.new)
+      tile = world.create
+      library = Garnet::Scene::MaterialLibrary3D.new
+      ref = Garnet::Scene::Components::MaterialRef3D.new("ground")
+      # Green and blue cover three quarters. The remaining quarter is
+      # rock (yellow), regardless of the splat texture's alpha.
+      texture = G::Texture.new(G::Image.new(1, 1, Bytes[0, 128, 64, 255], color_space: G::ColorSpace::Linear))
+      tile << Garnet::Scene::Components::Terrain3D.new(columns: 2, rows: 2, splat_texture: texture, cliff_slope: 1_f32)
+      world.frame(0.016_f32)
+      {live, player}.each do |registry|
+        library["ground"] = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        material = library.apply(ref, 0, G::Material3D.new, tile)
+        {gl, metal}.each do |renderer|
+          rgb = sample(renderer, material)
+          rgb.zip([63, 191, 64]).each do |pixel, expected|
+            pixel.should be_close(expected, 2), "#{renderer.class} terrain weights got #{rgb}"
+          end
+        end
+      end
+    end
+
     def self.check_projector(gl, metal)
       registry, schema = baked_registry("decal")
+      registry.data_schema(schema).fields.map(&.key).should_not contain("mgDecalProjector")
       shared = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
       # 25% graph opacity at 50% projector strength.
       projected_pixels(gl, metal, shared, [32, 0, 223])
@@ -1111,6 +1171,8 @@
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            MaterialPixelSpec.check_terrain_preset(gl, metal)
+            MaterialPixelSpec.check_terrain(gl, metal)
             MaterialPixelSpec.check_projector(gl, metal)
             %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, metal, mode) }
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }

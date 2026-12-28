@@ -385,7 +385,7 @@ module Garnet::Editor
         if (target = context.workspace.selection) && (ref = @open_reference)
           context.workspace.assign_material(target, ref)
         else
-          context.log("Select a sprite, mesh or projected decal in Scenes first")
+          context.log("Select a sprite, mesh, terrain or projected decal in Scenes first")
         end
       rescue error : ArgumentError | D::Error
         context.report(error)
@@ -1124,7 +1124,18 @@ module Garnet::Editor
       ports.delete("gain") if node.noise_octaves == 1
     end
 
+    private def terrain_hints(panel, node)
+      case node.type
+      when "terrain_splat"
+        panel << make_label("Connect Weights to Terrain Blend.", muted: true, size: 11_f32)
+        panel << make_label("Preview shows four corner masks.", muted: true, size: 11_f32)
+      when "terrain_blend"
+        panel << make_label("Layer values follow the color order.", muted: true, size: 11_f32)
+      end
+    end
+
     private def inspector_ports(panel, doc, node, spec)
+      terrain_hints(panel, node)
       ports = editable_ports(doc, node, spec)
       case node.type
       when "layer_blend"
