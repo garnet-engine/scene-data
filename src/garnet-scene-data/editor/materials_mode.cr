@@ -76,6 +76,7 @@ module Garnet::Editor
     getter preview_shape : Symbol = :sphere
     getter preview_lighting : Symbol = :studio
     getter? preview_fog = false
+    getter preview_shadow : Symbol = :off
     getter preview_debug_view : Symbol = :lit
     getter preview_yaw : Float32 = 0.6_f32
     getter preview_pitch : Float32 = 0.45_f32
@@ -182,6 +183,9 @@ module Garnet::Editor
       c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
       c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
       c.register("materials.preview_fog", "Toggle Fog in Material Preview", category: "Materials", mode: m) { toggle_preview_fog }
+      c.register("materials.preview_shadow_split", "Preview Received Shadows with Split Light", category: "Materials", mode: m) { choose_shadow(:split) }
+      c.register("materials.preview_shadow_ground", "Preview Cast Shadows on the Ground", category: "Materials", mode: m) { choose_shadow(:ground) }
+      c.register("materials.preview_shadow_off", "Turn Off Material Preview Shadows", category: "Materials", mode: m) { choose_shadow(:off) }
       c.register("materials.preview_plane", "Preview Material on Plane", category: "Materials", mode: m) { self.preview_shape = :plane }
       c.register("materials.preview_quad", "Preview Material on Quad", category: "Materials", mode: m) { self.preview_shape = :quad }
       c.register("materials.preview_cylinder", "Preview Material on Cylinder", category: "Materials", mode: m) { self.preview_shape = :cylinder }
@@ -214,8 +218,19 @@ module Garnet::Editor
       invalidate
     end
 
+    private def choose_shadow(mode : Symbol)
+      @preview_shadow = mode
+      unless mode == :off
+        @preview_lighting = :studio if @preview_lighting == :unlit
+        @preview_debug_view = :lit
+      end
+      @preview_panel_key = nil
+      invalidate
+    end
+
     def preview_lighting=(rig : Symbol) : Symbol
       return @preview_lighting unless D::MaterialAssets::LIGHTING_RIGS.includes?(rig)
+      @preview_shadow = :off if rig == :unlit
       @preview_lighting = rig
       invalidate
       @preview_lighting
@@ -223,6 +238,7 @@ module Garnet::Editor
 
     def preview_debug_view=(view_mode : Symbol) : Symbol
       return @preview_debug_view unless D::MaterialAssets::DEBUG_VIEWS.includes?(view_mode)
+      @preview_shadow = :off unless view_mode == :lit
       @preview_debug_view = view_mode
       invalidate
       @preview_debug_view

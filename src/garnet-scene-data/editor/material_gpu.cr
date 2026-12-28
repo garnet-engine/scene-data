@@ -80,7 +80,8 @@ module Garnet::Editor
       run = @gpu_capture
       JSON.parse({
         measuring: !run.nil?, unavailable: gpu_unavailable, message: @gpu_message,
-        fog: @preview_fog, reads_scene_color: @material.try(&.reads_scene_color?), reads_scene_depth: @material.try(&.reads_scene_depth?),
+        fog: @preview_fog, shadows: @preview_shadow.to_s,
+        reads_scene_color: @material.try(&.reads_scene_color?), reads_scene_depth: @material.try(&.reads_scene_depth?),
         samples: run.try { |capture| (capture.count - MaterialGPUCapture::WARMUP).clamp(0, MaterialGPUCapture::SAMPLES) },
         result: @gpu_result.try(&.summary), baseline: @gpu_baseline.try(&.summary), median_change_percent: gpu_delta,
       }.to_json)
@@ -122,7 +123,7 @@ module Garnet::Editor
       width, height = @gpu_size || return
       mesh = @custom_preview_mesh || @plugin_shapes[@preview_shape]?.try(&.mesh)
       view = {context.workspace.gpu_timings.object_id, file.reference, width, height, @preview_shape,
-              mesh.try(&.positions.object_id), @zoom, @preview_pitch, @preview_yaw, @preview_lighting, @preview_fog, @preview_time}.hash
+              mesh.try(&.positions.object_id), @zoom, @preview_pitch, @preview_yaw, @preview_lighting, @preview_fog, @preview_shadow, @preview_time}.hash
       content = {@material_key, @compare_base, @material.try(&.program).try(&.object_id), @texture_stamp}.hash
       GPUTarget.new(file.reference, file.asset_document.revision, @last_compile.try(&.quality), view, content, width, height)
     end
