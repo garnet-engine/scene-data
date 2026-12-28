@@ -156,12 +156,13 @@ module Garnet::Editor
 
     private def self.install(result, registry, dir)
       stage, size, fields = read_stage(dir, "surface", result.entry_point, 9)
-      # Group names are authoring metadata, independent of Slang's block layout.
-      # Store them with the reflected annotations that survive a program bake.
-      groups = result.uniforms.to_h { |uniform| {uniform.name, uniform.group} }
+      # Preserve authoring metadata, including UTF-8 labels that cannot
+      # round-trip through Slang's reflection JSON.
+      uniforms = result.uniforms.to_h { |uniform| {uniform.name, uniform} }
       fields.each do |field|
-        if group = groups[field.name]?
-          field.attributes["Group"] = [group] of Float64 | String
+        if uniform = uniforms[field.name]?
+          field.attributes["Group"] = [uniform.group] of Float64 | String
+          field.attributes["Label"] = [uniform.label] of Float64 | String unless uniform.label.ascii_only?
         end
       end
       if result.canvas_slang

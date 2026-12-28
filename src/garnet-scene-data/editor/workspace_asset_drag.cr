@@ -60,11 +60,13 @@ class Garnet::Editor::Workspace
         check_projector_material(reference)
         return D::MaterialAssets::MaterialComponent::ID
       end
+      # Terrain drawables may still be on the worker when an asset is dropped.
+      return D::MaterialAssets::MaterialComponent::ID if entity[Garnet::Scene::Components::Terrain3D]?
       sprite = entity[G::Components::Sprite]?
       if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
         return D::MaterialAssets::MaterialComponent::ID
       end
-      raise ArgumentError.new("Select a sprite, mesh or projected decal in the active scene") unless sprite
+      raise ArgumentError.new("Select a sprite, mesh, terrain or projected decal in the active scene") unless sprite
     end
     sync_materials
     unless @canvas_library.ids.includes?(reference)
@@ -153,7 +155,7 @@ class Garnet::Editor::Workspace
         if target = viewport.material_target(event.x, event.y)
           event.defer { command { assign_material(target, entries.first.reference) } }
         else
-          log("Drop the material on an unlocked sprite, mesh or projected decal")
+          log("Drop the material on an unlocked sprite, mesh, terrain or projected decal")
         end
         next
       end

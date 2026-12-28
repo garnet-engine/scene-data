@@ -374,7 +374,9 @@ module Garnet::SceneData
 
     # Internal deterministic Graph -> Slang compiler.
     private class Compiler
-      PROJECTOR      = Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD
+      TERRAIN        = Garnet::Scene::TerrainSurface::FIELD
+      @terrain = false
+      PROJECTOR = Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD
       PROJECTOR_SIZE = Garnet::Scene::MaterialLibrary3D::PROJECTOR_VECTORS
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
@@ -408,8 +410,24 @@ module Garnet::SceneData
         @doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
       end
 
+      # Keep the slot and uniform layout stable when a quality switch
+      # removes the splat node from just one of the variants.
+      private def check_terrain_inputs
+        source = @doc.nodes.each_value.find { |node| node.type == "terrain_splat" } || return
+        @terrain = true
+        unless @doc.settings.domain.in?("surface", "terrain_layer", "unlit")
+          @diagnostics << CompileDiagnostic.new("error", "Terrain Splat requires a Terrain Layer, Surface or Unlit graph",
+            node_id: source.id, code: "terrain_domain")
+        end
+        if conflict = @doc.parameters.find { |param| param.binding == TERRAIN }
+          @diagnostics << CompileDiagnostic.new("error", "#{TERRAIN} is reserved for terrain inputs",
+            node_id: conflict.node, code: "terrain_binding")
+        end
+      end
+
       def run : CompileResult
         check_graph_validity
+        check_terrain_inputs
         if @doc.settings.domain == "decal" && (conflict = @doc.parameters.find { |param| param.binding == PROJECTOR })
           @diagnostics << CompileDiagnostic.new("error", "#{PROJECTOR} is reserved for the decal projector",
             node_id: conflict.node, code: "projector_binding")
@@ -431,6 +449,7 @@ module Garnet::SceneData
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
+        uniform_bytes += 16 if @terrain
         # Include the worst-case projector path, even for shape previews.
         if @doc.settings.domain == "decal"
           uniform_bytes += PROJECTOR_SIZE * 16
@@ -647,12 +666,15 @@ module Garnet::SceneData
         pixels << id if !direct && pixels.includes?(target.id)
         return unless direct || (vertices.includes?(target.id) && vertex_reads?(target, edge.to_port))
         vertices << id
-        @vertex_channels[id] << edge.from_port if @doc.nodes[id].type == "layer_blend"
+        @vertex_channels[id] << edge.from_port if @doc.nodes[id].type.in?("layer_blend", "terrain_blend")
       end
 
       # A layer's height can displace the mesh even if its normal and albedo
       # need derivatives. Propagate only the requested channels and the mask.
       private def vertex_reads?(node, port)
+        if node.type == "terrain_blend"
+          return port == "weights" || @vertex_channels[node.id].includes?(port == "values" ? "value" : "rgb")
+        end
         return true unless node.type == "layer_blend"
         return true if port.in?("mask", "height_a", "height_b", "height_strength")
         @vertex_channels[node.id].includes?(port.rpartition('_')[0])
@@ -673,6 +695,7 @@ module Garnet::SceneData
       end
 
       private def check_vertex_node(node)
+        return if node.type == "terrain_splat"
         if node.type == "texture_sample"
           owner = @edge_by_to[{node.id, "texture"}]?.try(&.from_node) || node.id
           if @tex_by_node.has_key?(owner)
@@ -1138,8 +1161,12 @@ module Garnet::SceneData
         lines << "    }"
       end
 
+      private def parameter_block?
+        @terrain || @canvas || @doc.settings.domain == "decal" || !@uniforms.empty?
+      end
+
       private def emit_parameter_struct(lines : Array(String)) : Nil
-        return if @uniforms.empty? && !@canvas && @doc.settings.domain != "decal"
+        return unless parameter_block?
         unless @instance_stack.empty?
           lines << "struct MGOverlay {"
           lines << "    float mask; float strength; float rank;"
@@ -1157,10 +1184,14 @@ module Garnet::SceneData
           if (lo = uniform.minimum) && (hi = uniform.maximum)
             attrs << "[Range(#{lo}, #{hi})]"
           end
-          attrs << "[Label(#{uniform.label.inspect})]"
+          # Slang escapes non-ASCII bytes as octal in reflection JSON.
+          # MaterialBuild restores the original UTF-8 label from the graph.
+          label = uniform.label.ascii_only? ? uniform.label : uniform.name
+          attrs << "[Label(#{label.inspect})]"
           lines << "    #{attrs.join(" ")} #{uniform.slang_type} #{uniform.name};"
         end
         lines << "    float4 mgCanvasState;" if @canvas
+        lines << "    float4 #{TERRAIN};" if @terrain
         lines << "    float4 #{PROJECTOR}[#{PROJECTOR_SIZE}];" if @doc.settings.domain == "decal"
         lines << "};"
         lines << "[[vk::binding(#{@canvas ? 4 : 9}, 0)]] ConstantBuffer<#{struct_name}> parameters;"
@@ -1185,7 +1216,7 @@ module Garnet::SceneData
           if slot = linear.shift? || color.delete(6)
             reserved[id] = slot
           else
-            reason = @reads_scene_color ? "Scene Color leaves three vertex texture slots." : "Vertex sampling supports four distinct textures."
+            reason = @terrain ? "Terrain Splat reserves one vertex texture slot. Reduce vertex textures." : (@reads_scene_color ? "Scene Color leaves three vertex texture slots." : "Vertex sampling supports four distinct textures.")
             @diagnostics << CompileDiagnostic.new("error", reason,
               node_id: id, code: "vertex_texture_budget")
           end
@@ -1193,9 +1224,16 @@ module Garnet::SceneData
         reserved
       end
 
+      private def sampler_budget
+        reserved = [] of String
+        reserved << "Scene Color" if @reads_scene_color
+        reserved << "Terrain Splat" if @terrain
+        ([(5 - reserved.size).to_s] + reserved).join(" plus ")
+      end
+
       private def assign_samplers(active : Set(String)) : Nil
         color = @reads_scene_color ? [0] : [0, 6]
-        linear = [4, 3, 5]
+        linear = @terrain ? [4, 3] : [4, 3, 5]
         @texture_nodes = @tex_by_node.invert
         reserved = reserve_vertex_slots(linear, color)
         @textures.map! do |tex|
@@ -1208,7 +1246,7 @@ module Garnet::SceneData
             override = data if data != slot.in?(3, 4, 5)
             tex.copy_with(binding: slot, linear_override: override)
           else
-            limit = @reads_scene_color ? "4 plus Scene Color" : "5"
+            limit = sampler_budget
             @diagnostics << CompileDiagnostic.new("error",
               "Mesh sampler limit reached (#{limit}). Share a Texture Parameter across samples or pack channels to fit #{tex.name}.",
               node_id: node, code: "texture_budget")
@@ -1785,12 +1823,66 @@ module Garnet::SceneData
         when "contrast"
           mid = arithmetic_literal(scalar, "0.5")
           lines << "float3 #{v}_out = saturate((#{inp_expr(node, "rgb", "Vec3")} - #{mid}) * #{inp_expr(node, "amount", "Float")} + #{mid});"
+        when "terrain_splat"
+          emit_terrain_splat(lines, v)
+        when "terrain_blend"
+          emit_terrain_blend(lines, node, v)
         when "layer_blend"
           emit_layer_blend(lines, node, v)
         else
           return false
         end
         true
+      end
+
+      private def emit_terrain_blend(lines, node, v)
+        lines << "float4 #{v}_weights = saturate(#{inp_expr(node, "weights", "Vec4")});"
+        lines << "float #{v}_sum = dot(#{v}_weights, float4(1.0));"
+        lines << "#{v}_weights = #{v}_sum > 1e-5 ? #{v}_weights / #{v}_sum : float4(1,0,0,0);"
+        if !@emitting_vertex || @vertex_channels[node.id].includes?("rgb")
+          terms = %w[sand grass earth rock].map_with_index { |key, i| "#{inp_expr(node, key, "Vec3")} * #{v}_weights[#{i}]" }
+          lines << "float3 #{v}_rgb = #{terms.join(" + ")};"
+        end
+        if !@emitting_vertex || @vertex_channels[node.id].includes?("value")
+          lines << "float #{v}_value = dot(#{v}_weights, #{inp_expr(node, "values", "Vec4")});"
+        end
+      end
+
+      private def emit_terrain_splat(lines, v)
+        sample = @emitting_vertex ? "SampleLevel(input.texcoord, 0.0)" : "Sample(input.texcoord)"
+        # Match Terrain3D's RGB plus residual rock encoding. Without a
+        # terrain (including node previews) show all four corner weights.
+        source = <<-SLANG
+          float4 #{v}_state = parameters.#{TERRAIN};
+          float2 #{v}_p = saturate(input.texcoord);
+          float4 #{v}_weights = float4(1.0 - #{v}_p.x, #{v}_p.x, 1.0 - #{v}_p.x, #{v}_p.x)
+                              * float4(1.0 - #{v}_p.y, 1.0 - #{v}_p.y, #{v}_p.y, #{v}_p.y);
+          float #{v}_wet = 0.0;
+          float2 #{v}_uv = input.texcoord;
+          if (#{v}_state.x > 0.0) {
+              float slope = 1.0 - saturate(worldN.y);
+              float cliff = smoothstep(#{v}_state.y, #{v}_state.y + 0.18, slope);
+              float3 paint;
+              if ((int(#{v}_state.w) & 1) != 0) {
+                  paint = occlusionMap.#{sample}.rgb;
+              } else {
+                  float level = #{v}_state.w >= 2.0 ? #{v}_state.z : -0.32;
+                  float rock = saturate((slope - #{v}_state.y * 0.65) / 0.25);
+                  float sand = saturate(1.0 - (input.objectPosition.y - level - 0.65) / 1.4) * (1.0 - rock);
+                  paint = float3(sand, saturate(1.0 - sand - rock), 0.0);
+              }
+              float remainder = max(1.0 - dot(paint, float3(1.0)), cliff);
+              #{v}_weights = float4(paint * (1.0 - cliff), remainder);
+              #{v}_weights /= max(dot(#{v}_weights, float4(1.0)), 1e-4);
+              #{v}_uv = worldPos.xz * max(#{v}_state.x, 0.05);
+              if (#{v}_state.w >= 2.0) #{v}_wet = 1.0 - smoothstep(-0.08, 0.42, worldPos.y - #{v}_state.z);
+          }
+          float #{v}_sand = #{v}_weights.r;
+          float #{v}_grass = #{v}_weights.g;
+          float #{v}_earth = #{v}_weights.b;
+          float #{v}_rock = #{v}_weights.a;
+          SLANG
+        source.each_line { |line| lines << line }
       end
 
       private def emit_layer_blend(lines, node, v)

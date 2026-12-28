@@ -8,6 +8,7 @@ require "harfbuzz/testing"
 require "garnet-ui/testing"
 require "garnet-ui-graph/testing"
 require "../src/garnet-scene-data/standard_3d"
+require "../src/garnet-scene-data/world_3d"
 require "../src/garnet-scene-data/editor/workspace"
 require "../src/garnet-scene-data/editor/headless"
 
@@ -179,6 +180,41 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "assigns a terrain material before its mesh has finished loading" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      make_registry = ->(proj : Garnet::Editor::Project) {
+        registry = factory.call(proj)
+        Garnet::SceneData::World3D.register(registry)
+        registry
+      }
+      session = Garnet::Editor::ProjectSession.new(project, make_registry, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        editor.frame(1280_f32, 840_f32)
+        editor.run_command("workspace.mode.materials")
+        editor.run_command("materials.new_terrain_blend")
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        graph = session.document("matgraph.terrain_blend").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        graph.settings.domain.should eq("terrain_layer")
+        graph.parameters.count(&.color?).should eq(4)
+        graph.edges.map(&.to_port).should contain("roughness")
+        Garnet::SceneData::MaterialGraphCompiler.compile(graph).ok?.should be_true
+        doc = editor.document
+        doc.apply(Garnet::SceneData::Operation.add_component("box", "garnet.terrain3d", {} of String => JSON::Any))
+        doc.preview["box"][Garnet::Scene::Components::Drawables3D]?.should be_nil
+        editor.assign_material("box", "mat.wood_dark")
+        doc.preview["box"][Garnet::Scene::Components::MaterialRef3D].material.should eq("mat.wood_dark")
+        doc.undo.should be_true
+        doc.preview["box"][Garnet::Scene::Components::MaterialRef3D].material.should eq("mat.wood")
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "applies a compatible material to a selected projector and restores the original on undo" do
     MaterialsWorkbenchFixture.with_project do |root, _|
       project = Garnet::Editor::Project.open(root)

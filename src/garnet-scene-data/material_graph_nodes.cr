@@ -336,7 +336,26 @@ module Garnet::SceneData
     def self.builtin_nodes : Array(NodeSpec)
       constant_nodes + math_nodes + vector_nodes + texture_uv_nodes +
         scene_geometry_nodes + noise_nodes + color_blend_nodes +
-        domain_output_nodes + function_nodes
+        terrain_nodes + domain_output_nodes + function_nodes
+    end
+
+    private def self.terrain_nodes : Array(NodeSpec)
+      [
+        NodeSpec.new("terrain_splat", "Terrain Splat", "Terrain",
+          outputs: [out("weights", "Vec4", "Weights"), out("sand", "Float", "Sand · R"),
+                    out("grass", "Float", "Grass · G"), out("earth", "Float", "Earth · B"),
+                    out("rock", "Float", "Rock · remainder"), out("wet", "Float", "Wetness"),
+                    out("uv", "Vec2", "Tiled UV")],
+          keywords: %w[terrain splatmap paint masks slope cliff water], alu_cost: 28, texture_samples: 1, width: 190.0),
+        NodeSpec.new("terrain_blend", "Terrain Blend", "Terrain",
+          [inp("weights", "Vec4", "Weights"), inp("sand", "Vec3", "Sand"), inp("grass", "Vec3", "Grass"),
+           inp("earth", "Vec3", "Earth"), inp("rock", "Vec3", "Rock"), inp("values", "Vec4", "Layer values")],
+          [out("rgb", "Vec3", "Color"), out("value", "Float", "Value")],
+          defaults: {"weights" => jv(1.0, 0.0, 0.0, 0.0), "sand" => jv(0.8, 0.58, 0.32),
+                     "grass" => jv(0.14, 0.38, 0.06), "earth" => jv(0.32, 0.15, 0.06),
+                     "rock" => jv(0.29, 0.30, 0.34), "values" => jv(0.8, 0.9, 0.65, 0.55)},
+          keywords: %w[terrain layers blend roughness height weights], alu_cost: 12, width: 190.0),
+      ]
     end
 
     private def self.constant_nodes : Array(NodeSpec)

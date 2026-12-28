@@ -168,6 +168,9 @@ module Garnet::Editor
       c.register("materials.compile", "Compile Material / Shader", category: "Materials", mode: m) { compile_current }
       c.register("materials.check_bakes", "Check Saved Material Bakes", category: "Materials", mode: m) { check_bakes }
       c.register("materials.bake", "Bake Material for Game", category: "Materials", mode: m) { bake_current }
+      c.register("materials.new_terrain_blend", "Create Terrain Blend Graph", category: "Materials", mode: m) do
+        create_new_graph("terrain_blend", "terrain_layer", template: "terrain_blend")
+      end
       c.register("materials.create_instance", "Create Material Instance", category: "Materials", mode: m) { create_instance }
       c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
       c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
@@ -703,12 +706,14 @@ module Garnet::Editor
     end
 
     # Creates a new Material Graph (`.matgraph.json`) asset.
-    def create_new_graph(name : String = "graph", domain : String = "surface") : String?
+    def create_new_graph(name : String = "graph", domain : String = "surface", *, template : String? = nil) : String?
       session = context.session || return
       slug = sanitize_slug(name)
       id = unique_asset_id(session, "matgraph.#{slug}")
       path = unique_asset_path(session, "materials/#{slug}", ".matgraph.json")
-      session.create_document(id, D::MaterialGraphDocument::KIND, path, {"domain" => JSON::Any.new(domain)})
+      options = {"domain" => JSON::Any.new(domain)}
+      options["template"] = JSON::Any.new(template) if template
+      session.create_document(id, D::MaterialGraphDocument::KIND, path, options)
       @pending_open = id
       context.log("Created material graph #{id}")
       id

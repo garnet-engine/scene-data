@@ -835,6 +835,30 @@ controls blending and cutout, and Emission stays visible in the dark.
 Terrain AO affects indirect light. Rebuild old programs after upgrading.
 Terrain now follows scene lighting without a fixed brightness boost.
 
+In the Materials command palette, **Create Terrain Blend Graph** creates
+a Terrain Layer graph wired for sand, grass, earth and rock. Compile it,
+create an instance, then use **Apply to selection** on a Terrain 3D node.
+The four colors and roughness values are instance parameters. The same
+graph can dress multiple tiles with different paint. You can assign it
+before a terrain mesh finishes loading.
+
+**Terrain Splat** reads the terrain's linear control texture in tile UVs.
+Red, green and blue paint the first three layers. The remainder supplies
+rock. Steep slopes transition to rock using the terrain's Cliff Slope.
+Terrain without a painted map uses the generated splat or derives masks
+from height and slope when no atlas is set. Wetness follows Water Level
+and Tiled UV follows world XZ and Tile Scale. Standalone shape and node
+previews show one layer per corner. The graph reserves one of the five
+mesh samplers for terrain data. It can also run in Surface and Unlit
+graphs.
+
+**Terrain Blend** normalizes the weights, mixes the four color inputs
+and blends the four Layer values in the same order. Connect textures or
+procedural colors to the layer inputs, or use Value for roughness or
+height. For height displacement, keep the value inputs vertex-compatible.
+Color inputs can still use fragment-only operations. Shader displacement
+changes the render mesh only. Gameplay height queries use the heightfield.
+
 To paint a surface with a volume, select a **Projected Decal** in Scenes
 and use **Apply to selection** on a standard PBR material or a compiled
 Decal instance. You can also drop the material onto its hierarchy row.

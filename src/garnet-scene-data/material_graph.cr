@@ -1905,8 +1905,30 @@ module Garnet::SceneData
     end
 
     def create_blank(registry : Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : AssetDocument
+      return terrain_blend if options["template"]?.try(&.as_s?) == "terrain_blend"
       domain = options["domain"]?.try(&.as_s?) || "surface"
       MaterialGraphDocument.blank(domain)
+    end
+
+    private def terrain_blend
+      graph = MaterialGraphDocument.blank("terrain_layer")
+      ops = JSON.parse(<<-JSON).as_a
+        [
+          {"op":"add_node","type":"terrain_splat","id":"paint","position":[0,200]},
+          {"op":"add_node","type":"terrain_blend","id":"layers","position":[260,200]},
+          {"op":"connect","from":["paint","weights"],"to":["layers","weights"]},
+          {"op":"connect","from":["layers","rgb"],"to":["out","base_color"]},
+          {"op":"connect","from":["layers","value"],"to":["out","roughness"]},
+          {"op":"expose_parameter","node":"layers","port":"values","name":"layer_roughness",
+           "label":"Roughness · sand, grass, earth, rock","group":"Terrain"}
+        ]
+        JSON
+      %w[sand grass earth rock].each do |layer|
+        ops << JSON.parse({op: "expose_parameter", node: "layers", port: layer, name: "layer_#{layer}",
+                           color: true, label: layer.capitalize, group: "Terrain"}.to_json)
+      end
+      graph.apply_json(ops)
+      MaterialGraphDocument.new(graph.tree)
     end
 
     def document_schema(registry : Registry, subschema : String? = nil) : JSON::Any

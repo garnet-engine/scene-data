@@ -165,6 +165,11 @@ module Garnet::SceneData
       end
       schema = MaterialAssets::PREFIX + active.id
       params = ShaderMaterials.schema(schema, active.program, defaults: active.defaults).fields
+      # The trailing per-draw field is reflected for the renderer. Keep it
+      # out of reloaded instance schemas, just as in the live graph.
+      if (tail = active.program.parameter_fields.last?) && draw_input?(tail)
+        params.pop
+      end
       MaterialAssets.register_graph_schema(registry, active.id, params + textures.map(&.to_field), render_defaults: active.render)
       if tiers
         registry.material_tiers[schema] = tiers
@@ -174,6 +179,15 @@ module Garnet::SceneData
       active.install(registry, schema)
       registry.material_bakes[active.id] = data["source_key"]?.try(&.as_s?)
       schema
+    end
+
+    private def self.draw_input?(field)
+      return false if field.attributes.has_key?("Group") || field.type != "float4"
+      case field.name
+      when Garnet::Scene::TerrainSurface::FIELD              then field.count.nil?
+      when Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD then field.count == Garnet::Scene::MaterialLibrary3D::PROJECTOR_VECTORS
+      else                                                        false
+      end
     end
 
     private def self.decode_textures(entries, *, inactive = false)
