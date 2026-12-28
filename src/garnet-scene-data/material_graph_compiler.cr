@@ -1680,6 +1680,9 @@ module Garnet::SceneData
         "particle_info" => <<-SLANG,
           float4 $v_state = parameters.#{PARTICLE};
           if ($v_state.w == 0.0) $v_state = float4(frac(garnetTime()), 0.5, 1.0, 1.0);
+          bool $v_batched = $v_state.w >= 5.0;
+          if ($v_batched) $v_state.xy = input.texcoord1;
+          float2 $v_uv = $v_batched ? input.texcoord2 : baseUV;
           float $v_age = $v_state.x;
           float $v_remaining = 1.0 - $v_age;
           float $v_seed = $v_state.y;
@@ -1709,7 +1712,7 @@ module Garnet::SceneData
           return true
         end
         if tmpl = SCENE_CONST_NODES[node.type]?
-          lines << tmpl.gsub("$v", v)
+          tmpl.gsub("$v", v).each_line { |line| lines << line }
           return true
         end
         emit_scene_dynamic_node(node, v, lines) || emit_noise_node(node, v, lines)

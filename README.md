@@ -850,8 +850,21 @@ Style is 0 for flame, 1 for spark, 2 for smoke and 3 for ember. Embers are
 stationary at age 0.5. Emitter tint multiplies the instance tint. Shape
 previews and ordinary meshes cycle through a one-second lifetime with
 seed 0.5 and intensity 1. Particle Info and Terrain Splat require different
-draw inputs and cannot share a graph. These inputs belong to the scene
-emitter. Standalone `.vfx.json` batches have their own rendering path.
+draw inputs and cannot share a graph.
+
+For standalone `.vfx.json` effects, set an emitter's `material` to a 3D
+material instance ID or `sprite_material` to a Sprite instance ID. Pass
+the scene's MaterialLibrary3D to `to_draws_3d(materials: ...)` or
+MaterialLibrary2D to `to_drawing(materials: ...)`. Missing libraries or
+IDs fall back to the emitter's own settings at runtime. Material preflight
+checks the references in project and packaged effects.
+
+Rebake older Particle Info graphs for batched 3D effects. Style is 4 for
+billboards, 5 for stretched billboards and 6 for ribbons. Intensity reads
+`emissive_scale`. Use **Local UV** for the shape and UV0 to sample the
+flipbook. This keeps the shape centered as frames advance. On ribbons,
+Local UV runs along the strip. **Vertex Color** carries the lifetime color
+and alpha. New Soft Particle graphs already use both inputs.
 
 In the Materials command palette, **Create Terrain Blend Graph** creates
 a Terrain Layer graph wired for sand, grass, earth and rock. Compile it,
@@ -1325,8 +1338,8 @@ player loading.
 
 On macOS, run the GPU spec separately with `-Dwithout_mt` to keep GLFW on
 the process main thread. The flag `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.
-Run from this shard with the workspace compiler and the Metal, OpenGL and
-GLFW and graphics-testing shards on the Crystal search path. The test compiles and reloads a
+Run from this shard with the workspace compiler and the Metal, OpenGL,
+GLFW, particles and graphics-testing shards on the Crystal search path. The test compiles and reloads a
 program for each built-in graph domain, draws four instances on both backends
 and checks the center pixel against the expected color. It also checks
 height-blended layers and instance masks before and after packaging,
