@@ -527,6 +527,34 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     end
   end
 
+  it "controls directional shadow reception and clear coat separately on physical outputs" do
+    %w[terrain_layer decal surface].each do |domain|
+      graph = SD::MaterialGraphDocument.blank(domain)
+      original = SD::MaterialGraphCompiler.compile(graph)
+      original.slang.should contain("garnetShadowPCSS(worldPos, receiverN, L, input.position.xy)")
+      original.slang.should_not contain("coatWeight")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_input","node":"out","port":"receive_shadow","value":0},
+         {"op":"set_input","node":"out","port":"coat_roughness","value":0.35},
+         {"op":"add_node","type":"vertex_color","id":"paint"},
+         {"op":"connect","from":["paint","a"],"to":["out","coat"]}]
+        JSON
+      coated = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(graph.to_json))
+      coated.ok?.should be_true
+      coated.slang.should_not contain("garnetShadowPCSS")
+      coated.slang.should contain("float coatWeight = saturate(n_paint_a);")
+      coated.slang.should contain("float coatRoughness = saturate(0.35);")
+      coated.slang.should contain("float3 coatN = worldN;")
+      coated.stats.per_light_alu.should be > original.stats.per_light_alu
+      coated.stats.vertex_alu.should eq(original.stats.vertex_alu)
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"remove_node","id":"paint"},
+         {"op":"set_input","node":"out","port":"receive_shadow","value":1}]
+        JSON
+      SD::MaterialGraphCompiler.compile(graph).slang.should eq(original.slang)
+    end
+  end
+
   it "offsets terrain along the mesh normal only for active height controls" do
     graph = SD::MaterialGraphDocument.blank("terrain_layer")
     compile = -> { SD::MaterialGraphCompiler.compile(graph) }
@@ -2373,6 +2401,7 @@ describe "Custom mesh lighting" do
        {"op":"add_node","type":"sum_lights","id":"fill"},
        {"op":"connect","from":["key","directional"],"to":["fill","response"]},
        {"op":"connect","from":["fill","rgb"],"to":["out","emission"]},
+       {"op":"set_input","node":"out","port":"coat","value":1},
        {"op":"connect","from":["toon","rgb"],"to":["out","diffuse_light"]}]
       JSON
     result = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.new(graph.to_json))

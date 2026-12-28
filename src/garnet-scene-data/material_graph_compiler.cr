@@ -484,6 +484,11 @@ module Garnet::SceneData
         count = @instance_stack.size
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
+        if fragments.any? { |id| coat_active?(@doc.nodes[id]) }
+          # One additional GGX evaluation and Fresnel blend per light.
+          per_light_alu += 48
+          fragment_alu += 48
+        end
         uniform_bytes = parameter_bytes
         # Include the worst-case projector path, even for shape previews.
         if @doc.settings.domain == "decal"
@@ -2023,8 +2028,17 @@ module Garnet::SceneData
       # and a zero constant adds no work to the shader.
       private def fog_active?(node)
         return false unless node.type.in?("surface_output", "unlit_output", "terrain_layer_output", "decal_output")
-        has_edge?(node.id, "fog") || @param_by_port.has_key?({node.id, "fog"}) ||
-          MaterialGraphNodes.extract_float(node.inputs["fog"]?) > 0
+        weight_active?(node, "fog")
+      end
+
+      private def weight_active?(node, port, default = 0.0)
+        has_edge?(node.id, port) || @param_by_port.has_key?({node.id, port}) ||
+          MaterialGraphNodes.extract_float(node.inputs[port]?, default) > 0
+      end
+
+      private def coat_active?(node)
+        node.type.in?("surface_output", "terrain_layer_output", "decal_output") &&
+          !has_edge?(node.id, "diffuse_light") && weight_active?(node, "coat")
       end
 
       private def mesh_output(node, color, alpha)
@@ -2106,6 +2120,9 @@ module Garnet::SceneData
             when "decal"         then inp_expr(out_node, "opacity", "Float")
             else                      inp_expr(out_node, "alpha", "Float")
             end
+        shadows = !has_edge?(out_node.id, "diffuse_light") && weight_active?(out_node, "receive_shadow", 1.0)
+        # Shadow bias follows the receiver geometry even with a normal map.
+        lines << "float3 receiverN = worldN;" if shadows
         if authored_normal?(out_node)
           lines << "float3 authoredNormal = #{inp_expr(out_node, "normal", "Vec3")};"
           lines << "if (dot(authoredNormal, authoredNormal) > 1e-8) worldN = normalize(authoredNormal);"
@@ -2124,17 +2141,50 @@ module Garnet::SceneData
         if has_edge?(out_node.id, "diffuse_light")
           lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"
         else
-          lines << "float3 direct = float3(0.0, 0.0, 0.0);"
-          lines << "int lightCount = garnetLightCount();"
-          lines << "for (int i = 0; i < lightCount; i++) {"
-          lines << "    float3 L; float3 radiance;"
-          lines << "    garnetLight(i, worldPos, L, radiance);"
-          lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
-          lines << "    direct += brdf * radiance;"
-          lines << "}"
+          emit_pbr_lights(lines, out_node, shadows)
         end
         lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
         lines << mesh_output(out_node, "lit", "alpha")
+      end
+
+      private def emit_pbr_lights(lines, node, shadows)
+        coat = coat_active?(node)
+        if coat
+          lines << "float coatWeight = saturate(#{inp_expr(node, "coat", "Float")});"
+          lines << "float coatRoughness = saturate(#{inp_expr(node, "coat_roughness", "Float")});"
+          lines << "float3 coatN = worldN;"
+          if authored_vector?(node, "coat_normal", [0.0, 0.0, 0.0])
+            lines << "float3 coatAxis = #{inp_expr(node, "coat_normal", "Vec3")};"
+            lines << "if (dot(coatAxis, coatAxis) > 1e-8) coatN = normalize(coatAxis);"
+          end
+        end
+        if shadows
+          lines << "float receiveShadow = saturate(#{inp_expr(node, "receive_shadow", "Float")});"
+          lines << "bool sunHandled = false;"
+        end
+        lines << "float3 direct = float3(0.0, 0.0, 0.0);"
+        lines << "int lightCount = garnetLightCount();"
+        lines << "for (int i = 0; i < lightCount; i++) {"
+        lines << "    float3 L; float3 radiance;"
+        lines << "    garnetLight(i, worldPos, L, radiance);"
+        if shadows
+          lines << "    if (!sunHandled && garnetDirectional(i)) {"
+          lines << "        float visibility = garnetShadowPCSS(worldPos, receiverN, L, input.position.xy);"
+          lines << "        radiance *= lerp(1.0, visibility, receiveShadow);"
+          lines << "        sunHandled = true;"
+          lines << "    }"
+        end
+        lines << "    float3 brdf = physicalLight(baseColor, worldN, viewDir, L, metallic, roughness);"
+        if coat
+          # Black dielectric gives only the specular lobe. Use the same
+          # Schlick term as physicalLight to attenuate the underlying lobe.
+          lines << "    float vh = sqrt(saturate(0.5 + 0.5 * dot(viewDir, L)));"
+          lines << "    float reflectance = 0.04 + 0.96 * pow(1.0 - vh, 5.0);"
+          lines << "    float3 coatSpec = physicalLight(float3(0.0), coatN, viewDir, L, 0.0, coatRoughness);"
+          lines << "    brdf = brdf * (1.0 - coatWeight * reflectance) + coatWeight * coatSpec;"
+        end
+        lines << "    direct += brdf * radiance;"
+        lines << "}"
       end
 
       private def has_edge?(node_id : String, port : String) : Bool
