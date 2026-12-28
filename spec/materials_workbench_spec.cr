@@ -180,6 +180,44 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
+  it "renders inherited graph values from drafts in the MCP preview without changing the selection" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        frame = -> { editor.frame(1280_f32, 840_f32) }
+        frame.call
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("matgraph.moss")
+        frame.call
+        parent = mode.create_instance("matgraph.moss") || fail "Missing instance"
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        child = mode.create_instance(parent) || fail "Missing child"
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        mode.open_asset("mat.wood")
+        frame.call
+        render = ->(asset : String) { editor.render_material_preview_asset(asset, shape: :quad, debug_view: :roughness, size: 48)[0] }
+        original = render.call("matgraph.moss")
+        render.call(child).should eq(original)
+        doc = session.data(parent).document
+        doc.apply(Garnet::SceneData::DataOperation.set(nil, "moss_scale", JSON::Any.new(12.0)))
+        revision = doc.revision
+        updated = render.call(child)
+        updated.should_not eq(original)
+        updated.should eq(render.call(parent))
+        render.call("matgraph.moss").should eq(original)
+        doc.revision.should eq(revision)
+        mode.open_reference.should eq("mat.wood")
+      ensure
+        editor.close
+      end
+    end
+  end
+
   it "assigns materials to a stopped particle emitter and terrain before their meshes exist" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -1018,10 +1056,12 @@ describe "Materials & Shaders Workbench Mode" do
         editor.view.needs_frame?.should be_true
         advance.call(500.milliseconds)
         mode.preview_time.should be_close(0.5, 0.001)
-        (pixels.call == original).should be_false
+        pixels.call.size.should be < original.size
         mode.last_compile.should be(compiled)
         click.call("materials-play")
         mode.preview_playing?.should be_false
+        pixels.call.size.should eq(original.size)
+        (pixels.call == original).should be_false
         advance.call(1.second)
         mode.preview_time.should be_close(0.5, 0.001)
         mode.seek_preview(9.75_f32)

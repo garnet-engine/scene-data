@@ -33,6 +33,15 @@ class Garnet::Editor::Workspace
     @animation_library
   end
 
+  def self.material_sources(session : ProjectSession) : Hash(String, String)
+    open_ids = session.data_ids
+    session.database.entries(D::MaterialAssets::KIND).to_h do |entry|
+      id = entry.reference
+      source = open_ids.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)
+      {id, source}
+    end
+  end
+
   # Publishes the project's animation clips and state machines (including
   # unsaved edits in open documents) into `#animation_library` whenever one
   # changes, and ensures the running Preview world uses it.
@@ -138,7 +147,7 @@ class Garnet::Editor::Workspace
     return if key == @materials_seen && session.registry.same?(@materials_registry)
     @materials_seen = key
     @materials_registry = session.registry
-    sources = ids.to_h { |id| {id, open.includes?(id) ? session.data(id).document.to_json : File.read(session.artifact(id).path)} }
+    sources = Workspace.material_sources(session)
     previous = @canvas_library.ids
     D::MaterialAssets.publish(session.registry, sources, @material_library, @canvas_library).each do |id, error|
       log("Material #{id}: #{error.message}")
@@ -400,27 +409,31 @@ class Garnet::Editor::Workspace
                                     size : Int32 = 160) : Tuple(Bytes, Int32, Int32)
     session = asset_session
     entry = session.database.entry(asset)
+    if entry.kind == D::MaterialAssets::KIND
+      sync_material_graph_schemas(session)
+      resolver = D::MaterialAssets::Resolver.new(session.registry, Workspace.material_sources(session))
+      schema, values = resolver.resolve(entry.reference)
+      material = D::MaterialAssets.build(session.registry, schema, values)
+      source = session.database.entry?(schema.lchop(D::MaterialAssets::PREFIX)) if schema.starts_with?(D::MaterialAssets::PREFIX)
+    else
+      source = entry
+    end
     alu = 18
-    material = case entry.kind
-               when D::MaterialAssets::KIND
-                 sync_materials
-                 @material_library[entry.reference]? || begin
-                   file = session.data(entry.reference)
-                   D::MaterialAssets.build(session.registry, file.document.schema.id, file.document.resolved)
-                 end
-               when D::MaterialGraphDocument::KIND
-                 doc = session.document(entry.reference).asset_document.as(D::MaterialGraphDocument)
-                 functions = material_functions(doc)
-                 alu = D::MaterialGraphCompiler.compile(doc, id: entry.reference, functions: functions).stats.alu_estimate
-                 D::MaterialGraphPreview.preview_material(doc, functions: functions, textures: D::MaterialGraphPreview::TextureCache.new(session.registry.material_textures))
-               when D::ShaderDocument::KIND
-                 raise ArgumentError.new("Slang previews require the editor GPU viewport")
-               else
-                 raise ArgumentError.new("#{asset} (kind #{entry.kind}) cannot be previewed as a material")
-               end
+    if source && source.kind == D::MaterialGraphDocument::KIND
+      ref = source.reference
+      doc = session.document(ref).asset_document.as(D::MaterialGraphDocument)
+      functions = material_functions(doc)
+      alu = D::MaterialGraphCompiler.compile(doc, id: ref, functions: functions).stats.alu_estimate if debug_view == :complexity
+      material ||= D::MaterialGraphPreview.mesh_defaults(doc)
+      surface = D::MaterialGraphPreview::Surface.new(doc, debug_view, functions: functions, values: values,
+        textures: D::MaterialGraphPreview::TextureCache.new(session.registry.material_textures))
+    elsif source && source.kind == D::ShaderDocument::KIND
+      raise ArgumentError.new("Slang previews require the editor GPU viewport")
+    end
+    raise ArgumentError.new("#{asset} (kind #{entry.kind}) cannot be previewed as a material") unless material
     clamped = size.clamp(16, 1024)
     image = D::MaterialAssets.preview(material, shape: shape, size: clamped,
-      lighting: lighting, debug_view: debug_view, alu_estimate: alu)
+      lighting: lighting, debug_view: debug_view, alu_estimate: alu, surface: surface)
     {D::MaterialAssets.encode_png(image), image.width, image.height}
   end
 end

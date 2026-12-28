@@ -150,7 +150,6 @@ module Garnet::Editor
           show_output_preview(session, preview)
         end
       elsif !@output_preview && !canvas_preview? && !@material.try(&.program)
-        @material = software_material(doc)
         @rendered = nil
       end
     end
@@ -160,9 +159,15 @@ module Garnet::Editor
         functions: @preview_functions, channel: @preview_channel, textures: @preview_textures)
     end
 
-    private def software_material(doc)
-      D::MaterialGraphPreview.preview_material(doc, time: @preview_time.to_f64,
-        functions: @preview_functions, textures: @preview_textures)
+    private def software_surface
+      graph = @preview_graph || return
+      return if @preview_output
+      values = preview_values if @open_kind == D::MaterialAssets::KIND
+      D::MaterialGraphPreview::Surface.new(graph, @preview_debug_view, time: @preview_time.to_f64,
+        functions: context.workspace.material_functions(graph), textures: @preview_textures, values: values)
+    rescue error : D::Error
+      context.report(error)
+      nil
     end
   end
 end

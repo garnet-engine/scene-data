@@ -2695,3 +2695,63 @@ describe "Material channel inspection" do
     SD::MaterialGraphCompiler.compile(graph).slang.should eq(normal.slang)
   end
 end
+
+describe "Software graph surfaces" do
+  it "applies layer visibility, rank and renamed bindings to a private graph" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","instance_layers":true},
+       {"op":"expose_parameter","node":"out","port":"roughness","name":"grain","default":0.4},
+       {"op":"rename_parameter","name":"grain","to":"finish"},
+       {"op":"add_layer","id":"a"},
+       {"op":"add_layer","id":"b"},
+       {"op":"set_input","node":"a","port":"base_color_b","value":[1,0,0]},
+       {"op":"set_input","node":"b","port":"base_color_b","value":[0,1,0]},
+       {"op":"set_input","node":"a","port":"mask","value":1},
+       {"op":"set_input","node":"b","port":"mask","value":1}]
+      JSON
+    before = graph.to_json
+    values = SD::Registry::Values.new
+    read = -> { SD::MaterialGraphPreview::Surface.new(graph, :lit, values: values).sample(0.5, 0.5) }
+    read.call.color.green.should eq(1_f32)
+    values["mgLayerOrder_a"] = JSON::Any.new(2.0)
+    read.call.color.red.should eq(1_f32)
+    values["mgLayerEnabled_a"] = JSON::Any.new(false)
+    read.call.color.green.should eq(1_f32)
+    values["mgLayerEnabled_b"] = JSON::Any.new(false)
+    values["grain"] = JSON::Any.new(0.8)
+    read.call.roughness.should eq(0.8_f32)
+    graph.to_json.should eq(before)
+  end
+
+  it "samples graph channels at mesh UVs and discards masked pixels" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"uv_coords","id":"coords"},
+       {"op":"add_node","type":"split_vec","id":"channels"},
+       {"op":"connect","from":["coords","uv"],"to":["channels","in"]},
+       {"op":"connect","from":["channels","x"],"to":["out","roughness"]},
+       {"op":"connect","from":["channels","x"],"to":["out","alpha"]}]
+      JSON
+    surface = SD::MaterialGraphPreview::Surface.new(graph, :roughness)
+    draw = ->(material : G::Material3D) do
+      SD::MaterialAssets.preview(material, surface: surface, debug_view: :roughness, shape: :quad,
+        size: 32, yaw: 0_f32, pitch: 0_f32).bytes
+    end
+    left = (16 * 32 + 9) * 4
+    right = (16 * 32 + 22) * 4
+    opaque = draw.call(G::Material3D.new)
+    opaque[left].should be_close(137, 1)
+    opaque[right].should be_close(225, 1)
+    opaque[left + 3].should eq(255)
+    masked = draw.call(G::Material3D.new(alpha: :cutout, cutoff: 0.5))
+    masked[left + 3].should eq(0)
+    masked[right + 3].should eq(255)
+    surface.prepare(1024)
+    surface.sample(0.25, 0.5).roughness.should be_close(0.25, 0.004)
+    surface.sample(0.75, 0.5).roughness.should be_close(0.75, 0.004)
+    surface.sample(1.25, 0.5).roughness.should eq(1_f32)
+    surface.prepare(32)
+    surface.sample(0.25, 0.5).roughness.should eq(0.25_f32)
+  end
+end

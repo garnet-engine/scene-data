@@ -1061,8 +1061,19 @@ Use **Measure** in Lit mode for GPU time. The command palette and MCP
 `normals`, `roughness`, `metallic`, `uvs`, `occlusion`, `emission` or
 `complexity`. Read the selection in `material_preview.debug_view` from
 `get_mode_context`. The separate `render_material_preview` tool produces a
-software approximation using representative graph values at the center UV
-and an ALU estimate for complexity.
+software approximation. It samples the graph across the mesh using the
+selected output and opacity, including draft values inherited from parent
+materials. Exposed controls keep their bindings after a rename. Instance
+layer visibility and order affect the preview without editing the graph.
+Cutout pixels reveal the background. Complexity uses an ALU estimate.
+
+The software preview uses the same UV evaluator as graph thumbnails.
+It approximates lighting and scene inputs, leaves the mesh undisplaced
+and cannot execute custom Slang. For large images and deep graphs it
+reuses samples within a UV grid of up to 256 × 256 cells. The silhouette
+and depth buffer retain the requested image resolution. The editor lowers
+software resolution during playback and restores it on pause. Use the
+compiled mesh viewport to verify the final result.
 
 ### Custom lighting
 

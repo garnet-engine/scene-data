@@ -34,32 +34,15 @@ module Garnet::SceneData
     # produce a representative `Graphics::Material3D` for live 3D previews.
     def self.preview_material(doc : MaterialGraphDocument, *, time : Float64 = 0.0, functions : Functions = Functions.new,
                               textures : TextureCache? = nil) : G::Material3D
-      evaluator = Evaluator.new(doc, time, functions, textures)
-      out_node = doc.nodes.values.find(&.type.ends_with?("_output"))
-      return G::Material3D.new unless out_node
-      color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
-      alpha_port = out_node.type == "decal_output" ? "opacity" : "alpha"
-      evaluator.prepare_inputs(out_node, {color_port, "ao", "metallic", "roughness", "emission", alpha_port})
-      base = evaluator.eval_input(out_node, color_port)
-      metallic = evaluator.eval_input(out_node, "metallic")[0].clamp(0.0, 1.0).to_f32
-      roughness = evaluator.eval_input(out_node, "roughness")[0].clamp(0.0, 1.0).to_f32
-      em = evaluator.eval_input(out_node, "emission")
-      alpha_val = evaluator.eval_input(out_node, alpha_port)[0].clamp(0.0, 1.0).to_f32
-      tint = Garnet::Color.new(base[0].clamp(0.0, 1.0).to_f32, base[1].clamp(0.0, 1.0).to_f32, base[2].clamp(0.0, 1.0).to_f32, alpha_val)
-      emission = Garnet::Color.new(em[0].clamp(0.0, 8.0).to_f32, em[1].clamp(0.0, 8.0).to_f32, em[2].clamp(0.0, 8.0).to_f32, 1_f32)
-      alpha_mode = MaterialAssets::ALPHA[doc.settings.blend]? || G::Alpha3D::Opaque
-      unlit = doc.settings.domain.in?("unlit", "post")
-      if out_node.type.in?("surface_output", "terrain_layer_output")
-        ao = evaluator.eval_input(out_node, "ao")[0].clamp(0.0, 1.0)
-        if ao < 1.0
-          value = (ao * 255).round.to_u8
-          image = G::Image.new(1, 1, Bytes[value, value, value, 255], color_space: G::ColorSpace::Linear)
-          occlusion = G::MaterialMap3D.new(G::Texture.new(image))
-        end
+      return G::Material3D.new unless doc.nodes.each_value.any?(&.type.ends_with?("_output"))
+      texel = Surface.new(doc, :lit, time: time, functions: functions, textures: textures).sample(0.5, 0.5)
+      if texel.ao < 1_f32
+        value = (texel.ao * 255).round.to_u8
+        image = G::Image.new(1, 1, Bytes[value, value, value, 255], color_space: G::ColorSpace::Linear)
+        occlusion = G::MaterialMap3D.new(G::Texture.new(image))
       end
-      phys = G::PhysicalMaterial3D.new(metallic, roughness, emission, occlusion_map: occlusion)
-      G::Material3D.new(tint, alpha: alpha_mode, unlit: unlit, double_sided: doc.settings.double_sided?,
-        casts_shadow: doc.settings.casts_shadow?, physical: phys)
+      phys = G::PhysicalMaterial3D.new(texel.metallic, texel.roughness, texel.emission, occlusion_map: occlusion)
+      mesh_defaults(doc, texel.color, phys)
     end
 
     private def self.render_with(evaluator : Evaluator, node_id : String, size : Int32, port : String?, channel : Int32?) : G::Image
@@ -88,6 +71,162 @@ module Garnet::SceneData
       (Garnet::Color.linear_to_srgb(clamped.to_f32) * 255.0).round.clamp(0.0, 255.0).to_u8
     end
 
+    # Render state for a graph that has no material instance of its own.
+    # The evaluated surface supplies color, opacity and physical channels.
+    def self.mesh_defaults(doc : MaterialGraphDocument, tint = Garnet::Color::WHITE, physical : G::PhysicalMaterial3D? = nil) : G::Material3D
+      settings = doc.settings
+      G::Material3D.new(tint, physical: physical, alpha: MaterialAssets::ALPHA[settings.blend]? || G::Alpha3D::Opaque,
+        unlit: settings.domain.in?("unlit", "post"), double_sided: settings.double_sided?, casts_shadow: settings.casts_shadow?)
+    end
+
+    # A single render owns its evaluation slots. The plan visits shared
+    # inputs once per fragment, including inputs to nested functions.
+    class Surface
+      alias V3 = Garnet::Math::Vec3
+      record Pixel, color : Garnet::Color, metallic : Float32, roughness : Float32,
+        emission : Garnet::Color, ao : Float32, normal : V3?
+
+      @solid : Pixel?
+      @grid : Array(Pixel?)?
+      @edge = 0
+      @steps : Array(Proc(Float64, Float64, Nil))
+      @color : Proc(Sample)
+      @alpha : Proc(Sample)
+      @roughness : Proc(Sample)
+      @metallic : Proc(Sample)
+      @emission : Proc(Sample)
+      @ao : Proc(Sample)?
+      @normal : Proc(Sample)?
+
+      def initialize(doc : MaterialGraphDocument, view : Symbol, *, time : Float64 = 0.0,
+                     functions : Functions = Functions.new, textures : TextureCache? = nil,
+                     values : Hash(String, JSON::Any)? = nil)
+        doc = instance_graph(doc, values) if values
+        output = doc.nodes.values.find(&.type.ends_with?("_output")) || raise Error.new("Missing material output")
+        evaluator = Evaluator.new(doc, time, functions, textures)
+        color = output.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
+        alpha = output.type == "decal_output" ? "opacity" : "alpha"
+        @steps = evaluator.plan_inputs(output, ports(view, color, alpha))
+        @color = evaluator.reader(output, color)
+        @alpha = output.type == "terrain_layer_output" ? -> { Sample.new(1.0) } : evaluator.reader(output, alpha)
+        @roughness = evaluator.reader(output, "roughness")
+        @metallic = evaluator.reader(output, "metallic")
+        @emission = evaluator.reader(output, "emission")
+        @ao = evaluator.reader(output, "ao") if output.type.in?("surface_output", "terrain_layer_output")
+        @normal = evaluator.reader(output, "normal") if view.in?(:lit, :normals) && authored_normal?(doc, output)
+        @solid = evaluate if @steps.empty?
+      end
+
+      private def ports(view, color, alpha)
+        case view
+        when :lit                             then [color, alpha, "normal", "metallic", "roughness", "ao", "emission"]
+        when :albedo                          then [alpha, color]
+        when :normals                         then [alpha, "normal"]
+        when :occlusion                       then [alpha, "ao"]
+        when :roughness, :metallic, :emission then [alpha, view.to_s]
+        else                                       [alpha]
+        end
+      end
+
+      private def authored_normal?(doc, output)
+        return true if doc.edges.any? { |edge| edge.to_node == output.id && edge.to_port == "normal" }
+        return true if doc.parameters.any? { |param| param.node == output.id && param.port == "normal" }
+        default = [0.0, 0.0, 1.0]
+        MaterialGraphNodes.extract_floats(output.inputs["normal"]?, 3, default) != default
+      end
+
+      # The shader ABI indexes parameters by immutable binding, even when
+      # the designer has renamed the control. Never edit the open graph.
+      private def instance_graph(doc, values)
+        return doc if values.empty?
+        ops = doc.parameters.compact_map do |param|
+          next unless value = values[param.binding]?
+          next if value == param.default
+          JSON.parse({op: "set_input", node: param.node, port: param.port, value: value}.to_json)
+        end
+        return doc if ops.empty? && !doc.settings.instance_layers?
+        graph = MaterialGraphDocument.new(doc.tree, doc.node_registry)
+        graph.apply_json(ops) unless ops.empty?
+        apply_layer_controls(graph, values) if graph.settings.instance_layers?
+        graph
+      end
+
+      private def apply_layer_controls(graph, values)
+        output = graph.nodes.values.find(&.type.==("surface_output")) || return
+        stack = graph.surface_layers(output).reverse!
+        return if stack.empty?
+        ops = [] of JSON::Any
+        ids = stack.map(&.id)
+        ordered = ids.map_with_index do |id, index|
+          order = MaterialLayers.order_key(id)
+          rank = MaterialGraphNodes.extract_float(values[order]?, index.to_f64)
+          {rank, index, id}
+        end.sort!
+        # Replay the ordinary layer operations on the private document.
+        # Equal ranks preserve the original bottom-to-top graph order.
+        target = 0
+        ordered.each do |_, _, id|
+          key = MaterialLayers.enabled_key(MaterialLayers.order_key(id))
+          if values[key]?.try(&.as_bool?) == false
+            ops << JSON.parse({op: "remove_layer", id: id}.to_json)
+            ids.delete(id)
+          else
+            index = ids.index!(id)
+            (index - target).times { ops << JSON.parse({op: "move_layer", id: id, direction: "down"}.to_json) }
+            ids.insert(target, ids.delete_at(index))
+            target += 1
+          end
+        end
+        graph.apply_json(ops) unless ops.empty?
+      end
+
+      private def channel(value)
+        value.finite? ? value.clamp(0.0, 1.0).to_f32 : 0_f32
+      end
+
+      private def rgb(value, alpha = 1_f32)
+        Garnet::Color.new(channel(value[0]), channel(value[1]), channel(value[2]), alpha)
+      end
+
+      # Limit repeated graph execution on large previews. Keep the geometry
+      # and depth buffer at full resolution. Mesh UVs outside the unit square
+      # stay unquantized so that procedural graphs can see the tile index.
+      def prepare(size : Int32) : Nil
+        return if @solid
+        @edge = ::Math.sqrt(262144.0 / @steps.size.clamp(1, nil)).to_i.clamp(16, TextureCache::MAX_EDGE)
+        @grid = size > @edge ? Array(Pixel?).new(@edge * @edge, nil) : nil
+      end
+
+      def sample(u, v) : Pixel
+        if solid = @solid
+          return solid
+        end
+        if (grid = @grid) && 0 <= u < 1 && 0 <= v < 1
+          x = (u * @edge).to_i
+          y = (v * @edge).to_i
+          return grid[y * @edge + x] ||= evaluate_at((x + 0.5) / @edge, (y + 0.5) / @edge)
+        end
+        evaluate_at(u.to_f64, v.to_f64)
+      end
+
+      private def evaluate_at(u, v)
+        @steps.each(&.call(u, v))
+        evaluate
+      end
+
+      private def evaluate
+        color = rgb(@color.call, channel(@alpha.call[0]))
+        normal = @normal.try do |read|
+          xyz = read.call
+          V3.new(xyz[0].to_f32, xyz[1].to_f32, xyz[2].to_f32).normalized?
+        end
+        em = @emission.call
+        emission = Garnet::Color.new(em[0].clamp(0.0, 8.0).to_f32, em[1].clamp(0.0, 8.0).to_f32, em[2].clamp(0.0, 8.0).to_f32)
+        Pixel.new(color, channel(@metallic.call[0]), channel(@roughness.call[0]), emission,
+          @ao.try { |read| channel(read.call[0]) } || 1_f32, normal)
+      end
+    end
+
     # CPU subgraph evaluator at a single `(u, v)` coordinate.
     private class Evaluator
       # Each call site has a separate evaluator. A shared output is computed
@@ -110,6 +249,7 @@ module Garnet::SceneData
       @nodes : Hash(String, MaterialGraphNode)
       @registry : MaterialGraphNodes::Registry
       @samples = {} of Tuple(String, String?) => Slot
+      @constants = {} of Tuple(String, String) => Sample
       @texture_defaults = {} of Tuple(String, String) => JSON::Any
       @node_textures = {} of String => TextureSample?
       @calls = {} of String => Evaluator
@@ -147,9 +287,20 @@ module Garnet::SceneData
         end
       end
 
-      def prepare_inputs(node, ports) : Nil
+      def plan_inputs(node, ports)
         roots = ports.compact_map { |port| input_step(node.id, port) }
-        schedule(roots.to_a).each(&.call(0.5, 0.5))
+        schedule(roots.to_a)
+      end
+
+      # Constant ports include defaults and exposed parameters. Resolve
+      # their JSON once when building the plan, outside the raster loop.
+      def reader(node, port)
+        if wire_for(node.id, port)
+          -> { eval_input(node, port) }
+        else
+          value = eval_input(node, port)
+          -> { value }
+        end
       end
 
       def plan(id, port)
@@ -304,10 +455,11 @@ module Garnet::SceneData
           else              s
           end
         end
-        spec = @registry.node?(node.type)
-        raw = node.inputs[port]? || fallback || spec.try(&.defaults[port]?)
-        return Sample.new(1.0) if !raw && spec.try(&.input?(port)).try(&.data_type) == "Color"
-        json_to_sample(raw)
+        @constants[{node.id, port}] ||= begin
+          spec = @registry.node?(node.type)
+          raw = node.inputs[port]? || fallback || spec.try(&.defaults[port]?)
+          !raw && spec.try(&.input?(port)).try(&.data_type) == "Color" ? Sample.new(1.0) : json_to_sample(raw)
+        end
       end
 
       private def eval_const(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
