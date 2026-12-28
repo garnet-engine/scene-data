@@ -804,6 +804,28 @@ the previous frequency. **Gain** controls how much each successive layer
 contributes, from 0 to 1. More layers increase shader cost. Start with
 one and add detail while viewing the material at its intended size.
 
+### Matching scene fog
+
+Select the output node in a Surface, Terrain Layer, Decal or Unlit graph.
+Set **Scene Fog** to 1 to use the distance fog, ground fog and directional
+scattering from **Environment & Fog**. A constant 0 keeps the original
+appearance and omits fog calculations. Values between 0 and 1 blend the
+two results. Expose this input to adjust individual instances, or connect
+a mask such as **Vertex Color → A** to vary it across a mesh.
+
+Use **Fog** beside the mesh lighting controls to compare the compiled
+material in clear air and mist. In a compact panel, open the lighting menu
+and choose **Enable fog**. The preview scales both fog layers to the mesh
+bounds. Orbit to see the denser ground layer. This changes only the GPU
+preview. The command palette and MCP expose the same toggle through
+`materials.preview_fog`, with its state in `material_preview.fog`.
+
+Fog affects the shaded, tinted color before alpha blending. Additive
+particles fade with distance without adding the fog color again. If a
+graph samples an already fogged scene, mask out that contribution to
+avoid applying the effect twice. Recompile and bake after editing the
+output to use it in the player.
+
 ### Refraction and soft intersections
 
 On mesh graphs, **Scene Color** reads the opaque scene behind the mesh.

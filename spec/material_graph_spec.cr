@@ -543,6 +543,33 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     result.slang.split("[shader(\"fragment\")]").last.should_not contain("n_wave_time")
   end
 
+  it "opts mesh outputs into environment fog without charging existing graphs or canvas passes" do
+    %w[surface terrain_layer decal unlit sprite post].each do |domain|
+      doc = SD::MaterialGraphDocument.blank(domain)
+      before = SD::MaterialGraphCompiler.compile(doc)
+      before.slang.should_not contain("garnetFog(")
+      output = doc.node_registry.node(doc.nodes["out"].type)
+      if domain.in?("post", "sprite")
+        output.input?("fog").should be_nil
+        next
+      end
+      doc.apply_json([JSON.parse(%({"op":"set_input","node":"out","port":"fog","value":1}))])
+      result = SD::MaterialGraphCompiler.compile(doc)
+      result.ok?.should be_true
+      result.slang.should contain("garnetFog(")
+      result.stats.fragment_alu.should be > before.stats.fragment_alu
+      result.stats.vertex_alu.should eq(before.stats.vertex_alu)
+      doc.apply_json([JSON.parse(%({"op":"set_input","node":"out","port":"fog","value":0}))])
+      SD::MaterialGraphCompiler.compile(doc).slang.should eq(before.slang)
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"add_node","type":"vertex_color","id":"paint"},
+         {"op":"connect","from":["paint","a"],"to":["out","fog"]}]
+        JSON
+      painted = SD::MaterialGraphCompiler.compile(doc)
+      painted.slang.should contain("saturate(n_paint_a)")
+    end
+  end
+
   it "previews sky rays and packs the camera basis before canvas controls" do
     graph = SD::MaterialGraphDocument.blank("post")
     graph.apply_json(JSON.parse(<<-JSON).as_a)

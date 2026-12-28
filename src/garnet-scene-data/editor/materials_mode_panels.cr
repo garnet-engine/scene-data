@@ -206,6 +206,12 @@ module Garnet::Editor
         U::MenuAction.new(U::Label.new(title, context.font, 12_f32, FOREGROUND),
           -> { context.workspace.command { choose.call(key) }; nil })
       end
+      if name == "lighting"
+        title = @preview_fog ? "Disable fog" : "Enable fog"
+        actions << U::MenuAction.new(U::Label.new(title, context.font, 12_f32, FOREGROUND),
+          -> { context.workspace.command { toggle_preview_fog }; nil })
+        label += " + fog" if @preview_fog
+      end
       context.workspace.toolbar_menu(label, "Preview #{name}: #{label}", "materials-#{name}-menu", actions, menus: @preview_menus)
     end
 
@@ -227,6 +233,7 @@ module Garnet::Editor
           self.preview_lighting = rig
         end
       end
+      rig_row << make_small_button("Fog", marked: @preview_fog, test_id: "materials-preview-fog") { toggle_preview_fog }
       panel << rig_row
 
       dbg_row = make_row(wrap: true)
@@ -1138,6 +1145,8 @@ module Garnet::Editor
 
     private def graph_input_hints(panel, node)
       case node.type
+      when "surface_output", "decal_output", "terrain_layer_output", "unlit_output"
+        panel << make_label("Scene Fog · 0 ignores fog, 1 follows the scene.", size: 11_f32, muted: true)
       when "sky_direction"
         panel << make_label("Apply to a 3D camera for a sky behind the scene.", size: 11_f32, muted: true)
       when "particle_info"

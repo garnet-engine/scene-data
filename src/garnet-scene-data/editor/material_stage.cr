@@ -197,7 +197,7 @@ module Garnet::Editor
       horizontal = ::Math.cos(@preview_pitch)
       eye = center + V3.new(::Math.sin(@preview_yaw)*horizontal, ::Math.sin(@preview_pitch), ::Math.cos(@preview_yaw)*horizontal) * distance
       view = M4.look_at(eye, center)
-      rig = stage_environment
+      rig = stage_environment(center, radius)
       debug = case @preview_output ? :lit : @preview_debug_view
               when :albedo  then G::DebugView3D::Albedo
               when :normals then G::DebugView3D::Normals
@@ -205,7 +205,7 @@ module Garnet::Editor
               end
       stage << U::ContentPaint.new do |canvas, width, height|
         next if width < 1 || height < 1
-        rig = stage_environment if rig.time != @preview_time
+        rig = stage_environment(center, radius) if rig.time != @preview_time
         aspect = width/height
         fov = 0.75_f32/aspect.clamp(0.4_f32, 1_f32)
         projection = M4.perspective(fov, aspect, radius*0.01_f32, distance + radius*3)
@@ -261,8 +261,15 @@ module Garnet::Editor
       end
     end
 
-    private def stage_environment : G::Environment3D
-      return G::Environment3D.new(Garnet::Color::WHITE, time: @preview_time) if @preview_lighting == :unlit
+    private def stage_environment(center, radius) : G::Environment3D
+      # Normalize distances to the selected mesh. Zoom changes the path
+      # through the mist while imported meshes retain comparable coverage.
+      if @preview_fog
+        fog = G::Fog3D.new(Garnet::Color.new(0.48, 0.64, 0.82), 0.21_f32 / radius)
+        ground = G::Fog3D.new(Garnet::Color.new(0.78, 0.83, 0.86), 0.25_f32 / radius,
+          center.y - 0.55_f32 * radius, 2.5_f32 / radius)
+      end
+      return G::Environment3D.new(Garnet::Color::WHITE, fog: fog, ground_fog: ground, time: @preview_time) if @preview_lighting == :unlit
       dusk = @preview_lighting == :dusk
       sun = @preview_lighting == :outdoor_sun
       key = dusk ? Garnet::Color.new(1_f32, 0.42_f32, 0.18_f32) : Garnet::Color::WHITE
@@ -270,7 +277,7 @@ module Garnet::Editor
       G::Environment3D.new(ambient, [
         G::Light3D.directional(V3.new(-0.4_f32, sun ? 1_f32 : 0.65_f32, 0.7_f32), key, sun ? 4_f32 : 2.5_f32),
         G::Light3D.directional(V3.new(1_f32, 0.3_f32, -0.8_f32), Garnet::Color.new(0.65_f32, 0.8_f32, 1_f32), 1.6_f32),
-      ], time: @preview_time)
+      ], fog: fog, ground_fog: ground, time: @preview_time)
     end
   end
 end

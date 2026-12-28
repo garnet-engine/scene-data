@@ -1997,6 +1997,18 @@ end
           status = editor.mode_snapshot["material_preview"]
           status["reads_scene_color"].as_bool.should be_true
           status["reads_scene_depth"].as_bool.should be_false
+          view.environment.fog.should be_nil
+          editor.run_command("materials.preview_fog")
+          fog_frame = frame.call
+          fogged = MaterialsWorkbenchFixture.preview_op(fog_frame).as(Garnet::Graphics::View3DOp).frame
+          fogged.environment.fog.should_not be_nil
+          fogged.environment.ground_fog.should_not be_nil
+          editor.mode_snapshot["material_preview"]["fog"].as_bool.should be_true
+          router = Garnet::UI::Router.new
+          router.present(fog_frame)
+          router.activate(fog_frame.accessibility.find! { |item| item.test_id == "materials-preview-fog" }.entity).should be_true
+          MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame.environment.fog.should be_nil
+          session.document("matgraph.moss").dirty?.should be_false
           source = view.scene_color_source || fail "Missing preview background"
           source.draws.size.should eq(1)
           grid = source.draws.first.material
