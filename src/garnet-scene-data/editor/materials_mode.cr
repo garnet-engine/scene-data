@@ -75,6 +75,7 @@ module Garnet::Editor
     getter open_kind : String? = nil
     getter preview_shape : Symbol = :sphere
     getter preview_lighting : Symbol = :studio
+    getter? preview_fog = false
     getter preview_debug_view : Symbol = :lit
     getter preview_yaw : Float32 = 0.6_f32
     getter preview_pitch : Float32 = 0.45_f32
@@ -180,6 +181,7 @@ module Garnet::Editor
       c.register("materials.create_instance", "Create Material Instance", category: "Materials", mode: m) { create_instance }
       c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
       c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
+      c.register("materials.preview_fog", "Toggle Fog in Material Preview", category: "Materials", mode: m) { toggle_preview_fog }
       c.register("materials.preview_plane", "Preview Material on Plane", category: "Materials", mode: m) { self.preview_shape = :plane }
       c.register("materials.preview_quad", "Preview Material on Quad", category: "Materials", mode: m) { self.preview_shape = :quad }
       c.register("materials.preview_cylinder", "Preview Material on Cylinder", category: "Materials", mode: m) { self.preview_shape = :cylinder }
@@ -204,6 +206,12 @@ module Garnet::Editor
       @preview_shape = shape
       invalidate
       @preview_shape
+    end
+
+    private def toggle_preview_fog
+      @preview_fog = !@preview_fog
+      @preview_panel_key = nil
+      invalidate
     end
 
     def preview_lighting=(rig : Symbol) : Symbol

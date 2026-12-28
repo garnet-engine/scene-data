@@ -101,6 +101,87 @@
       image.pixels[offset + 3].to_i.should be_close(expected, 1)
     end
 
+    # An opaque red-tinted object disappears into green fog. A blended
+    # object preserves the blue background, and an additive object at
+    # full extinction contributes no scattered light of its own.
+    def self.check_fog(gl, metal)
+      dense = G::Fog3D.new(Garnet::Color.new(0, 1, 0), 4_f32)
+      air = G::Environment3D.new(Garnet::Color::WHITE, fog: dense)
+      ground = G::Environment3D.new(Garnet::Color::WHITE, ground_fog: dense)
+      clear = G::Environment3D.new(Garnet::Color::WHITE)
+      %w[surface unlit terrain_layer decal].each do |domain|
+        doc = SD::MaterialGraphDocument.blank(domain)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_domain","double_sided":true},
+           {"op":"expose_parameter","node":"out","port":"fog","name":"mist","range":[0,1],"default":1}]
+          JSON
+        live = SD::Registry.new
+        result = SD::MaterialGraphCompiler.compile(doc, id: "fog_#{domain}")
+        Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        player = SD::Registry.new
+        schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+        {live, player}.each do |registry|
+          values = JSON.parse(%({"tint":[1,0,0,1],"alpha":"opaque","mist":1})).as_h
+          mat = SD::MaterialAssets.build(registry, schema, values)
+          {gl, metal}.each do |renderer|
+            sample(renderer, mat, environment: air).should eq([0, 255, 0])
+            sample(renderer, mat, environment: ground).should eq([0, 255, 0])
+            next unless domain == "unlit"
+            sample(renderer, mat, environment: clear).should eq([255, 0, 0])
+            check_fog_blends(renderer, registry, schema, air)
+          end
+        end
+      end
+    end
+
+    def self.check_fog_mask(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true,"precision":"half"},
+         {"op":"add_node","type":"vertex_color","id":"paint"},
+         {"op":"connect","from":["paint","a"],"to":["out","fog"]}]
+        JSON
+      live = SD::Registry.new
+      result = SD::MaterialGraphCompiler.compile(doc, id: "painted_fog")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      values = JSON.parse(%({"tint":[1,0,0,1]})).as_h
+      material = SD::MaterialAssets.build(player, schema, values)
+      plane = G::Mesh3D::PLANE
+      colors = G::Stream(Float32).new([1_f32, 1_f32, 1_f32, 0_f32] * 2 + [1_f32] * 8)
+      mesh = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, colors: colors)
+      matrix = Garnet::Math::Mat4
+      transform = matrix.identity.translate(-1_f32, 1_f32, -2_f32).scale(2_f32, 2_f32, 1_f32)
+      ground = G::Fog3D.new(Garnet::Color.new(0, 1, 0), 0.4_f32, 0_f32, 6_f32)
+      frame = G::Frame3D.new([G::Draw3D.new(mesh, transform, material: material)],
+        matrix.orthographic(2_f32, 2_f32, 0.1_f32, 10_f32), G::RenderTarget.new(16, 16),
+        environment: G::Environment3D.new(ground_fog: ground))
+      {gl, metal}.each do |renderer|
+        image = renderer.readback(renderer.render(frame))
+        # Fog is negligible at the top. At the bottom it is dense enough
+        # that each pixel's green channel equals the painted weight.
+        {2, 13}.each do |x|
+          image.pixels[image.row_stride + 4*x + 1].should eq(0)
+          image.pixels[14*image.row_stride + 4*x + 1].to_i.should be_close(255*(x + 0.5)/16, 1)
+        end
+      end
+    end
+
+    private def self.check_fog_blends(renderer, registry, schema, air)
+      {"blend" => [0, 128, 127], "additive" => [0, 0, 255], "opaque" => [128, 128, 0]}.each do |mode, expected|
+        weight = mode == "opaque" ? 0.5 : 1.0
+        values = JSON.parse({tint: [1.0, 0, 0, 0.5], alpha: mode, mist: weight}.to_json).as_h
+        mat = SD::MaterialAssets.build(registry, schema, values)
+        actual = sample(renderer, mat, environment: air)
+        unless actual.zip(expected).all? { |a, b| (a - b).abs <= 1 }
+          fail "#{renderer.class} fog #{mode} expected #{expected}, got #{actual}"
+        end
+      end
+    end
+
     def self.check_sky(gl, metal)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("sky")}
@@ -1353,6 +1434,8 @@
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
             MaterialPixelSpec.check_sky(gl, metal)
+            MaterialPixelSpec.check_fog(gl, metal)
+            MaterialPixelSpec.check_fog_mask(gl, metal)
             MaterialPixelSpec.check_sprite_normal(gl, metal)
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_layers(gl, metal)

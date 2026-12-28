@@ -935,6 +935,7 @@ module Garnet::SceneData
             alu += (ramp.stops.size - 1) * cost
           end
           alu += spec.alu_cost * node.noise_octaves
+          alu += 28 if fog_active?(node) # distance and ground terms, excluding light scattering
           tex += spec.texture_samples
           if node.type == "parallax_occlusion"
             tex += node.occlusion_steps
@@ -1124,7 +1125,7 @@ module Garnet::SceneData
         lines << ""
         emit_parameter_struct(lines)
         emit_helpers(lines)
-        emit_fragment_output(lines)
+        emit_fragment_output(lines, out_node)
         @vertex_entry.try { |name| emit_vertex(lines, name, vertex_lines, out_node) }
         lines << "[shader(\"fragment\")]"
         lines << "float4 #{entry}(Varyings input, bool front : SV_IsFrontFace#{link_params("")}) : SV_Target {"
@@ -2018,14 +2019,38 @@ module Garnet::SceneData
         end
       end
 
+      # Keep fog optional so old materials retain their generated source
+      # and a zero constant adds no work to the shader.
+      private def fog_active?(node)
+        return false unless node.type.in?("surface_output", "unlit_output", "terrain_layer_output", "decal_output")
+        has_edge?(node.id, "fog") || @param_by_port.has_key?({node.id, "fog"}) ||
+          MaterialGraphNodes.extract_float(node.inputs["fog"]?) > 0
+      end
+
+      private def mesh_output(node, color, alpha)
+        fog = fog_active?(node) ? ", worldPos, saturate(#{inp_expr(node, "fog", "Float")})" : ""
+        "return mg_output(#{color}, #{alpha}#{fog});"
+      end
+
       # Mesh blending expects premultiplied RGB. The instance controls the
       # pipeline, so one bake must handle opaque, cutout, blend and additive.
-      private def emit_fragment_output(lines : Array(String)) : Nil
-        lines << "float4 mg_output(float3 rgb, float opacity) {"
+      private def emit_fragment_output(lines : Array(String), node) : Nil
+        fog = fog_active?(node)
+        extra = fog ? ", float3 position, float weight" : ""
+        lines << "float4 mg_output(float3 rgb, float opacity#{extra}) {"
         lines << "    float alpha = saturate(opacity * draw.tint.a);"
         lines << "    if (draw.material.x == 1.0 && alpha < draw.material.y) discard;"
         lines << "    if (draw.material.x < 2.0) alpha = 1.0;"
-        lines << "    return float4(rgb * draw.tint.rgb * alpha, alpha);"
+        if fog
+          # Tint the object before mixing in the atmosphere. The background
+          # already carries the scattered light under additive particles.
+          lines << "    float3 source = rgb * draw.tint.rgb;"
+          lines << "    float3 fogged = garnetFog(source, position);"
+          lines << "    if (draw.material.x == 3.0) fogged -= garnetFog(float3(0.0), position);"
+          lines << "    return float4(lerp(source, fogged, weight) * alpha, alpha);"
+        else
+          lines << "    return float4(rgb * draw.tint.rgb * alpha, alpha);"
+        end
         lines << "}"
       end
 
@@ -2035,7 +2060,7 @@ module Garnet::SceneData
         when "unlit", "post"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
-          lines << "return mg_output(#{c}, #{a});"
+          lines << mesh_output(out_node, c, a)
         when "sprite"
           c = inp_expr(out_node, "color", "Vec3")
           a = inp_expr(out_node, "alpha", "Float")
@@ -2095,7 +2120,7 @@ module Garnet::SceneData
           lines << "if (mgDecalWeight <= 0.0) discard;"
           lines << "alpha *= mgDecalWeight;"
         end
-        lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
+        lines << "if (draw.material.z > 0.0) " + mesh_output(out_node, "baseColor + #{em}", "alpha")
         if has_edge?(out_node.id, "diffuse_light")
           lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"
         else
@@ -2109,7 +2134,7 @@ module Garnet::SceneData
           lines << "}"
         end
         lines << "float3 lit = baseColor * garnetIndirect(input) * ao + direct + #{em};"
-        lines << "return mg_output(lit, alpha);"
+        lines << mesh_output(out_node, "lit", "alpha")
       end
 
       private def has_edge?(node_id : String, port : String) : Bool
