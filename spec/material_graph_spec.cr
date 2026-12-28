@@ -479,6 +479,23 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     compile.call.vertex_entry.should be_nil
   end
 
+  it "keeps the projection block private to decal draws" do
+    graph = SD::MaterialGraphDocument.blank("decal")
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.slang.should contain("float4 mgDecalProjector[7];")
+    result.slang.should contain("garnetSceneDepth(input.position.xy)")
+    result.slang.should contain("alpha *= mgDecalWeight;")
+    result.uniforms.should be_empty
+    result.stats.uniform_bytes.should eq(112)
+    result.stats.texture_samples.should eq(1)
+    result.reads_scene_depth?.should be_false
+    surface = SD::MaterialGraphCompiler.compile(SD::MaterialGraphDocument.blank("surface"))
+    surface.slang.should_not contain("mgDecalProjector")
+    graph.apply_json([JSON.parse(%({"op":"expose_parameter","node":"out","port":"opacity","name":"mgDecalProjector"}))])
+    SD::MaterialGraphCompiler.compile(graph).diagnostics.map(&.code).should contain("projector_binding")
+  end
+
   it "shades terrain, decals and surfaces with authored PBR channels" do
     %w[terrain_layer decal surface].each do |domain|
       graph = SD::MaterialGraphDocument.blank(domain)

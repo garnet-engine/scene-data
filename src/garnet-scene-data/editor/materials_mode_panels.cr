@@ -385,7 +385,7 @@ module Garnet::Editor
         if (target = context.workspace.selection) && (ref = @open_reference)
           context.workspace.assign_material(target, ref)
         else
-          context.log("Select a sprite or mesh in Scenes first")
+          context.log("Select a sprite, mesh or projected decal in Scenes first")
         end
       rescue error : ArgumentError | D::Error
         context.report(error)

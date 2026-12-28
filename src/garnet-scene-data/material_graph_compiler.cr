@@ -374,6 +374,8 @@ module Garnet::SceneData
 
     # Internal deterministic Graph -> Slang compiler.
     private class Compiler
+      PROJECTOR      = Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD
+      PROJECTOR_SIZE = Garnet::Scene::MaterialLibrary3D::PROJECTOR_VECTORS
       @diagnostics = [] of CompileDiagnostic
       @node_lines = {} of String => Int32
       @vertex_entry : String?
@@ -408,6 +410,10 @@ module Garnet::SceneData
 
       def run : CompileResult
         check_graph_validity
+        if @doc.settings.domain == "decal" && (conflict = @doc.parameters.find { |param| param.binding == PROJECTOR })
+          @diagnostics << CompileDiagnostic.new("error", "#{PROJECTOR} is reserved for the decal projector",
+            node_id: conflict.node, code: "projector_binding")
+        end
         order = selected_order(topological_order)
         order.each do |id|
           @half_nodes << id if @doc.nodes[id].half_math?(@doc.settings.precision, @quality)
@@ -425,6 +431,11 @@ module Garnet::SceneData
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
+        # Include the worst-case projector path, even for shape previews.
+        if @doc.settings.domain == "decal"
+          uniform_bytes += PROJECTOR_SIZE * 16
+          tex_samples += 1 # receiver depth
+        end
         stats = ShaderStats.new(vertex_alu + fragment_alu, tex_samples + vertex_samples, uniform_bytes, @doc.variant_count, @doc.settings.variant_budget, vertex_alu, per_light_alu, per_light_samples, @half_nodes.size)
         if stats.over_budget?
           @diagnostics << CompileDiagnostic.new("error",
@@ -1062,9 +1073,51 @@ module Garnet::SceneData
         lines << "    float3 worldPos = input.worldPosition;"
         lines << "    float3 worldN = length(input.worldNormal) > 1e-4 ? normalize(input.worldNormal) : float3(0.0, 1.0, 0.0);"
         lines << "    if (!front) worldN = -worldN;"
+        emit_projector(lines) if dom.id == "decal"
         lines << "    float3 viewDir = normalize(garnetEyePosition() - worldPos);"
         lines << "    float2 baseUV = garnetBaseUV(input.texcoord);"
         emit_tangent_frame(lines) if @helpers.includes?("tangent_frame")
+      end
+
+      # A zero-filled tail keeps ordinary meshes and preview shapes on the
+      # mesh path. A projector writes an affine inverse whose bottom right
+      # element is one. Keep derivatives uniform until graph sampling ends.
+      private def emit_projector(lines)
+        source = <<-SLANG
+          float mgDecalWeight = 1.0;
+          if (parameters.#{PROJECTOR}[3].w > 0.5) {
+              float d = garnetSceneDepth(input.position.xy);
+              float2 ndc = input.position.xy * draw.sceneDepthParams.xy * 2.0 - 1.0;
+              ndc.y *= draw.sceneDepthParams.w;
+              float4 h = mul(draw.inverseViewProjection, float4(ndc, d, 1.0));
+              worldPos = h.xyz / (abs(h.w) > 1e-6 ? h.w : 1.0);
+              float3 localPos = (parameters.#{PROJECTOR}[0] * worldPos.x
+                              + parameters.#{PROJECTOR}[1] * worldPos.y
+                              + parameters.#{PROJECTOR}[2] * worldPos.z
+                              + parameters.#{PROJECTOR}[3]).xyz;
+              float4 forward = parameters.#{PROJECTOR}[4];
+              float4 right = parameters.#{PROJECTOR}[5];
+              float3 fades = parameters.#{PROJECTOR}[6].xyz;
+              float3 n = cross(ddx(worldPos), ddyUp(worldPos));
+              worldN = dot(n, n) > 1e-12 ? normalize(n) : forward.xyz;
+              float alignment = dot(worldN, forward.xyz);
+              float edge = max(abs(localPos.x), abs(localPos.y));
+              mgDecalWeight = forward.w * smoothstep(right.w, min(right.w + max(fades.x, 0.001), 1.0), alignment);
+              if (fades.y > 0.0005) mgDecalWeight *= 1.0 - smoothstep(0.5 - fades.y, 0.5, abs(localPos.z));
+              if (fades.z > 0.0005) mgDecalWeight *= 1.0 - smoothstep(0.5 - fades.z, 0.5, edge);
+              if (d >= 0.999999 || garnetClipped(worldPos) || max(edge, abs(localPos.z)) > 0.5) mgDecalWeight = 0.0;
+              input.worldPosition = worldPos;
+              input.worldNormal = worldN;
+              input.objectPosition = localPos;
+              float3 tangent = right.xyz - worldN * dot(worldN, right.xyz);
+              input.worldTangent = dot(tangent, tangent) > 1e-6 ? float4(normalize(tangent), 1.0) : float4(0.0);
+              input.texcoord = float2(0.5 + localPos.x, 0.5 - localPos.y);
+              input.texcoord1 = input.texcoord;
+              input.texcoord2 = input.texcoord;
+              input.texcoord3 = input.texcoord;
+          }
+          SLANG
+        source.each_line { |line| lines << "    #{line}" }
       end
 
       # Decode unit tangent and bitangent with the normal map helpers so
@@ -1086,7 +1139,7 @@ module Garnet::SceneData
       end
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
-        return if @uniforms.empty? && !@canvas
+        return if @uniforms.empty? && !@canvas && @doc.settings.domain != "decal"
         unless @instance_stack.empty?
           lines << "struct MGOverlay {"
           lines << "    float mask; float strength; float rank;"
@@ -1105,10 +1158,10 @@ module Garnet::SceneData
             attrs << "[Range(#{lo}, #{hi})]"
           end
           attrs << "[Label(#{uniform.label.inspect})]"
-          prefix = attrs.empty? ? "" : "#{attrs.join(" ")} "
-          lines << "    #{prefix}#{uniform.slang_type} #{uniform.name};"
+          lines << "    #{attrs.join(" ")} #{uniform.slang_type} #{uniform.name};"
         end
         lines << "    float4 mgCanvasState;" if @canvas
+        lines << "    float4 #{PROJECTOR}[#{PROJECTOR_SIZE}];" if @doc.settings.domain == "decal"
         lines << "};"
         lines << "[[vk::binding(#{@canvas ? 4 : 9}, 0)]] ConstantBuffer<#{struct_name}> parameters;"
         lines << ""
@@ -1869,6 +1922,10 @@ module Garnet::SceneData
         lines << "float roughness = saturate(#{r});"
         lines << "float ao = saturate(#{ao});"
         lines << "float alpha = saturate(#{a});"
+        if domain == "decal"
+          lines << "if (mgDecalWeight <= 0.0) discard;"
+          lines << "alpha *= mgDecalWeight;"
+        end
         lines << "if (draw.material.z > 0.0) return mg_output(baseColor + #{em}, alpha);"
         if has_edge?(out_node.id, "diffuse_light")
           lines << "float3 direct = baseColor * #{inp_expr(out_node, "diffuse_light", "Vec3")};"

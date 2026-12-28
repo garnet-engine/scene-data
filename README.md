@@ -835,6 +835,21 @@ controls blending and cutout, and Emission stays visible in the dark.
 Terrain AO affects indirect light. Rebuild old programs after upgrading.
 Terrain now follows scene lighting without a fixed brightness boost.
 
+To paint a surface with a volume, select a **Projected Decal** in Scenes
+and use **Apply to selection** on a standard PBR material or a compiled
+Decal instance. You can also drop the material onto its hierarchy row.
+Undo restores the previous assignment. Rebuild older Decal graphs before
+assigning them to a projector. A mesh-only shader cannot be assigned to
+the projector through these controls.
+
+The graph runs on the receiving surface inside the box. UVs span the box
+from left to right and top to bottom. World position and normal come from
+opaque scene depth. The component controls the projection volume, angle,
+border and depth fades, and multiplies graph opacity. Projection always
+uses alpha blending without depth writes. The same asset on a mesh or a
+preview shape keeps its normal mesh UVs and blend mode. The per-draw
+projector block is private and included in the uniform byte budget.
+
 ### Moving mesh vertices
 
 On a **Surface** or **Unlit** output, **World Offset** adds a
