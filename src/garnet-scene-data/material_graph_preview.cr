@@ -168,7 +168,7 @@ module Garnet::SceneData
       end
 
       private def uniform_operation?(node)
-        node.type.in?("float", "vec2", "vec3", "vec4", "bool", "color", "time",
+        node.type.in?("float", "vec2", "vec3", "vec4", "bool", "color", "time", "particle_info",
           "function_input", "function_output", "function_call", "static_switch", "quality_branch", "vertex_interpolator")
       end
 
@@ -683,6 +683,7 @@ module Garnet::SceneData
 
       private def eval_scene_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
         case node.type
+        when "particle_info"           then particle_preview(port)
         when "time"                    then eval_time_port(port)
         when "world_pos", "object_pos" then Sample[u, v, 0.5, 1.0]
         when "view_pos"                then Sample[0.5, 0.5, 1.0, 1.0]
@@ -692,6 +693,17 @@ module Garnet::SceneData
         when "fresnel"                 then eval_fresnel(node, u, v)
         when "depth_fade"              then vec((u * 0.5 + v * 0.5).clamp(0.0, 1.0))
         when "facing"                  then vec(1.0)
+        end
+      end
+
+      private def particle_preview(port)
+        age = @time - @time.floor
+        case port
+        when "age"       then vec(age)
+        when "remaining" then vec(1.0 - age)
+        when "seed"      then vec(0.5)
+        when "intensity" then vec(1.0)
+        else                  vec(0.0)
         end
       end
 

@@ -50,7 +50,7 @@ module Garnet::Editor
     end
 
     private def reads_time?(node, seen = nil) : Bool
-      return true if node.type.in?("time", "panner")
+      return true if node.type.in?("time", "panner", "particle_info")
       if node.type == "function_call"
         ref = node.inputs["function"]?.try(&.as_s?) || return false
         seen ||= Set(String).new

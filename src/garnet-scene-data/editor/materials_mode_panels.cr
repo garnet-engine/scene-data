@@ -385,7 +385,7 @@ module Garnet::Editor
       if (target = context.workspace.selection) && (ref = @open_reference)
         context.workspace.assign_material(target, ref, post_process: post_process)
       else
-        context.log(post_process ? "Select a 2D subtree in Scenes first" : "Select a 3D camera, sprite, mesh, terrain or projected decal in Scenes first")
+        context.log(post_process ? "Select a 2D subtree in Scenes first" : "Select a 3D camera, particle emitter, sprite, mesh, terrain or projected decal in Scenes first")
       end
     rescue error : ArgumentError | D::Error
       context.report(error)
@@ -1125,8 +1125,11 @@ module Garnet::Editor
       ports.delete("gain") if node.noise_octaves == 1
     end
 
-    private def terrain_hints(panel, node)
+    private def graph_input_hints(panel, node)
       case node.type
+      when "particle_info"
+        panel << make_label("Age runs from 0 to 1 over a lifetime.", muted: true, size: 11_f32)
+        panel << make_label("Preview loops once per second.", muted: true, size: 11_f32)
       when "terrain_splat"
         panel << make_label("Connect Weights to Terrain Blend.", muted: true, size: 11_f32)
         panel << make_label("Preview shows four corner masks.", muted: true, size: 11_f32)
@@ -1136,7 +1139,7 @@ module Garnet::Editor
     end
 
     private def inspector_ports(panel, doc, node, spec)
-      terrain_hints(panel, node)
+      graph_input_hints(panel, node)
       ports = editable_ports(doc, node, spec)
       case node.type
       when "layer_blend"

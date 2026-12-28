@@ -375,6 +375,8 @@ module Garnet::SceneData
     # Internal deterministic Graph -> Slang compiler.
     private class Compiler
       TERRAIN        = Garnet::Scene::TerrainSurface::FIELD
+      PARTICLE       = Garnet::Scene::MaterialLibrary3D::PARTICLE_FIELD
+      @particle = false
       @terrain = false
       PROJECTOR = Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD
       PROJECTOR_SIZE = Garnet::Scene::MaterialLibrary3D::PROJECTOR_VECTORS
@@ -425,9 +427,25 @@ module Garnet::SceneData
         end
       end
 
+      # Keep the same trailing field in all variants, including those
+      # where a quality switch disconnects the particle input.
+      private def check_particle_inputs
+        source = @doc.nodes.each_value.find { |node| node.type == "particle_info" } || return
+        @particle = true
+        if @terrain || !@doc.settings.domain.in?("surface", "unlit")
+          @diagnostics << CompileDiagnostic.new("error", "Particle Info requires a Surface or Unlit graph without Terrain Splat",
+            node_id: source.id, code: "particle_domain")
+        end
+        if conflict = @doc.parameters.find { |param| param.binding == PARTICLE }
+          @diagnostics << CompileDiagnostic.new("error", "#{PARTICLE} is reserved for particle inputs",
+            node_id: conflict.node, code: "particle_binding")
+        end
+      end
+
       def run : CompileResult
         check_graph_validity
         check_terrain_inputs
+        check_particle_inputs
         if @doc.settings.domain == "decal" && (conflict = @doc.parameters.find { |param| param.binding == PROJECTOR })
           @diagnostics << CompileDiagnostic.new("error", "#{PROJECTOR} is reserved for the decal projector",
             node_id: conflict.node, code: "projector_binding")
@@ -449,7 +467,7 @@ module Garnet::SceneData
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
         uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        uniform_bytes += 16 if @terrain
+        uniform_bytes += 16 if draw_state_field
         # Include the worst-case projector path, even for shape previews.
         if @doc.settings.domain == "decal"
           uniform_bytes += PROJECTOR_SIZE * 16
@@ -1161,8 +1179,13 @@ module Garnet::SceneData
         lines << "    }"
       end
 
+      private def draw_state_field : String?
+        return TERRAIN if @terrain
+        PARTICLE if @particle
+      end
+
       private def parameter_block?
-        @terrain || @canvas || @doc.settings.domain == "decal" || !@uniforms.empty?
+        !draw_state_field.nil? || @canvas || @doc.settings.domain == "decal" || !@uniforms.empty?
       end
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
@@ -1191,7 +1214,9 @@ module Garnet::SceneData
           lines << "    #{attrs.join(" ")} #{uniform.slang_type} #{uniform.name};"
         end
         lines << "    float4 mgCanvasState;" if @canvas
-        lines << "    float4 #{TERRAIN};" if @terrain
+        if field = draw_state_field
+          lines << "    float4 #{field};"
+        end
         lines << "    float4 #{PROJECTOR}[#{PROJECTOR_SIZE}];" if @doc.settings.domain == "decal"
         lines << "};"
         lines << "[[vk::binding(#{@canvas ? 4 : 9}, 0)]] ConstantBuffer<#{struct_name}> parameters;"
@@ -1652,6 +1677,15 @@ module Garnet::SceneData
       SCREEN_UV = "orientedUV(input.position.xy * draw.sceneDepthParams.xy, -draw.sceneDepthParams.w)"
 
       SCENE_CONST_NODES = {
+        "particle_info" => <<-SLANG,
+          float4 $v_state = parameters.#{PARTICLE};
+          if ($v_state.w == 0.0) $v_state = float4(frac(garnetTime()), 0.5, 1.0, 1.0);
+          float $v_age = $v_state.x;
+          float $v_remaining = 1.0 - $v_age;
+          float $v_seed = $v_state.y;
+          float $v_intensity = $v_state.z;
+          float $v_kind = $v_state.w - 1.0;
+          SLANG
         "time"           => "float $v_time = garnetTime(); float $v_sin_time = sin($v_time); float $v_cos_time = cos($v_time);",
         "scene_light"    => "float3 $v_direction = mgDirection; float $v_ndotl = saturate(dot(worldN, mgDirection)); float3 $v_radiance = mgRadiance; float $v_visibility = mgVisibility; float $v_directional = mgDirectional;",
         "indirect_light" => "float3 $v_rgb = garnetIndirect(input);",

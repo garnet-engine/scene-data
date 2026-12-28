@@ -178,10 +178,12 @@
       image = renderer.readback(renderer.render(G::Frame3D.new(draws, camera, target)))
       actual = [4, 12].map { |y| Array(Int32).new(3) { |i| image.pixels[y * image.row_stride + 48 + i].to_i } }
       expected = case mode
-                 when "depth" then [[255, 128, 128], [255, 255, 255]]
-                 when "flip"  then [[0, 255, 0], [255, 0, 0]]
-                 when "both"  then [[128, 128, 0], [255, 0, 0]]
-                 else              [[255, 0, 0], [0, 255, 0]]
+                 # Half lifetime, radial mask, background at 0.5 and 2 units.
+                 when "particle" then [[255, 36, 36], [56, 255, 56]]
+                 when "depth"    then [[255, 128, 128], [255, 255, 255]]
+                 when "flip"     then [[0, 255, 0], [255, 0, 0]]
+                 when "both"     then [[128, 128, 0], [255, 0, 0]]
+                 else                 [[255, 0, 0], [0, 255, 0]]
                  end
       actual.flatten.zip(expected.flatten).each do |pixel, value|
         pixel.should be_close(value, 2), "#{renderer.class} #{mode} got #{actual} vs #{expected}"
@@ -1073,6 +1075,51 @@
       Array(Int32).new(3) { |i| image.pixels[offset + i].to_i }
     end
 
+    def self.check_particles(gl, metal)
+      live = SD::Registry.new
+      template = {"template" => JSON::Any.new("soft_particle")}
+      preset = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
+      soft = SD::MaterialGraphCompiler.compile(preset, id: "particle_preset")
+      Garnet::Editor::MaterialBuild.compile(soft, live, ENV["GARNET_HOME"])
+      fail soft.diagnostics.to_json unless soft.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(soft, live), player)
+      player.data_schema(schema).fields.map(&.key).should_not contain("mgParticleState")
+      values = JSON.parse(%({"particle_color":[1,1,1],"softness":1.0})).as_h
+      {live, player}.each do |registry|
+        effects = Garnet::Scene::MaterialLibrary3D.new
+        effects["soft"] = SD::MaterialAssets.build(registry, schema, values)
+        material = effects.apply(Garnet::Scene::Components::MaterialRef3D.new("soft"), 0, G::Materials3D.fire_particle(age: 0.5))
+        material.reads_scene_depth?.should be_true
+        material.double_sided?.should be_true
+        material.depth_write?.should be_false
+        {gl, metal}.each { |renderer| screen_pixels(renderer, material, "particle") }
+      end
+      doc = SD::MaterialGraphDocument.blank("unlit")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"add_node","type":"particle_info","id":"p"},
+         {"op":"connect","from":["p","age"],"to":["out","world_offset"]},
+         {"op":"connect","from":["p","remaining"],"to":["out","color"]}]
+        JSON
+      result = SD::MaterialGraphCompiler.compile(doc, id: "particle_age")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      {live, player}.each do |registry|
+        library = Garnet::Scene::MaterialLibrary3D.new
+        library["life"] = SD::MaterialAssets.build(registry, schema, SD::Registry::Values.new)
+        ref = Garnet::Scene::Components::MaterialRef3D.new("life")
+        {0.5_f32 => 128, 0_f32 => 255}.each do |age, expected|
+          native = G::Materials3D.fire_particle(age: age, intensity: 0, seed: 0)
+          particle = library.apply(ref, 0, native)
+          {gl, metal}.each do |renderer|
+            sample(renderer, particle).should eq([expected] * 3)
+          end
+        end
+      end
+    end
+
     def self.check_terrain_preset(gl, metal)
       live = SD::Registry.new
       template = {"template" => JSON::Any.new("terrain_blend")}
@@ -1217,6 +1264,7 @@
         begin
           metal = Garnet::Metal::Renderer.new
           begin
+            MaterialPixelSpec.check_particles(gl, metal)
             MaterialPixelSpec.check_terrain_preset(gl, metal)
             MaterialPixelSpec.check_terrain(gl, metal)
             MaterialPixelSpec.check_projector(gl, metal)

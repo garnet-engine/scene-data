@@ -180,7 +180,7 @@ module MaterialsWorkbenchFixture
 end
 
 describe "Materials & Shaders Workbench Mode" do
-  it "assigns a terrain material before its mesh has finished loading" do
+  it "assigns materials to a stopped particle emitter and terrain before their meshes exist" do
     MaterialsWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
       plugins = Garnet::Editor::PluginSet.discover
@@ -195,6 +195,19 @@ describe "Materials & Shaders Workbench Mode" do
       begin
         editor.frame(1280_f32, 840_f32)
         editor.run_command("workspace.mode.materials")
+        editor.run_command("materials.new_soft_particle")
+        MaterialsWorkbenchFixture.wait_import(editor, session)
+        effect = session.document("matgraph.soft_particle").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
+        effect.settings.blend.should eq("blend")
+        effect.settings.casts_shadow?.should be_false
+        effect.parameters.map(&.name).should eq(%w[particle_color radius softness])
+        Garnet::SceneData::MaterialGraphCompiler.compile(effect).ok?.should be_true
+        doc = editor.document
+        doc.apply(Garnet::SceneData::Operation.add_component("box", "garnet.particle_emitter3d", {"emitting" => JSON::Any.new(false)}))
+        editor.assign_material("box", "mat.wood_dark")
+        doc.preview["box"][Garnet::Scene::Components::MaterialRef3D].material.should eq("mat.wood_dark")
+        doc.undo.should be_true
+        doc.undo.should be_true
         editor.run_command("materials.new_terrain_blend")
         MaterialsWorkbenchFixture.wait_import(editor, session)
         graph = session.document("matgraph.terrain_blend").asset_document.as(Garnet::SceneData::MaterialGraphDocument)
