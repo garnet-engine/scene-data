@@ -57,22 +57,40 @@ module Garnet::SceneData::MaterialGraphPreview
       @premultiplied = !raw && image.alpha_mode.premultiplied?
     end
 
-    def sample(u : Float64, v : Float64) : Sample
+    # Graph texture nodes use repeating bilinear sampling. Standard mesh
+    # maps carry independent wrap modes and a filter for each sampler.
+    def sample(u : Float64, v : Float64, sampler : G::Sampler3D? = nil) : Sample
       return Sample.new(0.0) unless u.finite? && v.finite?
-      x = (u - u.floor) * @width - 0.5
-      y = (v - v.floor) * @height - 0.5
-      x0, y0 = x.floor.to_i, y.floor.to_i
-      a = mix(texel(x0, y0), texel(x0 + 1, y0), x - x0)
-      b = mix(texel(x0, y0 + 1), texel(x0 + 1, y0 + 1), x - x0)
-      color = mix(a, b, y - y0)
+      wrap_u = sampler.try(&.wrap_u) || G::Wrap3D::Repeat
+      wrap_v = sampler.try(&.wrap_v) || G::Wrap3D::Repeat
+      x = coordinate(u, wrap_u) * @width
+      y = coordinate(v, wrap_v) * @height
+      if sampler && sampler.mag.nearest?
+        color = texel(x.floor.to_i, y.floor.to_i, wrap_u, wrap_v)
+      else
+        x -= 0.5
+        y -= 0.5
+        x0, y0 = x.floor.to_i, y.floor.to_i
+        a = mix(texel(x0, y0, wrap_u, wrap_v), texel(x0 + 1, y0, wrap_u, wrap_v), x - x0)
+        b = mix(texel(x0, y0 + 1, wrap_u, wrap_v), texel(x0 + 1, y0 + 1, wrap_u, wrap_v), x - x0)
+        color = mix(a, b, y - y0)
+      end
       if @premultiplied && color[3] > 0.0
         3.times { |i| color[i] /= color[3] }
       end
       color
     end
 
-    private def texel(x, y)
-      offset = (y % @height) * @stride + (x % @width) * 4
+    private def coordinate(value, wrap)
+      return value.clamp(0.0, 1.0) if wrap.clamp?
+      return 1.0 - ((value % 2.0) - 1.0).abs if wrap.mirror?
+      value - value.floor
+    end
+
+    private def texel(x, y, wrap_u, wrap_v)
+      x = wrap_u.repeat? ? x % @width : x.clamp(0, @width - 1)
+      y = wrap_v.repeat? ? y % @height : y.clamp(0, @height - 1)
+      offset = y * @stride + x * 4
       Sample.new do |i|
         value = @bytes[offset + i] / 255.0
         @srgb && i < 3 ? Garnet::Color.srgb_to_linear(value).to_f64 : value
