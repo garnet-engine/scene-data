@@ -543,6 +543,26 @@ describe "MaterialGraphCompiler and Per-Node 2D Preview Renderer" do
     result.slang.split("[shader(\"fragment\")]").last.should_not contain("n_wave_time")
   end
 
+  it "previews sky rays and packs the camera basis before canvas controls" do
+    graph = SD::MaterialGraphDocument.blank("post")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"add_node","type":"sky_direction","id":"sky"},
+       {"op":"connect","from":["sky","direction"],"to":["out","color"]}]
+      JSON
+    result = SD::MaterialGraphCompiler.compile(graph)
+    result.ok?.should be_true
+    result.stats.uniform_bytes.should eq(48)
+    SD::MaterialGraphCompiler.compile_output(graph, "sky", "height").ok?.should be_true
+    result.canvas_slang.should_not(be_nil).should contain("float4 mgSkyBasis[3];")
+    height = SD::MaterialGraphPreview.render_node(graph, "sky", port: "height", size: 2)
+    height.bytes[0].should be > height.bytes[8]
+    uv = SD::MaterialGraphPreview.render_node(graph, "sky", port: "uv", size: 2)
+    uv.bytes[0].should be < uv.bytes[4]
+    invalid = SD::MaterialGraphDocument.blank("surface")
+    invalid.apply_json([JSON.parse(%({"op":"add_node","type":"sky_direction","id":"bad"}))])
+    SD::MaterialGraphCompiler.compile(invalid).diagnostics.map(&.code).should contain("sky_domain")
+  end
+
   it "previews a repeating particle lifetime and binds it in vertex and fragment stages" do
     graph = SD::MaterialGraphDocument.blank("unlit")
     graph.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1858,12 +1878,29 @@ end
 
 {% if flag?(:material_native) %}
   describe "Material node palette" do
+    it "compiles sky inputs at both precisions on the post canvas" do
+      %w[full half].each do |precision|
+        graph = SD::MaterialGraphDocument.blank("post")
+        graph.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_domain","precision":"#{precision}"},
+           {"op":"add_node","id":"sky","type":"sky_direction"},
+           {"op":"add_node","id":"image","type":"scene_color"},
+           {"op":"connect","from":["sky","uv"],"to":["image","uv"]},
+           {"op":"connect","from":["image","rgb"],"to":["out","color"]}]
+          JSON
+        result = SD::MaterialGraphCompiler.compile(graph, id: "panorama_#{precision}")
+        Garnet::Editor::MaterialBuild.compile(result, SD::Registry.new, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        result.canvas_slang.should_not be_nil
+      end
+    end
+
     it "generates valid shader code for the built-in processing nodes together" do
       # Terrain and particles have distinct per-draw inputs. Exercise the
       # entire compatible palette in both contexts at both precisions.
       %w[terrain_splat particle_info].each do |excluded|
         palette = SD::MaterialGraphNodes::Registry.default.nodes
-        ops = palette.reject { |node| node.id == excluded || node.id.ends_with?("_output") || node.id.starts_with?("function_") }.map do |node|
+        ops = palette.reject { |node| node.id.in?(excluded, "sky_direction") || node.id.ends_with?("_output") || node.id.starts_with?("function_") }.map do |node|
           JSON.parse({op: "add_node", id: "node_#{node.id}", type: node.id}.to_json)
         end
         graph = SD::MaterialGraphDocument.blank

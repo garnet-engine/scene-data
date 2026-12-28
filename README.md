@@ -1241,6 +1241,26 @@ undoable. In the inspector, change or remove **Sprite Material**
 (`garnet.material2d`) and **Post Process 2D** (`garnet.post_process2d`)
 independently. Both use the `material` asset field.
 
+For a procedural background, choose **Create Sky Graph** in the Materials
+command palette. Compile and create an instance, select a 3D camera with
+a visible scene root, then choose **Apply as sky** on the instance.
+Any Post-Process graph with **Sky Direction** goes into **Sky Material**
+(`garnet.sky_material3d`). This leaves the camera's final image filter in
+place. Bake the graph before shipping.
+
+- **Direction** is a unit ray in world space. Rotating the camera changes
+  the view. Moving it leaves the sky fixed. Orthographic rays are parallel.
+- **Height** is the ray's Y component, from −1 below to +1 overhead.
+  The preset blends **Horizon** into **Zenith** up to **Gradient height**.
+- **Panorama UV** maps the ray onto an equirectangular image. Connect it
+  to **Scene Color → Screen UV** and use the RGB output for the sky color
+  to sample the camera's Skybox. The center faces −Z. Shape previews use
+  a fixed 90° view. Check the camera preview to see the actual framing.
+
+The sky draws once behind the visible roots before lens effects. Its
+**Enabled** switch restores the skybox or clear color. It changes the
+background only. Environment lighting and reflection probes remain separate.
+
 To filter a 3D view, select its **Camera 3D** in Scenes and use **Apply to
 camera** on a compiled Post-Process or Sprite instance. You can also drop
 the instance onto the camera's hierarchy row. **Camera Material**

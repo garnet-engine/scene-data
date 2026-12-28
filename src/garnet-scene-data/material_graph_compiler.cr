@@ -319,7 +319,9 @@ module Garnet::SceneData
                             functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
       node = doc.nodes[node_id]? || raise Error.new("Unknown preview node #{node_id}", path: node_id)
       socket = node.output_ports(doc.node_registry, functions).find(&.name.==(port)) || raise Error.new("Unknown output #{port}", path: node_id)
-      graph = MaterialGraphDocument.blank("unlit", doc.node_registry)
+      # Sky rays need the camera block even for isolated output previews.
+      domain = doc.settings.domain == "post" && doc.nodes.each_value.any? { |candidate| candidate.type == "sky_direction" } ? "post" : "unlit"
+      graph = MaterialGraphDocument.blank(domain, doc.node_registry)
       graph.apply_json([JSON.parse({op: "set_domain", variant_budget: doc.settings.variant_budget,
                                     double_sided: true, blend: "blend", quality_mode: doc.settings.quality || "fixed", precision: doc.settings.precision}.to_json)])
       graph.nodes.clear
@@ -328,7 +330,7 @@ module Garnet::SceneData
       while graph.nodes.has_key?(sink) || graph.nodes.has_key?("#{sink}_scalar")
         sink += "_"
       end
-      graph.nodes[sink] = MaterialGraphNode.new(sink, "unlit_output")
+      graph.nodes[sink] = MaterialGraphNode.new(sink, "#{domain}_output")
       scalar = "#{sink}_scalar"
       if channel
         unless 0 <= channel < MaterialGraphNodes.preview_channels(socket.data_type).size
@@ -376,6 +378,8 @@ module Garnet::SceneData
     private class Compiler
       TERRAIN        = Garnet::Scene::TerrainSurface::FIELD
       PARTICLE       = Garnet::Scene::MaterialLibrary3D::PARTICLE_FIELD
+      SKY            = Garnet::Scene::Components::SkyMaterial3D::FIELD
+      @sky = false
       @particle = false
       @terrain = false
       PROJECTOR = Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD
@@ -412,6 +416,19 @@ module Garnet::SceneData
         @doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
       end
 
+      private def check_sky_inputs
+        source = @doc.nodes.each_value.find { |node| node.type == "sky_direction" } || return
+        @sky = true
+        if @doc.settings.domain != "post"
+          @diagnostics << CompileDiagnostic.new("error", "Sky Direction requires a Post-Process graph",
+            node_id: source.id, code: "sky_domain")
+        end
+        if conflict = @doc.parameters.find { |param| param.binding == SKY }
+          @diagnostics << CompileDiagnostic.new("error", "#{SKY} is reserved for sky inputs",
+            node_id: conflict.node, code: "sky_binding")
+        end
+      end
+
       # Keep the slot and uniform layout stable when a quality switch
       # removes the splat node from just one of the variants.
       private def check_terrain_inputs
@@ -445,6 +462,7 @@ module Garnet::SceneData
       def run : CompileResult
         check_graph_validity
         check_terrain_inputs
+        check_sky_inputs
         check_particle_inputs
         if @doc.settings.domain == "decal" && (conflict = @doc.parameters.find { |param| param.binding == PROJECTOR })
           @diagnostics << CompileDiagnostic.new("error", "#{PROJECTOR} is reserved for the decal projector",
@@ -466,8 +484,7 @@ module Garnet::SceneData
         count = @instance_stack.size
         fragment_alu += count + count * (count - 1) // 2 # enable tests and stable compare/swaps
         per_light_alu, per_light_samples = compute_costs(@loop_nodes.to_a)
-        uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
-        uniform_bytes += 16 if draw_state_field
+        uniform_bytes = parameter_bytes
         # Include the worst-case projector path, even for shape previews.
         if @doc.settings.domain == "decal"
           uniform_bytes += PROJECTOR_SIZE * 16
@@ -1184,8 +1201,24 @@ module Garnet::SceneData
         PARTICLE if @particle
       end
 
+      private def parameter_bytes
+        uniform_bytes = align16(@uniforms.last?.try { |uniform| uniform.offset + uniform.size_bytes } || 0)
+        uniform_bytes += 16 if draw_state_field
+        uniform_bytes += 48 if @sky
+        uniform_bytes
+      end
+
       private def parameter_block?
-        !draw_state_field.nil? || @canvas || @doc.settings.domain == "decal" || !@uniforms.empty?
+        !draw_state_field.nil? || @sky || @canvas || @doc.settings.domain == "decal" || !@uniforms.empty?
+      end
+
+      private def emit_draw_fields(lines)
+        lines << "    float4 #{SKY}[3];" if @sky
+        lines << "    float4 mgCanvasState;" if @canvas
+        if field = draw_state_field
+          lines << "    float4 #{field};"
+        end
+        lines << "    float4 #{PROJECTOR}[#{PROJECTOR_SIZE}];" if @doc.settings.domain == "decal"
       end
 
       private def emit_parameter_struct(lines : Array(String)) : Nil
@@ -1213,11 +1246,7 @@ module Garnet::SceneData
           attrs << "[Label(#{label.inspect})]"
           lines << "    #{attrs.join(" ")} #{uniform.slang_type} #{uniform.name};"
         end
-        lines << "    float4 mgCanvasState;" if @canvas
-        if field = draw_state_field
-          lines << "    float4 #{field};"
-        end
-        lines << "    float4 #{PROJECTOR}[#{PROJECTOR_SIZE}];" if @doc.settings.domain == "decal"
+        emit_draw_fields(lines)
         lines << "};"
         lines << "[[vk::binding(#{@canvas ? 4 : 9}, 0)]] ConstantBuffer<#{struct_name}> parameters;"
         lines << ""
@@ -1677,6 +1706,17 @@ module Garnet::SceneData
       SCREEN_UV = "orientedUV(input.position.xy * draw.sceneDepthParams.xy, -draw.sceneDepthParams.w)"
 
       SCENE_CONST_NODES = {
+        "sky_direction" => <<-SLANG,
+          float2 $v_plane = (baseUV - 0.5) * float2(2.0, -2.0);
+          float3 $v_ray = float3($v_plane, -1.0);
+          if (parameters.#{SKY}[2].w > 0.5) {
+              $v_ray = parameters.#{SKY}[2].xyz + $v_plane.x * parameters.#{SKY}[0].xyz + $v_plane.y * parameters.#{SKY}[1].xyz;
+          }
+          float3 $v_direction = normalize($v_ray);
+          float $v_height = $v_direction.y;
+          float $v_angle = dot($v_ray.xz, $v_ray.xz) > 0.0 ? atan2($v_ray.x, -$v_ray.z) : 0.0;
+          float2 $v_uv = float2(0.5 + $v_angle * 0.1591549431, 0.5 - asin(clamp($v_height, -1.0, 1.0)) * 0.3183098862);
+          SLANG
         "particle_info" => <<-SLANG,
           float4 $v_state = parameters.#{PARTICLE};
           if ($v_state.w == 0.0) $v_state = float4(frac(garnetTime()), 0.5, 1.0, 1.0);

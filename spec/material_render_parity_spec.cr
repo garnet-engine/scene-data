@@ -101,6 +101,42 @@
       image.pixels[offset + 3].to_i.should be_close(expected, 1)
     end
 
+    def self.check_sky(gl, metal)
+      live = SD::Registry.new
+      template = {"template" => JSON::Any.new("sky")}
+      doc = SD::MaterialGraphDocumentType.new.create_blank(live, template).as(SD::MaterialGraphDocument)
+      result = SD::MaterialGraphCompiler.compile(doc, id: "sky_preset")
+      Garnet::Editor::MaterialBuild.compile(result, live, ENV["GARNET_HOME"])
+      fail result.diagnostics.to_json unless result.ok?
+      player = SD::Registry.new
+      schema = SD::MaterialProgram.load(SD::MaterialProgram.dump(result, live), player)
+      player.data_schema(schema).fields.map(&.key).should_not contain("mgSkyBasis")
+      world = Garnet::World.new
+      library = world.resource(Garnet::Scene::MaterialLibrary2D) { Garnet::Scene::MaterialLibrary2D.new }
+      root = world.spawn(Garnet::Scene::Components::Scene3DRoot.new)
+      scene = Garnet::Scene.new
+      target = G::RenderTarget.new(16, 16)
+      rect = Garnet::Math::Rect.new(0_f32, 0_f32, 16_f32, 16_f32)
+      values = JSON.parse(%({"horizon":[1,0,0,1],"zenith":[0,0,1,1],"falloff":0.4})).as_h
+      {live, player}.each do |registry|
+        library["sky"] = Garnet::Scene::Material2D.new(SD::MaterialAssets.canvas_pass(registry, schema, values))
+        camera = world.spawn(Garnet::Scene::Components::Camera3D.perspective(1.6_f32), Garnet::Scene::Components::SkyMaterial3D.new("sky"))
+        {0_f32, 1.57_f32}.each do |pitch|
+          rotation = Garnet::Math::Quaternion.axis_angle(Garnet::Math::Vec3.new(1, 0, 0), pitch)
+          camera << Garnet::Scene::Components::Transform3D.new(rotation: rotation)
+          drawing = G::Drawing.record { |canvas| scene.draw_3d(canvas, root, camera, target, rect, Garnet::Color::BLACK) }
+          {gl, metal}.each do |renderer|
+            image = renderer.readback(renderer.render(drawing, target, samples: 1))
+            image.pixels[image.row_stride + 8 * 4 + 2].to_i.should be_close(255, 1)
+            channel = pitch.zero? ? 0 : 2
+            image.pixels[image.row_stride * 14 + 8 * 4 + channel].to_i.should be_close(255, 1)
+          end
+        end
+      end
+    ensure
+      world.try &.close
+    end
+
     def self.check_camera(gl, metal, registry, schema)
       world = Garnet::World.new
       world.add_plugin(Garnet::Scene::Plugin.new)
@@ -1316,6 +1352,7 @@
             %w[scene flip depth both].each { |mode| MaterialPixelSpec.check_screen_inputs(gl, metal, mode) }
             %w[terrain_layer decal surface].each { |domain| MaterialPixelSpec.check_domain_channels(gl, metal, domain) }
             %w[sprite post].each { |domain| MaterialPixelSpec.check_canvas(gl, metal, domain) }
+            MaterialPixelSpec.check_sky(gl, metal)
             MaterialPixelSpec.check_sprite_normal(gl, metal)
             MaterialPixelSpec.check_aux(gl, metal)
             MaterialPixelSpec.check_layers(gl, metal)

@@ -184,6 +184,7 @@ module Garnet::SceneData
     private def self.draw_input?(field)
       return false if field.attributes.has_key?("Group") || field.type != "float4"
       case field.name
+      when Garnet::Scene::Components::SkyMaterial3D::FIELD                                        then field.count == 3
       when Garnet::Scene::TerrainSurface::FIELD, Garnet::Scene::MaterialLibrary3D::PARTICLE_FIELD then field.count.nil?
       when Garnet::Scene::MaterialLibrary3D::PROJECTOR_FIELD                                      then field.count == Garnet::Scene::MaterialLibrary3D::PROJECTOR_VECTORS
       else                                                                                             false

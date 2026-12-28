@@ -1907,10 +1907,31 @@ module Garnet::SceneData
     def create_blank(registry : Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : AssetDocument
       case options["template"]?.try(&.as_s?)
       when "terrain_blend" then return terrain_blend
+      when "sky"           then return sky
       when "soft_particle" then return soft_particle
       end
       domain = options["domain"]?.try(&.as_s?) || "surface"
       MaterialGraphDocument.blank(domain)
+    end
+
+    private def sky
+      graph = MaterialGraphDocument.blank("post")
+      graph.apply_json(JSON.parse(<<-JSON).as_a)
+        [
+          {"op":"set_domain","blend":"opaque","casts_shadow":false},
+          {"op":"add_node","type":"sky_direction","id":"sky","position":[-240,80]},
+          {"op":"add_node","type":"smoothstep","id":"rise","position":[0,50]},
+          {"op":"add_node","type":"lerp","id":"gradient","position":[260,0]},
+          {"op":"move_nodes","positions":{"out":[540,0]}},
+          {"op":"connect","from":["sky","height"],"to":["rise","x"]},
+          {"op":"connect","from":["rise","out"],"to":["gradient","t"]},
+          {"op":"connect","from":["gradient","out"],"to":["out","color"]},
+          {"op":"expose_parameter","node":"rise","port":"edge1","name":"falloff","label":"Gradient height","group":"Sky","range":[0.01,1.0],"default":0.65},
+          {"op":"expose_parameter","node":"gradient","port":"a","name":"horizon","label":"Horizon","group":"Sky","color":true,"default":[0.78,0.9,1,1]},
+          {"op":"expose_parameter","node":"gradient","port":"b","name":"zenith","label":"Zenith","group":"Sky","color":true,"default":[0.04,0.23,0.68,1]}
+        ]
+        JSON
+      MaterialGraphDocument.new(graph.tree)
     end
 
     private def soft_particle
