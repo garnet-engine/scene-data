@@ -209,6 +209,10 @@ module Garnet::Editor
     end
 
     private def paint_mesh_stage(stage, material, primary)
+      stage << mesh_paint(material, primary)
+    end
+
+    private def mesh_paint(material, primary)
       mesh = @custom_preview_mesh || @plugin_shapes[@preview_shape]?.try(&.mesh) || D::MaterialAssets.preview_mesh(@preview_shape)
       center = mesh.bounds.center
       radius = (mesh.bounds.maximum - center).length.clamp(0.001_f32, 1e6_f32)
@@ -222,7 +226,7 @@ module Garnet::Editor
       shadow = if debug.lit? && !@output_preview
                  MaterialPreviewShadows.apply(@preview_shadow, subjects, rig, center, radius)
                end
-      stage << U::ContentPaint.new do |canvas, width, height|
+      U::ContentPaint.new do |canvas, width, height|
         next if width < 1 || height < 1
         rig = stage_environment(center, radius) if rig.time != @preview_time
         aspect = width/height
@@ -297,6 +301,90 @@ module Garnet::Editor
         G::Light3D.directional(V3.new(-0.4_f32, sun ? 1_f32 : 0.65_f32, 0.7_f32), key, sun ? 4_f32 : 2.5_f32),
         G::Light3D.directional(V3.new(1_f32, 0.3_f32, -0.8_f32), Garnet::Color.new(0.65_f32, 0.8_f32, 1_f32), 1.6_f32),
       ], fog: fog, ground_fog: ground, time: @preview_time)
+    end
+
+    # Record a fresh view at the chosen resolution without resizing the dock
+    # or adding a second labelled pass to an active timing measurement.
+    def capture_preview(reference : String, size : Int32, &deliver : Bytes | String, JSON::Any -> Nil) : Nil
+      file = capture_file(reference)
+      raise ArgumentError.new("Capture size must be 16 to 1024") unless (16..1024).includes?(size)
+      drawing = capture_drawing(size)
+      metadata = capture_metadata(file, size)
+      context.workspace.request_render_capture(UIPixelCapture.new(drawing, size, size)) do |result|
+        deliver.call(result.is_a?(String) ? result : capture_png(result), metadata)
+      end
+    end
+
+    private def capture_file(reference)
+      workspace = context.workspace
+      raise ArgumentError.new("Viewport capture requires the editor window") unless workspace.screenshot_provider
+      raise ArgumentError.new("Switch to Materials first") unless workspace.mode == "materials"
+      file = current_editable || raise ArgumentError.new("Open a material or shader first")
+      raise ArgumentError.new("Capture must match the open asset") unless reference == file.reference
+      raise ArgumentError.new("Return to the material output first") if @preview_output
+      raise ArgumentError.new("Wait for the preview to refresh") unless @seen == compute_signature(file)
+      file
+    end
+
+    private def capture_metadata(file, size)
+      JSON.parse({asset: file.reference, source: "viewport", revision: file.asset_document.revision,
+                  width: size, height: size, comparison: comparison_mode, time: @preview_time,
+                  shape: canvas_preview? ? "canvas" : (@custom_preview_mesh ? "selection" : @preview_shape.to_s),
+                  lighting: canvas_preview? ? nil : @preview_lighting.to_s,
+                  debug_view: canvas_preview? ? "canvas" : @preview_debug_view.to_s}.to_json)
+    end
+
+    # Render targets use linear premultiplied RGBA. PNG expects straight
+    # alpha and sRGB. Keep the original readback untouched for pixel review.
+    private def capture_png(image)
+      return D::MaterialAssets.encode_png(image) if image.color_space.srgb? && image.alpha_mode.straight?
+      pixels = image.bytes.dup
+      srgb = StaticArray(UInt8, 256).new { |i| G::MipChain.encode_srgb(i / 255_f32) }
+      image.height.times do |y|
+        image.width.times do |x|
+          offset = y * image.row_stride + x * 4
+          alpha = image.alpha_mode.premultiplied? ? pixels[offset + 3] : 255_u8
+          3.times do |i|
+            byte = pixels[offset + i]
+            pixels[offset + i] = if alpha == 0
+                                   0_u8
+                                 elsif alpha == 255 && image.color_space.linear?
+                                   srgb[byte]
+                                 else
+                                   linear = image.color_space.linear? ? byte / 255_f32 : G::MipChain.decode_srgb(byte)
+                                   G::MipChain.encode_srgb(linear * 255 / alpha)
+                                 end
+          end
+        end
+      end
+      D::MaterialAssets.encode_png(G::Image.new(image.width, image.height, pixels, image.row_stride))
+    end
+
+    private def capture_drawing(size)
+      raise ArgumentError.new("Compile the current shader first") unless gpu_program_ready?
+      material = @material || raise ArgumentError.new("No material to capture")
+      paint = if canvas_preview?
+                @picture.try(&.[U::ContentPaint]?) || raise ArgumentError.new("No live canvas to capture")
+              else
+                mesh_paint(material, false)
+              end
+      drawing = G::Drawing.record { |canvas| paint.draw.call(canvas, size.to_f32, size.to_f32) }
+      raise ArgumentError.new("The preview is empty") if drawing.empty?
+      drawing
+    end
+
+    private def save_preview_png
+      session = context.session || return
+      reference = @open_reference || raise ArgumentError.new("Open a material or shader first")
+      path = File.join(session.project.root, ".garnet", "material-previews", "preview-#{Random::Secure.hex(8)}.png")
+      capture_preview(reference, 1024) do |result, _|
+        context.workspace.command do
+          raise ArgumentError.new(result) if result.is_a?(String)
+          Dir.mkdir_p(File.dirname(path))
+          Editor.write_atomic(path, &.write(result))
+          context.log("Saved material preview to #{path}")
+        end
+      end
     end
   end
 end

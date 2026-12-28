@@ -814,7 +814,7 @@ class Garnet::Editor::Workspace
   end
 
   def prepare_frame(width : Float32, height : Float32, pixel_scale = {1_f32, 1_f32}, delta = Time::Span.zero) : WorkshopViewport::Presentation
-    @ui_capture = nil if @ui_capture.try(&.ready?)
+    poll_capture
     frame_origin = Time.instant
     profiling_preview = @live_profiler.recording? && @profile_session.nil? && !viewport.game.nil? && !viewport.paused?
     @ui_world.schedule.profiling = profiling_preview
@@ -1025,6 +1025,7 @@ class Garnet::Editor::Workspace
   end
 
   def close : Nil
+    poll_capture(cancel: true)
     visible_mode.checkpoint if @mode_context
     visible_mode.as?(E::MaterialsMode).try(&.stop_shader_tools) if @mode_context
     @poll_sidebar = nil

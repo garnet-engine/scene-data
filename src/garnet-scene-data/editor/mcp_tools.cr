@@ -102,15 +102,23 @@ class Garnet::Editor::Workspace
         compiled = compile_material_asset(args["asset"].as_s)
         reply.call(MCP::Reply.json(JSON.parse(compiled.to_json)))
       end,
-      tool("render_material_preview", "Renders a software preview PNG of a material or material graph on a chosen shape " \
+      tool("render_material_preview", "Use source=viewport to capture the open material, graph or compiled Slang shader through the editor renderer. " \
+                                      "Pass only asset, source and optional size for viewport. Otherwise render a software preview PNG of a material or material graph on a chosen shape " \
                                       "(sphere, cube, plane, quad, cylinder) with a lighting rig (studio, outdoor_sun, dusk, unlit) " \
                                       "and debug view (lit, albedo, normals, roughness, metallic, uvs, occlusion, emission, complexity).",
         {"asset"      => {"type" => "string", "description" => "Asset id, GUID, or path"},
+         "source"     => {"type" => "string", "enum" => ["software", "viewport"]},
          "shape"      => {"type" => "string", "enum" => ["sphere", "cube", "plane", "quad", "cylinder"]},
          "lighting"   => {"type" => "string", "enum" => ["studio", "outdoor_sun", "dusk", "unlit"]},
          "debug_view" => {"type" => "string", "enum" => D::MaterialAssets::DEBUG_VIEWS.to_a.map(&.to_s)},
          "size"       => {"type" => "integer", "minimum" => 16, "maximum" => 1024}}, ["asset"]) do |args, reply|
         asset = args["asset"].as_s
+        source = args["source"]?.try(&.as_s) || "software"
+        if source == "viewport"
+          capture_material_viewport(args, reply)
+          next
+        end
+        raise ArgumentError.new("Unknown material preview source") unless source == "software"
         shape = parse_preview_symbol(args["shape"]?.try(&.as_s?), D::MaterialAssets::PREVIEW_SHAPES, :sphere)
         lighting = parse_preview_symbol(args["lighting"]?.try(&.as_s?), D::MaterialAssets::LIGHTING_RIGS, :studio)
         debug_view = parse_preview_symbol(args["debug_view"]?.try(&.as_s?), D::MaterialAssets::DEBUG_VIEWS, :lit)
@@ -119,6 +127,7 @@ class Garnet::Editor::Workspace
         note = "Material preview of #{asset} (#{width}x#{height}, shape=#{shape}, lighting=#{lighting}, view=#{debug_view})"
         meta = JSON::Any.new({
           "asset"      => JSON::Any.new(asset),
+          "source"     => JSON::Any.new(source),
           "shape"      => JSON::Any.new(shape.to_s),
           "lighting"   => JSON::Any.new(lighting.to_s),
           "debug_view" => JSON::Any.new(debug_view.to_s),
@@ -132,6 +141,25 @@ class Garnet::Editor::Workspace
         ], meta))
       end,
     ]
+  end
+
+  private def capture_material_viewport(args, reply)
+    %w[shape lighting debug_view].each do |option|
+      raise ArgumentError.new("Viewport capture uses the current #{option}. Omit that option.") if args.has_key?(option)
+    end
+    mode = @mode_context && visible_mode.as?(E::MaterialsMode)
+    raise ArgumentError.new("Switch to Materials first") unless mode
+    reference = asset_session.database.entry(args["asset"].as_s).reference
+    size = args["size"]?.try(&.as_i) || 512
+    mode.capture_preview(reference, size) do |result, meta|
+      if result.is_a?(String)
+        reply.call(MCP::Reply.failure(result))
+      else
+        meta.as_h["byte_size"] = JSON::Any.new(result.size.to_i64)
+        note = "Viewport preview of #{reference} (#{size}x#{size})"
+        reply.call(MCP::Reply.new(MCP::Reply.png(result, note).content, meta))
+      end
+    end
   end
 
   private def parse_preview_symbol(raw : String?, allowed, default : Symbol) : Symbol

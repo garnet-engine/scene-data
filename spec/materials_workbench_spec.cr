@@ -2559,3 +2559,138 @@ end
     end
   end
 {% end %}
+describe "material viewport capture" do
+  it "returns the requested live view once without switching assets or substituting software" do
+    MaterialsWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+        session.active.path, project_session: session, plugins: plugins)
+      begin
+        tick = -> { editor.frame(1280_f32, 840_f32) }
+        tick.call
+        editor.run_command("workspace.mode.materials")
+        mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+        mode.open_asset("mat.wood")
+        mode.preview_debug_view = :roughness
+        tick.call
+        tool = editor.mcp_tools.find! { |item| item.name == "render_material_preview" }
+        replies = [] of Garnet::Editor::MCP::Reply
+        deliver = ->(result : Garnet::Editor::MCP::Reply) { replies << result; nil }
+        args = JSON.parse(%({"asset":"mat.wood","source":"viewport","size":48})).as_h
+        expect_raises(ArgumentError, /window/) { tool.run.call(args, deliver) }
+        editor.screenshot_provider = ->(_reply : Proc(Bytes, Nil)) { nil }
+        expect_raises(ArgumentError, /open asset/) { tool.run.call(args.merge({"asset" => JSON::Any.new("matgraph.moss")}), deliver) }
+        expect_raises(ArgumentError, /shape/) { tool.run.call(args.merge({"shape" => JSON::Any.new("sphere")}), deliver) }
+        mode.set_property("roughness", JSON::Any.new(0.2))
+        expect_raises(ArgumentError, /refresh/) { tool.run.call(args, deliver) }
+        tick.call
+        tool.run.call(args, deliver)
+        replies.should be_empty
+        job = editor.take_ui_capture || fail "Missing capture"
+        job.width.should eq(48)
+        job.drawing.first.as(Garnet::Graphics::View3DOp).frame.debug_view.roughness?.should be_true
+        expect_raises(ArgumentError, /in progress/) { tool.run.call(args, deliver) }
+        mode.open_asset("mat.wood_dark")
+        image = Garnet::Graphics::Image.new(48, 48, Bytes.new(48 * 48 * 4) { |i| {64_u8, 0_u8, 128_u8, 128_u8}[i % 4] },
+          color_space: Garnet::Graphics::ColorSpace::Linear, alpha_mode: Garnet::Graphics::AlphaMode::Premultiplied)
+        expected = Garnet::Graphics::Image.new(48, 48, Bytes.new(48 * 48 * 4) { |i| {188_u8, 0_u8, 255_u8, 128_u8}[i % 4] })
+        job.finish(image)
+        tick.call
+        tick.call
+        replies.size.should eq(1)
+        result = replies.first
+        result.error.should be_false
+        meta = result.structured.should_not be_nil
+        meta["asset"].as_s.should eq("mat.wood")
+        meta["source"].as_s.should eq("viewport")
+        meta["debug_view"].as_s.should eq("roughness")
+        Base64.decode(result.content.first["data"].as_s).should eq(Garnet::SceneData::MaterialAssets.encode_png(expected))
+        mode.open_reference.should eq("mat.wood_dark")
+        args["asset"] = JSON::Any.new("mat.wood_dark")
+        tool.run.call(args, deliver)
+        editor.take_ui_capture.should_not(be_nil).finish("Readback failed")
+        tick.call
+        replies.last.error.should be_true
+        replies.last.content.first["text"].as_s.should contain("Readback failed")
+        editor.run_command("materials.save_preview").should be_true
+        save = editor.take_ui_capture || fail "Missing export"
+        save.finish(Garnet::Graphics::Image.new(save.width, save.height, Bytes.new(save.width * save.height * 4, 255_u8)))
+        tick.call
+        # A glob would interpret Windows separators and brackets in the project path.
+        folder = File.join(root, ".garnet", "material-previews")
+        files = Dir.children(folder).select(&.ends_with?(".png"))
+        files.size.should eq(1)
+        File.read(File.join(folder, files.first)).to_slice[0, 8].should eq(Bytes[137, 80, 78, 71, 13, 10, 26, 10])
+        # Let the channel reset to Lit, but keep the idle compiler paused.
+        mode.clock = -> { Time::Span.zero }
+        mode.open_asset("shader.glow")
+        2.times { tick.call }
+        args["asset"] = JSON::Any.new("shader.glow")
+        expect_raises(ArgumentError, /Compile/) { tool.run.call(args, deliver) }
+        editor.take_ui_capture.should be_nil
+      ensure
+        editor.close
+      end
+    end
+  end
+end
+
+{% if flag?(:material_gpu) && flag?(:darwin) %}
+  require "garnet-renderer-metal"
+  require "garnet-renderer-gl"
+  require "garnet-platform-glfw"
+
+  describe "material viewport capture" do
+    it "reads the compiled Slang stage back on OpenGL and Metal" do
+      MaterialsWorkbenchFixture.with_project do |root, factory|
+        source = Garnet::SceneData::ShaderDocument::DEFAULT_SOURCE.sub("float4(lit, parameters.tint.a)", "float4(lit * 0.00001 + float3(0.25, 0.0, 1.0), 1.0)")
+        File.write(File.join(root, "assets/materials/shaders/glow.slang"), source)
+        project = Garnet::Editor::Project.open(root)
+        plugins = Garnet::Editor::PluginSet.discover
+        session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+        editor = Garnet::Editor::Workspace.new(session.active.document.to_json, MaterialsWorkbenchFixture.font,
+          session.active.path, project_session: session, plugins: plugins)
+        begin
+          editor.screenshot_provider = ->(_reply : Proc(Bytes, Nil)) { nil }
+          tick = -> { editor.frame(1280_f32, 840_f32) }
+          tick.call
+          editor.run_command("workspace.mode.materials")
+          mode = plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+          mode.open_asset("shader.glow")
+          tick.call
+          mode.compile_current.should_not(be_nil).ok?.should be_true
+          tick.call
+          Garnet::Platform::GLFWHost.open(32, 32, "Capture", visible: false) do |_host|
+            gl = Garnet::OpenGL::Renderer.new
+            metal = Garnet::Metal::Renderer.new
+            begin
+              {gl, metal}.each do |renderer|
+                output = [] of Bytes
+                mode.capture_preview("shader.glow", 64) do |value, _|
+                  fail value if value.is_a?(String)
+                  output << value
+                end
+                job = editor.take_ui_capture.should_not be_nil
+                job.render(renderer)
+                tick.call
+                image = job.result.as(Garnet::Graphics::Image)
+                bytes = image.bytes[32 * image.row_stride + 32 * 4, 4]
+                bytes[0].should be_close(64, 1)
+                bytes[1].should eq(0)
+                bytes[2].should eq(255)
+                output.size.should eq(1)
+              end
+            ensure
+              metal.close
+              gl.close
+            end
+          end
+        ensure
+          editor.close
+        end
+      end
+    end
+  end
+{% end %}

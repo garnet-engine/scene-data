@@ -161,6 +161,7 @@ module Garnet::Editor
       c.register("materials.group", "Group Selected Material Nodes", category: "Materials", mode: m) { group_nodes }
       c.register("materials.note", "Add Material Graph Note", category: "Materials", mode: m) { add_note }
       c.register("materials.frame_all", "Frame Material Graph", category: "Materials", mode: m) { frame_material_graph }
+      c.register("materials.save_preview", "Save Material Preview as PNG", category: "Materials", mode: m) { save_preview_png }
       c.register("materials.measure_gpu", "Measure / Cancel Material Preview GPU Time", category: "Materials", mode: m) { toggle_gpu_capture }
       c.register("materials.pin_gpu", "Pin / Clear Material GPU Baseline", category: "Materials", mode: m) { pin_gpu }
       c.register("materials.go_to_definition", "Go to Shader Definition", keys: ["f12"], category: "Materials", mode: m,

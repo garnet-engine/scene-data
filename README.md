@@ -600,10 +600,24 @@ Set `GARNET_HOME` to that workspace if the editor runs elsewhere.
   timing values and baseline comparison. The preview timer covers the main
   mesh pass. Use `get_frame_dump` to inspect the shared `scene.color_capture`
   separately. Measurements stay local to the editor.
-- Failed builds keep the last usable program. The mesh viewport runs the
-  compiled mesh shaders. Graph thumbnails and the PNG returned by
-  `render_material_preview` use a software approximation. Raw Slang needs
-  the GPU viewport.
+- Failed builds keep the last usable program on screen. To export a fresh
+  render, open **Materials & Shaders**, return to the material output and
+  wait for the shader to compile. Choose **Save Material Preview as PNG**
+  in the command palette (`materials.save_preview`). The editor records the
+  current camera, lighting, channel and playback time and renders a square
+  1024 × 1024 image without editor controls. The console reports the new
+  file in `.garnet/material-previews/`. In a side-by-side comparison the
+  capture uses the instance. **Preview base** captures the parent.
+- For the same render over MCP, call `render_material_preview` with
+  `{"asset":"shader.glow","source":"viewport","size":512}`, replacing
+  `shader.glow` with the open asset. Size defaults to 512 and ranges from
+  16 to 1024. Omit shape, lighting and debug view overrides. Choose them
+  in the editor first. The reply includes the original asset, document
+  revision, preview time and view settings even if the selection changes
+  during readback. A window and a ready preview are required. An unavailable
+  renderer or a failed readback returns an error. This path supports
+  compiled Slang, including custom shading and vertex displacement.
+  Only one capture can run at a time across Materials and UI Builder.
 - **Mesh textures** shows how many of the five material bindings the
   current shader uses. Click a texture to frame its node or the enclosing
   function call. Color samples keep the texture's color space. Normal
@@ -1060,8 +1074,9 @@ Use **Measure** in Lit mode for GPU time. The command palette and MCP
 `run_command` support `materials.preview_view_<name>` with `lit`, `albedo`,
 `normals`, `roughness`, `metallic`, `uvs`, `occlusion`, `emission` or
 `complexity`. Read the selection in `material_preview.debug_view` from
-`get_mode_context`. The separate `render_material_preview` tool produces a
-software approximation. It samples the graph across the mesh using the
+`get_mode_context`. By default, `render_material_preview` uses
+`source=software` to preview assets without changing the active tab.
+This approximation supports standard materials and graphs. It samples the graph across the mesh using the
 selected output and opacity, including draft values inherited from parent
 materials. Exposed controls keep their bindings after a rename. Instance
 layer visibility and order affect the preview without editing the graph.
@@ -1473,6 +1488,13 @@ The standard spec run exercises document editing, program round trips and
 error handling. With the shader compiler installed, set `GARNET_HOME` and
 add `-Dmaterial_native` to the spec command to exercise native builds and
 player loading.
+
+To check the live editor capture on macOS with Crystal 1.19.1, add the
+Metal, OpenGL and GLFW shards to the editor spec environment. With
+`GARNET_HOME` set and the shader compiler built, run
+`CRYSTAL_WORKERS=1 crystal spec -Dpreview_mt -Dexecution_context -Dmaterial_native -Dmaterial_gpu spec/materials_workbench_spec.cr -e "material viewport capture"`.
+This renders a compiled Slang shader through the editor capture path on
+both backends and checks the resulting pixels.
 
 On macOS, run the GPU spec separately with `-Dwithout_mt` to keep GLFW on
 the process main thread. The flag `-Dmaterial_gpu` enables `spec/material_render_parity_spec.cr`.

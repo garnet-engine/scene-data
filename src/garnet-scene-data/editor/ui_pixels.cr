@@ -16,6 +16,9 @@ module Garnet::Editor
       @width, @height = frame.width.to_i, frame.height.to_i
     end
 
+    def initialize(@drawing : Graphics::Drawing, @width : Int32, @height : Int32)
+    end
+
     def render(renderer)
       renderer.with_frame_targets do
         texture = renderer.render(@drawing, Graphics::RenderTarget.new(@width, @height), samples: 1)
@@ -42,12 +45,40 @@ module Garnet::Editor
     @ui_capture : UIPixelCapture?
     @capture_submitted = false
 
+    # Keep callbacks on the editor thread. The render thread only receives
+    # the recorded drawing and publishes its readback to the snapshot cell.
+    @capture_reply : Proc(Graphics::Image | String, Nil)?
+    @capture_deadline : Time::Instant?
+
     def request_ui_capture(frame)
-      if (job = @ui_capture) && !job.ready?
-        raise ArgumentError.new("A preview capture is still in progress")
-      end
+      queue_capture(UIPixelCapture.new(frame))
+    end
+
+    def request_render_capture(job : UIPixelCapture, &reply : Graphics::Image | String -> Nil)
+      queue_capture(job)
+      @capture_reply = reply
+      @capture_deadline = Time.instant + 30.seconds
+    end
+
+    private def queue_capture(job)
+      poll_capture
+      raise ArgumentError.new("A preview capture is still in progress") if @ui_capture
       @capture_submitted = false
-      @ui_capture = UIPixelCapture.new(frame)
+      @ui_capture = job
+    end
+
+    private def poll_capture(cancel = false)
+      job = @ui_capture || return
+      result = job.result
+      if cancel
+        result ||= "Editor closed during preview capture"
+      elsif (deadline = @capture_deadline) && Time.instant >= deadline
+        result ||= "Preview readback timed out"
+      end
+      return unless result
+      reply = @capture_reply
+      @ui_capture = @capture_reply = @capture_deadline = nil
+      reply.try(&.call(result))
     end
 
     def take_ui_capture
