@@ -129,6 +129,9 @@ module Garnet::Editor
         add_mesh_controls(panel)
       end
 
+      if !@preview_output && (preview = @output_preview) && !preview.status.empty?
+        panel << make_label(preview.status, size: 11_f32, muted: true, test_id: "materials-preview-status")
+      end
       add_playback(panel) if @playback_enabled
       build_preview_image(panel, flat)
     end
@@ -174,7 +177,7 @@ module Garnet::Editor
     private LIGHTING_OPTIONS = {:studio => "Studio", :outdoor_sun => "Sun", :dusk => "Dusk", :unlit => "Unlit"}
     private SHADOW_OPTIONS   = {:off => "Shadows off", :split => "Split light", :ground => "Ground shadow"}
     private DEBUG_OPTIONS    = {:lit => "Lit", :albedo => "Albedo", :normals => "Norm", :roughness => "Rough",
-                                :metallic => "Metal", :uvs => "UVs", :complexity => "ALU"}
+                                :metallic => "Metal", :uvs => "UVs", :occlusion => "AO", :emission => "Emission", :complexity => "Complexity"}
 
     private def shape_options
       shapes = {} of Symbol => String
@@ -186,6 +189,7 @@ module Garnet::Editor
 
     private def choose_shape(shape)
       if shape == :canvas
+        @preview_debug_view = :lit
         @canvas_preview = true
         invalidate
       else
@@ -197,7 +201,7 @@ module Garnet::Editor
       row = make_row(wrap: true)
       row << preview_menu("shape", shape_options, @preview_shape) { |shape| choose_shape(shape) }
       row << preview_menu("lighting", LIGHTING_OPTIONS, @preview_lighting) { |rig| self.preview_lighting = rig }
-      row << preview_menu("debug", DEBUG_OPTIONS, @preview_debug_view) { |mode| self.preview_debug_view = mode }
+      row << preview_menu("debug", DEBUG_OPTIONS.select { |mode, _| channel_available?(mode) }, @preview_debug_view) { |mode| self.preview_debug_view = mode }
       panel << row
     end
 
@@ -245,6 +249,7 @@ module Garnet::Editor
 
       dbg_row = make_row(wrap: true)
       DEBUG_OPTIONS.each do |mode, label|
+        next unless channel_available?(mode)
         dbg_row << make_small_button(label, marked: @preview_debug_view == mode, test_id: "materials-debug:#{mode}") do
           self.preview_debug_view = mode
         end
@@ -338,9 +343,9 @@ module Garnet::Editor
       end
       shown = preview_values
       @gpu_builtin = schema_id == D::MaterialAssets::STANDARD
-      @material = D::MaterialAssets.build(session.registry, schema_id, shown)
+      @material = preview_instance(session, schema_id, shown)
       @base_material = if @side_by_side && (base = @instance_base)
-                         D::MaterialAssets.build(session.registry, schema_id, base)
+                         preview_instance(session, schema_id, base)
                        end
       @material_key = {schema_id, shown.to_json, @preview_shape, @preview_lighting, @preview_debug_view}.hash
       @last_compile = nil
@@ -354,7 +359,7 @@ module Garnet::Editor
         clear_children(center)
         build_material_center(center, target)
       end
-      update_stage
+      update_instance_stage
       if canvas_preview?
         paint_canvas_preview(session, shown)
         paint_canvas_preview(session, shown, @stage)
@@ -375,6 +380,14 @@ module Garnet::Editor
         @gestures.clear
         clear_children(inspector)
         build_material_inspector(inspector, session, file.reference, schema)
+      end
+    end
+
+    private def update_instance_stage
+      return update_stage if @material
+      # Do not display the last channel while a different one compiles.
+      {@stage, @base_stage}.each do |stage|
+        stage << U::ContentPaint.new { |_, _, _| nil } if stage
       end
     end
 
@@ -478,6 +491,8 @@ module Garnet::Editor
       @last_compile = compiled
       if preview = @output_preview
         show_output_preview(session, preview)
+      elsif !@compiler_home && !@preview_debug_view.in?(:lit, :complexity) && !canvas_preview?
+        @material = software_material(doc)
       else
         show_program_preview(session, file.reference, software_material(doc))
       end

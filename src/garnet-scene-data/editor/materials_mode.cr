@@ -183,6 +183,14 @@ module Garnet::Editor
       c.register("materials.preview_sphere", "Preview Material on Sphere", category: "Materials", mode: m) { self.preview_shape = :sphere }
       c.register("materials.preview_cube", "Preview Material on Cube", category: "Materials", mode: m) { self.preview_shape = :cube }
       c.register("materials.preview_fog", "Toggle Fog in Material Preview", category: "Materials", mode: m) { toggle_preview_fog }
+      DEBUG_OPTIONS.each do |mode, label|
+        c.register("materials.preview_view_#{mode}", "Material Preview · #{label}", category: "Materials", mode: m,
+          enabled: -> { channel_available?(mode) && @open_kind != D::MaterialFunctionDocument::KIND }) do
+          select_output(nil) if @preview_output
+          @canvas_preview = false
+          self.preview_debug_view = mode
+        end
+      end
       c.register("materials.preview_shadow_split", "Preview Received Shadows with Split Light", category: "Materials", mode: m) { choose_shadow(:split) }
       c.register("materials.preview_shadow_ground", "Preview Cast Shadows on the Ground", category: "Materials", mode: m) { choose_shadow(:ground) }
       c.register("materials.preview_shadow_off", "Turn Off Material Preview Shadows", category: "Materials", mode: m) { choose_shadow(:off) }
@@ -332,8 +340,8 @@ module Garnet::Editor
       unless signature == @seen
         @seen = signature
         rebuild_assets_panel
-        sync_output_preview(file)
         sync_canvas_preview(file)
+        sync_output_preview(file)
         sync_playback(file)
         rebuild_preview_panel
         rebuild_active_workspace(file)
@@ -411,7 +419,7 @@ module Garnet::Editor
       entry = session.database.entry(reference)
       file = session.document(entry.reference)
       remember_graph
-      select_output(nil) if @preview_output
+      select_output(nil) if @preview_output || @output_preview
       @callers.clear unless follow_call
       @find_field = nil
       @graph_snapshot = nil
@@ -1001,9 +1009,13 @@ module Garnet::Editor
        entries.map(&.reference), revisions, camera_selected?}.hash
     end
 
+    private def live_preview?(material)
+      canvas_preview? || (material.program && @stage == @picture) || (@stage && @preview_debug_view != :lit)
+    end
+
     private def update_preview : Nil
       material = @material || return
-      return if canvas_preview? || (material.program && @stage == @picture)
+      return if live_preview?(material)
       dragging = dragging?
       return if preview_up_to_date?(dragging)
       now = @clock.call

@@ -2626,3 +2626,72 @@ describe SD::MaterialGraphPreview do
     SD::MaterialGraphPreview.render_node(doc, "switch", size: 2).bytes[0].should eq(137)
   end
 end
+
+describe "Material channel inspection" do
+  it "decodes packed data once and samples the UV set selected by each map" do
+    plane = G::Mesh3D::PLANE
+    coords = G::Stream(Float32).new([1.25_f32, -0.25_f32] * 4)
+    mesh = G::Mesh3D.new(plane.positions, plane.indices, plane.uvs, extra_uvs: [coords])
+    pixels = Bytes[0, 128, 255, 255, 255, 0, 0, 255]
+    map = G::MaterialMap3D.new(G::Texture.new(G::Image.new(2, 1, pixels, color_space: G::ColorSpace::Linear)), uv_set: 1)
+    physical = G::PhysicalMaterial3D.new(0.5, 0.5, Garnet::Color::WHITE,
+      metallic_roughness_map: map, occlusion_map: map, occlusion_strength: 0.5, emissive_map: map)
+    material = G::Material3D.new(physical: physical)
+    center = ->(view : Symbol) { SD::MaterialAssets.preview(material, mesh: mesh, size: 32, debug_view: view, pitch: 0_f32, yaw: 0_f32).bytes[4 * (16 * 32 + 16), 3] }
+    center.call(:roughness).should eq(Bytes[137, 137, 137])
+    center.call(:metallic).should eq(Bytes[188, 188, 188])
+    center.call(:occlusion).should eq(Bytes[188, 188, 188])
+    center.call(:emission).should eq(Bytes[0, 188, 255])
+  end
+
+  it "only exposes channels available in each mesh domain" do
+    %w[surface unlit sprite post terrain_layer decal].each do |domain|
+      graph = SD::MaterialGraphDocument.blank(domain)
+      SD::MaterialAssets::DEBUG_VIEWS.each do |view|
+        next if view.in?(:lit, :complexity)
+        if SD::MaterialGraphCompiler.debug_channel?(domain, view)
+          result = SD::MaterialGraphCompiler.compile_debug(graph, view)
+          result.ok?.should be_true
+          result.canvas_slang.should be_nil
+        else
+          expect_raises(ArgumentError) { SD::MaterialGraphCompiler.compile_debug(graph, view) }
+        end
+      end
+    end
+  end
+
+  it "renders graph occlusion and emission in software previews" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_input","node":"out","port":"ao","value":0.25},
+       {"op":"set_input","node":"out","port":"emission","value":[0,1,0]}]
+      JSON
+    material = SD::MaterialGraphPreview.preview_material(graph)
+    center = ->(view : Symbol) { SD::MaterialAssets.preview(material, size: 32, debug_view: view).bytes[4 * (16 * 32 + 16), 3] }
+    center.call(:occlusion).should eq(Bytes[137, 137, 137])
+    center.call(:emission).should eq(Bytes[0, 255, 0])
+  end
+
+  it "keeps graph inputs, vertex position and alpha coverage without lighting or fog" do
+    graph = SD::MaterialGraphDocument.blank("surface")
+    graph.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","blend":"cutout"},
+       {"op":"set_input","node":"out","port":"fog","value":1.0},
+       {"op":"set_input","node":"out","port":"world_offset","value":[0.1,0,0]},
+       {"op":"expose_parameter","node":"out","port":"roughness","name":"smooth"}]
+      JSON
+    before = graph.to_json
+    normal = SD::MaterialGraphCompiler.compile(graph)
+    result = SD::MaterialGraphCompiler.compile_debug(graph, :roughness)
+    result.ok?.should be_true
+    result.vertex_entry.should_not be_nil
+    result.uniforms.should eq(normal.uniforms)
+    result.slang.should contain("parameters.smooth")
+    result.slang.should contain("float3(roughness)")
+    result.slang.should contain("alpha < draw.material.y")
+    result.slang.should_not contain("garnetFog(")
+    result.slang.should_not contain("physicalLight(")
+    graph.to_json.should eq(before)
+    SD::MaterialGraphCompiler.compile(graph).slang.should eq(normal.slang)
+  end
+end

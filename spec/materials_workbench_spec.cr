@@ -1416,6 +1416,16 @@ describe "Materials & Shaders Workbench Mode" do
         eye = render.call(moved, "materials-stage").eye
         eye.should_not eq(right.eye)
         render.call(moved, "materials-base-stage").eye.should eq(eye)
+        {:roughness => :roughness, :metallic => :metallic, :uvs => :uvs, :occlusion => :occlusion, :emission => :emission, :complexity => :shader_complexity}.each do |channel, expected|
+          editor.run_command("materials.preview_view_#{channel}").should be_true
+          inspected = frame.call
+          %w[materials-stage materials-base-stage materials-preview].each do |id|
+            render.call(inspected, id).debug_view.to_s.downcase.should eq(expected.to_s.delete('_'))
+          end
+          editor.mode_snapshot["material_preview"]["debug_view"].as_s.should eq(channel.to_s)
+        end
+        editor.run_command("materials.preview_view_lit")
+        frame.call
         click.call("materials-camera-reset")
         session.data("mat.wood").document.apply(Garnet::SceneData::DataOperation.set(nil, "roughness", JSON::Any.new(0.42)))
         changed = frame.call
@@ -1787,6 +1797,12 @@ describe "Materials & Shaders Workbench Mode" do
         meta["height"].as_i.should eq(64)
         meta["shape"].as_s.should eq("cube")
         meta["lighting"].as_s.should eq("outdoor_sun")
+        %w[occlusion emission].each do |channel|
+          response = MaterialsWorkbenchFixture.call_mcp(editor, url, "render_material_preview", {
+            "asset" => JSON::Any.new("matgraph.moss"), "debug_view" => JSON::Any.new(channel),
+          })
+          response["structuredContent"]["debug_view"].as_s.should eq(channel)
+        end
         image_item = preview["content"][0]
         image_item["type"].as_s.should eq("image")
         image_item["mimeType"].as_s.should eq("image/png")
@@ -1975,7 +1991,21 @@ end
             MaterialsWorkbenchFixture.canvas_time(draw).should eq(1.75_f32)
           end
           mesh = click.call("materials-shape:sphere")
-          MaterialsWorkbenchFixture.preview_op(mesh, "materials-base-stage").should be_a(Garnet::Graphics::View3DOp)
+          original_program = MaterialsWorkbenchFixture.preview_op(mesh, "materials-base-stage").as(Garnet::Graphics::View3DOp).frame.draws.first.material.program
+          now = Time::Span.zero
+          mode.clock = -> { now }
+          editor.run_command("materials.preview_view_emission").should be_true
+          frame.call
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          pair = frame.call
+          inspected = %w[materials-base-stage materials-stage].map do |stage|
+            MaterialsWorkbenchFixture.preview_op(pair, stage).as(Garnet::Graphics::View3DOp).frame.draws.first.material.program
+          end
+          inspected.first.should_not be_nil
+          inspected.first.should eq(inspected.last)
+          inspected.first.should_not eq(original_program)
           canvas = click.call("materials-shape:canvas")
           MaterialsWorkbenchFixture.preview_op(canvas, "materials-stage").should be_a(Garnet::Graphics::PrimitiveOp)
         ensure
@@ -2146,6 +2176,23 @@ end
           source = session.document("matgraph.moss").asset_document
           revision = source.revision
           programs = session.registry.material_programs.dup
+          click.call("materials-debug:roughness")
+          now += 1.second
+          frame.call
+          editor.run_command("materials.preview_view_emission")
+          frame.call
+          editor.job_runner.wait.should be_true
+          now += 1.second
+          frame.call
+          editor.job_runner.wait.should be_true
+          channel = MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame
+          channel.debug_view.lit?.should be_true
+          channel.draws.first.material.program.should_not be_nil
+          editor.mode_snapshot["material_preview"]["debug_view"].as_s.should eq("emission")
+          session.registry.material_programs.should eq(programs)
+          click.call("materials-debug:lit")
+          original = MaterialsWorkbenchFixture.preview_op(frame.call).as(Garnet::Graphics::View3DOp).frame
+          original.draws.first.material.program.should_not eq(channel.draws.first.material.program)
           mode.find_graph_node("col").should eq("col")
           click.call("materials-preview-output:col:rgb")
           now += 1.second

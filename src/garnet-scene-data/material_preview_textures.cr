@@ -17,12 +17,12 @@ module Garnet::SceneData::MaterialGraphPreview
       key = {asset, normal, data}
       @images.fetch(key) do
         @images.shift if @images.size >= MAX_ENTRIES
-        @images[key] = decode(asset, normal, data)
+        @images[key] = TextureCache.decode(@resolve.try(&.call(asset)), normal, data)
       end
     end
 
-    private def decode(asset, normal, data)
-      resource = @resolve.try(&.call(asset)).try(&.resource) || return
+    def self.decode(texture, normal, data)
+      resource = texture.try(&.resource) || return
       source = resource.source.as?(Garnet::Content::Source) || return
       decoder = resource.decoder || return
       image = source.open { |io| decoder.decode(io) }

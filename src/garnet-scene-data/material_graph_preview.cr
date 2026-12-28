@@ -39,7 +39,7 @@ module Garnet::SceneData
       return G::Material3D.new unless out_node
       color_port = out_node.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
       alpha_port = out_node.type == "decal_output" ? "opacity" : "alpha"
-      evaluator.prepare_inputs(out_node, {color_port, "metallic", "roughness", "emission", alpha_port})
+      evaluator.prepare_inputs(out_node, {color_port, "ao", "metallic", "roughness", "emission", alpha_port})
       base = evaluator.eval_input(out_node, color_port)
       metallic = evaluator.eval_input(out_node, "metallic")[0].clamp(0.0, 1.0).to_f32
       roughness = evaluator.eval_input(out_node, "roughness")[0].clamp(0.0, 1.0).to_f32
@@ -49,7 +49,15 @@ module Garnet::SceneData
       emission = Garnet::Color.new(em[0].clamp(0.0, 8.0).to_f32, em[1].clamp(0.0, 8.0).to_f32, em[2].clamp(0.0, 8.0).to_f32, 1_f32)
       alpha_mode = MaterialAssets::ALPHA[doc.settings.blend]? || G::Alpha3D::Opaque
       unlit = doc.settings.domain.in?("unlit", "post")
-      phys = G::PhysicalMaterial3D.new(metallic, roughness, emission)
+      if out_node.type.in?("surface_output", "terrain_layer_output")
+        ao = evaluator.eval_input(out_node, "ao")[0].clamp(0.0, 1.0)
+        if ao < 1.0
+          value = (ao * 255).round.to_u8
+          image = G::Image.new(1, 1, Bytes[value, value, value, 255], color_space: G::ColorSpace::Linear)
+          occlusion = G::MaterialMap3D.new(G::Texture.new(image))
+        end
+      end
+      phys = G::PhysicalMaterial3D.new(metallic, roughness, emission, occlusion_map: occlusion)
       G::Material3D.new(tint, alpha: alpha_mode, unlit: unlit, double_sided: doc.settings.double_sided?,
         casts_shadow: doc.settings.casts_shadow?, physical: phys)
     end

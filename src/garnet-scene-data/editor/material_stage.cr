@@ -186,16 +186,25 @@ module Garnet::Editor
       stage = @stage || return
       material = @material || return
       paint_mesh_stage(stage, material, true)
+      if @preview_debug_view != :lit && (picture = @picture) && picture != stage
+        paint_mesh_stage(picture, material, false)
+      end
       if @side_by_side && (parent = @base_stage) && (base = @base_material)
         paint_mesh_stage(parent, base, false)
       end
     end
 
     private def stage_debug_view
-      case @preview_output ? :lit : @preview_debug_view
-      when :albedo  then G::DebugView3D::Albedo
-      when :normals then G::DebugView3D::Normals
-      else               G::DebugView3D::Lit
+      case @output_preview ? :lit : @preview_debug_view
+      when :albedo     then G::DebugView3D::Albedo
+      when :normals    then G::DebugView3D::Normals
+      when :roughness  then G::DebugView3D::Roughness
+      when :metallic   then G::DebugView3D::Metallic
+      when :uvs        then G::DebugView3D::UVs
+      when :occlusion  then G::DebugView3D::Occlusion
+      when :emission   then G::DebugView3D::Emission
+      when :complexity then G::DebugView3D::ShaderComplexity
+      else                  G::DebugView3D::Lit
       end
     end
 
@@ -210,7 +219,7 @@ module Garnet::Editor
       rig = stage_environment(center, radius)
       debug = stage_debug_view
       subjects = [G::Draw3D.new(mesh, material: material)]
-      shadow = if debug.lit? && !@preview_output
+      shadow = if debug.lit? && !@output_preview
                  MaterialPreviewShadows.apply(@preview_shadow, subjects, rig, center, radius)
                end
       stage << U::ContentPaint.new do |canvas, width, height|

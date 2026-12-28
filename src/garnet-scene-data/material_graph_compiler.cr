@@ -299,11 +299,35 @@ module Garnet::SceneData
     # stats, and 4-backend diagnostics.
     def self.compile(doc : MaterialGraphDocument, *, id : String = "material_graph",
                      functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
+      compile_graph(doc, id, functions, nil)
+    end
+
+    # Inspect the final mesh channels in a private preview program. Preserve
+    # vertex work, bindings, material overrides and coverage from the graph.
+    def self.compile_debug(doc : MaterialGraphDocument, view : Symbol, *,
+                           functions : Hash(String, MaterialFunctionDocument) = {} of String => MaterialFunctionDocument) : CompileResult
+      unless debug_channel?(doc.settings.domain, view)
+        raise ArgumentError.new("No #{view} channel for #{doc.settings.domain}")
+      end
+      compile_graph(doc, "channel_preview", functions, view)
+    end
+
+    def self.debug_channel?(domain, view) : Bool
+      case view
+      when :albedo, :normals, :uvs then true
+      when :roughness, :metallic   then domain.in?("surface", "terrain_layer", "decal")
+      when :emission               then domain.in?("surface", "sprite", "decal")
+      when :occlusion              then domain.in?("surface", "terrain_layer")
+      else                              false
+      end
+    end
+
+    private def self.compile_graph(doc, id, functions, debug)
       expanded = Expansion.new(functions).expand(doc)
       quality = doc.settings.quality
-      result = Compiler.new(expanded, id, quality).run
+      result = Compiler.new(expanded, id, quality, debug).run
       if doc.settings.quality_mode == "both" && result.ok?
-        other = Compiler.new(expanded, id, quality == "low" ? "high" : "low").run
+        other = Compiler.new(expanded, id, quality == "low" ? "high" : "low", debug).run
       end
       result.with_quality(quality, doc.settings.mobile_quality, other)
     rescue error : Error
@@ -412,7 +436,7 @@ module Garnet::SceneData
       @tex_by_node = {} of String => String
       @edge_by_to = {} of Tuple(String, String) => MaterialGraphEdge
 
-      def initialize(@doc : MaterialGraphDocument, @id : String, @quality : String? = nil)
+      def initialize(@doc : MaterialGraphDocument, @id : String, @quality : String? = nil, @debug : Symbol? = nil)
         @doc.edges.each { |e| @edge_by_to[{e.to_node, e.to_port}] = e }
       end
 
@@ -503,7 +527,7 @@ module Garnet::SceneData
         end
         entry = "#{camel_id(@id)}Fragment"
         slang = @diagnostics.any?(&.error?) ? "" : emit_slang(fragments, entry)
-        if !slang.empty? && @doc.settings.domain.in?("sprite", "post") && canvas_supported?(order)
+        if !@debug && !slang.empty? && @doc.settings.domain.in?("sprite", "post") && canvas_supported?(order)
           @canvas = true
           canvas = emit_slang(order, entry + "Canvas")
         end
@@ -2049,13 +2073,15 @@ module Garnet::SceneData
       # Mesh blending expects premultiplied RGB. The instance controls the
       # pipeline, so one bake must handle opaque, cutout, blend and additive.
       private def emit_fragment_output(lines : Array(String), node) : Nil
-        fog = fog_active?(node)
+        fog = !@debug && fog_active?(node)
         extra = fog ? ", float3 position, float weight" : ""
         lines << "float4 mg_output(float3 rgb, float opacity#{extra}) {"
         lines << "    float alpha = saturate(opacity * draw.tint.a);"
         lines << "    if (draw.material.x == 1.0 && alpha < draw.material.y) discard;"
         lines << "    if (draw.material.x < 2.0) alpha = 1.0;"
-        if fog
+        if @debug && @debug != :albedo
+          lines << "    return float4(rgb * alpha, alpha);"
+        elsif fog
           # Tint the object before mixing in the atmosphere. The background
           # already carries the scattered light under additive particles.
           lines << "    float3 source = rgb * draw.tint.rgb;"
@@ -2070,6 +2096,15 @@ module Garnet::SceneData
 
       private def emit_domain_output(dom : MaterialGraphNodes::DomainSpec, out_node : MaterialGraphNode) : Array(String)
         lines = [] of String
+        if @debug && dom.id.in?("unlit", "post", "sprite")
+          if dom.id == "sprite" && authored_normal?(out_node)
+            lines << "float3 axis = #{inp_expr(out_node, "normal", "Vec3")};"
+            lines << "worldN = dot(axis, axis) > 1e-12 ? normalize(axis) : float3(0.0, 0.0, 1.0);"
+          end
+          emission = dom.id == "sprite" ? inp_expr(out_node, "emission", "Vec3") : "float3(0.0)"
+          lines << debug_output(inp_expr(out_node, "color", "Vec3"), emission, inp_expr(out_node, "alpha", "Float"))
+          return lines
+        end
         case dom.id
         when "unlit", "post"
           c = inp_expr(out_node, "color", "Vec3")
@@ -2109,6 +2144,20 @@ module Garnet::SceneData
         "(#{rgb}) * spriteLighting"
       end
 
+      private def debug_output(color, emission, alpha)
+        rgb = case @debug
+              when :albedo    then color
+              when :normals   then "worldN * 0.5 + 0.5"
+              when :roughness then "float3(roughness)"
+              when :metallic  then "float3(metallic)"
+              when :uvs       then "float3(frac(input.texcoord), 0.2)"
+              when :occlusion then "float3(ao)"
+              when :emission  then emission
+              else                 raise ArgumentError.new("Unknown material channel")
+              end
+        "return mg_output(#{rgb}, #{alpha});"
+      end
+
       private def emit_physical_output(lines, domain, out_node)
         c = inp_expr(out_node, "base_color", "Vec3")
         m = inp_expr(out_node, "metallic", "Float")
@@ -2136,6 +2185,10 @@ module Garnet::SceneData
         if domain == "decal"
           lines << "if (mgDecalWeight <= 0.0) discard;"
           lines << "alpha *= mgDecalWeight;"
+        end
+        if @debug
+          lines << debug_output("baseColor", em, "alpha")
+          return
         end
         lines << "if (draw.material.z > 0.0) " + mesh_output(out_node, "baseColor + #{em}", "alpha")
         if has_edge?(out_node.id, "diffuse_light")

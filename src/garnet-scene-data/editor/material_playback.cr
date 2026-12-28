@@ -149,7 +149,7 @@ module Garnet::Editor
           preview.image = software_output(doc, target)
           show_output_preview(session, preview)
         end
-      elsif !canvas_preview? && !@material.try(&.program)
+      elsif !@output_preview && !canvas_preview? && !@material.try(&.program)
         @material = software_material(doc)
         @rendered = nil
       end

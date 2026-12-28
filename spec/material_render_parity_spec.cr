@@ -950,6 +950,37 @@
       renderer.readback(renderer.render(drawing, frame.target, samples: 1))
     end
 
+    def self.check_debug_channels(gl, metal)
+      doc = SD::MaterialGraphDocument.blank("surface")
+      doc.apply_json(JSON.parse(<<-JSON).as_a)
+        [{"op":"set_domain","double_sided":true},
+         {"op":"set_input","node":"out","port":"base_color","value":[1,0,0]},
+         {"op":"set_input","node":"out","port":"normal","value":[1,0,0]},
+         {"op":"set_input","node":"out","port":"metallic","value":0.75},
+         {"op":"set_input","node":"out","port":"ao","value":0.5},
+         {"op":"set_input","node":"out","port":"emission","value":[0,1,0]},
+         {"op":"expose_parameter","node":"out","port":"roughness","name":"width","default":0.9},
+         {"op":"expose_parameter","node":"out","port":"alpha","name":"coverage","default":1.0}]
+        JSON
+      expected = {:roughness => [64, 64, 64], :metallic => [191, 191, 191], :occlusion => [128, 128, 128],
+                  :emission => [0, 255, 0], :albedo => [128, 0, 0], :normals => [255, 128, 128], :uvs => [135, 135, 51]}
+      expected.each do |view, rgb|
+        result = SD::MaterialGraphCompiler.compile_debug(doc, view)
+        scratch = SD::Registry.new
+        Garnet::Editor::MaterialBuild.compile(result, scratch, ENV["GARNET_HOME"])
+        fail result.diagnostics.to_json unless result.ok?
+        schema = SD::MaterialAssets::PREFIX + result.id
+        values = JSON.parse(%({"width":0.25,"tint":[0.5,0.5,0.5,1]})).as_h
+        surface = SD::MaterialAssets.build(scratch, schema, values)
+        masked = SD::MaterialAssets.build(scratch, schema, JSON.parse(%({"alpha":"cutout","coverage":0.1})).as_h)
+        {gl, metal}.each do |renderer|
+          pixel = sample(renderer, surface)
+          fail "#{renderer.class} #{view}: #{pixel}" unless pixel.zip(rgb).all? { |a, b| (a - b).abs <= 1 }
+          sample(renderer, masked).should eq([0, 0, 255])
+        end
+      end
+    end
+
     def self.check_preview_shadows(gl, metal)
       matrix = Garnet::Math::Mat4
       vec = Garnet::Math::Vec3
@@ -1534,6 +1565,7 @@
             MaterialPixelSpec.check_animated_velocity(gl, metal)
             MaterialPixelSpec.check_precision(gl, metal)
             MaterialPixelSpec.check_custom_lighting(gl, metal)
+            MaterialPixelSpec.check_debug_channels(gl, metal)
             MaterialPixelSpec.check_preview_shadows(gl, metal)
             MaterialPixelSpec.check_ramp(gl, metal)
             MaterialPixelSpec.check_deep_preview(gl, metal)
