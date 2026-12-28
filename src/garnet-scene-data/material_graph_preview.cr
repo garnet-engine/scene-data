@@ -105,6 +105,7 @@ module Garnet::SceneData
         doc = instance_graph(doc, values) if values
         output = doc.nodes.values.find(&.type.ends_with?("_output")) || raise Error.new("Missing material output")
         evaluator = Evaluator.new(doc, time, functions, textures)
+        evaluator.layer_inputs(values) if doc.settings.instance_layers?
         color = output.type.in?("unlit_output", "post_output", "sprite_output") ? "color" : "base_color"
         @volume = output.type == "volume_output"
         alpha = @volume ? "density" : (output.type == "decal_output" ? "opacity" : "alpha")
@@ -289,6 +290,25 @@ module Garnet::SceneData
               end
             end
           end
+        end
+      end
+
+      private record LayerInput, tint : Sample, surface : Sample, glow : Sample, maps : Array(TextureSample?)
+      @layer_assets = {} of String => LayerInput
+
+      def layer_inputs(values)
+        return unless values
+        @nodes.each_value do |node|
+          next unless node.type == "layer_blend"
+          slot = MaterialLayers::Slot.for(node) || next
+          next unless values[slot.key]?.try(&.as_s?)
+          maps = MaterialLayers::MAPS.map do |name|
+            if asset = values[slot.field(name)]?.try(&.as_s?)
+              @textures.try(&.fetch(asset, normal: name == "normal_map", data: name.in?("orm_map", "occlusion_map")))
+            end
+          end
+          @layer_assets[node.id] = LayerInput.new(json_to_sample(values[slot.field("tint")]),
+            json_to_sample(values[slot.field("surface")]), json_to_sample(values[slot.field("glow")]), maps)
         end
       end
 
@@ -946,7 +966,7 @@ module Garnet::SceneData
       end
 
       private def eval_noise_blend(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
-        eval_noise_node(node, port, u, v) || eval_blend_node(node) || eval_color_op(node, port)
+        eval_noise_node(node, port, u, v) || eval_blend_node(node) || eval_color_op(node, port, u, v)
       end
 
       private def eval_noise_node(node : MaterialGraphNode, port : String?, u : Float64, v : Float64) : Sample?
@@ -994,7 +1014,7 @@ module Garnet::SceneData
         end
       end
 
-      private def eval_color_op(node : MaterialGraphNode, port : String?) : Sample?
+      private def eval_color_op(node : MaterialGraphNode, port : String?, u, v) : Sample?
         case node.type
         when "color_ramp"
           ramp = @ramps[node.id] ||= MaterialColorRamp.new(node.inputs)
@@ -1018,7 +1038,7 @@ module Garnet::SceneData
         when "terrain_blend"
           eval_terrain_blend(node, port)
         when "layer_blend"
-          eval_layer(node, port || "base_color")
+          eval_layer(node, port || "base_color", u, v)
         end
       end
 
@@ -1034,13 +1054,44 @@ module Garnet::SceneData
         Sample.new { |i| i == 3 ? 1.0 : 4.times.sum { |layer| colors[layer][i] * weights[layer] } }
       end
 
-      private def eval_layer(node, key)
+      private def layer_value(node, key, u, v)
+        source = @layer_assets[node.id]? || return
+        maps = source.maps
+        surface = source.surface
+        case key
+        when "base_color", "alpha"
+          color = modulate_map(source.tint, maps[0], u, v)
+          key == "alpha" ? vec(color[3]) : color
+        when "metallic"
+          vec(surface[0] * map_channel(maps[2], u, v, 2))
+        when "roughness"
+          vec(surface[1] * map_channel(maps[2], u, v, 1))
+        when "emission"
+          modulate_map(source.glow, maps[4], u, v)
+        when "normal"
+          maps[1].try { |tex| normal_sample(tex.sample(u, v), surface[2]) } || Sample[0.0, 0.0, 1.0, 1.0]
+        when "ao"
+          vec(1.0 + (map_channel(maps[3], u, v, 0) - 1.0) * surface[3])
+        end
+      end
+
+      private def map_channel(texture, u, v, channel)
+        texture.try(&.sample(u, v)[channel]) || 1.0
+      end
+
+      private def modulate_map(value, texture, u, v)
+        return value unless texture
+        texel = texture.sample(u, v)
+        Sample.new { |i| value[i] * texel[i] }
+      end
+
+      private def eval_layer(node, key, u, v)
         mask = eval_input(node, "mask")[0].clamp(0.0, 1.0)
         bias = eval_input(node, "height_b")[0] - eval_input(node, "height_a")[0]
         strength = eval_input(node, "height_strength")[0]
         weight = (mask + bias * strength * 4 * mask * (1 - mask)).clamp(0.0, 1.0)
         a = eval_input(node, "#{key}_a")
-        b = eval_input(node, "#{key}_b")
+        b = layer_value(node, key, u, v) || eval_input(node, "#{key}_b")
         mixed = Sample.new { |i| a[i] + (b[i] - a[i]) * weight }
         return vec(mixed[0]) if MaterialGraphNodes::LAYER_CHANNELS[key]? == "Float"
         return mixed unless key == "normal"

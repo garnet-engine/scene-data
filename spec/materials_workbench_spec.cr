@@ -1182,10 +1182,15 @@ describe "Materials & Shaders Workbench Mode" do
         graph.nodes.has_key?("layer2").should be_true
         click.call("materials-layer-instances")
         graph.settings.instance_layers?.should be_true
+        click.call("materials-layer:layer1")
+        click.call("materials-layer-source:layer1:values")
+        graph.nodes["layer1"].inputs["layer_source"].as_s.should eq("values")
         mode.save.should be_true
         base = mode.create_instance("matgraph.moss") || fail "No material created"
         MaterialsWorkbenchFixture.wait_import(editor, session)
         mode.open_asset(base)
+        click.call("materials-choose:mgLayerAsset_layer1")
+        click.call("materials-pick:mat.wood_dark")
         click.call("materials-visible:layer1")
         mode.save.should be_true
         child = mode.create_instance(base) || fail "No child created"
@@ -1196,6 +1201,14 @@ describe "Materials & Shaders Workbench Mode" do
         inherited = editor.mode_snapshot["instance_layers"][0]
         inherited["visibility_origin"].as_s.should eq("inherited:#{base}")
         inherited["visible"].as_bool.should be_false
+        inherited["asset_key"].as_s.should eq("mgLayerAsset_layer1")
+        inherited["asset"].as_s.should eq("mat.wood_dark")
+        inherited["asset_origin"].as_s.should eq("inherited:#{base}")
+        click.call("materials-use-graph:layer1")
+        doc.values["mgLayerAsset_layer1"].raw.should be_nil
+        editor.mode_snapshot["instance_layers"][0]["asset"].raw.should be_nil
+        click.call("materials-reset:mgLayerAsset_layer1")
+        editor.mode_snapshot["instance_layers"][0]["asset"].as_s.should eq("mat.wood_dark")
         click.call("materials-visible:layer1")
         doc.values["mgLayerEnabled_layer1"].as_bool.should be_true
         click.call("materials-instance-up:layer2")

@@ -2,9 +2,72 @@ module Garnet::SceneData
   # These keys are part of the material ABI. Escape underscores too so
   # arbitrary UTF-8 node IDs cannot alias an already escaped identifier.
   module MaterialLayers
-    ORDER   = "mgLayerOrder_"
-    ENABLED = "mgLayerEnabled_"
-    LIMIT   = 8
+    ORDER    = "mgLayerOrder_"
+    ENABLED  = "mgLayerEnabled_"
+    LIMIT    = 8
+    ASSET    = "mgLayerAsset_"
+    INTERNAL = "mgLayerData_"
+    SOURCES  = {"graph" => 0, "values" => 0, "color" => 1, "pbr" => 3, "full" => 5}
+    MAPS     = %w[texture normal_map orm_map occlusion_map emissive_map]
+    UV_KEYS  = %w[uv_set normal_uv_set orm_uv_set occlusion_uv_set emissive_uv_set]
+
+    def self.asset_key(order : String) : String
+      ASSET + order.lchop(ORDER)
+    end
+
+    # An instance stores only the reference. Derive the same private bindings
+    # from the escaped layer ID for graph analysis, live builds and player bakes.
+    record Slot, suffix : String, count : Int32 do
+      def key
+        ASSET + suffix
+      end
+
+      def field(part)
+        "#{INTERNAL}#{part}_#{suffix}"
+      end
+
+      def self.for(node)
+        mode = node.inputs["layer_source"]?.try(&.as_s?) || "graph"
+        return if mode == "graph"
+        new(MaterialLayers.order_key(node.id).lchop(ORDER), SOURCES[mode])
+      end
+
+      def bind(target, values)
+        tint = values["tint"].as_a.dup
+        tint << JSON::Any.new(1.0) if tint.size == 3
+        target[field("tint")] = JSON::Any.new(tint)
+        target[field("surface")] = JSON::Any.new(%w[metallic roughness normal_scale occlusion_strength].map { |name| values[name] })
+        strength = MaterialGraphNodes.extract_float(values["emission_strength"]?)
+        glow = values["emission"].as_a.first(3).map { |v| JSON::Any.new(MaterialGraphNodes.extract_float(v) * strength) }
+        # UV -1 means no map. The all-zero default block uses glow.w == 0
+        # for graph inputs, 1 for a solid tint and 2..5 for a base map.
+        uvs = MAPS.map_with_index do |name, i|
+          if texture = values[name]?.try(&.as_s?)
+            raise Error.new("Layer #{key} has no slot for #{name}", code: "invalid_value", path: key) if i >= count
+            target[field(name)] = JSON::Any.new(texture)
+            MaterialGraphNodes.extract_float(values[UV_KEYS[i]]?).round.clamp(0.0, 3.0)
+          else
+            -1.0
+          end
+        end
+        glow << JSON::Any.new(uvs.shift + 2.0)
+        target[field("glow")] = JSON::Any.new(glow)
+        target[field("uv")] = JSON::Any.new(uvs.map { |v| JSON::Any.new(v) })
+      end
+    end
+
+    # Only fold complete layer layouts. Hand-written shader parameters
+    # with similar names must remain ordinary editable fields.
+    def self.slots(fields : Array(Field)) : Array(Slot)
+      keys = fields.map(&.key).to_set
+      fields.compact_map do |field|
+        next unless field.key.starts_with?(ORDER) && keys.includes?(enabled_key(field.key))
+        suffix = field.key.lchop(ORDER)
+        slot = Slot.new(suffix, 0)
+        next unless %w[tint surface glow uv].all? { |part| keys.includes?(slot.field(part)) }
+        Slot.new(suffix, MAPS.count { |name| keys.includes?(slot.field(name)) })
+      end
+    end
 
     def self.order_key(id : String) : String
       ORDER + id.gsub(/[^a-zA-Z0-9]/) { |char| "_#{char.to_slice.hexstring}" }
@@ -15,7 +78,7 @@ module Garnet::SceneData
     end
 
     def self.control?(key : String) : Bool
-      key.starts_with?(ORDER) || key.starts_with?(ENABLED)
+      key.starts_with?(ORDER) || key.starts_with?(ENABLED) || key.starts_with?(ASSET)
     end
   end
 

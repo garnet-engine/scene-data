@@ -56,7 +56,13 @@ module Garnet::SceneData
 
     # Parses one operation from JSON.
     def self.parse(source : String | JSON::Any) : self
-      from_json(source.is_a?(String) ? source : source.to_json)
+      operation = from_json(source.is_a?(String) ? source : source.to_json)
+      # JSON::Serializable decodes both a missing value and an explicit
+      # null as Nil. Only the latter can clear an inherited optional field.
+      return operation unless operation.op.set? && operation.value.nil?
+      tree = source.is_a?(String) ? JSON.parse(source) : source
+      return operation unless tree.as_h.has_key?("value")
+      new(:set, row: operation.row, key: operation.key, value: JSON::Any.new(nil), revision: operation.revision)
     rescue ex : JSON::ParseException | JSON::SerializableError
       raise Error.new("Invalid data operation: #{ex.message}", code: "invalid_json")
     end

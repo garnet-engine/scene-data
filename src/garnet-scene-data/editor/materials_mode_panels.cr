@@ -750,7 +750,7 @@ module Garnet::Editor
           visible = visible.select { |field| field.key != "base" && origin(field.key) == "override" }
           gui.label("All properties inherited", color: MUTED) if visible.empty?
         end
-        visible = instance_layer_controls(gui, visible, schema)
+        visible = instance_layer_controls(gui, visible, schema, session, reference)
         groups = visible.group_by(&.group)
         common = groups.delete(nil)
         groups.each do |group, fields|
@@ -777,10 +777,10 @@ module Garnet::Editor
       end.reverse!
     end
 
-    private def instance_layer_controls(gui, visible, schema)
+    private def instance_layer_controls(gui, visible, schema, session, reference)
       layers = ordered_layers(schema, @last_resolved)
       return visible if layers.empty?
-      keys = layers.flat_map { |field| [field.key, D::MaterialLayers.enabled_key(field.key)] }
+      keys = layers.flat_map { |field| [field.key, D::MaterialLayers.enabled_key(field.key), D::MaterialLayers.asset_key(field.key)] }
       return visible unless visible.any? { |field| keys.includes?(field.key) }
       gui.row(gap: 5, wrap: true, shrink: 0) do
         gui.label("Surface layers", size: 13, shrink: 0)
@@ -788,7 +788,17 @@ module Garnet::Editor
           make_small_button(gui, "Reset order", test_id: "materials-reset-order") { edit_instance_order(layers) }
         end
       end
-      layers.each_with_index { |field, index| instance_layer_row(gui, layers, field, index) }
+      layers.each_with_index do |field, index|
+        instance_layer_row(gui, layers, field, index)
+        key = D::MaterialLayers.asset_key(field.key)
+        next unless asset = visible.find { |candidate| candidate.key == key }
+        material_property(gui, session, reference, asset, -> { @resolution })
+        next unless @last_resolved[key]?.try(&.as_s?)
+        make_small_button(gui, "Use graph", test_id: "materials-use-graph:#{key.lchop(D::MaterialLayers::ASSET)}") do
+          set_property(key, JSON::Any.new(nil))
+          invalidate
+        end
+      end
       visible.reject { |field| keys.includes?(field.key) }
     end
 
@@ -1671,7 +1681,8 @@ module Garnet::Editor
 
     private def reference_button(gui, kind, key, session, reference)
       current = @last_resolved[key]?.try(&.as_s?)
-      button = make_button(current || "Choose #{kind}…", test_id: "materials-choose:#{key}") { choose_reference(key, kind, session, reference) }
+      prompt = key.starts_with?(D::MaterialLayers::ASSET) ? "Graph inputs · Choose material…" : "Choose #{kind}…"
+      button = make_button(current || prompt, test_id: "materials-choose:#{key}") { choose_reference(key, kind, session, reference) }
       button << U::Droppable.new([AssetDrag::ASSETS], AssetDrag.accepts(-> { session.database.as(Content::AssetDatabase?) }, [kind], single: true))
       button[U::Interactive].state.on(:drop) do |event|
         payload = event.payload || next
@@ -1681,30 +1692,41 @@ module Garnet::Editor
       gui.add(button)
     end
 
+    private def compatible_material?(resolver, key, session, reference, id)
+      return resolver.valid_base?(reference, id) if key == "base"
+      resolver.valid_layer?(session.data(reference).document.schema.id, key, id)
+    end
+
     private def choose_reference(key, kind, session, reference)
       panel = @inspector_panel || return
       clear_children(panel)
       @inspected = nil
       panel << make_button("‹ Properties", test_id: "materials-picker-back") { invalidate }
       panel << make_label("Choose #{kind}")
-      resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session)) if key == "base"
+      resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session)) if key == "base" || key.starts_with?(D::MaterialLayers::ASSET)
       count = 0
       session.database.entries(kind).each do |item|
         next if item.reference == reference
-        next if resolver && !resolver.valid_base?(reference, item.reference)
+        next if resolver && !compatible_material?(resolver, key, session, reference, item.reference)
         count += 1
         panel << make_button(item.reference, test_id: "materials-pick:#{item.reference}") do
           assign_reference(key, item.reference, session, reference)
         end
       end
-      panel << make_label("No compatible base materials", muted: true) if resolver && count == 0
+      if resolver && count == 0
+        message = key == "base" ? "No compatible base materials" : "No standard material fits these map slots"
+        panel << make_label(message, muted: true)
+      end
     end
 
     private def assign_reference(key, id, session, reference)
       return unless reference == @open_reference
-      if key == "base"
+      if key == "base" || key.starts_with?(D::MaterialLayers::ASSET)
         resolver = D::MaterialAssets::Resolver.new(session.registry, all_material_sources(session))
-        raise ArgumentError.new("Choose a valid material with the same shader outside this instance's descendants") unless resolver.valid_base?(reference, id)
+        unless compatible_material?(resolver, key, session, reference, id)
+          raise ArgumentError.new("Choose a standard material that fits the layer's texture slots") unless key == "base"
+          raise ArgumentError.new("Choose a valid material with the same shader outside this instance's descendants")
+        end
       end
       set_property(key, JSON::Any.new(id))
       invalidate
@@ -1871,8 +1893,31 @@ module Garnet::Editor
           apply_graph_ops([JSON.parse({op: "remove_layer", id: node.id}.to_json)], "Remove surface layer")
         end
         panel << row
+        layer_source_controls(panel, node) if doc.settings.instance_layers? && @selected_node_id == node.id
       end
       panel << make_label("A is the base. Mask reveals B.", muted: true) unless layers.empty?
+    end
+
+    private def layer_source_controls(panel, node)
+      mode = node.inputs["layer_source"]?.try(&.as_s?) || "graph"
+      panel << make_label("Instance source", size: 12_f32)
+      choices = make_row(wrap: true)
+      D::MaterialLayers::SOURCES.each_key do |name|
+        title = name == "pbr" ? "PBR" : name.capitalize
+        choices << make_small_button(title, marked: mode == name, test_id: "materials-layer-source:#{node.id}:#{name}") do
+          op = JSON.parse({op: "set_input", node: node.id, port: "layer_source", value: name}.to_json)
+          apply_graph_ops([op], "Set layer source")
+        end
+      end
+      panel << choices
+      hint = case mode
+             when "values" then "Standard material without maps"
+             when "color"  then "1 slot · Base color"
+             when "pbr"    then "3 slots · Color, normal, ORM"
+             when "full"   then "5 slots · PBR, occlusion, emission"
+             else               "Use only the graph’s B inputs"
+             end
+      panel << make_label(hint, muted: true)
     end
 
     private def layer_move_button(row, id, direction)

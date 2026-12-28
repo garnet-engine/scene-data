@@ -484,7 +484,9 @@ module Garnet::Editor
       _, values, origins = resolver.resolve_with_origins(file.reference)
       ordered_layers(schema, values).map do |field|
         key = D::MaterialLayers.enabled_key(field.key)
-        {label: field.label, order_key: field.key, order: values[field.key]?, order_origin: origins[field.key]?,
+        asset = D::MaterialLayers.asset_key(field.key)
+        {asset_key: schema.field?(asset) ? asset : nil, asset: values[asset]?, asset_origin: origins[asset]?,
+         label: field.label, order_key: field.key, order: values[field.key]?, order_origin: origins[field.key]?,
          visibility_key: key, visible: values[key]?, visibility_origin: origins[key]?}
       end
     rescue D::Error | ArgumentError

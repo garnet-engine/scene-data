@@ -2042,6 +2042,98 @@ describe "Layered PBR surfaces" do
 end
 
 describe "Surface layer stack" do
+  it "swaps reusable layer materials, preserves source inheritance and restores the graph without mutating it" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","instance_layers":true},{"op":"add_layer","id":"moss","title":"Moss"},
+       {"op":"set_input","node":"moss","port":"mask","value":1},
+       {"op":"set_input","node":"moss","port":"layer_source","value":"values"},
+       {"op":"set_input","node":"moss","port":"base_color_b","value":[0,1,0]}]
+      JSON
+    original = doc.to_json
+    result = SD::MaterialGraphCompiler.compile(doc)
+    result.ok?.should be_true
+    result.textures.should be_empty
+    registry = SD::Registry.new
+    SD::MaterialAssets.register(registry)
+    schema = SD::MaterialAssets.register_graph_schema(registry, "cliff", result.schema_fields)
+    fields = registry.data_schema(schema).fields
+    fields.map(&.key).select(&.starts_with?("mgLayer")).should eq(%w[mgLayerOrder_moss mgLayerEnabled_moss mgLayerAsset_moss])
+    fields.find!(&.key.==("mgLayerAsset_moss")).reference_type.should eq("material")
+    standard = SD::MaterialAssets::STANDARD
+    sources = {
+      "salt"   => {version: 1, schema: standard, value: {tint: [1, 0, 0, 0.6], metallic: 0.1, roughness: 0.3}}.to_json,
+      "wet"    => {version: 1, schema: standard, value: {base: "salt", roughness: 0.12, emission: [0, 0, 1, 1], emission_strength: 2}}.to_json,
+      "cliff"  => {version: 1, schema: schema, value: {mgLayerAsset_moss: "wet"}}.to_json,
+      "coast"  => {version: 1, schema: schema, value: {base: "cliff"}}.to_json,
+      "plain"  => {version: 1, schema: schema, value: {base: "cliff", mgLayerAsset_moss: nil}}.to_json,
+      "bad"    => {version: 1, schema: schema, value: {mgLayerAsset_moss: "coast"}}.to_json,
+      "mapped" => {version: 1, schema: standard, value: {texture: "algae"}}.to_json,
+      "wrong"  => {version: 1, schema: schema, value: {mgLayerAsset_moss: "mapped"}}.to_json,
+    }
+    registry.asset("algae", "texture")
+    resolver = SD::MaterialAssets::Resolver.new(registry, sources)
+    _, values, origins = resolver.resolve_with_origins("coast")
+    origins["mgLayerAsset_moss"].should eq("inherited:cliff")
+    resolver.independent_values("coast").keys.should eq(["mgLayerAsset_moss"])
+    pixel = SD::MaterialGraphPreview::Surface.new(doc, :lit, values: values).sample(0.5, 0.5)
+    pixel.color.red.should eq(1)
+    pixel.color.alpha.should be_close(0.6, 0.001)
+    pixel.metallic.should be_close(0.1, 0.001)
+    pixel.roughness.should be_close(0.12, 0.001)
+    pixel.emission.blue.should eq(2)
+    plain = resolver.resolve("plain")[1]
+    SD::MaterialGraphPreview::Surface.new(doc, :lit, values: plain).sample(0.5, 0.5).color.green.should eq(1)
+    expect_raises(SD::Error, /standard material/) { resolver.resolve("bad") }
+    expect_raises(SD::Error, /texture/) { resolver.resolve("wrong") }
+    doc.to_json.should eq(original)
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"moss","port":"layer_source","value":"full"}))])
+    mapped = SD::MaterialGraphCompiler.compile(doc)
+    mapped.ok?.should be_true
+    mapped.textures.size.should eq(5)
+    mapped.stats.texture_samples.should eq(5)
+    doc.apply_json([JSON.parse(%({"op":"add_node","type":"texture_sample","id":"extra","inputs":{"texture":"sand"}}))])
+    SD::MaterialGraphCompiler.compile(doc).diagnostics.map(&.code).should contain("texture_budget")
+  end
+
+  it "samples all five source maps on the swatch and rejects incompatible inherited maps" do
+    doc = SD::MaterialGraphDocument.blank
+    doc.apply_json(JSON.parse(<<-JSON).as_a)
+      [{"op":"set_domain","instance_layers":true},{"op":"add_layer","id":"rock"},
+       {"op":"set_input","node":"rock","port":"mask","value":1},
+       {"op":"set_input","node":"rock","port":"layer_source","value":"full"}]
+      JSON
+    registry = SD::Registry.new
+    SD::MaterialAssets.register(registry)
+    registry.asset("stone", "texture")
+    schema = SD::MaterialAssets.register_graph_schema(registry, "shore", SD::MaterialGraphCompiler.compile(doc).schema_fields)
+    standard = SD::MaterialAssets::STANDARD
+    sources = {
+      "source" => {version: 1, schema: standard, value: {texture: "stone", normal_map: "stone", orm_map: "stone",
+                                                         emissive_map: "stone", occlusion_map: "stone", metallic: 1,
+                                                         roughness: 1, emission: [1, 1, 1, 1], occlusion_strength: 0.5}}.to_json,
+      "child" => {version: 1, schema: standard, value: {base: "source", tint: nil}}.to_json,
+      "shore" => {version: 1, schema: schema, value: {mgLayerAsset_rock: "child"}}.to_json,
+    }
+    resolver = SD::MaterialAssets::Resolver.new(registry, sources)
+    image = G::Image.new(1, 1, Bytes[64, 128, 255, 255], color_space: :linear)
+    textures = SD::MaterialGraphPreview::TextureCache.new(->(id : String) { G::Texture.new(image) if id == "stone" })
+    values = resolver.resolve("shore")[1]
+    pixel = SD::MaterialGraphPreview::Surface.new(doc, :lit, textures: textures, values: values).sample(0.5, 0.5)
+    pixel.color.red.should be_close(64.0 / 255, 0.001)
+    pixel.emission.green.should be_close(128.0 / 255, 0.001)
+    pixel.metallic.should eq(1)
+    pixel.roughness.should be_close(128.0 / 255, 0.001)
+    normal = pixel.normal || fail "Expected mapped layer normal"
+    normal.x.should be < -0.4
+    pixel.ao.should be_close(0.5 + 32.0 / 255, 0.001)
+    resolver.valid_layer?(schema, "mgLayerAsset_rock", "child").should be_true
+    doc.apply_json([JSON.parse(%({"op":"set_input","node":"rock","port":"layer_source","value":"pbr"}))])
+    SD::MaterialAssets.register_graph_schema(registry, "shore", SD::MaterialGraphCompiler.compile(doc).schema_fields)
+    resolver.valid_layer?(schema, "mgLayerAsset_rock", "child").should be_false
+    expect_raises(SD::Error, /occlusion_map/) { resolver.resolve("shore") }
+  end
+
   it "opts into stable layer controls without changing the graph wiring or variant count" do
     graph = SD::MaterialGraphDocument.blank
     graph.apply_json(JSON.parse(<<-JSON).as_a)

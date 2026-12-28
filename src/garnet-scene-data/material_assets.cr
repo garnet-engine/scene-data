@@ -167,11 +167,20 @@ module Garnet::SceneData
       raise ArgumentError.new("Unknown material alpha mode #{render.alpha}") unless ALPHA.has_key?(render.alpha)
       common = common_fields(render)
       common.select!(&.key.in?("base", "tint")) if render.volume
+      slots = MaterialLayers.slots(fields)
+      unless slots.empty?
+        fields = fields.reject(&.key.starts_with?(MaterialLayers::INTERNAL))
+        slots.each do |slot|
+          layer_label = fields.find!(&.key.==(MaterialLayers::ORDER + slot.suffix)).label
+          fields << Field.asset(slot.key, KIND, required: false, label: "#{layer_label} material").describe(group: "Surface layers")
+        end
+      end
       common_keys = common.map(&.key).to_set
       extra = fields.reject { |field| common_keys.includes?(field.key) }
       schema = Schema.new(schema_id, 1, common + extra, label: label || "#{id} Material",
         category: "Materials", description: description || "A shared 3D material backed by graph #{id}")
       registry.register_or_replace_data(schema, ->MaterialLayers.control?(String))
+      registry.material_layer_slots[schema_id] = slots
       registry.graph_schemas << schema_id
       registry.material_render_defaults[schema_id] = render
       schema_id
@@ -229,7 +238,34 @@ module Garnet::SceneData
 
       def resolve(id : String) : Tuple(String, Registry::Values)
         schema, explicit = values(id, Set(String).new)
-        {schema, @registry.data_values(schema, explicit, id)}
+        {schema, resolve_layers(schema, @registry.data_values(schema, explicit, id))}
+      end
+
+      private def resolve_layers(schema, resolved)
+        @registry.material_layer_slots[schema]?.try &.each do |slot|
+          if source = resolved[slot.key]?.try(&.as_s?)
+            slot.bind(resolved, layer_values(source))
+          end
+        end
+        resolved
+      end
+
+      private def layer_values(source)
+        unless envelope(source).schema == STANDARD
+          raise Error.new("Choose a standard material for a layer", code: "invalid_value", path: source)
+        end
+        _, explicit = values(source, Set(String).new)
+        # Explicit null clears an inherited map and resets optional factors
+        # to their standard defaults before packing numeric uniforms.
+        @registry.data_values(STANDARD, explicit.reject { |_, value| value.raw.nil? }, source)
+      end
+
+      def valid_layer?(schema, key, source) : Bool
+        slot = @registry.material_layer_slots[schema]?.try(&.find { |entry| entry.key == key }) || return false
+        slot.bind(Registry::Values.new, layer_values(source))
+        true
+      rescue Error | JSON::ParseException
+        false
       end
 
       # The picker and drag-and-drop must agree, including for unsaved chains.
@@ -275,7 +311,7 @@ module Garnet::SceneData
         @registry.data_schema(schema).fields.each do |field|
           origins[field.key] ||= "default"
         end
-        {schema, resolved, origins}
+        {schema, resolve_layers(schema, resolved), origins}
       end
 
       private def collect_origins(id : String, seen : Set(String), is_leaf : Bool) : Tuple(String, Registry::Values, Hash(String, String))
@@ -973,6 +1009,7 @@ module Garnet::SceneData
     # Fragment programs of material schemas, with their default parameters.
     getter material_samplers = {} of String => Array(MaterialGraphCompiler::ReflectedTexture)
     getter graph_schemas = Set(String).new
+    getter material_layer_slots = {} of String => Array(MaterialLayers::Slot)
     getter material_render_defaults = {} of String => MaterialRenderDefaults
     getter material_programs = {} of String => Tuple(Graphics::Fragment3D, Graphics::ShaderParameters?)
 
