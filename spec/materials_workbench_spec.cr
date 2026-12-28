@@ -282,6 +282,10 @@ describe "Materials & Shaders Workbench Mode" do
       error.path.should eq("level.json")
       error.message.to_s.should contain("lamp")
       error.domain_code.should eq("missing_canvas")
+      File.write(path, File.read(path).sub("garnet.material2d", "garnet.camera_material3d"))
+      error = expect_raises(Garnet::SceneData::Error) { project.validate_material_bakes(database) }
+      error.domain_code.should eq("missing_canvas")
+      error.message.to_s.should contain("lamp")
     end
   end
 
@@ -1777,7 +1781,7 @@ end
       end
     end
 
-    it "assigns a canvas instance to a sprite and a subtree as independent undo steps" do
+    it "assigns a canvas instance to a sprite, a camera and a subtree as independent undo steps" do
       MaterialsWorkbenchFixture.with_project do |root, factory|
         graph = Garnet::SceneData::MaterialGraphDocument.blank("sprite")
         source = File.join(root, "assets", "materials", "moss.matgraph.json")
@@ -1789,7 +1793,10 @@ end
         File.write(File.join(root, "assets", "materials", "wood_dark.material.json"),
           %({"version":1,"schema":"garnet.material_asset.matgraph.moss","schema_version":1,"value":{}}))
         File.write(File.join(root, "assets", "level.json"), <<-JSON)
-          {"version":1,"root":{"id":"level","children":[{"id":"hero","components":[
+          {"version":1,"root":{"id":"level","children":[
+            {"id":"cam","components":[{"type":"garnet.camera3d","version":1,"values":{}},
+              {"type":"garnet.post_process3d","version":1,"values":{}}]},
+            {"id":"hero","components":[
             {"type":"garnet.transform2d","version":1,"values":{}},
             {"type":"garnet.sprite2d","version":1,"values":{"width":16,"height":16}}]}]}}
           JSON
@@ -1798,6 +1805,7 @@ end
         make_registry = ->(proj : Garnet::Editor::Project) {
           registry = factory.call(proj)
           Garnet::SceneData::Standard2D.register(registry)
+          Garnet::SceneData::Standard3D.register(registry)
           registry
         }
         session = Garnet::Editor::ProjectSession.new(project, make_registry, documents: plugins.document_registry)
@@ -1834,6 +1842,21 @@ end
           original = editor.canvas_library["mat.wood_dark"]?.not_nil!.pass
           editor.canvas_library.advance(1)
           editor.canvas_library["mat.wood_dark"]?.not_nil!.pass.should be(original)
+          editor.select_node("cam")
+          expect_raises(ArgumentError, /compiled Sprite/) { editor.assign_material("cam", "mat.wood") }
+          click.call("materials-assign")
+          doc.preview["cam"][Garnet::Scene::Components::PostProcessRef3D].material.should eq("mat.wood_dark")
+          frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-assign-post")
+          editor.run_command("workspace.mode.scenes")
+          frame.call
+          # The full built-in lens inspector precedes the camera material.
+          camera_choices = editor.frame(1280_f32, 4000_f32).accessibility.compact_map(&.test_id)
+          camera_choices.should contain("asset-option:cam:garnet.camera_material3d:material:mat.wood_dark")
+          camera_choices.should_not contain("asset-option:cam:garnet.camera_material3d:material:mat.wood")
+          doc.undo.should be_true
+          doc.component_types("cam").should_not contain("garnet.camera_material3d")
+          doc.component_types("cam").should contain("garnet.post_process3d")
+          editor.run_command("workspace.mode.materials")
           editor.select_node("level")
           click.call("materials-assign-post")
           doc.preview["level"][Garnet::Scene::Components::PostProcessRef2D].material.should eq("mat.wood_dark")

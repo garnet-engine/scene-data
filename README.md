@@ -1210,6 +1210,14 @@ undoable. In the inspector, change or remove **Sprite Material**
 (`garnet.material2d`) and **Post Process 2D** (`garnet.post_process2d`)
 independently. Both use the `material` asset field.
 
+To filter a 3D view, select its **Camera 3D** in Scenes and use **Apply to
+camera** on a compiled Post-Process or Sprite instance. You can also drop
+the instance onto the camera's hierarchy row. **Camera Material**
+(`garnet.camera_material3d`) filters the combined camera image once after
+built-in lens effects and FXAA. Toggle **Enabled** to compare with the
+original. The material works without **Post-Processing** and leaves other
+cameras, debug views and screen-space UI alone.
+
 Workshop and the player supply a `Scene::MaterialLibrary2D` as the fourth
 argument to `MaterialAssets.publish`. It shares inherited instances across
 draws. Static graphs reuse the same pass. Graphs that read time sample it
@@ -1223,7 +1231,7 @@ Save changes, then choose **Bake for game**. This writes a tracked
 `.matprog.json` asset alongside the source. It contains the compiled
 stages, reflected layout, texture bindings, render defaults, parameters and a key
 for the expanded source. Create an instance and assign it to a mesh or, for
-a canvas bake, to a sprite or subtree. The game loads the program without
+a canvas bake, to a sprite, subtree or 3D camera. The game loads the program without
 invoking Slang. The player checks the two stage keys and mobile default
 with Garnet Content's platform hash implementation. Existing bakes keep
 their keys, and mobile players need no OpenSSL library for this check.
@@ -1260,8 +1268,8 @@ or engine shader libraries. For standalone CLI packaging, run
 
 The same check resolves saved material instances and their parent chains,
 including projects that ship only compiled programs. It checks references
-on sprites, post-process subtrees, mesh slots and prefab overrides or
-additions. A mesh-only program on a sprite or subtree reports
+on sprites, post-process subtrees, 3D cameras, mesh slots and prefab overrides or
+additions. A mesh-only program on a sprite, subtree or camera reports
 `missing_canvas`. A broken reference reports the scene path and node.
 These checks use saved assets even when a live preview still works.
 

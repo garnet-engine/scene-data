@@ -55,24 +55,29 @@ class Garnet::Editor::Workspace
 
   private def material_target_type(node, reference, post_process)
     entity = document.preview[node]
-    unless post_process
-      if entity[Garnet::Scene::Components::Decal3D]?
-        check_projector_material(reference)
-        return D::MaterialAssets::MaterialComponent::ID
-      end
-      # Terrain drawables may still be on the worker when an asset is dropped.
-      return D::MaterialAssets::MaterialComponent::ID if entity[Garnet::Scene::Components::Terrain3D]?
-      sprite = entity[G::Components::Sprite]?
-      if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
-        return D::MaterialAssets::MaterialComponent::ID
-      end
-      raise ArgumentError.new("Select a sprite, mesh, terrain or projected decal in the active scene") unless sprite
+    return canvas_target(reference, D::Standard2D::PostProcess::ID) if post_process
+    if entity[Garnet::Scene::Components::Camera3D]?
+      return canvas_target(reference, D::Standard3D::CameraMaterial3D::ID)
     end
+    if entity[Garnet::Scene::Components::Decal3D]?
+      check_projector_material(reference)
+      return D::MaterialAssets::MaterialComponent::ID
+    end
+    # Terrain drawables may still be on the worker when an asset is dropped.
+    return D::MaterialAssets::MaterialComponent::ID if entity[Garnet::Scene::Components::Terrain3D]?
+    sprite = entity[G::Components::Sprite]?
+    if (!sprite || !viewport.view2d?) && !Workspace.mesh_materials(entity).empty?
+      return D::MaterialAssets::MaterialComponent::ID
+    end
+    raise ArgumentError.new("Select a 3D camera, sprite, mesh, terrain or projected decal in the active scene") unless sprite
+    canvas_target(reference, D::Standard2D::SpriteMaterial::ID)
+  end
+
+  private def canvas_target(reference, type)
     sync_materials
     unless @canvas_library.ids.includes?(reference)
-      raise ArgumentError.new("Choose a compiled Sprite or Post-Process material for 2D")
+      raise ArgumentError.new("Choose a compiled Sprite or Post-Process material")
     end
-    type = post_process ? D::Standard2D::PostProcess::ID : D::Standard2D::SpriteMaterial::ID
     raise ArgumentError.new("This project has no #{type} component") unless @registry.schema?(type)
     type
   end

@@ -333,11 +333,12 @@ module Garnet::Editor
 
       status = file.dirty? ? "unsaved" : "saved"
       @header = "#{file.reference} (#{file.document.schema.id} · rev #{file.document.revision} · #{status})"
-      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, canvas_preview?, comparison_mode}
+      camera = !@canvas_schema.nil? && camera_selected?
+      ckey = {file.reference, file.kind, @last_chain, !@canvas_schema.nil?, canvas_preview?, comparison_mode, camera}
       unless ckey == @center_key
         @center_key = ckey
         clear_children(center)
-        build_material_center(center)
+        build_material_center(center, camera)
       end
       update_stage
       if canvas_preview?
@@ -374,32 +375,32 @@ module Garnet::Editor
       {file.reference, schema_id, {schema.object_id, fixed, filtered, @last_chain}.hash}
     end
 
-    private def build_material_center(center : Entity) : Nil
+    private def camera_selected? : Bool
+      return false unless @open_kind == D::MaterialAssets::KIND
+      target = context.workspace.selection || return false
+      !!context.workspace.document.preview[target]?.try(&.[Garnet::Scene::Components::Camera3D]?)
+    end
+
+    private def assign_selection(*, post_process : Bool = false) : Nil
+      if (target = context.workspace.selection) && (ref = @open_reference)
+        context.workspace.assign_material(target, ref, post_process: post_process)
+      else
+        context.log(post_process ? "Select a 2D subtree in Scenes first" : "Select a 3D camera, sprite, mesh, terrain or projected decal in Scenes first")
+      end
+    rescue error : ArgumentError | D::Error
+      context.report(error)
+    end
+
+    private def build_material_center(center : Entity, camera : Bool) : Nil
       U.build(center, context.font, text_size: 15, text_color: FOREGROUND) do |gui|
         gui.label(padding: 2, shrink: 0, revision: -> { @resolution }) { @header }
       end
       actions = make_row(wrap: true)
       actions << make_button("Batch edit…", test_id: "materials-batch") { batch_edit_current }
       actions << make_button("Create Instance", test_id: "materials-create-instance") { create_instance }
-      actions << make_button("Apply to selection", test_id: "materials-assign") do
-        if (target = context.workspace.selection) && (ref = @open_reference)
-          context.workspace.assign_material(target, ref)
-        else
-          context.log("Select a sprite, mesh, terrain or projected decal in Scenes first")
-        end
-      rescue error : ArgumentError | D::Error
-        context.report(error)
-      end
-      if @canvas_schema
-        actions << make_button("Apply to subtree", test_id: "materials-assign-post") do
-          if (target = context.workspace.selection) && (ref = @open_reference)
-            context.workspace.assign_material(target, ref, post_process: true)
-          else
-            context.log("Select a 2D subtree in Scenes first")
-          end
-        rescue error : ArgumentError | D::Error
-          context.report(error)
-        end
+      actions << make_button(camera ? "Apply to camera" : "Apply to selection", test_id: "materials-assign") { assign_selection }
+      if @canvas_schema && !camera
+        actions << make_button("Apply to subtree", test_id: "materials-assign-post") { assign_selection(post_process: true) }
       end
       if @instance_base
         actions << make_button(@compare_base ? "Show instance" : "Preview base", marked: @compare_base, test_id: "materials-compare") do
@@ -458,7 +459,7 @@ module Garnet::Editor
       @material_key = {file.reference, doc.revision, @preview_function_stamp, @texture_stamp, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (graph · #{doc.settings.domain} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
+      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, false}
       if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
@@ -485,7 +486,7 @@ module Garnet::Editor
       show_function_preview(doc)
       @header = "#{file.reference} (function: #{doc.name} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query}
+      ckey = {file.reference, file.kind, [] of String, @show_palette, @show_node_previews, @palette_query, false}
       if ckey == @center_key && @graph_snapshot.try(&.first) == doc.object_id
         sync_graph_editor_from_doc
       else
@@ -655,7 +656,7 @@ module Garnet::Editor
       @material_key = {file.reference, doc.revision, @preview_shape, @preview_lighting, @preview_debug_view, compiled.stats.alu_estimate}.hash
       @header = "#{file.reference} (.slang · #{doc.domain} · rev #{doc.revision})"
 
-      ckey = {file.reference, file.kind, [] of String, false, false, ""}
+      ckey = {file.reference, file.kind, [] of String, false, false, "", false}
       if ckey == @center_key
         if buffer = @shader_code_pane.try(&.active_buffer)
           buffer.replace_contents(doc.source)

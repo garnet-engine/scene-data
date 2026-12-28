@@ -3135,7 +3135,7 @@ class Garnet::Editor::Workspace
   # A project-wide material search also includes mesh-only programs. Use
   # the resolved library for both the short list and the searchable picker.
   private def canvas_field?(type : String) : Bool
-    !@project_session.nil? && type.in?(D::Standard2D::SpriteMaterial::ID, D::Standard2D::PostProcess::ID)
+    !@project_session.nil? && type.in?(D::Standard2D::SpriteMaterial::ID, D::Standard2D::PostProcess::ID, D::Standard3D::CameraMaterial3D::ID)
   end
 
   private def inspector_asset_ids(type, kind)
@@ -3145,7 +3145,7 @@ class Garnet::Editor::Workspace
 
   private def submit_property(property : E::Property, value : JSON::Any) : Nil
     if canvas_field?(property.component) && (reference = value.as_s?.try(&.presence)) && !@canvas_library.ids.includes?(reference)
-      log("Choose a compiled Sprite or Post-Process material for 2D")
+      log("Choose a compiled Sprite or Post-Process material")
       @inspector_dirty = true
       return
     end
