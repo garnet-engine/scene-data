@@ -1161,17 +1161,41 @@ module Garnet::Editor
       end
     end
 
+    # Keep the finish together even when authored fields precede defaults.
+    @show_finish = false
+
+    private def physical_ports(panel, doc, node, ports)
+      finish = %w[receive_shadow coat coat_roughness coat_normal]
+      rest = ports - finish
+      if doc.edges.any? { |edge| edge.to_node == node.id && edge.to_port == "diffuse_light" }
+        return rest - %w[roughness metallic]
+      end
+      marker = @show_finish ? "▾" : "▸"
+      panel << make_button("#{marker}  Shadows & clear coat", test_id: "materials-pbr-controls") do
+        @show_finish = !@show_finish
+        @inspected = nil
+        invalidate
+      end
+      @show_finish ? finish + rest : rest
+    end
+
+    private def layer_ports(doc, node, ports)
+      # Keep the overlay controls together. Connected base channels are
+      # visible on the graph and should not offer ineffective overrides.
+      ports.reject! do |port|
+        port.ends_with?("_a") && doc.edges.any? { |edge| edge.to_node == node.id && edge.to_port == port }
+      end
+      ports.reject(&.ends_with?("_a")) + ports.select(&.ends_with?("_a"))
+    end
+
     private def inspector_ports(panel, doc, node, spec)
       graph_input_hints(panel, node)
       ports = editable_ports(doc, node, spec)
       case node.type
+      when "surface_output", "decal_output", "terrain_layer_output"
+        ports = physical_ports(panel, doc, node, ports)
       when "layer_blend"
-        # Keep the overlay controls together. Connected base channels are
-        # visible on the graph and should not offer ineffective overrides.
-        ports.reject! do |port|
-          port.ends_with?("_a") && doc.edges.any? { |edge| edge.to_node == node.id && edge.to_port == port }
-        end
-        ports = ports.reject(&.ends_with?("_a")) + ports.select(&.ends_with?("_a"))
+        ports = layer_ports(doc, node, ports)
       when "color_ramp"
         ports.delete("interpolation")
         ports.delete("stops")
@@ -1725,6 +1749,9 @@ module Garnet::Editor
           row << make_small_button("+ Toon lighting", test_id: "materials-toon") { add_toon_lighting(doc, node) }
         end
         panel << row
+        if wire
+          panel << make_label("Use PBR to edit the surface finish.", muted: true, size: 11_f32)
+        end
       when "scene_light"
         panel << make_label("Inside Sum Lights, reads each light.", muted: true, size: 11_f32)
         panel << make_label("Elsewhere, reads the first light.", muted: true, size: 11_f32)

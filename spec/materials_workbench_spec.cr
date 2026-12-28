@@ -1097,7 +1097,17 @@ describe "Materials & Shaders Workbench Mode" do
         graph.nodes.values.map(&.type).should contain("sum_lights")
         Garnet::SceneData::MaterialGraphCompiler.compile(graph).ok?.should be_true
         mode.find_graph_node("surface output").should eq("out")
+        custom_ids = frame.call.accessibility.compact_map(&.test_id)
+        custom_ids.should_not contain("materials-pbr-controls")
+        custom_ids.should_not contain("materials-expose:out:coat")
         click.call("materials-physical")
+        click.call("materials-pbr-controls")
+        pbr_ids = frame.call.accessibility.compact_map(&.test_id)
+        %w[receive_shadow coat coat_roughness coat_normal].each do |port|
+          pbr_ids.should contain("materials-expose:out:#{port}")
+        end
+        click.call("materials-pbr-controls")
+        frame.call.accessibility.compact_map(&.test_id).should_not contain("materials-expose:out:coat")
         graph.edges.any? { |edge| edge.to_port == "diffuse_light" }.should be_false
         editor.run_command("workspace.undo")
         graph.edges.any? { |edge| edge.to_port == "diffuse_light" }.should be_true

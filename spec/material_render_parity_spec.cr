@@ -880,7 +880,11 @@
          {"op":"set_input","node":"out","port":"base_color","value":[0.25,0.18,0.1]},
          {"op":"expose_parameter","node":"out","port":"normal","name":"axis","default":[0,0,1]},
          {"op":"expose_parameter","node":"out","port":"metallic","name":"metalness","default":0.0},
-         {"op":"expose_parameter","node":"out","port":"roughness","name":"grain","default":0.6}]
+         {"op":"expose_parameter","node":"out","port":"roughness","name":"grain","default":0.6},
+         {"op":"expose_parameter","node":"out","port":"receive_shadow","name":"shade","default":1.0},
+         {"op":"expose_parameter","node":"out","port":"coat","name":"finish","default":0.0},
+         {"op":"expose_parameter","node":"out","port":"coat_roughness","name":"blur","default":0.35},
+         {"op":"expose_parameter","node":"out","port":"coat_normal","name":"polish","default":[0,0,0]}]
         JSON
       if domain == "terrain_layer"
         ops.concat(JSON.parse(<<-JSON).as_a)
@@ -904,6 +908,23 @@
         {gl, metal}.each do |renderer|
           reference = sample(renderer, original, environment: light)
           reference.first.should be > 5
+          build = ->(json : String) { SD::MaterialAssets.build(registry, schema, JSON.parse(json).as_h) }
+          sample(renderer, original, environment: light, shadow: lighting_shadow).should eq([0, 0, 0])
+          sample(renderer, original, environment: G::Environment3D.new(Garnet::Color::BLACK, [sun, sun]), shadow: lighting_shadow).should eq(reference)
+          ignored = build.call(%({"shade":0}))
+          sample(renderer, ignored, environment: light, shadow: lighting_shadow).should eq(reference)
+          partial = build.call(%({"shade":0.5}))
+          sample(renderer, partial, environment: light, shadow: lighting_shadow).first.should be_close(reference.first / 2, 1)
+          coated = build.call(%({"finish":1}))
+          highlight = sample(renderer, coated, environment: light)
+          highlight.first.should be > reference.first + 3
+          sample(renderer, coated, environment: light, shadow: lighting_shadow).should eq([0, 0, 0])
+          half = build.call(%({"finish":0.5}))
+          sample(renderer, half, environment: light).first.should be_close((reference.first + highlight.first) / 2, 1)
+          rough = build.call(%({"finish":1,"blur":0.95}))
+          sample(renderer, rough, environment: light).first.should be < highlight.first - 3
+          turned = build.call(%({"finish":1,"polish":[0,0,-1]}))
+          sample(renderer, turned, environment: light).first.should be < highlight.first - 3
           [{axis: [0, 0, -1]}, {metalness: 1.0}, {grain: 0.95}].each do |change|
             modified = SD::MaterialAssets.build(registry, schema, JSON.parse(change.to_json).as_h)
             rgb = sample(renderer, modified, environment: light)

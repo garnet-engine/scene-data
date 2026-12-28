@@ -987,6 +987,33 @@ lighting look wrong. Check silhouettes in the compiled mesh preview.
 Software thumbnails only evaluate colors. Bakes with a vertex stage use
 material program version 2. The player continues to load version 1 materials.
 
+### Receiving shadows and coating a surface
+
+Select a Surface, Terrain Layer or Decal output and open **Shadows &
+clear coat** in the inspector. Each input accepts a value, a connection or
+an exposed parameter.
+
+- **Receive Shadow** defaults to one. The first directional light uses the
+  scene's shadow map, including cascades. Fill lights, ambient light and
+  emission stay visible. Lower the value to soften the darkening, or use a
+  constant zero to compile out this shadow lookup. **Casts shadows** controls
+  whether the mesh blocks light for other objects. Check reception in a
+  scene with shadows enabled. The preview rig has no shadow caster.
+- **Clear Coat** adds a dielectric highlight over the base surface and
+  attenuates the underlying direct light by the reflected fraction. Try
+  a wetness mask here to make only parts of a rough stone glossy. A constant
+  zero (the default) skips this second reflection calculation.
+- **Coat Roughness** controls the width of that highlight independently of
+  the base roughness. It defaults to 0.2. **Coat Normal** accepts a world-space
+  direction. Leave it at zero to follow the base shading normal, or connect
+  a smoother normal for a polished layer over a textured base.
+
+The coat responds to direct lights. It adds no environment reflection.
+The inspector includes an estimate for the additional work per light.
+Connecting **Diffuse Light** on a Surface replaces physical direct lighting.
+The inspector hides the inactive controls and keeps their values and wiring
+for **Use PBR**. Rebuild existing bakes to pick up directional shadows.
+
 ### Custom lighting
 
 Select **Surface Output** and choose **+ Toon lighting**. The editor adds

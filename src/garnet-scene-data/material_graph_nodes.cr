@@ -731,6 +731,16 @@ module Garnet::SceneData
     end
 
     private def self.domain_output_nodes : Array(NodeSpec)
+      pbr_inputs = [
+        inp("receive_shadow", "Float", "Receive Shadow"),
+        inp("coat", "Float", "Clear Coat"),
+        inp("coat_roughness", "Float", "Coat Roughness"),
+        inp("coat_normal", "Vec3", "Coat Normal"),
+      ]
+      pbr_defaults = {
+        "receive_shadow" => j(1.0), "coat" => j(0.0),
+        "coat_roughness" => j(0.2), "coat_normal" => jv(0.0, 0.0, 0.0),
+      }
       [
         NodeSpec.new("surface_output", "Surface Output", "Domain Output",
           inputs: [
@@ -743,12 +753,12 @@ module Garnet::SceneData
             inp("alpha", "Float", "Alpha"), inp("world_offset", "Vec3", "World Offset"),
             inp("diffuse_light", "Vec3", "Diffuse Light"),
             inp("fog", "Float", "Scene Fog"),
-          ],
+          ] + pbr_inputs,
           defaults: {
             "base_color" => jv(0.8, 0.8, 0.8), "metallic" => j(0.0), "roughness" => j(0.5),
             "normal" => jv(0.0, 0.0, 1.0), "emission" => jv(0.0, 0.0, 0.0), "ao" => j(1.0), "alpha" => j(1.0), "world_offset" => jv(0.0, 0.0, 0.0),
             "fog" => j(0.0),
-          },
+          }.merge(pbr_defaults),
           keywords: %w[pbr master output lit], alu_cost: 18, width: 196.0),
         NodeSpec.new("unlit_output", "Unlit Output", "Domain Output",
           inputs: [inp("color", "Vec3", "Color"), inp("alpha", "Float", "Alpha"), inp("world_offset", "Vec3", "World Offset"), inp("fog", "Float", "Scene Fog")],
@@ -760,12 +770,12 @@ module Garnet::SceneData
             inp("roughness", "Float", "Roughness"), inp("normal", "Vec3", "Normal"),
             inp("emission", "Vec3", "Emission"), inp("opacity", "Float", "Opacity"),
             inp("fog", "Float", "Scene Fog"),
-          ],
+          ] + pbr_inputs,
           defaults: {
             "base_color" => jv(0.8, 0.8, 0.8), "metallic" => j(0.0), "roughness" => j(0.8),
             "normal" => jv(0.0, 0.0, 1.0), "emission" => jv(0.0, 0.0, 0.0), "opacity" => j(1.0),
             "fog" => j(0.0),
-          },
+          }.merge(pbr_defaults),
           keywords: %w[projected decal master], alu_cost: 18, width: 190.0),
         NodeSpec.new("post_output", "Post-Process Output", "Domain Output",
           inputs: [inp("color", "Vec3", "Color"), inp("alpha", "Float", "Alpha")],
@@ -789,12 +799,12 @@ module Garnet::SceneData
             inp("roughness", "Float", "Roughness"), inp("metallic", "Float", "Metallic"),
             inp("height", "Float", "Height"), inp("ao", "Float", "AO"),
             inp("fog", "Float", "Scene Fog"),
-          ],
+          ] + pbr_inputs,
           defaults: {
             "base_color" => jv(0.45, 0.55, 0.35), "normal" => jv(0.0, 0.0, 1.0),
             "roughness" => j(0.85), "metallic" => j(0.0), "height" => j(0.5), "ao" => j(1.0),
             "fog" => j(0.0),
-          },
+          }.merge(pbr_defaults),
           keywords: %w[terrain splat height master], alu_cost: 18, width: 196.0),
       ]
     end
