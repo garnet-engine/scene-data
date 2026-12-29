@@ -4,25 +4,58 @@ module Garnet::Editor
   # A compact overview in mixer frames. Only the decoder and one PCM block
   # live on the worker. No decoder or full-length PCM reaches the UI thread.
   record SoundWave, path : String, frames : Int64, source_rate : Int32, channels : Int32,
-    peak : Float32, rms : Float64, peaks : Array(Float32) do
+    peak : Float32, rms : Float64, peaks : Array(Float32), first : Int64 do
     BINS = 192
 
-    def self.scan(source : Content::Source, path : String, progress : JobProgress? = nil, *, bins = BINS)
+    def limit : Int64
+      first + frames
+    end
+
+    def self.scan(source : Content::Source, path : String, progress : JobProgress? = nil, *, bins = BINS,
+                  region : Audio::StreamRegion? = nil)
       raise ArgumentError.new("Invalid waveform size") unless (1..4096).includes?(bins)
       progress.try(&.check!)
       source.open do |io|
         decoder = Kino::Audio::Decoder.new(io, sample_rate: Audio::SAMPLE_RATE, channels: 2)
-        scan_blocks(path, decoder, progress, bins)
+        if region && region.first > 0
+          if source.is_a?(Content::FileSource)
+            decoder.seek(region.first)
+          else
+            skip_frames(decoder, region.first, progress)
+          end
+        end
+        wave = scan_blocks(path, decoder, progress, bins, region)
+        raise ArgumentError.new("Selection past end of clip") if region && wave.limit != region.limit
+        wave
       end
     end
 
-    private def self.scan_blocks(path, decoder, progress, bins)
+    # Content readers need only provide sequential access. Skip in mixer
+    # frames on those sources so resampling and cancellation still work.
+    private def self.skip_frames(decoder, first, progress)
+      scratch = Slice(Float32).new(8192)
+      while decoder.current_frame < first
+        progress.try(&.check!)
+        count = {first - decoder.current_frame, scratch.size // 2}.min.to_i
+        if decoder.read(scratch[0, count * 2]) == 0
+          raise ArgumentError.new("Selection past end of clip")
+        end
+      end
+    end
+
+    private def self.read_block(decoder, buffer, region)
+      return decoder.read(buffer) unless region
+      count = {region.limit - decoder.current_frame, buffer.size // 2}.min
+      count > 0 ? decoder.read(buffer[0, count.to_i * 2]) : 0
+    end
+
+    private def self.scan_blocks(path, decoder, progress, bins, region)
       buffer = Slice(Float32).new(8192)
       buckets = Array(Float32).new(bins * 4, 0_f32)
       stride = 1_i64
       frames = 0_i64
       energy = 0.0
-      while (count = decoder.read(buffer)) > 0
+      while (count = read_block(decoder, buffer, region)) > 0
         progress.try(&.check!)
         count.times do |i|
           if frames == buckets.size * stride
@@ -47,7 +80,7 @@ module Garnet::Editor
         peak > 0 ? best / peak : 0_f32
       end
       new(path, frames, decoder.source_sample_rate, decoder.source_channels,
-        peak, ::Math.sqrt(energy / (frames * 2)), bars)
+        peak, ::Math.sqrt(energy / (frames * 2)), bars, region.try(&.first) || 0_i64)
     end
 
     # Duration is unknown on some codecs. Pair neighboring maxima whenever

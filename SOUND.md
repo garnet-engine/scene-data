@@ -26,6 +26,11 @@ not measure a running game.
   Click outside the selection to start there or choose **Clear** to use
   the whole clip for the next audition. Regions are temporary and never
   trim the asset or change a bank, patch or song.
+- Choose **Zoom to region** to see a fresh waveform and peak and RMS
+  readings for just that passage. Drag again to refine the selection.
+  Positions stay relative to the original recording. For spans under
+  10 ms the labels use mixer frames. **Full clip** restores the overview
+  and keeps the refined selection. **Clear** also removes the selection.
 - Drag the source around the listener to compare stereo placement and
   distance falloff. Try changing the audible range and occlusion. These
   audition controls do not edit scene emitters. **Center source** resets
@@ -274,7 +279,8 @@ document. Use Workshop undo, redo and save. Saving an asset does not
 automatically wire it to a game's playback code.
 
 Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
-`sound.stop`, `sound.loop`, `sound.waveform`, `sound.clear_region`,
+`sound.stop`, `sound.loop`, `sound.waveform`, `sound.zoom_region`,
+`sound.show_clip`, `sound.clear_region`,
 `sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`
 or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
@@ -284,7 +290,9 @@ attachment provides asset metadata. The mode snapshot exposes audition
 voices, routing, peak and RMS levels. The `audition.wave_job` ID tracks an
 active scan. On success `audition.waveform` gives source rate, channel count,
 linear peak and RMS, mixer rate, total frames and playback position.
-`audition.region` uses mixer frames from `first` inclusive to `limit` exclusive.
+`audition.waveform.view` gives the visible frame range and its peak and RMS.
+Both the view and `audition.region` use mixer frames from `first` inclusive
+to `limit` exclusive.
 The `audition.pattern` field includes
 the settings, counters, sample rate, start frame and latest 32 trigger
 results in chronological order. Patch playback exposes `audition.patch_frame`

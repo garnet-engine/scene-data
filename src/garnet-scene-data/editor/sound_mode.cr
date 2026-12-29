@@ -28,6 +28,7 @@ module Garnet::Editor
     @seen : UInt64?
     @catalog_stamp : UInt64?
     @wave : SoundWave?
+    @detail : SoundWave?
     @wave_job : Job?
     @region : Audio::StreamRegion?
     @mix_stamp : UInt64?
@@ -75,6 +76,8 @@ module Garnet::Editor
       commands.register("sound.patch_fit", "Frame sound patch", category: "Sound", mode: "sound") { @patch_editor.try(&.frame_all) }
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
       commands.register("sound.waveform", "Analyze pinned clip", category: "Sound", mode: "sound") { selected_clip.try { |entry| waveform(entry) } }
+      commands.register("sound.zoom_region", "Zoom to audition region", category: "Sound", mode: "sound") { zoom_region }
+      commands.register("sound.show_clip", "Show entire waveform", category: "Sound", mode: "sound") { show_clip }
       commands.register("sound.clear_region", "Clear audition region", category: "Sound", mode: "sound") { clear_region }
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }

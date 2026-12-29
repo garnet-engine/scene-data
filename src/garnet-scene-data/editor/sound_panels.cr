@@ -56,40 +56,71 @@ module Garnet::Editor
 
     private def wave_snapshot
       return unless wave = @wave
-      {frames: wave.frames, source_rate: wave.source_rate, channels: wave.channels,
+      visible = @detail || wave
+      {view: {first: visible.first, limit: visible.limit, peak: visible.peak, rms: visible.rms},
+       frames: wave.frames, source_rate: wave.source_rate, channels: wave.channels,
        peak: wave.peak, rms: wave.rms, sample_rate: Audio::SAMPLE_RATE,
        position: @monitor.stream_position(wave.path, wave.frames)}
     end
 
-    private def clear_wave
+    private def cancel_scan
       @wave_job.try(&.cancel)
       @wave_job = nil
+      @seen = nil
+    end
+
+    private def clear_wave
+      cancel_scan
       @wave = nil
-      clear_region
+      @detail = nil
+      @region = nil
+    end
+
+    private def show_clip
+      return unless @wave
+      cancel_scan
+      @detail = nil
     end
 
     private def clear_region
+      show_clip
       @region = nil
-      @seen = nil
+    end
+
+    private def zoom_region
+      entry = selected_clip || return
+      region = @region || return
+      return if @wave_job
+      waveform(entry, region)
     end
 
     def select_region(first : Int, limit : Int)
       wave = @wave || raise ArgumentError.new("Analyze the clip first")
       raise ArgumentError.new("Selection past end of clip") if limit > wave.frames
       @region = Audio::StreamRegion.new(first, limit)
-      @seen = nil
+      cancel_scan
+      if (detail = @detail) && (first < detail.first || limit > detail.limit)
+        @detail = nil
+      end
     end
 
-    private def waveform(entry)
-      return if @wave || @wave_job
+    private def waveform(entry, region : Audio::StreamRegion? = nil)
+      return if @wave_job || (@wave && !region)
       path = resolve_clip(entry.reference, false)
+      revision = entry.revision.presence
       job = context.jobs.submit("Waveform · #{File.basename(path)}", category: "audio") do |progress|
-        SoundWave.scan(Content::FileSource.new(path), path, progress)
+        SoundWave.scan(Content::FileSource.new(path, revision: revision), path, progress, region: region)
       end
       @seen = nil
       @wave_job = job
       job.on_success do |result|
-        @wave = result if @wave_job == job && @clip == entry.reference
+        if @wave_job == job && @clip == entry.reference
+          if region
+            @detail = result
+          else
+            @wave = result
+          end
+        end
       end
       job.on_failure { |error| problem(error) if @wave_job == job }
       job.on_finish do
@@ -325,7 +356,7 @@ module Garnet::Editor
       end
       gui.label(File.basename(entry.path), color: MUTED)
       if job = @wave_job
-        button(gui, "Cancel scan", "cancel-wave") { clear_wave }
+        button(gui, "Cancel scan", "cancel-wave") { cancel_scan }
         gui.label(size: 11, color: MUTED) { job.message || "Analyzing…" }
       elsif !@wave
         button(gui, "Waveform", "wave") { waveform(entry) }
@@ -343,7 +374,7 @@ module Garnet::Editor
         meter(gui, "master", 125)
         gui.label(width: 72, revision: -> { @monitor.revision }) { db_label("master") }
       end
-      if wave = @wave
+      if wave = @detail || @wave
         timeline(gui, wave, kind == "mixer" || !kind ? @route : "master")
       end
       transport_status(gui)
@@ -371,13 +402,26 @@ module Garnet::Editor
       level > 0 ? "#{(20 * ::Math.log10(level)).round(1)}" : "−∞"
     end
 
+    private def wave_range(span)
+      if span.limit - span.first < Audio::SAMPLE_RATE // 100
+        return "#{span.first} – #{span.limit} frames"
+      end
+      "#{(span.first / Audio::SAMPLE_RATE).round(3)} – #{(span.limit / Audio::SAMPLE_RATE).round(3)} s"
+    end
+
     private def timeline(gui, wave, bus)
       gui.row(align: :center, gap: 8, shrink: 0, wrap: true) do
-        gui.label("#{(wave.frames / Audio::SAMPLE_RATE).round(3)} s  ·  #{wave.source_rate} Hz  ·  #{wave.channels} ch", size: 11)
+        span = @detail ? wave_range(wave) : "#{(wave.frames / Audio::SAMPLE_RATE).round(3)} s"
+        gui.label("#{span}  ·  #{wave.source_rate} Hz  ·  #{wave.channels} ch", size: 11)
         gui.label("Peak #{level_text(wave.peak)}  ·  RMS #{level_text(wave.rms)} dBFS", size: 11, color: MUTED)
         gui.spacer
         if region = @region
-          gui.label("#{(region.first / Audio::SAMPLE_RATE).round(3)} – #{(region.limit / Audio::SAMPLE_RATE).round(3)} s", size: 11, color: PRIMARY)
+          same = region.first == wave.first && region.limit == wave.limit
+          unless same
+            gui.label(wave_range(region), size: 11, color: PRIMARY)
+            button(gui, "Zoom to region", "zoom-region") { zoom_region } unless @wave_job
+          end
+          button(gui, "Full clip", "show-clip") { show_clip } if @detail
           button(gui, "Play region", "play-region") { seek(wave, bus, region.first) }
           button(gui, "Clear", "clear-region") { clear_region }
         else
@@ -412,7 +456,7 @@ module Garnet::Editor
         region = dragged_region(wave, start, point[0], event.target_width)
         frame = frame_at(wave, point[0], event.target_width)
         event.defer do
-          if @wave == wave
+          if (@detail || @wave) == wave
             region ? select_region(region.first, region.limit) : seek(wave, bus, frame)
           end
           nil
@@ -422,7 +466,7 @@ module Garnet::Editor
     end
 
     private def frame_at(wave, x, width)
-      ((x.to_f64 / width).clamp(0.0, 1.0) * wave.frames).to_i64.clamp(0_i64, wave.frames - 1)
+      wave.first + ((x.to_f64 / width).clamp(0.0, 1.0) * wave.frames).to_i64.clamp(0_i64, wave.frames - 1)
     end
 
     private def dragged_region(wave, start, finish, width)
@@ -432,10 +476,13 @@ module Garnet::Editor
     end
 
     private def draw_wave(canvas, width, height, wave, region)
-      x = @monitor.stream_position(wave.path, wave.frames).try { |frame| (frame / wave.frames * width).to_f32 }
+      full = @wave || return
+      if (frame = @monitor.stream_position(wave.path, full.frames)) && wave.first <= frame < wave.limit
+        x = ((frame - wave.first) / wave.frames * width).to_f32
+      end
       if region
-        left = width * (region.first / wave.frames)
-        right = width * (region.limit / wave.frames)
+        left = width * ((region.first - wave.first) / wave.frames)
+        right = width * ((region.limit - wave.first) / wave.frames)
         quad(canvas, left, 0, right - left, height, Garnet::Color.new(0.22_f32, 0.30_f32, 0.36_f32))
         quad(canvas, left, 0, 1, height, PRIMARY)
         quad(canvas, right - 1, 0, 1, height, PRIMARY)
@@ -449,7 +496,7 @@ module Garnet::Editor
     end
 
     private def seek(wave, bus, frame)
-      return unless @wave == wave
+      return unless (@detail || @wave) == wave
       entry = selected_clip || return
       @notice = ""
       clear_region if (region = @region) && !(region.first <= frame < region.limit)

@@ -70,6 +70,56 @@
     end
 
     describe E::SoundMode do
+      it "zooms into a selection, keeps absolute frame positions and discards superseded scans" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("tap")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(1024, 1536)
+          editor.run_command("sound.zoom_region")
+          view = SoundSpec.await_wave(editor, mode)["view"]
+          view["first"].as_i.should eq(1024)
+          view["limit"].as_i.should eq(1536)
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-waveform")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.25_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.75_f32, y)
+          router.up
+          editor.frame(1280_f32, 820_f32)
+          selection = mode.mode_state["audition"]["region"]
+          selection["first"].as_i.should be_close(1152, 1)
+          selection["limit"].as_i.should be_close(1409, 1)
+          editor.run_command("sound.zoom_region")
+          editor.run_command("sound.show_clip")
+          restored = SoundSpec.await_wave(editor, mode)["view"]
+          restored["first"].as_i.should eq(0)
+          restored["limit"].as_i.should eq(2048)
+          mode.mode_state["audition"]["region"].should eq(selection)
+        end
+      end
+
+      it "measures the selected frames without including adjacent peaks" do
+        wav = A::Recording.new(48_000, 1)
+        wav.append(Slice[0.9_f32, 0.2_f32, -0.3_f32, 0.8_f32])
+        file = IO::Memory.new
+        wav.write_wav(file)
+        source = Garnet::Content::MemorySource.new(file.to_slice)
+        wave = E::SoundWave.scan(source, "test", region: A::StreamRegion.new(1, 3))
+        wave.frames.should eq(2)
+        wave.peak.should be_close(0.3, 0.001)
+        wave.rms.should be_close(0.25495, 0.001)
+        wave.peaks.first.should be_close(2 / 3, 0.001)
+        wave.peaks.last.should eq(1)
+        expect_raises(ArgumentError, "Selection past end of clip") do
+          E::SoundWave.scan(source, "test", region: A::StreamRegion.new(2, 5))
+        end
+      end
+
       it "streams beyond the decoded limit, analyzes off-thread and loops a non-destructive region" do
         SoundSpec.project(long_clip: true) do |editor, session, mode|
           mode.open_asset("long").should be_true
