@@ -91,24 +91,45 @@ pitch and listen button. **Trigger** runs the group's actual selection
 policy, cooldown and voice limit. Compare a sequence with random or
 weighted no-repeat. Group gain and pitch jitter vary repeated triggers.
 
-### Listen to a pattern
+### Audition and save a pattern
 
-**Run pattern** auditions the selected group eight times at 0.4-second
-intervals by default. Open **Timing & history** to adjust the next run.
+**Run pattern** uses the selected group's saved settings. Groups without
+a pattern start with eight attempts at 0.4-second intervals. **Trigger**
+always plays a single variation. Open **Timing & history** to adjust the
+next run. **Start delay** postpones the first attempt.
 
 - **On interval** schedules from the previous attempt. This lets longer
   clips overlap and reveals voice limits. **After clip** adds the gap
   after the chosen clip's duration, accounting for pitch and sample rate.
+  Set the gap to zero to play clips back to back.
 - **Timing variation** randomizes the interval or gap around the set
   value. At 25%, a 0.4-second interval varies from 0.3 to 0.5 seconds.
   **Fixed seed** makes the sequence reproducible for comparing edits.
 - A count of zero repeats until stopped. A skipped trigger counts as
   an attempt. The latest five events show either the chosen clip and
   its gain and pitch or a reason for skipping it. Times are relative to
-  the first trigger on the mixer's sample clock.
+  the start of the run on the mixer's sample clock.
 - **Stop** keeps the results for inspection. Run again to start fresh.
   Changing the group, switch case or document stops the pattern.
-  Timing and history are audition settings and never change the bank.
+  History belongs to the audition and stays out of the asset.
+
+**Apply to group** writes the current settings to the selected group.
+Save the bank to make the change available to the game. **Revert** discards
+a timing preview. **Remove pattern** clears the group's saved timing.
+Apply and remove support undo. Switching groups loads that group's own
+settings. A game can call `output.play_pattern(bank, clips, "step")` to
+play the authored timing and `output.stop(cue)` to end the run.
+
+Use the palette commands `sound.apply_pattern` and `sound.reset_pattern`
+to apply or revert a preview. MCP exposes the draft values alongside
+`audition.pattern.saved` and `audition.pattern.running`. Use a document
+operation to set timing directly, or `remove_pattern` with the group name
+to remove it.
+
+```json
+[{"op":"set_pattern","name":"step","value":{"count":8,"delay":0.1,
+  "interval":0.4,"jitter":0.25,"after_clip":false,"seed":1}}]
+```
 
 ### Select variations with gameplay parameters
 
@@ -207,7 +228,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Workflow | Reference and next acceptance test |
 | --- | --- |
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
-| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Timed and consecutive auditions, randomized timing and history are available. Persist automatic playback policies in reusable game assets and check editor and game timing against the same trace. |
+| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Test dynamic gameplay modulation of the interval next. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). Patch reusable source, control and DSP nodes, then bind parameters to the game and audition them while playing. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |

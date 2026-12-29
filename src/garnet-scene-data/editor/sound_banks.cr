@@ -34,7 +34,7 @@ module Garnet::Editor
           button(gui, @show_pattern ? "Hide settings" : "Timing & history", "timing", @show_pattern) { @show_pattern = !@show_pattern; @seen = nil }
           gui.spacer
           gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
-            @monitor.repeating? ? "Repeating" : "Audition only"
+            @monitor.repeating? ? "Repeating" : pattern_status
           end
         end
         if @show_pattern
@@ -51,15 +51,60 @@ module Garnet::Editor
       end
     end
 
-    private def pattern_controls(gui)
-      gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
-        button(gui, "On interval", "interval", !@after_clip) { @after_clip = false; @seen = nil }
-        button(gui, "After clip", "after", @after_clip) { @after_clip = true; @seen = nil }
-        button(gui, "Fixed seed", "seed", @fixed_seed) { @fixed_seed = !@fixed_seed; @seen = nil }
+    private def sync_pattern(file)
+      key = {@reference, @selected}
+      saved = nil
+      if file && file.kind == "sfxbank" && (name = @selected)
+        saved = file.document.tree["groups"][name]?.try(&.["pattern"]?).try { |raw| Audio::BankPattern.from_json_any(raw) }
       end
-      slider(gui, @after_clip ? "Gap (s)" : "Interval (s)", "interval", @pattern_interval, 0.05, 5, 0.05) { |v| @pattern_interval = v.round(3).to_f64.clamp(0.05, 5.0) }
-      slider(gui, "Timing variation (%)", "jitter", @pattern_jitter * 100, 0, 90, 1) { |v| @pattern_jitter = v.to_f64 / 100 }
-      slider(gui, "Attempts (0 loops)", "count", @pattern_count, 0, 64, 1) { |v| @pattern_count = v.to_i }
+      return if key == @pattern_key && @saved_pattern == saved
+      @pattern_key = key
+      @saved_pattern = saved
+      revert_pattern
+    end
+
+    private def revert_pattern
+      @draft_pattern = @saved_pattern || Audio::BankPattern.new
+      @seen = nil
+    end
+
+    private def apply_pattern
+      return unless current.try(&.kind) == "sfxbank" && @selected
+      edit({op: "set_pattern", name: @selected, value: @draft_pattern.to_json_any})
+    end
+
+    private def pattern_status
+      return "Audition only" unless @saved_pattern
+      @saved_pattern == @draft_pattern ? "On group" : "Preview edited"
+    end
+
+    private def pattern_controls(gui)
+      settings = @draft_pattern
+      gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
+        button(gui, "On interval", "interval", !settings.after_clip) do
+          @draft_pattern = @draft_pattern.copy_with(after_clip: false, interval: {0.05, @draft_pattern.interval}.max)
+          @seen = nil
+        end
+        button(gui, "After clip", "after", settings.after_clip) { @draft_pattern = @draft_pattern.copy_with(after_clip: true); @seen = nil }
+        button(gui, "Fixed seed", "seed", !settings.seed.nil?) do
+          @draft_pattern = @draft_pattern.copy_with(seed: @draft_pattern.seed ? nil : 1_i64)
+          @seen = nil
+        end
+      end
+      minimum = settings.after_clip ? 0.0 : 0.05
+      slider(gui, settings.after_clip ? "Gap (s)" : "Interval (s)", "interval", settings.interval, minimum, 10, 0.05) do |v|
+        @draft_pattern = @draft_pattern.copy_with(interval: v.to_f64.round(3).clamp(minimum, 10.0))
+      end
+      slider(gui, "Start delay (s)", "delay", settings.delay, 0, 10, 0.05) { |v| @draft_pattern = @draft_pattern.copy_with(delay: v.to_f64.round(3)) }
+      slider(gui, "Timing variation (%)", "jitter", settings.jitter * 100, 0, 90, 1) { |v| @draft_pattern = @draft_pattern.copy_with(jitter: v.to_f64 / 100) }
+      slider(gui, "Attempts (0 loops)", "count", settings.count, 0, 128, 1) { |v| @draft_pattern = @draft_pattern.copy_with(count: v.to_i) }
+      gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
+        button(gui, "Apply to group", "apply-pattern", true) { apply_pattern }
+        button(gui, "Revert", "reset-pattern") { revert_pattern }
+        if @saved_pattern
+          button(gui, "Remove pattern", "remove-pattern") { edit({op: "remove_pattern", name: @selected}) }
+        end
+      end
     end
 
     private def change_group(data, name, &)
