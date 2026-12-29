@@ -2591,7 +2591,7 @@ Require `garnet-audio` before `garnet-scene-data/editor/host` in a project's
 editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
-whole-mix and per-strip snapshots, curved send and effect automation,
+whole-mix and per-strip snapshots, editable fader, send and insert curves,
 variation banks with live gameplay intensity, adaptive music,
 procedural patches with reusable subgraphs and sample-timed triggers,
 automation and current limits.

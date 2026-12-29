@@ -80,11 +80,25 @@ module Garnet::Editor
       }}
     end
 
+    private def snapshot_curve_schema(props)
+      unit = {type: "number", minimum: 0, maximum: 1}
+      text = {type: "string"}
+      props.as_h["name"] = JSON.parse(text.to_json)
+      props.as_h["control"] = JSON.parse({oneOf: [
+        {type: "object", required: %w[kind bus], properties: {kind: {const: "gain"}, bus: text}},
+        {type: "object", required: %w[kind bus target], properties: {kind: {const: "send"}, bus: text, target: text}},
+        {type: "object", required: %w[kind bus index type param], properties: {kind: {const: "insert"}, bus: text, index: {type: "integer", minimum: 0}, type: text, param: text}},
+      ]}.to_json)
+      props.as_h["curve"] = JSON.parse({description: "Bézier handle heights at 1/3 and 2/3 of the fade. Pass null to inherit the transition easing.", oneOf: [
+        {type: "null"}, {type: "object", required: %w[early late], properties: {early: unit, late: unit, influence: unit}},
+      ]}.to_json)
+    end
+
     def operations_schema(registry : SceneData::Registry) : JSON::Any
       ops = case kind
             when "soundpatch" then PatchGraph.operations
             when "mixer"
-              {"set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
+              {"set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
                "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
                "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
                "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
@@ -101,6 +115,7 @@ module Garnet::Editor
       if kind == "mixer"
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
+          snapshot_curve_schema(props) if props["op"]["const"].as_s == "set_snapshot_curve"
           if props["op"]["const"].as_s == "capture_snapshot"
             props.as_h["scope"] = JSON.parse({type: "string", description: "Bus name for a single strip. Omit to keep the previous scope or capture the whole mix."}.to_json)
           end
@@ -320,6 +335,7 @@ module Garnet::Editor
       when "add_bus"
         parent = op["parent"]?.try(&.as_s) || "master"
         list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
+      when "set_snapshot_curve"                                     then edit_snapshot_curve(draft["snapshots"][name(op)], op)
       when "set_parameter", "remove_parameter"                      then parameter(draft, op)
       when "set_duck", "remove_duck"                                then duck(draft, op)
       when "capture_snapshot", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
@@ -356,6 +372,7 @@ module Garnet::Editor
             raise ArgumentError.new("Remove snapshot #{snap["name"]} before removing #{key}")
           end
           snap["bus_gains"]?.try(&.as_h.delete(key))
+          snap["gain_curves"]?.try(&.as_h.delete(key))
           snap["inserts"]?.try(&.as_a.reject! { |entry| entry["bus"].as_s == key })
           snap["sends"]?.try(&.as_a.reject! { |entry| entry["bus"].as_s == key || entry["target"].as_s == key })
         end
@@ -445,15 +462,56 @@ module Garnet::Editor
       end
     end
 
+    private def edit_snapshot_curve(snap, op)
+      control = op["control"]
+      bus = control["bus"].as_s
+      case control["kind"].as_s
+      when "gain"
+        raise ArgumentError.new("Gain missing from snapshot") unless snap["bus_gains"].as_h.has_key?(bus)
+        fields = (snap.as_h["gain_curves"] ||= JSON.parse("{}")).as_h
+        update_curve(fields, bus, op["curve"])
+        snap.as_h.delete("gain_curves") if fields.empty?
+      when "send"
+        route = snap["sends"].as_a.find { |item| item["bus"].as_s == bus && item["target"] == control["target"] }
+        raise ArgumentError.new("Send missing from snapshot") unless route
+        update_curve(route.as_h, "curve", op["curve"])
+      when "insert"
+        slot = snap["inserts"].as_a.find do |item|
+          item["bus"].as_s == bus && item["index"].as_i == control["index"].as_i &&
+            item["type"] == control["type"] && item["param"] == control["param"]
+        end
+        raise ArgumentError.new("Insert control missing from snapshot") unless slot
+        update_curve(slot.as_h, "curve", op["curve"])
+      else
+        raise ArgumentError.new("Expected a gain, send or insert")
+      end
+    end
+
+    private def update_curve(fields, key, value)
+      if value.raw.nil?
+        fields.delete(key)
+      else
+        fields[key] = Audio::MixCurve.from_json_any(value).to_json_any
+      end
+    end
+
     private def capture_snapshot(config, key, scope)
       snap = config.capture_snapshot(key)
-      return snap.to_json_any unless scope
-      raise ArgumentError.new("Unknown strip #{scope}") unless snap.bus_gains.has_key?(scope)
-      snap.bus_gains.select! { |bus, _| bus == scope }
-      snap.sends.select! { |route, _| route.bus == scope }
-      snap.inserts.select! { |insert, _| insert.bus == scope }
+      if scope
+        raise ArgumentError.new("Unknown strip #{scope}") unless snap.bus_gains.has_key?(scope)
+        snap.bus_gains.select! { |bus, _| bus == scope }
+        snap.sends.select! { |route, _| route.bus == scope }
+        snap.inserts.select! { |insert, _| insert.bus == scope }
+      end
+      config.snapshots[key]?.try &.curves.each do |target, curve|
+        case target
+        in String              then snap.curves[target] = curve if snap.bus_gains.has_key?(target)
+        in Audio::SendTarget   then snap.curves[target] = curve if snap.sends.has_key?(target)
+        in Audio::InsertTarget then snap.curves[target] = curve if snap.inserts.has_key?(target)
+        end
+      end
       data = snap.to_json_any
-      data.as_h["scope"] = JSON::Any.new(scope)
+      data.as_h["scope"] = JSON::Any.new(scope) if scope
       data
     end
 

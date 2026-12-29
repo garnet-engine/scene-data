@@ -55,6 +55,22 @@ levels and supported insert settings. **Update** keeps that scope.
 **Preview** lets you listen without editing the document. **Recall** writes
 those values to the mixer as one undoable edit.
 
+Choose **Curves** beside a snapshot to give its controls different timing.
+Pick a strip, then a gain, send or insert setting. A dot marks each
+override. **Early** moves most of the way at the start of the fade,
+**Late** saves most of the change for the end and **Smooth** softens
+both ends. **Linear** forces a steady rate. **Inherit** removes the
+override and follows the transition easing again.
+
+Drag either handle vertically or use its slider. The handles shape a
+cubic Bézier curve at one third and two thirds of the transition. The
+graph shows progress against time for a linear transition. **Influence**
+blends the custom shape with the underlying easing. Each drag commits
+one undoable edit on release. **Update** keeps curves on surviving
+controls. Use **Reset audition**, then **Preview** to hear the change.
+When blending snapshots, their weights also mix the curves. An instant
+recall still reaches every destination immediately.
+
 Snapshots follow inserts through rack reordering, even when adjacent
 effects have the same type. Removing a send or insert removes its stored
 values. Remove single-strip snapshots before deleting their strip.
@@ -367,6 +383,20 @@ Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
 or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
 link back to the document and selected bus, group, state or node.
+The mixer operation `set_snapshot_curve` takes the snapshot name, a captured
+control and a curve. For example, this brings the Hall send in early.
+
+```json
+[{"op":"set_snapshot_curve","name":"Cavern",
+  "control":{"kind":"send","bus":"sfx","target":"Hall"},
+  "curve":{"early":1,"late":1,"influence":0.8}}]
+```
+
+For a gain use `{"kind":"gain","bus":"sfx"}`. An insert takes
+`{"kind":"insert","bus":"Hall","index":0,"type":"reverb","param":"mix"}`.
+Handles and optional influence range from zero to one. Pass `"curve":null`
+to inherit. The insert index starts at zero.
+
 A patch selection includes the node, adjacent wires and any embedded
 definition. For document operations, `set_subpatch` takes a local `name` and
 a `value` containing a complete `patch` plus an optional `source` GUID.
@@ -401,7 +431,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 | Workflow | Reference and next acceptance test |
 | --- | --- |
-| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Custom per-control curves remain open. |
+| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Individual control curves support handle editing, inheritance, weighted blends and undo. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. Next, test larger graphs and live performance diagnostics. |
