@@ -26,19 +26,28 @@ module Garnet::Editor
         JSON
     end
 
-    def registry
+    def registry(tree)
       registry = G::Registry.new("soundpatch", reroute: false)
       Audio::PatchOp.each do |op|
+        next if op.subpatch?
         name = op.to_s.underscore
         ports = op.pins.select(&.connect).map { |pin| G::PortSpec.input(pin.name, pin.port_type, label: pin.name.capitalize) }
         ports << G::PortSpec.output("out", op.output_type, label: op.event? ? "Trigger" : "Out") unless op.output?
         registry.register(G::NodeType.new(name, name.tr("_", " ").capitalize, ports, width: 184.0, category: op.category))
       end
+      if definitions = tree["subpatches"]?
+        definitions.as_h.each do |name, definition|
+          patch = Audio::SoundPatch.from_json(definition["patch"])
+          ports = patch.ports.map { |pin| G::PortSpec.input(pin.name, pin.port_type, label: pin.name) }
+          ports << G::PortSpec.output("out", "signal", label: "Out")
+          registry.register(G::NodeType.new("patch:#{name}", name, ports, category: "Subpatch", width: 200.0))
+        end
+      end
       registry
     end
 
     def graph(tree)
-      G::Graph.parse(registry, tree)
+      G::Graph.parse(registry(tree), tree)
     end
 
     def check(tree)
@@ -50,6 +59,15 @@ module Garnet::Editor
 
     def apply(tree, op)
       case op["op"].as_s
+      when "reset_subpatch_input"
+        node = tree["nodes"][op["node"].as_s]
+        raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
+        node["properties"]?.try(&.as_h.delete(op["name"].as_s))
+      when "set_subpatch"
+        definitions = tree.as_h["subpatches"] ||= JSON.parse("{}")
+        definitions.as_h[op["name"].as_s] = op["value"]
+      when "remove_subpatch"
+        tree["subpatches"].as_h.delete(op["name"].as_s) || raise ArgumentError.new("Unknown subpatch")
       when "set_duration" then tree.as_h["duration"] = op["seconds"]
       when "set_bus"      then tree.as_h["bus"] = op["bus"]
       else
@@ -62,20 +80,23 @@ module Garnet::Editor
     end
 
     def schema
-      types = Audio::PatchOp.values.map(&.to_s.underscore)
-      pins = Audio::PatchOp.values.to_h do |op|
+      ops = Audio::PatchOp.values.reject(&.subpatch?)
+      types = ops.map(&.to_s.underscore)
+      pins = ops.to_h do |op|
         {op.to_s.underscore, op.pins.map { |pin| {name: pin.name, type: pin.port_type, default: pin.trigger ? nil : pin.default, min: pin.min, max: pin.max, connect: pin.connect} }}
       end
-      outputs = Audio::PatchOp.values.reject(&.output?).to_h { |op| {op.to_s.underscore, op.output_type} }
+      outputs = ops.reject(&.output?).to_h { |op| {op.to_s.underscore, op.output_type} }
       JSON.parse({type: "object", required: %w[format version nodes edges], properties: {
         format: {const: Audio::SoundPatch::FORMAT}, version: {const: 1}, duration: {type: "number", minimum: 0, maximum: 600},
-        bus: {type: "string"}, nodes: {type: "object", additionalProperties: {type: "object", required: ["type"], properties: {type: {enum: types}}}},
+        bus: {type: "string"}, nodes: {type: "object", additionalProperties: {type: "object", required: ["type"], properties: {type: {oneOf: [{enum: types}, {pattern: "^patch:[a-zA-Z0-9_:-]{1,96}$"}]}}}},
+        subpatches: {type: "object", description: "patch:NAME instances share a local definition. Active top-level parameter and trigger IDs are input ports. The output is a signal.", additionalProperties: {type: "object", required: ["patch"], properties: {source: {type: "string"}, patch: {type: "object"}}}},
         edges: {type: "array", description: "Each edge links [source, out] to [destination, input] of the same type. Trigger pins accept wires only."},
       }, pins: pins, outputs: outputs}.to_json)
     end
 
     def operations
-      {"add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
+      {"reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
+       "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
        "connect" => %w[from to], "disconnect" => %w[to], "set_property" => %w[node name value],
        "set_title" => %w[node title], "set_duration" => %w[seconds], "set_bus" => %w[bus],
        "group" => %w[id nodes title], "ungroup" => %w[id], "update_group" => %w[id],

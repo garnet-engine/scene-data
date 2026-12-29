@@ -336,6 +336,12 @@ module Garnet::Editor
                 open_asset(id)
               end
             end
+          elsif kind == "soundpatch" && current.try(&.kind) == "soundpatch" && @reference != id
+            gui.row(wrap: true, align: :center, gap: 4, shrink: 0) do
+              button(gui, File.basename(entry.path, ".soundpatch.json"), "asset:#{id}") { open_asset(id) }
+              gui.spacer
+              button(gui, "+ Use", "subpatch:#{id}") { use_subpatch(id) }
+            end
           else
             button(gui, File.basename(entry.path, ".#{kind}.json"), "asset:#{id}", @reference == id) { open_asset(id) }
           end
@@ -576,3 +582,4 @@ require "./sound_strips"
 require "./sound_banks"
 require "./sound_transitions"
 require "./sound_patch"
+require "./sound_subpatches"

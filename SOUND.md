@@ -319,6 +319,37 @@ cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
 for an immediate hit or queue one in advance with `at_frame: 24000_i64`
 for half a second into a 48 kHz voice. Each playing cue has separate state.
 
+### Reuse a sound as a subpatch
+
+Open a patch and choose **+ Use** beside another saved patch in the library.
+Wire the new node's output into the graph. For example, feed two instances
+of a bell into Add and set the second instance's pitch an octave higher.
+The instances have separate envelopes and clip playback positions. Both
+share one embedded definition in the parent document.
+
+- The source's active Parameter and Trigger nodes become input ports by ID.
+  A wire overrides that input. Wire the same trigger to both bells to strike
+  them together. A wire into a parameter uses the left channel and respects
+  the parameter's minimum and maximum.
+- Set an unwired parameter in the instance inspector to override its saved
+  default. **Reset** restores inheritance. **Live audition** changes are
+  temporary. The game uses the same qualified IDs, such as `bell_2.pitch`
+  and `bell_2.strike`.
+- **Open source** takes you to the original document. Save it, return to the
+  parent in the library, select an instance and choose **Refresh all uses**.
+  This updates that definition in this parent only. Undo restores all its
+  instances together. Incompatible wires or overrides block the refresh.
+  Resolve them before retrying. Other parent documents retain their own
+  copies until refreshed.
+- The embedded graph still plays without the source document. Referenced
+  clips remain separate assets and must be available. The editor rewrites
+  their paths relative to the parent. Removing the final instance leaves
+  its definition in **+ Node** for reuse. Remove it under **Unused subpatches**
+  to drop the copy from this document.
+- The outer patch controls duration, bus and random seed. The child Output
+  applies its own gain. Graphs support eight levels of nesting and up to
+  128 nodes after expansion.
+
 ## Files and automation
 
 Creation imports a new file under `audio/` in the asset root. Mixer,
@@ -331,11 +362,17 @@ Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
 `sound.stop`, `sound.loop`, `sound.waveform`, `sound.zoom_region`,
 `sound.show_clip`, `sound.clear_region`,
 `sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`,
-`sound.patch_trigger` (fire the selected Trigger)
+`sound.patch_trigger` (fire the selected Trigger),
+`sound.patch_refresh` (update the selected subpatch from its saved source)
 or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
 link back to the document and selected bus, group, state or node.
-A patch selection includes the node and adjacent wires. A raw clip
+A patch selection includes the node, adjacent wires and any embedded
+definition. For document operations, `set_subpatch` takes a local `name` and
+a `value` containing a complete `patch` plus an optional `source` GUID.
+Add a node of type `patch:NAME` to instantiate it. Use `reset_subpatch_input`
+with a node ID and input name to clear an override. Use `remove_subpatch`
+with a definition name once no instances remain. A raw clip
 attachment provides asset metadata. The mode snapshot exposes audition
 voices, routing, peak and RMS levels. The `audition.wave_job` ID tracks an
 active scan. On success `audition.waveform` gives source rate, channel count,
@@ -367,7 +404,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Custom per-control curves remain open. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
-| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable subgraphs remain open. |
+| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. Next, test larger graphs and live performance diagnostics. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 

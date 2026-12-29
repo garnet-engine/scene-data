@@ -18,7 +18,7 @@
       File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
     end
 
-    def self.project(long_clip = false, &)
+    def self.project(long_clip = false, *, subpatch = false, &)
       dir = File.tempname("sound-project")
       Dir.mkdir_p(File.join(dir, "assets/audio"))
       File.write(File.join(dir, "garnet.project.json"), {
@@ -44,6 +44,12 @@
       music = E::SoundDocumentType.new("music").create_blank(D::Registry.new, {"sound" => JSON::Any.new("tap.wav")})
       asset(dir, "audio/song.music.json", "music", "song", music.to_json)
       asset(dir, "audio/chime.soundpatch.json", "soundpatch", "patch", E::PatchGraph.starter.to_json)
+      if subpatch
+        Dir.mkdir_p(File.join(dir, "assets/audio/library"))
+        child = E::PatchGraph.starter
+        child["nodes"].as_h["sample"] = JSON.parse(%({"type":"clip","position":[0,300],"properties":{"clip":"../tap.wav"}}))
+        asset(dir, "audio/library/bell.soundpatch.json", "soundpatch", "bell", child.to_json)
+      end
       session = E::ProjectSession.new(E::Project.open(dir), ->(_project : E::Project) { D::Registry.new },
         documents: E::PluginSet.discover.document_registry)
       face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
@@ -216,6 +222,138 @@
           mode.open_asset("bank").should be_true
           editor.frame(1040_f32, 740_f32)
           mode.patch_editor.should be_nil
+        end
+      end
+
+      it "uses a source patch twice, keeps overrides across a refresh and undoes it in one step" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1380_f32, 1100_f32)
+          end
+          click.call("subpatch:bell")
+          mode.selected.should eq("bell")
+          click.call("subpatch:bell")
+          mode.selected.should eq("bell_2")
+          tree = file.document.tree
+          tree["subpatches"].as_h.size.should eq(1)
+          tree["subpatches"]["bell"]["patch"]["nodes"]["sample"]["properties"]["clip"].should eq("tap.wav")
+          selection = JSON.parse(mode.attachment_sources.last.capture.text)
+          selection["definition"]["source"].should eq(session.database.entry("bell").guid)
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"add","id":"sum","position":[500,550]},
+             {"op":"connect","from":["bell","out"],"to":["sum","a"]},
+             {"op":"connect","from":["bell_2","out"],"to":["sum","b"]},
+             {"op":"connect","from":["sum","out"],"to":["output","signal"]},
+             {"op":"connect","from":["strike","out"],"to":["bell","strike"]},
+             {"op":"set_property","node":"bell_2","name":"pitch","value":330}]
+            JSON
+          frame = editor.frame(1380_f32, 1100_f32)
+          frame.accessibility.any? { |item| item.test_id == "sound-patch-fire:bell_2.strike" }.should be_true
+          frame.accessibility.any? { |item| item.test_id == "sound-patch-fire:bell.strike" }.should be_false
+          mode.save
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(pcm)
+          pcm.max.should be > 0.01
+          pcm.should eq(game.render(1024))
+          mode.preview_patch_parameter("bell.pitch", 500.0)
+          game.output.patch_parameter(cue, "bell.pitch", 500.0, frames: 240)
+          click.call("patch-fire:bell_2.strike")
+          game.output.patch_trigger(cue, "bell_2.strike")
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          file.dirty?.should be_false
+
+          before = file.document.tree
+          source = session.document("bell")
+          source.document.apply_json([JSON.parse({op: "set_property", node: "pitch", name: "value", value: 550}.to_json)])
+          editor.run_command("sound.patch_refresh")
+          file.document.tree.should eq(before)
+          source.save
+          click.call("patch-refresh")
+          mode.monitor.patch_source.should be_nil
+          program = A::SoundPatch.from_json(file.document.tree).program
+          program.find!(&.id.==("bell.pitch")).values.first.should eq(550)
+          program.find!(&.id.==("bell_2.pitch")).values.first.should eq(330)
+          editor.run_command("workspace.undo")
+          file.document.tree.should eq(before)
+          editor.frame(1380_f32, 1100_f32)
+          click.call("patch-reset:pitch")
+          A::SoundPatch.from_json(file.document.tree).program.find!(&.id.==("bell_2.pitch")).values.first.should eq(440)
+          click.call("patch-open-source")
+          mode.mode_state["document"].should eq("bell")
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "auditions a nested clip relative to the parent and removes an unused definition without deleting its source" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          source = session.document("bell")
+          source.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"connect","from":["sample","out"],"to":["output","signal"]}]
+            JSON
+          source.save
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.use_subpatch("bell")
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"connect","from":["bell","out"],"to":["output","signal"]}]
+            JSON
+          end_frame = editor.frame(1280_f32, 820_f32)
+          end_frame.accessibility.any? { |item| item.test_id == "sound-patch-forget:bell" }.should be_false
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(128)
+          mode.monitor.mixer.render(pcm)
+          pcm.first.should be_close(0.008, 0.0001)
+          file.document.apply_json([JSON.parse({op: "remove_node", id: "bell"}.to_json)])
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-forget:bell")).entity).should be_true
+          editor.frame(1280_f32, 820_f32)
+          file.document.tree["subpatches"].as_h.should be_empty
+          File.exists?(source.path).should be_true
+          editor.run_command("workspace.undo")
+          file.document.tree["subpatches"].as_h.has_key?("bell").should be_true
+        end
+      end
+
+      it "protects connected instances from incompatible refresh, removal and circular source links" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.use_subpatch("bell")
+          editor.frame(1280_f32, 820_f32)
+          file = session.document("patch")
+          file.document.apply_json([JSON.parse({op: "connect", from: ["strike", "out"], to: ["bell", "strike"]}.to_json)])
+          editor.frame(1280_f32, 820_f32)
+          mode.save
+          source = session.document("bell")
+          source.document.apply_json([JSON.parse({op: "remove_node", id: "strike"}.to_json)])
+          source.save
+          before = file.document.tree
+          editor.run_command("sound.patch_refresh")
+          file.document.tree.should eq(before)
+          expect_raises(D::Error) { file.document.apply_json([JSON.parse({op: "remove_subpatch", name: "bell"}.to_json)]) }
+          file.document.tree.should eq(before)
+          mode.open_asset("bell").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.use_subpatch("patch")
+          source.document.tree["subpatches"]?.should be_nil
         end
       end
 
