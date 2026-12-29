@@ -45,7 +45,7 @@ module Garnet::Editor
     def document_schema(registry : SceneData::Registry, subschema : String? = nil) : JSON::Any
       case kind
       when "mixer"
-        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}}}.to_json)
+        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}}}.to_json)
       when "sfxbank"
         JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object"}}}.to_json)
       else
@@ -56,7 +56,8 @@ module Garnet::Editor
     def operations_schema(registry : SceneData::Registry) : JSON::Any
       ops = case kind
             when "mixer"
-              {"add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
+              {"set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
+               "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
                "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
                "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
                "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
@@ -238,8 +239,29 @@ module Garnet::Editor
       when "add_bus"
         parent = op["parent"]?.try(&.as_s) || "master"
         list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
+      when "set_parameter", "remove_parameter"                      then parameter(draft, op)
+      when "set_duck", "remove_duck"                                then duck(draft, op)
       when "capture_snapshot", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
       else                                                               edit_strip(draft, op, op["bus"].as_s)
+      end
+    end
+
+    private def parameter(draft, op)
+      parameters = (draft.as_h["parameters"] ||= JSON.parse("{}")).as_h
+      key = name(op)
+      if op["op"].as_s == "set_parameter"
+        parameters[key] = Audio::MixParameter.from_json_any(op).to_json_any
+      else
+        parameters.delete(key) || raise ArgumentError.new("Unknown parameter #{key}")
+      end
+    end
+
+    private def duck(draft, op)
+      target = bus(draft, op["bus"].as_s).as_h
+      if op["op"].as_s == "set_duck"
+        target["duck"] = Audio::DuckConfig.from_json_any(op).to_json_any
+      else
+        target.delete("duck")
       end
     end
 

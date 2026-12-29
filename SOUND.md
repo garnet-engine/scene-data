@@ -43,6 +43,45 @@ or move an insert up in the chain. HRTF angles use radians. A routing
 or effect change rebuilds the graph and stops playback. Press **Play**
 again to hear it. Gain and snapshot changes work during playback.
 
+### Hear and trace a sidechain
+
+Select the bus to turn down, such as music. In **Duck when active**,
+pick the bus to listen for, such as dialogue. Set the threshold and
+reduction in dB, then the attack and release in milliseconds. Pick **Off**
+to remove the detector. A sidechain controls the target without sending
+the source audio into it. Muting the source also silences its detector.
+
+For an A/B check, loop a music clip on the music bus, pin a dialogue clip,
+select the dialogue bus, and press **+ Layer**. That adds one voice without
+stopping the loop. **Routing** shows each output, pre/post send, sidechain,
+stereo level and active gain reduction. Click either endpoint to inspect
+it. The processing order accounts for both signal routes and detectors.
+
+### Automate a mix
+
+Capture two different mixes in **Channels**, then open **Automation**.
+Give the parameter a name, choose the snapshots for zero and one, set
+a transition duration and add it. Move **Preview** while playing or click
+either endpoint to hear the ramp. To interpolate more than two snapshots,
+move their relative weight sliders. Missing levels use the authored
+bus gain. **Reset audition** clears preview gains. These previews leave
+the saved faders unchanged. Changing the mixer document also ends a preview.
+
+Give the game the saved asset via
+`Garnet::Audio::Plugin.new(mixer_config: config)`. When your game state
+changes, call `output.mix_parameter("danger", 0.75)` with the authored
+name and a value from 0 to 1. Use `output.blend_snapshots` to drive
+several weights. The game maps its effects channel to `effects` or `sfx`
+and applies the same post-fader sidechains as the editor.
+
+The palette and MCP support `sound.layer` and `sound.reset_mix`.
+The mode snapshot exposes audition parameters, gain and the current
+linear ducking multiplier. Document operations include `set_parameter`
+(name, from, to and optional transition_ms), `remove_parameter`,
+`set_duck` (bus, source and optional threshold_db, depth_db, attack_ms,
+release_ms), and `remove_duck`. Removing a snapshot used by a parameter
+requires removing or retargeting that parameter in the same transaction.
+
 ## Vary repeated sounds
 
 Create a **Variation bank**, select a clip and give a group a name.
@@ -126,7 +165,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 | Workflow | Reference and next acceptance test |
 | --- | --- |
-| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Drive a blend of mix states from gameplay and trace sidechain ducking through a visible routing graph. |
+| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Timed and consecutive auditions, randomized timing and history are available. Persist automatic playback policies in reusable game assets and check editor and game timing against the same trace. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Author per-transition rules, pickup clips, arbitrary beat subdivisions and sync changes across different-length clips. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). Patch reusable source, control and DSP nodes, then bind parameters to the game and audition them while playing. |
