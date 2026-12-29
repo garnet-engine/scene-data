@@ -2589,7 +2589,8 @@ and optional zero-based index after removal. Updates and styles take a
 
 Require `garnet-audio` before `garnet-scene-data/editor/host` in a project's
 editor entry point to enable **Sound**. The audio runtime is optional for
-projects using the other tabs. See the [Sound guide](SOUND.md) for audition,
+projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
+clip auditions, waveform analysis, region looping,
 mixing, variation banks with live gameplay intensity, adaptive music,
 procedural patches, automation and current limits.
 
