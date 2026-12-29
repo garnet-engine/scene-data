@@ -36,7 +36,19 @@ module Garnet::Editor
     @loaded = {} of String => Audio::Sound
     private PANELS = [:library, :studio, :inspector]
     @library = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 5_f32, padding: 9_f32))
-    @studio = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 8_f32, padding: 12_f32))
+    @studio = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32)))
+    @studio_scroll : Entity?
+
+    private def studio_scroll
+      @studio_scroll ||= begin
+        @studio.children.to_a.each(&.kill!)
+        @patch_editor = nil
+        panel = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 8_f32, padding: 12_f32))
+        @studio << panel
+        panel
+      end
+    end
+
     @inspector = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 7_f32, padding: 10_f32))
     @transport = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 8_f32, gap: 4_f32, shrink: 0_f32)))
     @docks : U::DockLayout?
@@ -55,6 +67,8 @@ module Garnet::Editor
         end
       end
       commands = context.commands
+      commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
+      commands.register("sound.patch_fit", "Frame sound patch", category: "Sound", mode: "sound") { @patch_editor.try(&.frame_all) }
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }
@@ -67,7 +81,7 @@ module Garnet::Editor
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
-      commands.register("sound.next", "Select next bus, group or state", category: "Sound", mode: "sound") { select_next }
+      commands.register("sound.next", "Select next bus, group, state or node", category: "Sound", mode: "sound") { select_next }
       commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
       commands.register("sound.solo", "Solo audition bus", category: "Sound", mode: "sound") { solo(@route) }
       SoundDocuments::KINDS.each do |kind|
@@ -143,10 +157,11 @@ module Garnet::Editor
 
     private def title(kind)
       case kind
-      when "mixer"   then "Mixer"
-      when "music"   then "Adaptive music"
-      when "sfxbank" then "Variation bank"
-      else                "Clips"
+      when "soundpatch" then "Sound patch"
+      when "mixer"      then "Mixer"
+      when "music"      then "Adaptive music"
+      when "sfxbank"    then "Variation bank"
+      else                   "Clips"
       end
     end
 
@@ -161,6 +176,7 @@ module Garnet::Editor
       reset_mix
       @wave = nil
       @selected = nil
+      @patch_values.clear
       @switch = ""
       @mix_page = :channels
       @transition_source = "*"
@@ -181,9 +197,10 @@ module Garnet::Editor
       return [] of String unless file
       data = file.document.tree
       case file.kind
-      when "mixer" then ["master"] + Audio::MixerConfig.from_json(data).buses.map(&.name)
-      when "music" then data["states"].as_h.keys
-      else              data["groups"]?.try(&.as_h.keys) || [] of String
+      when "mixer"      then ["master"] + Audio::MixerConfig.from_json(data).buses.map(&.name)
+      when "soundpatch" then data["nodes"].as_h.keys
+      when "music"      then data["states"].as_h.keys
+      else                   data["groups"]?.try(&.as_h.keys) || [] of String
       end
     end
 
@@ -196,6 +213,7 @@ module Garnet::Editor
     def choose_item(id : String)
       @monitor.stop if @monitor.repeating?
       @selected = id
+      @patch_editor.try(&.select_items([id])) if current.try(&.kind) == "soundpatch"
       sync_pattern(current)
       @route = id if current.try(&.kind) == "mixer"
       @switch = ""
@@ -218,7 +236,7 @@ module Garnet::Editor
       choose_mix(session)
       return if @reference.try { |id| session.database.entry?(id) }
       @reference = nil
-      first = %w[mixer sfxbank music sound].each.compact_map { |kind| entries(kind).first? }.first?
+      first = %w[mixer sfxbank music soundpatch sound].each.compact_map { |kind| entries(kind).first? }.first?
       open_asset(first.reference) if first
     end
 
@@ -244,19 +262,16 @@ module Garnet::Editor
         sync_mix(config)
         @mix_stamp = stamp
       end
-      revision = {@reference, file.try(&.document.revision), context.assets.try(&.revision)}.hash
+      revision = {@reference, file.try(&.document.object_id), file.try(&.document.revision), context.assets.try(&.revision)}.hash
       if @document_stamp != revision
-        unless file.try(&.kind) == "mixer"
-          @monitor.stop
-          @monitor.clear_history
-          @loaded.clear
-        end
+        reset_audition(file)
         ids = choices(file)
         @selected = ids.first? unless ids.includes?(@selected)
         @route = @selected || "master" if file.try(&.kind) == "mixer"
         sync_pattern(file)
         @document_stamp = revision
       end
+      sync_patch_selection if file.try(&.kind) == "soundpatch"
       key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route}.hash
       return if @seen == key
       @seen = key
@@ -362,7 +377,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {patch_parameters: @patch_values, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
     end
 
@@ -379,9 +394,12 @@ module Garnet::Editor
       parts = [file.reference]
       data = file.document.tree
       if selection
-        id = @selected || raise ArgumentError.new("Select a bus, group or music state")
+        id = @selected || raise ArgumentError.new("Select a bus, group, music state or patch node")
         parts << id
         data = case file.kind
+               when "soundpatch"
+                 edges = data["edges"].as_a.select { |edge| edge["from"][0].as_s == id || edge["to"][0].as_s == id }
+                 JSON.parse({node: data["nodes"][id], edges: edges}.to_json)
                when "music"
                  selected = data["states"][id].clone
                  selected.as_h["transitions"] = JSON::Any.new((data["transitions"]?.try(&.as_a) || [] of JSON::Any).select do |rule|

@@ -1,10 +1,11 @@
 require "../animation_assets"
 require "./modes"
+require "./sound_patch_document"
 
 module Garnet::Editor
   @[Plugin(id: "sound.documents")]
   class SoundDocuments < DocumentPlugin
-    KINDS = %w[mixer sfxbank music]
+    KINDS = %w[mixer sfxbank music soundpatch]
 
     def register(documents : SceneData::DocumentRegistry) : Nil
       KINDS.each { |kind| documents.register(SoundDocumentType.new(kind)) }
@@ -29,6 +30,7 @@ module Garnet::Editor
 
     def create_blank(registry : SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : SceneData::AssetDocument
       case kind
+      when "soundpatch" then open(registry, PatchGraph.starter)
       when "mixer"
         buses = %w[music sfx ambience dialogue].map { |name| Audio::BusConfig.new(name) }
         open(registry, Audio::MixerConfig.new(buses: buses).to_json_any)
@@ -44,6 +46,7 @@ module Garnet::Editor
 
     def document_schema(registry : SceneData::Registry, subschema : String? = nil) : JSON::Any
       case kind
+      when "soundpatch" then PatchGraph.schema
       when "mixer"
         JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}}}.to_json)
       when "sfxbank"
@@ -73,6 +76,7 @@ module Garnet::Editor
 
     def operations_schema(registry : SceneData::Registry) : JSON::Any
       ops = case kind
+            when "soundpatch" then PatchGraph.operations
             when "mixer"
               {"set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
                "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
@@ -124,10 +128,11 @@ module Garnet::Editor
 
     private def check(draft)
       case kind
-      when "mixer"   then check_mixer(Audio::MixerConfig.from_json(draft))
-      when "sfxbank" then check_bank(draft)
-      when "music"   then Audio::AdaptiveMusic.from_json(draft)
-      else                raise ArgumentError.new("Unknown sound document #{kind}")
+      when "soundpatch" then PatchGraph.check(draft)
+      when "mixer"      then check_mixer(Audio::MixerConfig.from_json(draft))
+      when "sfxbank"    then check_bank(draft)
+      when "music"      then Audio::AdaptiveMusic.from_json(draft)
+      else                   raise ArgumentError.new("Unknown sound document #{kind}")
       end
     rescue ex : ArgumentError | Audio::Error | KeyError | TypeCastError | OverflowError
       raise SceneData::Error.new(ex.message || "Invalid #{kind}", code: "invalid_value")
@@ -191,9 +196,10 @@ module Garnet::Editor
 
     private def edit(draft, op)
       case kind
-      when "mixer"   then edit_mixer(draft, op)
-      when "sfxbank" then edit_bank(draft, op)
-      when "music"   then edit_music(draft, op)
+      when "soundpatch" then PatchGraph.apply(draft, op)
+      when "mixer"      then edit_mixer(draft, op)
+      when "sfxbank"    then edit_bank(draft, op)
+      when "music"      then edit_music(draft, op)
       end
     end
 

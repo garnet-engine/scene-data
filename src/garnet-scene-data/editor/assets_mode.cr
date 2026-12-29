@@ -1882,9 +1882,10 @@ module Garnet::Editor
 
     private def kind_label(kind : String) : String
       case kind
-      when "sfxbank" then "SFX Bank"
-      when "voice"   then "Dialogue"
-      else                kind.capitalize
+      when "soundpatch" then "Sound patch"
+      when "sfxbank"    then "SFX Bank"
+      when "voice"      then "Dialogue"
+      else                   kind.capitalize
       end
     end
 
