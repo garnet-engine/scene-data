@@ -1,25 +1,6 @@
 module Garnet::Editor
   class SoundMode
-    # Each control carries the runtime default and the useful editing range.
-    private INSERTS = {
-      "reverb" => [{"mix", 0.25, 0.0, 1.0}, {"room_size", 0.6, 0.0, 1.0}, {"damping", 0.4, 0.0, 1.0}],
-      "delay"  => [{"mix", 0.3, 0.0, 1.0}, {"delay_seconds", 0.25, 0.01, 5.0}, {"feedback", 0.35, 0.0, 0.99}, {"damping", 0.2, 0.0, 1.0}],
-      "eq"     => [{"low_gain_db", 0.0, -18.0, 18.0}, {"mid_gain_db", 0.0, -18.0, 18.0}, {"high_gain_db", 0.0, -18.0, 18.0},
-               {"low_freq_hz", 120.0, 30.0, 500.0}, {"mid_freq_hz", 1000.0, 120.0, 8000.0}, {"high_freq_hz", 6000.0, 1000.0, 20000.0},
-               {"low_q", 0.707, 0.1, 10.0}, {"mid_q", 1.0, 0.1, 10.0}, {"high_q", 0.707, 0.1, 10.0}],
-      "biquad"               => [{"cutoff_hz", 1000.0, 30.0, 20000.0}, {"q", 0.7071, 0.1, 12.0}, {"gain_db", 0.0, -24.0, 24.0}],
-      "compressor"           => [{"threshold_db", -12.0, -60.0, 0.0}, {"ratio", 4.0, 1.0, 20.0}, {"attack_ms", 5.0, 0.1, 100.0}, {"release_ms", 80.0, 1.0, 1000.0}, {"makeup_db", 0.0, -12.0, 24.0}],
-      "limiter"              => [{"ceiling_db", -1.0, -24.0, 0.0}, {"release_ms", 40.0, 1.0, 500.0}],
-      "distortion"           => [{"drive", 2.0, 1.0, 12.0}, {"mix", 1.0, 0.0, 1.0}, {"bit_depth", 8.0, 1.0, 24.0}],
-      "panning"              => [{"pan", 0.0, -1.0, 1.0}, {"smoothing_seconds", 0.005, 0.0, 1.0}],
-      "volume"               => [{"gain", 1.0, 0.0, 1.0}, {"smoothing_seconds", 0.005, 0.0, 1.0}],
-      "waveshaper"           => [{"mix", 1.0, 0.0, 1.0}, {"drive", 4.0, 1.0, 16.0}],
-      "lookahead_compressor" => [{"threshold_db", -12.0, -60.0, 0.0}, {"ratio", 4.0, 1.0, 20.0}, {"attack_ms", 3.0, 0.1, 100.0},
-                                 {"release_ms", 80.0, 1.0, 1000.0}, {"knee_db", 6.0, 0.0, 24.0}, {"lookahead_ms", 6.0, 0.0, 20.0}, {"makeup_db", 0.0, -12.0, 24.0}],
-      "lookahead_limiter"  => [{"ceiling_db", -1.0, -24.0, 0.0}, {"knee_db", 0.0, 0.0, 24.0}, {"release_ms", 40.0, 1.0, 500.0}, {"lookahead_ms", 6.0, 0.0, 20.0}],
-      "convolution_reverb" => [{"mix", 0.35, 0.0, 1.0}, {"duration_seconds", 0.6, 0.05, 3.0}, {"decay", 3.5, 0.1, 12.0}],
-      "hrtf_panner"        => [{"azimuth", 0.0, -::Math::PI, ::Math::PI}, {"elevation", 0.0, -::Math::PI / 2, ::Math::PI / 2}, {"distance_gain", 1.0, 0.0, 1.0}],
-    }
+    private INSERTS = Audio::EffectConfig::CONTROLS
     private OPTIONS = {
       "biquad"     => {"mode", %w[low_pass high_pass band_pass notch peaking low_shelf high_shelf]},
       "distortion" => {"kind", %w[soft_clip hard_clip foldback bit_crush]},
@@ -49,10 +30,13 @@ module Garnet::Editor
 
     private def snapshot_panel(gui, config)
       section(gui, "Mix snapshots")
-      config.snapshots.each_key do |name|
+      config.snapshots.each do |name, snapshot|
         gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
           gui.label(name)
+          scope = snapshot.bus_gains.size == 1 ? snapshot.bus_gains.keys.first : "#{snapshot.bus_gains.size} gains"
+          gui.label("#{scope} · #{snapshot.sends.size} sends · #{snapshot.inserts.size} controls", size: 11, color: MUTED)
           gui.spacer
+          button(gui, "Preview", "listen:#{name}") { @monitor.preview_mix(snapshot) }
           button(gui, "Recall", "recall:#{name}") { edit({op: "recall_snapshot", name: name}) }
           button(gui, "Update", "update:#{name}") { edit({op: "capture_snapshot", name: name}) }
           button(gui, "Remove", "delete-snapshot:#{name}") { edit({op: "remove_snapshot", name: name}) }
@@ -65,6 +49,11 @@ module Garnet::Editor
           name = field.buffer.text.strip
           raise ArgumentError.new("Use Update to overwrite this snapshot") if config.snapshots.has_key?(name)
           edit({op: "capture_snapshot", name: name})
+        end
+        button(gui, "Capture #{@route}", "capture-strip") do
+          name = field.buffer.text.strip
+          raise ArgumentError.new("Use Update to overwrite this snapshot") if config.snapshots.has_key?(name)
+          edit({op: "capture_snapshot", name: name, scope: @route})
         end
       end
     end
@@ -82,7 +71,7 @@ module Garnet::Editor
         end
         meter(gui, name)
         if editable
-          slider(gui, "Gain", "gain:#{name}", level, fader: name) { |value| edit({op: "set_gain", bus: name, gain: value}) }
+          slider(gui, "Gain", "gain:#{name}", level, control: name) { |value| edit({op: "set_gain", bus: name, gain: value}) }
         end
         unless effects.empty?
           gui.label(effects.join("  →  ") { |effect| effect.bypassed ? "(#{effect.type})" : effect.type }, color: MUTED, size: 11)
@@ -129,7 +118,7 @@ module Garnet::Editor
           end
           button(gui, "Remove", "remove-send:#{target}") { edit({op: "remove_send", bus: strip.name, target: target}) }
         end
-        slider(gui, "Level", "send:#{target}", route.gain) do |v|
+        slider(gui, "Level", "send:#{target}", route.gain, control: Audio::SendTarget.new(strip.name, target)) do |v|
           edit({op: "set_send", bus: strip.name, target: target, gain: v, pre_fader: route.pre_fader})
         end
       end
@@ -158,7 +147,9 @@ module Garnet::Editor
           raw = effect.params[name]?
           value = raw.try(&.as_f?) || raw.try(&.as_i64?.try(&.to_f64)) || default
           step = name == "bit_depth" || name.ends_with?("_hz") ? 1.0 : 0.01
-          slider(gui, name.tr("_", " ").capitalize, "effect:#{index}:#{name}", value, low, high, step) do |v|
+          live = Audio::EffectConfig.live_control?(effect.type, name)
+          target = live ? Audio::InsertTarget.new(key, index, effect.type, name) : nil
+          slider(gui, name.tr("_", " ").capitalize, "effect:#{index}:#{name}", value, low, high, step, control: target) do |v|
             set_param(key, effect, index, name, JSON::Any.new(v.to_f64))
           end
         end
@@ -178,7 +169,7 @@ module Garnet::Editor
     end
 
     private def set_param(key, effect, index, name, value)
-      item = effect.to_json_any
+      item = effect.to_json_any.clone
       item["params"].as_h[name] = value
       edit({op: "set_effect", bus: key, index: index, effect: item})
     end

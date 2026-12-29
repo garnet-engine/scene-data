@@ -301,11 +301,28 @@ module Garnet::Editor
       problem(ex)
     end
 
+    # The comparison excludes only controls the live mixer can update in place.
+    private def rack_shape(rack)
+      rack.map do |effect|
+        params = effect.params.dup
+        effect.each_control { |name, _, _, _| params.delete(name) }
+        effect.copy_with(params: params)
+      end
+    end
+
+    private def mix_shape(config)
+      buses = config.buses.map do |bus|
+        routes = bus.sends.map(&.copy_with(gain: 0_f32))
+        bus.copy_with(gain: 0_f32, sends: routes, effects: rack_shape(bus.effects))
+      end
+      {rack_shape(config.master_effects), buses}
+    end
+
     private def sync_mix(config)
       @weights.clear
       previous = @monitor.config
       # A fader or snapshot is live. Structural edits rebuild the DSP graph.
-      if previous.master_effects == config.master_effects && previous.buses.map(&.copy_with(gain: 0_f32)) == config.buses.map(&.copy_with(gain: 0_f32))
+      if mix_shape(previous) == mix_shape(config)
         @monitor.balance(config)
       else
         fresh = SoundMonitor.new(config)
@@ -383,6 +400,22 @@ module Garnet::Editor
       true
     end
 
+    private def live_controls
+      state = @monitor.config.capture_snapshot("Audition")
+      state.inserts.each_key do |key|
+        insert = @monitor.mixer.effects(@monitor.buses[key.bus])[key.index]
+        state.inserts[key] = insert.control_value(key.param)
+      end
+      @monitor.buses.each do |name, bus|
+        state.bus_gains[name] = @monitor.mixer.gain(bus)
+        @monitor.mixer.sends(bus).each do |route|
+          target = @monitor.buses.key_for(route.to_bus)
+          state.sends[Audio::SendTarget.new(name, target)] = route.gain
+        end
+      end
+      state.to_json_any
+    end
+
     def mode_state : JSON::Any
       file = current
       levels = @monitor.buses.keys.to_h do |name|
@@ -403,7 +436,7 @@ module Garnet::Editor
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
                   ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_parameters: @patch_values, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
-                                                                                 voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
+                                                                                 voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
     def attachment_sources : Array(AttachmentSource)
