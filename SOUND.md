@@ -15,9 +15,22 @@ not measure a running game.
 - Selecting a clip pins it while you edit a document. **Play** routes the
   clip through the highlighted strip. **Loop** repeats it. With a bank, song
   or patch open, **Listen to clip** previews the pinned clip directly.
-- **Waveform** decodes the pinned clip. Click a point on the waveform to
-  listen from there. The waveform is normalized for browsing. Use the
-  meters for actual channel peaks. Red marks a peak at or above full scale.
+- **Waveform** analyzes the pinned clip in the background. Playing or
+  layering a clip also starts the scan. **Cancel scan** leaves playback
+  running. The bars are normalized for browsing. Peak and RMS in dBFS
+  describe the decoded stereo signal before mixing. Use the meters to
+  check actual channel output. Red marks a peak at or above full scale.
+- Click the waveform to listen from that point. Drag in either direction
+  to highlight a passage, then use **Play region**. With **Loop** enabled
+  the passage repeats. **+ Layer** adds one pass on the selected bus.
+  Click outside the selection to start there or choose **Clear** to use
+  the whole clip for the next audition. Regions are temporary and never
+  trim the asset or change a bank, patch or song.
+- Choose **Zoom to region** to see a fresh waveform and peak and RMS
+  readings for just that passage. Drag again to refine the selection.
+  Positions stay relative to the original recording. For spans under
+  10 ms the labels use mixer frames. **Full clip** restores the overview
+  and keeps the refined selection. **Clear** also removes the selection.
 - Drag the source around the listener to compare stereo placement and
   distance falloff. Try changing the audible range and occlusion. These
   audition controls do not edit scene emitters. **Center source** resets
@@ -266,14 +279,21 @@ document. Use Workshop undo, redo and save. Saving an asset does not
 automatically wire it to a game's playback code.
 
 Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
-`sound.stop`, `sound.loop`,
+`sound.stop`, `sound.loop`, `sound.waveform`, `sound.zoom_region`,
+`sound.show_clip`, `sound.clear_region`,
 `sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`
 or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
 link back to the document and selected bus, group, state or node.
 A patch selection includes the node and adjacent wires. A raw clip
 attachment provides asset metadata. The mode snapshot exposes audition
-voices, routing, peak and RMS levels. Its `audition.pattern` field includes
+voices, routing, peak and RMS levels. The `audition.wave_job` ID tracks an
+active scan. On success `audition.waveform` gives source rate, channel count,
+linear peak and RMS, mixer rate, total frames and playback position.
+`audition.waveform.view` gives the visible frame range and its peak and RMS.
+Both the view and `audition.region` use mixer frames from `first` inclusive
+to `limit` exclusive.
+The `audition.pattern` field includes
 the settings, counters, sample rate, start frame and latest 32 trigger
 results in chronological order. Patch playback exposes `audition.patch_frame`
 and `audition.patch_parameters`. Document kinds are `mixer`, `sfxbank`,
@@ -300,10 +320,12 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 
-Clip audition currently decodes into memory on demand with the runtime's
-2,880,000-frame limit per clip (60 seconds at 48 kHz). Long-form streaming,
-background waveform generation and testing device-specific output remain
-separate work.
+Standalone clip previews and mixer layers stream from disk. The waveform
+worker reduces blocks to 192 bars without retaining the whole PCM recording.
+Codec buffering and seek cost vary by format. Bank triggers, adaptive music
+and patch sample nodes still preload their sounds with the runtime's
+2,880,000-frame limit per clip (60 seconds at 48 kHz). Long-form music stems
+and device-specific output checks remain open.
 
 Run the audio-enabled integration suite with
 `CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context -Dsound_editor spec/sound_mode_spec.cr`.

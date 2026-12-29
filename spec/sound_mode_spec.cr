@@ -18,7 +18,7 @@
       File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
     end
 
-    def self.project(&)
+    def self.project(long_clip = false, &)
       dir = File.tempname("sound-project")
       Dir.mkdir_p(File.join(dir, "assets/audio"))
       File.write(File.join(dir, "garnet.project.json"), {
@@ -32,6 +32,13 @@
       wav.append(Slice(Float32).new(4096, 0.2_f32))
       wav.write_wav(File.join(dir, "assets/audio/tap.wav"))
       asset(dir, "audio/tap.wav", "sound", "tap", nil)
+      if long_clip
+        long = A::Recording.new(24_000, 1)
+        long.append(Slice(Float32).new(61 * 24_000, 0.25_f32))
+        long.append(Slice[0.75_f32])
+        long.write_wav(File.join(dir, "assets/audio/long.wav"))
+        asset(dir, "audio/long.wav", "sound", "long", nil)
+      end
       bank = A::SfxBank.new({"step" => A::SfxGroup.new("step", [A::VariationEntry.new("tap.wav")], max_voices: 1)})
       asset(dir, "audio/world.sfxbank.json", "sfxbank", "bank", bank.to_json)
       music = E::SoundDocumentType.new("music").create_blank(D::Registry.new, {"sound" => JSON::Any.new("tap.wav")})
@@ -51,7 +58,128 @@
       FileUtils.rm_rf(dir) if dir
     end
 
+    def self.await_wave(editor, mode)
+      deadline = Time.instant + 10.seconds
+      while mode.mode_state["audition"]["wave_job"].as_i64?
+        fail "Waveform job timed out" if Time.instant > deadline
+        editor.frame(1280_f32, 820_f32)
+        sleep 5.milliseconds
+      end
+      editor.frame(1280_f32, 820_f32).accessibility.any? { |entry| entry.test_id == "sound-waveform" }.should be_true
+      mode.mode_state["audition"]["waveform"]
+    end
+
     describe E::SoundMode do
+      it "zooms into a selection, keeps absolute frame positions and discards superseded scans" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("tap")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(1024, 1536)
+          editor.run_command("sound.zoom_region")
+          view = SoundSpec.await_wave(editor, mode)["view"]
+          view["first"].as_i.should eq(1024)
+          view["limit"].as_i.should eq(1536)
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-waveform")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.25_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.75_f32, y)
+          router.up
+          editor.frame(1280_f32, 820_f32)
+          selection = mode.mode_state["audition"]["region"]
+          selection["first"].as_i.should be_close(1152, 1)
+          selection["limit"].as_i.should be_close(1409, 1)
+          editor.run_command("sound.zoom_region")
+          editor.run_command("sound.show_clip")
+          restored = SoundSpec.await_wave(editor, mode)["view"]
+          restored["first"].as_i.should eq(0)
+          restored["limit"].as_i.should eq(2048)
+          mode.mode_state["audition"]["region"].should eq(selection)
+        end
+      end
+
+      it "measures the selected frames without including adjacent peaks" do
+        wav = A::Recording.new(48_000, 1)
+        wav.append(Slice[0.9_f32, 0.2_f32, -0.3_f32, 0.8_f32])
+        file = IO::Memory.new
+        wav.write_wav(file)
+        source = Garnet::Content::MemorySource.new(file.to_slice)
+        wave = E::SoundWave.scan(source, "test", region: A::StreamRegion.new(1, 3))
+        wave.frames.should eq(2)
+        wave.peak.should be_close(0.3, 0.001)
+        wave.rms.should be_close(0.25495, 0.001)
+        wave.peaks.first.should be_close(2 / 3, 0.001)
+        wave.peaks.last.should eq(1)
+        expect_raises(ArgumentError, "Selection past end of clip") do
+          E::SoundWave.scan(source, "test", region: A::StreamRegion.new(2, 5))
+        end
+      end
+
+      it "streams beyond the decoded limit, analyzes off-thread and loops a non-destructive region" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          mode.open_asset("long").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.audition(output: false)
+          mode.monitor.tracks.first.name.should eq("long.wav")
+          wave = SoundSpec.await_wave(editor, mode)
+          wave["frames"].as_i64.should eq(2 * (61 * 24_000 + 1))
+          path = File.join(session.database.root, "audio/long.wav")
+          source = Garnet::Content::FileSource.new(path)
+          importer = Garnet::Content::Importer.default?("sound") || fail "Missing sound importer"
+          importer.thumbnail(source, importer.default_settings).should_not be_nil
+          wave["source_rate"].as_i.should eq(24_000)
+          wave["channels"].as_i.should eq(1)
+          wave["peak"].as_f.should be_close(0.75, 0.001)
+          wave["rms"].as_f.should be_close(0.25, 0.001)
+          expect_raises(ArgumentError) { mode.select_region(0, wave["frames"].as_i64 + 1) }
+          mode.select_region(2_880_000, 2_880_016)
+          mode.audition(output: false)
+          buffer = Slice(Float32).new(64, 0_f32)
+          mode.monitor.mixer.render(buffer)
+          buffer[0].should be > 0
+          buffer[32].should eq(0)
+          mode.mode_state["audition"]["waveform"]["position"].as_i64.should eq(2_880_016)
+          editor.run_command("sound.loop")
+          mode.audition(output: false)
+          mode.monitor.mixer.render(buffer)
+          buffer[32].should be > 0
+          mode.mode_state["audition"]["waveform"]["position"].as_i64.should eq(2_880_000)
+          editor.run_command("sound.clear_region")
+          mode.mode_state["audition"]["region"].raw.should be_nil
+          session.document("mix").dirty?.should be_false
+
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-waveform")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.75_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.25_f32, y)
+          router.up
+          editor.frame(1280_f32, 820_f32).accessibility.any? { |entry| entry.test_id == "sound-play-region" }.should be_true
+          selection = mode.mode_state["audition"]["region"]
+          selection["first"].as_i64.should be_close(wave["frames"].as_i64 * 0.25, 5000)
+          selection["limit"].as_i64.should be_close(wave["frames"].as_i64 * 0.75, 5000)
+        end
+      end
+
+      it "drops a cancelled analysis when the pinned clip changes" do
+        SoundSpec.project(long_clip: true) do |editor, _, mode|
+          mode.open_asset("long")
+          editor.run_command("sound.waveform")
+          mode.mode_state["audition"]["wave_job"].raw.should_not be_nil
+          mode.open_asset("tap")
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)["frames"].as_i.should eq(2048)
+        end
+      end
+
       it "edits the playable graph through its canvas, preserves layout and rejects feedback atomically" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch pitch]).should be_true
@@ -391,7 +519,7 @@
           A::MixerConfig.from_json(File.read(file.path)).buses[1].effects.first.type.should eq("reverb")
           mode.audition(output: false)
           mode.monitor.tracks.first.bus.should eq("sfx")
-          editor.frame(1280_f32, 820_f32).accessibility.any? { |entry| entry.test_id == "sound-waveform" }.should be_true
+          SoundSpec.await_wave(editor, mode)
           click.call("insert:biquad")
           click.call("option:1:high_pass")
           file.document.tree["buses"][1]["effects"][1]["params"]["mode"].as_s.should eq("high_pass")

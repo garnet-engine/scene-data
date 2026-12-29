@@ -293,8 +293,8 @@ module Garnet::Editor
       # Generates a waveform thumbnail for an individual audio clip.
       def self.thumbnail_for_sound(source : Content::Source, settings : JSON::Any) : Bytes?
         path = source.as?(Content::FileSource).try(&.path) || ""
-        sound = Garnet::Audio::Sound.load(source)
-        render_peaks(peaks_for_sound(sound), category("sound", path, settings))
+        wave = SoundWave.scan(source, path, bins: BINS)
+        render_peaks(wave.peaks, category("sound", path, settings))
       rescue
         nil
       end
@@ -438,15 +438,14 @@ module Garnet::Editor
 end
 
 {% if Garnet.has_constant?(:Audio) %}
+  require "./sound_wave"
   Garnet::Content::Importer.register(
-    Garnet::Content::LoaderImporter(Garnet::Audio::Sound).new(
-      "sound",
-      [".wav", ".aiff", ".aif", ".caf", ".flac", ".mp3", ".ogg", ".opus", ".aac", ".m4a"],
-      version: 2,
+    Garnet::Audio::SoundImporter.new(
+      version: 3,
       thumbnail: ->(source : Garnet::Content::Source, settings : JSON::Any) {
         Garnet::Editor::AudioThumbnail.thumbnail_for_sound(source, settings)
       },
-    ) { |source, _settings| Garnet::Audio::Sound.load(source) }
+    )
   )
 
   Garnet::Content::Importer.register(

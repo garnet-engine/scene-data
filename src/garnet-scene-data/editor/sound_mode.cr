@@ -1,4 +1,5 @@
 require "./sound_monitor"
+require "./sound_wave"
 
 module Garnet::Editor
   @[Mode(id: "sound", title: "Sound", order: 21)]
@@ -26,7 +27,10 @@ module Garnet::Editor
     @pending : String?
     @seen : UInt64?
     @catalog_stamp : UInt64?
-    @wave : Tuple(String, Audio::Sound, Array(Float32))?
+    @wave : SoundWave?
+    @detail : SoundWave?
+    @wave_job : Job?
+    @region : Audio::StreamRegion?
     @mix_stamp : UInt64?
     @document_stamp : UInt64?
     @query = ""
@@ -71,6 +75,10 @@ module Garnet::Editor
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
       commands.register("sound.patch_fit", "Frame sound patch", category: "Sound", mode: "sound") { @patch_editor.try(&.frame_all) }
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
+      commands.register("sound.waveform", "Analyze pinned clip", category: "Sound", mode: "sound") { selected_clip.try { |entry| waveform(entry) } }
+      commands.register("sound.zoom_region", "Zoom to audition region", category: "Sound", mode: "sound") { zoom_region }
+      commands.register("sound.show_clip", "Show entire waveform", category: "Sound", mode: "sound") { show_clip }
+      commands.register("sound.clear_region", "Clear audition region", category: "Sound", mode: "sound") { clear_region }
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }
       commands.register("sound.transitions", "Show music transitions", category: "Sound", mode: "sound") do
@@ -104,7 +112,10 @@ module Garnet::Editor
         root = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32)))
         scope = PlaybackScope.new(-> { @monitor.playing? })
         scope.on_frame { |_| @monitor.advance }
-        scope.on_close { @monitor.stop }
+        scope.on_close do
+          clear_wave
+          @monitor.stop
+        end
         root << U::Retained.new(scope)
         panels = [U::DockPanel.new(:library, U::Label.new("Sound library", context.font, 14_f32), @library),
                   U::DockPanel.new(:studio, U::Label.new("Studio", context.font, 14_f32), @studio),
@@ -141,7 +152,7 @@ module Garnet::Editor
 
     def deactivated : Nil
       stop
-      @wave = nil
+      clear_wave
       @loaded.clear
       reset_mix
     end
@@ -184,7 +195,7 @@ module Garnet::Editor
       @loaded.clear
       @monitor.clear_history
       reset_mix
-      @wave = nil
+      clear_wave
       @selected = nil
       @patch_values.clear
       @switch = ""
@@ -241,7 +252,7 @@ module Garnet::Editor
       return if catalog == @catalog_stamp
       @catalog_stamp = catalog
       @loaded.clear
-      @wave = nil
+      clear_wave
       @clip = entries("sound").first?.try(&.reference) unless @clip.try { |id| session.database.entry?(id) }
       choose_mix(session)
       return if @reference.try { |id| session.database.entry?(id) }
@@ -391,7 +402,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {patch_parameters: @patch_values, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_parameters: @patch_values, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
     end
 

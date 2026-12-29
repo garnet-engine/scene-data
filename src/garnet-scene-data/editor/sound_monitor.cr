@@ -19,7 +19,8 @@ module Garnet::Editor
     @preview = {} of String => Float32
     getter muted = Set(String).new
     getter solo : String?
-    getter message = ""
+    @message = ""
+    @stream_error : String?
     getter? playing = false
     getter? looping = false
     getter x = 0_f32
@@ -35,13 +36,19 @@ module Garnet::Editor
     @last_active = 0_u64
     @cooldown_until = 0_u64
     @clip : Audio::Sound?
+    @stream_path : String?
+    @stream_region : Audio::StreamRegion?
     @clip_start = 0_u64
-    @offset = 0
+    @offset = 0_i64
     @listener = Audio::Listener.new(Audio::Position.new(0, 0, 0), Audio::Position.new(1, 0, 0))
 
     def initialize(@config = Audio::MixerConfig.new)
       @mixer = Audio::Mixer.new
       @buses = config.apply_to(@mixer)
+    end
+
+    def message
+      @stream_error || @message
     end
 
     def close
@@ -62,10 +69,13 @@ module Garnet::Editor
       @bank = nil
       @cooldown_until = 0_u64
       @clip = nil
+      @stream_path = nil
+      @stream_region = nil
       @tracks.each { |track| @mixer.stop(track.voice, notify: false) if @mixer.active?(track.voice) }
       @tracks.clear
       @mixer.drain_events
       @message = ""
+      @stream_error = nil
       @revision &+= 1
     end
 
@@ -96,6 +106,8 @@ module Garnet::Editor
         @playing = false
         @message = ""
         @clip = nil
+        @stream_path = nil
+        @stream_region = nil
       end
       @revision &+= 1
     rescue ex : Audio::Error
@@ -104,7 +116,9 @@ module Garnet::Editor
     end
 
     def sweep
-      @mixer.drain_events
+      @mixer.drain_events.each do |event|
+        @stream_error = "Stream error · #{event.error}" if event.error
+      end
       @tracks.select! { |track| @mixer.active?(track.voice) }
       @patch_source = nil if @tracks.empty?
       @transition_at = nil if @transition_at.try { |frame| @mixer.sample_clock >= frame }
@@ -121,11 +135,39 @@ module Garnet::Editor
 
     def playhead(sound : Audio::Sound) : Float32?
       return unless @clip.try(&.same?(sound))
-      elapsed = @mixer.sample_clock - @clip_start
-      queued = @device.try(&.queued_frames) || 0
-      frames = @offset + {elapsed.to_i64 - queued, 0_i64}.max
+      frames = @offset + elapsed_frames
       frames %= sound.frames if looping?
       (frames.to_f32 / sound.frames).clamp(0_f32, 1_f32)
+    end
+
+    private def elapsed_frames
+      elapsed = @mixer.sample_clock - @clip_start
+      queued = @device.try(&.queued_frames) || 0
+      {elapsed.to_i64 - queued, 0_i64}.max
+    end
+
+    def stream_position(path, frames)
+      return unless @stream_path == path
+      first = @stream_region.try(&.first) || 0_i64
+      limit = @stream_region.try(&.limit) || frames
+      position = @offset + elapsed_frames
+      looping? ? first + (position - first) % (limit - first) : {position, limit}.min
+    end
+
+    def play_stream(path : String, name : String, bus : String, region : Audio::StreamRegion? = nil,
+                    *, layer = false, start : Int64? = nil)
+      layer ? sweep : stop
+      voice = @mixer.play_stream(path, @buses[bus], loop: !layer && @looping, region: region)
+      @tracks << Track.new(voice, name, bus, 1_f32, 1_f32)
+      unless layer
+        @stream_path = path
+        @stream_region = region
+        @clip_start = @mixer.sample_clock
+        @offset = start || region.try(&.first) || 0_i64
+        @mixer.seek(voice, start) if start && start != (region.try(&.first) || 0_i64)
+      end
+      @last_active = @mixer.sample_clock
+      place
     end
 
     def play_patch(patch, sounds, values)
@@ -144,7 +186,7 @@ module Garnet::Editor
       voice = @mixer.play(sound, @buses[bus], loop_frames: @looping ? {0, sound.frames} : nil)
       @clip = sound
       @clip_start = @mixer.sample_clock
-      @offset = (fraction.clamp(0_f32, 1_f32) * sound.frames).to_i.clamp(0, sound.frames - 1)
+      @offset = (fraction.clamp(0_f32, 1_f32) * sound.frames).to_i64.clamp(0_i64, sound.frames.to_i64 - 1)
       @mixer.seek(voice, @offset) if @offset > 0
       @tracks << Track.new(voice, name, bus, 1_f32, 1_f32)
       @last_active = @mixer.sample_clock
@@ -195,7 +237,7 @@ module Garnet::Editor
     end
 
     def trigger(bank, sounds, group, parameters = {} of String => String)
-      stop if @clip
+      stop if @clip || @stream_path
       sweep
       player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
       result = player.trigger(group, parameters: parameters)
