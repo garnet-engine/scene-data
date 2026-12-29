@@ -7,13 +7,12 @@ module Garnet::Editor
   class SoundMonitor
     record Track, voice : Audio::Voice, name : String, bus : String, gain : Float32, pitch : Float32
     getter config : Audio::MixerConfig
-    getter mixer : AuditionMixer
+    getter mixer : Audio::Mixer
     getter events = [] of SoundTrigger
     getter attempts = 0_u64
     getter skipped = 0_u64
     getter history_start = 0_u64
-    @deadlines = {} of String => UInt64
-    delegate repeating?, to: @mixer
+    getter run : Audio::BankPlayback?
     getter buses : Hash(String, Audio::Bus)
     getter tracks = [] of Track
     getter parameter_values = {} of String => Float64
@@ -40,7 +39,7 @@ module Garnet::Editor
     @listener = Audio::Listener.new(Audio::Position.new(0, 0, 0), Audio::Position.new(1, 0, 0))
 
     def initialize(@config = Audio::MixerConfig.new)
-      @mixer = AuditionMixer.new
+      @mixer = Audio::Mixer.new
       @buses = config.apply_to(@mixer)
     end
 
@@ -56,8 +55,8 @@ module Garnet::Editor
       @player.try(&.stop)
       @player = nil
       @transition_at = nil
-      @mixer.cancel_pattern
-      @deadlines.clear
+      @run.try(&.stop)
+      @run = nil
       @bank = nil
       @cooldown_until = 0_u64
       @clip = nil
@@ -145,35 +144,29 @@ module Garnet::Editor
       @revision &+= 1
     end
 
+    def repeating? : Bool
+      @run.try(&.repeating?) || false
+    end
+
     def run_pattern(bank, sounds, group, parameters = {} of String => String, *,
                     count : Int32, interval : Float64, jitter : Float64 = 0.0,
-                    after_clip : Bool = false, seed : Int64? = nil)
-      unless (0..128).includes?(count) && (0.05..10.0).includes?(interval) && (0.0..0.9).includes?(jitter)
-        raise ArgumentError.new("Invalid audition count, interval or jitter")
-      end
-      bank.groups[group].entries.each { |entry| sounds.fetch(entry.sound) { raise ArgumentError.new("Missing sound #{entry.sound}") } }
+                    after_clip : Bool = false, seed : Int64? = nil, delay : Float64 = 0.0)
+      settings = Audio::BankPattern.new(count, interval, jitter, after_clip, seed, delay)
+      settings.validate
       stop
       clear_history
-      @bank = Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses, seed: seed)
-      timing = seed ? Random.new(seed) : Random.new
-      scheduled = 0
-      @mixer.start_pattern do
-        result = trigger(bank, sounds, group, parameters)
-        scheduled += 1
-        if count.zero? || scheduled < count
-          seconds = interval * (1.0 + jitter * (timing.rand * 2.0 - 1.0))
-          delay = (seconds * @mixer.sample_rate).round.to_u64
-          if after_clip && result
-            clip = sounds[result.sound_id]
-            delay += (clip.frames.to_f64 * @mixer.sample_rate / (clip.sample_rate.to_f64 * result.pitch)).ceil.to_u64
-          end
-          delay
-        end
+      @history_start = @mixer.sample_clock
+      player = @bank = Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
+      observer = ->(event : Audio::BankAttempt) do
+        sweep
+        record_trigger(bank, event.group, event.result, event.skipped)
+        nil
       end
+      @run = player.start_pattern(group, settings, parameters: parameters, observer: observer)
     end
 
     private def remember(group, result : Audio::BankPlayResult?, skipped : String? = nil)
-      @history_start = @mixer.sample_clock if @events.empty?
+      @history_start = @mixer.sample_clock if @events.empty? && !@run
       @attempts &+= 1
       @skipped &+= 1 if skipped
       @events.shift if @events.size >= 32
@@ -193,29 +186,25 @@ module Garnet::Editor
       stop if @clip
       sweep
       player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
-      unless @mixer.voice_available?
-        remember(group, nil, "Mixer full")
-        @message = "Skipped · mixer full"
-        return
-      end
       result = player.trigger(group, parameters: parameters)
+      record_trigger(bank, group, result, player.last_skip)
+      result
+    end
+
+    private def record_trigger(bank, group, result, skipped)
+      remember(group, result, skipped)
       unless result
-        reason = (@deadlines[group]? || 0_u64) > @mixer.sample_clock ? "Cooldown" : "Group voice limit"
-        remember(group, nil, reason)
-        @message = "Skipped · #{reason}"
+        @message = "Skipped · #{skipped}"
         return
       end
       deadline = @mixer.sample_clock + (bank.groups[group].cooldown_seconds * @mixer.sample_rate).round.to_u64
-      @deadlines[group] = deadline
       @cooldown_until = {@cooldown_until, deadline}.max
-      remember(group, result)
       name = bank.groups[group].bus
       route = @buses.has_key?(name) ? name : "master"
       @message = route == name ? "" : "Missing bus #{name} · using master"
       @tracks << Track.new(result.voice, result.sound_id, route, result.gain, result.pitch)
       @last_active = @mixer.sample_clock
       place
-      result
     end
 
     def music(music, sounds, state)

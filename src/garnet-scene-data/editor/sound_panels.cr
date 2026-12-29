@@ -111,8 +111,9 @@ module Garnet::Editor
       params = {} of String => String
       group.switch_parameter.try { |key| params[key] = @switch.presence || group.switch_cases.keys.first? || "" }
       if pattern
-        @monitor.run_pattern(bank, @loaded, name, params, count: @pattern_count, interval: @pattern_interval,
-          jitter: @pattern_jitter, after_clip: @after_clip, seed: @fixed_seed ? 1_i64 : nil)
+        settings = @draft_pattern
+        @monitor.run_pattern(bank, @loaded, name, params, count: settings.count, interval: settings.interval,
+          jitter: settings.jitter, after_clip: settings.after_clip, seed: settings.seed, delay: settings.delay)
       else
         @monitor.trigger(bank, @loaded, name, params)
       end

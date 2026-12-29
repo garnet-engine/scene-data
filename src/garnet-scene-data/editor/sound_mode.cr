@@ -42,11 +42,9 @@ module Garnet::Editor
     @docks : U::DockLayout?
     @pending_layout : JSON::Any?
     @switch = ""
-    @pattern_count = 8
-    @pattern_interval = 0.4
-    @pattern_jitter = 0.0
-    @after_clip = false
-    @fixed_seed = false
+    @draft_pattern = Audio::BankPattern.new
+    @saved_pattern : Audio::BankPattern?
+    @pattern_key : Tuple(String?, String?)?
     @show_pattern = false
     @name = ""
 
@@ -64,6 +62,8 @@ module Garnet::Editor
         @show_transitions = true
         @seen = nil
       end
+      commands.register("sound.apply_pattern", "Apply timing to variation group", category: "Sound", mode: "sound") { apply_pattern }
+      commands.register("sound.reset_pattern", "Revert audition timing", category: "Sound", mode: "sound") { revert_pattern }
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
@@ -169,6 +169,7 @@ module Garnet::Editor
       @mix = entry.reference if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
       @selected = file && file.kind == "music" ? Audio::AdaptiveMusic.from_json(file.document.tree).initial_state : choices(file).first?
+      sync_pattern(file)
       @seen = nil
       true
     rescue ex
@@ -195,6 +196,7 @@ module Garnet::Editor
     def choose_item(id : String)
       @monitor.stop if @monitor.repeating?
       @selected = id
+      sync_pattern(current)
       @route = id if current.try(&.kind) == "mixer"
       @switch = ""
       @seen = nil
@@ -252,6 +254,7 @@ module Garnet::Editor
         ids = choices(file)
         @selected = ids.first? unless ids.includes?(@selected)
         @route = @selected || "master" if file.try(&.kind) == "mixer"
+        sync_pattern(file)
         @document_stamp = revision
       end
       key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route}.hash
@@ -354,8 +357,9 @@ module Garnet::Editor
       triggers = @monitor.events.map do |item|
         {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
       end
-      pattern = {repeating: @monitor.repeating?, count: @pattern_count, interval: @pattern_interval, jitter: @pattern_jitter,
-                 after_clip: @after_clip, fixed_seed: @fixed_seed, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
+      pattern = {repeating: @monitor.repeating?, count: @draft_pattern.count, interval: @draft_pattern.interval, jitter: @draft_pattern.jitter,
+                 after_clip: @draft_pattern.after_clip, delay: @draft_pattern.delay, fixed_seed: !@draft_pattern.seed.nil?, seed: @draft_pattern.seed,
+                 saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
                   ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,

@@ -47,10 +47,19 @@ module Garnet::Editor
       when "mixer"
         JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}}}.to_json)
       when "sfxbank"
-        JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object"}}}.to_json)
+        JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema}}}}}.to_json)
       else
         JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}, transitions: {type: "array", items: transition_schema}}}.to_json)
       end
+    end
+
+    private def pattern_schema
+      {type: "object", properties: {
+        count: {type: "integer", minimum: 0, maximum: 128, description: "Zero repeats until stopped"},
+        interval: {type: "number", minimum: 0, maximum: 10, description: "Seconds, minimum 0.05 unless after_clip"},
+        after_clip: {type: "boolean"}, delay: {type: "number", minimum: 0, maximum: 10},
+        jitter: {type: "number", minimum: 0, maximum: 0.9}, seed: {type: "integer"},
+      }}
     end
 
     private def transition_schema
@@ -71,7 +80,7 @@ module Garnet::Editor
                "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
                "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
             when "sfxbank"
-              {"set_group" => %w[name value], "remove_group" => %w[name]}
+              {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
             else
               {"set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
                "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
@@ -79,9 +88,10 @@ module Garnet::Editor
       ops["replace_document"] = %w[value]
       variants = ops.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
       schema = JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
-      if kind == "music"
+      if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
+          props.as_h["value"] = JSON.parse(pattern_schema.to_json) if props["op"]["const"].as_s == "set_pattern"
           props.as_h["value"] = JSON.parse(transition_schema.to_json) if props["op"]["const"].as_s == "set_transition"
         end
       end
@@ -182,7 +192,7 @@ module Garnet::Editor
     private def edit(draft, op)
       case kind
       when "mixer"   then edit_mixer(draft, op)
-      when "sfxbank" then edit_named(draft, op, "group")
+      when "sfxbank" then edit_bank(draft, op)
       when "music"   then edit_music(draft, op)
       end
     end
@@ -198,6 +208,17 @@ module Garnet::Editor
       when "remove_#{type}"
         collection.delete(key) || raise ArgumentError.new("Unknown #{type} #{key}")
       else raise ArgumentError.new("Unknown #{kind} operation")
+      end
+    end
+
+    private def edit_bank(draft, op)
+      case op["op"].as_s
+      when "set_pattern"
+        draft["groups"][name(op)].as_h["pattern"] = op["value"]
+      when "remove_pattern"
+        draft["groups"][name(op)].as_h.delete("pattern") || raise ArgumentError.new("No pattern on this group")
+      else
+        edit_named(draft, op, "group")
       end
     end
 

@@ -51,6 +51,91 @@
     end
 
     describe E::SoundMode do
+      it "keeps previews local until applied, isolates groups and restores authored timing on undo" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 880_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 880_f32)
+          end
+          click.call("asset:bank")
+          click.call("timing")
+          click.call("after")
+          click.call("seed")
+          file = session.document("bank")
+          file.dirty?.should be_false
+          click.call("apply-pattern")
+          file.dirty?.should be_true
+          mode.save
+          stored = A::SfxBank.from_json(File.read(file.path)).groups["step"].pattern
+          stored.should eq(A::BankPattern.new(after_clip: true, seed: 1_i64))
+          click.call("interval")
+          editor.run_command("sound.reset_pattern")
+          mode.mode_state["audition"]["pattern"]["after_clip"].as_bool.should be_true
+          file.dirty?.should be_false
+          click.call("remove-pattern")
+          file.document.tree["groups"]["step"]["pattern"]?.should be_nil
+          editor.run_command("workspace.undo")
+          editor.frame(1280_f32, 880_f32)
+          mode.mode_state["audition"]["pattern"]["saved"]["seed"].as_i.should eq(1)
+          second = A::SfxGroup.new("other", [A::VariationEntry.new("tap.wav")])
+          file.document.apply_json([JSON.parse({op: "set_group", name: "other", value: second.to_json_any}.to_json)])
+          editor.frame(1280_f32, 880_f32)
+          mode.choose_item("other")
+          mode.mode_state["audition"]["pattern"]["after_clip"].as_bool.should be_false
+          mode.choose_item("step")
+          mode.mode_state["audition"]["pattern"]["after_clip"].as_bool.should be_true
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "replays a saved pattern with matching game and studio samples, trigger frames and skips" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("bank")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_pattern","name":"step","value":{"delay":0.025,"interval":0.05,"count":24,"jitter":0.8,"seed":538}}]
+            JSON
+          before = file.document.to_json
+          expect_raises(D::Error) do
+            file.document.apply_json(JSON.parse(%([{"op":"remove_pattern","name":"step"},{"op":"set_pattern","name":"step","value":{"interval":0}}])).as_a)
+          end
+          file.document.to_json.should eq(before)
+          file.save
+          mode.reveal_reference(%w[bank step]).should be_true
+          editor.frame(1280_f32, 880_f32)
+          mode.audition(output: false, pattern: true)
+          mode.monitor.tracks.should be_empty
+          game = A::Headless.new
+          bank = A::SfxBank.from_json(File.read(file.path))
+          clips = {"tap.wav" => A::Sound.load(Garnet::Content::FileSource.new(File.join(File.dirname(file.path), "tap.wav")))}
+          events = [] of A::BankAttempt
+          observer = ->(event : A::BankAttempt) { events << event; nil }
+          game.output.send { |engine| engine.bank_player(bank, clips).start_pattern("step", observer: observer) }
+          studio = Slice(Float32).new(240000)
+          mode.monitor.mixer.render(studio)
+          240.times do |i|
+            (game.render(500) == studio[i * 1000, 1000]).should be_true
+          end
+          game.events.should be_empty
+          events.size.should eq(24)
+          events.first.frame.should eq(1200)
+          events.map(&.frame).should eq(mode.monitor.events.map(&.frame))
+          events.map(&.skipped).should eq(mode.monitor.events.map(&.skipped))
+          mode.monitor.skipped.should be > 0
+          mode.monitor.repeating?.should be_false
+          mode.monitor.history_start.should eq(0)
+          mode.mode_state["audition"]["pattern"]["saved"]["seed"].as_i.should eq(538)
+        ensure
+          game.try(&.close)
+        end
+      end
+    end
+
+    describe E::SoundMode do
       it "authors directed transitions through the studio and matches game PCM across a pickup and fade" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
