@@ -3985,3 +3985,7 @@ require "./profiler_mode"
 require "./transaction_view"
 require "./jobs_view"
 require "./sandbox_view"
+
+{% if Garnet.has_constant?(:Audio) %}
+  require "./sound_mode"
+{% end %}

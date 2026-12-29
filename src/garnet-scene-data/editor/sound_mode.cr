@@ -1,0 +1,377 @@
+require "./sound_monitor"
+
+module Garnet::Editor
+  @[Mode(id: "sound", title: "Sound", order: 21)]
+  class SoundMode < EditorMode
+    private alias U = Garnet::UI
+    private alias L = Garnet::Layout
+    private alias Entry = Content::AssetDatabase::Entry
+    private alias D = Garnet::SceneData
+
+    private class PlaybackScope < U::Scope
+      def initialize(@active : Proc(Bool))
+        super()
+      end
+
+      protected def needs_frame? : Bool
+        !closed? && @active.call
+      end
+    end
+
+    getter monitor = SoundMonitor.new
+    getter reference : String?
+    getter selected : String?
+    getter clip : String?
+    getter mix : String?
+    @pending : String?
+    @seen : UInt64?
+    @catalog_stamp : UInt64?
+    @wave : Tuple(String, Audio::Sound, Array(Float32))?
+    @mix_stamp : UInt64?
+    @document_stamp : UInt64?
+    @query = ""
+    @route = "master"
+    @notice = ""
+    @root : Entity?
+    @loaded = {} of String => Audio::Sound
+    private PANELS = [:library, :studio, :inspector]
+    @library = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 5_f32, padding: 9_f32))
+    @studio = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 8_f32, padding: 12_f32))
+    @inspector = U::Widgets.scroll_view(L::Style.new(grow: 1_f32, basis: 0_f32, min_height: 0_f32, min_width: 0_f32, gap: 7_f32, padding: 10_f32))
+    @transport = U::Widgets.panel(U::Style.new(layout: L::Style.new(padding: 8_f32, gap: 4_f32, shrink: 0_f32)))
+    @docks : U::DockLayout?
+    @pending_layout : JSON::Any?
+    @switch = ""
+    @name = ""
+
+    def setup : Nil
+      (SoundDocuments::KINDS + ["sound"]).each do |kind|
+        context.contributions.open_with(kind, "Open in Sound") do |ref|
+          context.switch_mode("sound") if open_asset(ref)
+        end
+      end
+      commands = context.commands
+      commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
+      commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
+      commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
+      commands.register("sound.next", "Select next bus, group or state", category: "Sound", mode: "sound") { select_next }
+      commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
+      commands.register("sound.solo", "Solo audition bus", category: "Sound", mode: "sound") { solo(@route) }
+      SoundDocuments::KINDS.each do |kind|
+        commands.register("sound.new_#{kind}", "New #{title(kind)}", category: "Sound", mode: "sound") { create(kind) }
+      end
+    end
+
+    def view : Entity
+      @root ||= begin
+        root = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32)))
+        scope = PlaybackScope.new(-> { @monitor.playing? })
+        scope.on_frame { |_| @monitor.advance }
+        scope.on_close { @monitor.stop }
+        root << U::Retained.new(scope)
+        panels = [U::DockPanel.new(:library, U::Label.new("Sound library", context.font, 14_f32), @library),
+                  U::DockPanel.new(:studio, U::Label.new("Studio", context.font, 14_f32), @studio),
+                  U::DockPanel.new(:inspector, U::Label.new("Inspector", context.font, 14_f32), @inspector)]
+        docks = U::DockLayout.new(panels, underlined_tabs: true)
+        left, center, right = PANELS.map { |id| U::DockStackState.new([id], id) }
+        docks.restore(U::DockSplitState.new(left, U::DockSplitState.new(center, right, 0.68_f32), 0.21_f32))
+        @docks = docks
+        @pending_layout.try { |layout| restore_layout_state(layout) }
+        root << docks.entity
+        root << @transport
+        root
+      end
+    end
+
+    def layout_state : JSON::Any?
+      @docks.try { |docks| context.workspace.dock_json(docks.snapshot) } || @pending_layout
+    end
+
+    def layout_signature : UInt64
+      @docks.try(&.layout_signature) || 0_u64
+    end
+
+    def restore_layout_state(state : JSON::Any) : Nil
+      if docks = @docks
+        docks.restore(context.workspace.read_dock(state, ids: PANELS))
+        @pending_layout = nil
+      else
+        @pending_layout = state
+      end
+    rescue error
+      context.report(error)
+    end
+
+    def deactivated : Nil
+      stop
+      @wave = nil
+      @loaded.clear
+    end
+
+    def activated : Nil
+      @catalog_stamp = nil
+      @seen = nil
+    end
+
+    private def current : EditableFile?
+      ref = @reference || return
+      context.session.try(&.open_document?(ref))
+    end
+
+    private def mix_file
+      ref = @mix || return
+      context.session.try(&.open_document?(ref))
+    end
+
+    private def entries(kind)
+      context.assets.try(&.entries(kind)) || [] of Entry
+    end
+
+    private def title(kind)
+      case kind
+      when "mixer"   then "Mixer"
+      when "music"   then "Adaptive music"
+      when "sfxbank" then "Variation bank"
+      else                "Clips"
+      end
+    end
+
+    def open_asset(ref : String) : Bool
+      session = context.session || return false
+      entry = session.database.entry?(ref) || return false
+      return false unless entry.kind == "sound" || SoundDocuments::KINDS.includes?(entry.kind)
+      file = session.document(entry.reference) unless entry.kind == "sound"
+      stop
+      @loaded.clear
+      @wave = nil
+      @selected = nil
+      @switch = ""
+      @reference = entry.reference
+      @mix = entry.reference if entry.kind == "mixer"
+      @clip = entry.reference if entry.kind == "sound"
+      @selected = file && file.kind == "music" ? Audio::AdaptiveMusic.from_json(file.document.tree).initial_state : choices(file).first?
+      @seen = nil
+      true
+    rescue ex
+      problem(ex)
+      false
+    end
+
+    private def choices(file)
+      return [] of String unless file
+      data = file.document.tree
+      case file.kind
+      when "mixer" then ["master"] + Audio::MixerConfig.from_json(data).buses.map(&.name)
+      when "music" then data["states"].as_h.keys
+      else              data["groups"]?.try(&.as_h.keys) || [] of String
+      end
+    end
+
+    private def select_next
+      ids = choices(current)
+      return if ids.empty?
+      choose_item(ids[((ids.index(@selected) || -1) + 1) % ids.size])
+    end
+
+    def choose_item(id : String)
+      @selected = id
+      @route = id if current.try(&.kind) == "mixer"
+      @switch = ""
+      @seen = nil
+    end
+
+    private def choose_defaults
+      session = context.session || return
+      if pending = @pending
+        return if session.refreshing?
+        @pending = nil
+        @notice = "" if open_asset(pending)
+      end
+      catalog = {session.database.object_id, session.database.revision}.hash
+      return if catalog == @catalog_stamp
+      @catalog_stamp = catalog
+      @loaded.clear
+      @wave = nil
+      @clip = entries("sound").first?.try(&.reference) unless @clip.try { |id| session.database.entry?(id) }
+      choose_mix(session)
+      return if @reference.try { |id| session.database.entry?(id) }
+      @reference = nil
+      first = %w[mixer sfxbank music sound].each.compact_map { |kind| entries(kind).first? }.first?
+      open_asset(first.reference) if first
+    end
+
+    private def choose_mix(session)
+      if @mix && !session.database.entry?(@mix.to_s)
+        @mix = nil
+        @mix_stamp = nil
+      end
+      if !@mix && (first_mix = entries("mixer").first?)
+        @mix = session.document(first_mix.reference).reference
+      end
+    rescue ex
+      problem(ex)
+    end
+
+    def refresh : Nil
+      choose_defaults
+      file = current
+      mixer = mix_file
+      stamp = {mixer.try(&.reference), mixer.try(&.document.revision), mixer.try(&.document.object_id)}.hash
+      if stamp != @mix_stamp
+        config = mixer ? Audio::MixerConfig.from_json(mixer.document.tree) : Audio::MixerConfig.new
+        sync_mix(config)
+        @mix_stamp = stamp
+      end
+      revision = {@reference, file.try(&.document.revision), context.assets.try(&.revision)}.hash
+      if @document_stamp != revision
+        unless file.try(&.kind) == "mixer"
+          @monitor.stop
+          @loaded.clear
+        end
+        ids = choices(file)
+        @selected = ids.first? unless ids.includes?(@selected)
+        @route = @selected || "master" if file.try(&.kind) == "mixer"
+        @document_stamp = revision
+      end
+      key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route}.hash
+      return if @seen == key
+      @seen = key
+      rebuild(file)
+    rescue ex
+      problem(ex)
+    end
+
+    private def sync_mix(config)
+      previous = @monitor.config
+      # A fader or snapshot is live. Structural edits rebuild the DSP graph.
+      if previous.master_effects == config.master_effects && previous.buses.map(&.copy_with(gain: 0_f32)) == config.buses.map(&.copy_with(gain: 0_f32))
+        @monitor.balance(config)
+      else
+        fresh = SoundMonitor.new(config)
+        fresh.place(@monitor.x, @monitor.y, @monitor.range, @monitor.obstruction)
+        fresh.toggle_loop if @monitor.looping?
+        @monitor.muted.each { |name| fresh.mute(name) if fresh.buses.has_key?(name) }
+        if (solo = @monitor.solo) && fresh.buses.has_key?(solo)
+          fresh.isolate(solo)
+        end
+        @monitor.close
+        @monitor = fresh
+        @route = "master" unless fresh.buses.has_key?(@route)
+      end
+    end
+
+    private def problem(error)
+      @notice = error.message || "Sound operation failed"
+      context.report(error)
+    end
+
+    private def edit(operation)
+      file = current || return
+      file.document.apply_json([JSON.parse(operation.to_json)])
+      @notice = ""
+      @seen = nil
+    rescue ex
+      @monitor.balance
+      problem(ex)
+    end
+
+    private def create(kind)
+      session = context.session || return
+      raise ArgumentError.new("Wait for import to finish") if session.refreshing? || @pending
+      name = @name.strip.presence || kind
+      raise ArgumentError.new("Use letters, numbers, _ or - for the asset name") unless name.matches?(/\A[a-zA-Z0-9_-]+\z/)
+      opts = {} of String => JSON::Any
+      if kind == "music"
+        entry = selected_clip || raise ArgumentError.new("Select a clip for the first stem")
+        opts["sound"] = JSON::Any.new(Path[entry.path].relative_to(Path["audio"]).to_posix.to_s)
+      end
+      id = "#{kind}.#{name}"
+      raise ArgumentError.new("Choose another name for #{id}") if session.database.entry?(id)
+      session.create_document(id, kind, "audio/#{name}.#{kind}.json", opts)
+      @pending = id
+      @name = ""
+      @notice = "Importing #{name}…"
+    rescue ex
+      problem(ex)
+    end
+
+    def history(undo : Bool) : Bool
+      if file = current
+        undo ? file.document.undo : file.document.redo
+      end
+      true
+    end
+
+    def history_state : {Bool, Bool}?
+      doc = current.try(&.document)
+      {doc.try(&.can_undo?) || false, doc.try(&.can_redo?) || false}
+    end
+
+    def history_document : String?
+      current.try(&.reference)
+    end
+
+    def save : Bool
+      if file = current
+        file.save
+        @notice = "Saved #{File.basename(file.path)}"
+      end
+      true
+    rescue ex
+      problem(ex)
+      true
+    end
+
+    def mode_state : JSON::Any
+      file = current
+      levels = @monitor.buses.keys.to_h do |name|
+        meter = @monitor.meter(name)
+        {name, {peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
+      end
+      voices = @monitor.tracks.map { |track| {clip: track.name, bus: track.bus, pitch: track.pitch} }
+      JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?,
+                                                                                 voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
+    end
+
+    def attachment_sources : Array(AttachmentSource)
+      [AttachmentSource.new(:file) { attachment(false) }, AttachmentSource.new(:selection) { attachment(true) }]
+    end
+
+    private def attachment(selection)
+      unless file = current
+        entry = selected_clip || raise ArgumentError.new("Select a clip first")
+        data = {kind: entry.kind, path: entry.path, asset: entry.reference}.to_json
+        return ModeAttachment.new(File.basename(entry.path), data, target: ModeAttachment.link("sound", [entry.reference]))
+      end
+      parts = [file.reference]
+      data = file.document.tree
+      if selection
+        id = @selected || raise ArgumentError.new("Select a bus, group or music state")
+        parts << id
+        data = case file.kind
+               when "music" then data["states"][id]
+               when "mixer" then id == "master" ? JSON.parse({gain: data["master_gain"]?, effects: data["master_effects"]?}.to_json) : data["buses"].as_a.find! { |b| b["name"].as_s == id }
+               else              data["groups"][id]
+               end
+      end
+      ModeAttachment.new(parts.last, data.to_json, source_path: file.path, target: ModeAttachment.link("sound", parts))
+    end
+
+    def reveal_reference(parts : Array(String)) : Bool
+      return false unless 1 <= parts.size <= 2
+      session = context.session || return false
+      entry = session.database.entry?(parts.first) || return false
+      if id = parts[1]?
+        return false unless SoundDocuments::KINDS.includes?(entry.kind) && choices(session.document(entry.reference)).includes?(id)
+      end
+      return false unless open_asset(parts.first)
+      choose_item(id) if id
+      true
+    rescue D::Error | IO::Error
+      false
+    end
+  end
+end
+
+require "./sound_panels"
