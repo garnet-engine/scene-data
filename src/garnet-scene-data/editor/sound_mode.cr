@@ -74,6 +74,7 @@ module Garnet::Editor
       commands = context.commands
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
       commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
+      commands.register("sound.patch_refresh", "Refresh selected subpatch from source", category: "Sound", mode: "sound") { refresh_subpatch }
       commands.register("sound.patch_fit", "Frame sound patch", category: "Sound", mode: "sound") { @patch_editor.try(&.frame_all) }
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
       commands.register("sound.waveform", "Analyze pinned clip", category: "Sound", mode: "sound") { selected_clip.try { |entry| waveform(entry) } }
@@ -458,7 +459,7 @@ module Garnet::Editor
         data = case file.kind
                when "soundpatch"
                  edges = data["edges"].as_a.select { |edge| edge["from"][0].as_s == id || edge["to"][0].as_s == id }
-                 JSON.parse({node: data["nodes"][id], edges: edges}.to_json)
+                 patch_attachment(data, id, edges)
                when "music"
                  selected = data["states"][id].clone
                  selected.as_h["transitions"] = JSON::Any.new((data["transitions"]?.try(&.as_a) || [] of JSON::Any).select do |rule|

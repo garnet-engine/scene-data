@@ -16,7 +16,7 @@ module Garnet::Editor
       stamp = if file && file.kind == "soundpatch"
                 patch = Audio::SoundPatch.from_json(file.document.tree)
                 {file.document.object_id, context.assets.try(&.revision), patch.duration, patch.bus, patch.seed,
-                 patch.nodes.first(patch.output + 1)}.hash
+                 patch.program}.hash
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
@@ -36,6 +36,7 @@ module Garnet::Editor
       style.node_border = Color.hex(0x505b68)
       style.category_colors = {"Control" => Color.hex(0x51416b), "Source" => Color.hex(0x345d56),
                                "Math" => Color.hex(0x414955), "Process" => Color.hex(0x3a5067), "Output" => Color.hex(0x794933)}
+      style.category_colors["Subpatch"] = Color.hex(0x265972)
       style.category_colors["Trigger"] = Color.hex(0x704932)
       style.type_colors["trigger"] = PRIMARY
       style.type_colors["signal"] = SIGNAL
@@ -117,7 +118,7 @@ module Garnet::Editor
 
     private def play_patch(file)
       patch = Audio::SoundPatch.from_json(file.document.tree)
-      patch.nodes.first(patch.output + 1).each { |node| node.clip.try { |name| load_clip(name) } }
+      patch.program.each { |node| node.clip.try { |name| load_clip(name) } }
       @monitor.play_patch(patch, @loaded, @patch_values)
     end
 
@@ -128,7 +129,7 @@ module Garnet::Editor
         file = current || return
         return unless file.kind == "soundpatch"
         patch = Audio::SoundPatch.from_json(file.document.tree)
-        node = patch.nodes.first(patch.output + 1).find { |item| item.id == id && item.op.parameter? }
+        node = patch.program.find { |item| item.id == id && item.live_parameter? }
         raise ArgumentError.new("Invalid patch control") unless node && node.values[1] <= value <= node.values[2]
       end
       @patch_values[id] = value.to_f64
@@ -140,7 +141,7 @@ module Garnet::Editor
       file = current
       raise ArgumentError.new("Select a Trigger node in a sound patch") unless file && file.kind == "soundpatch" && id
       patch = Audio::SoundPatch.from_json(file.document.tree)
-      unless patch.nodes.first(patch.output + 1).any? { |node| node.id == id && node.op.trigger? }
+      unless patch.program.any? { |node| node.id == id && node.live_trigger? }
         raise ArgumentError.new("Select a Trigger connected to the output")
       end
       reset_audition(file)
@@ -155,14 +156,14 @@ module Garnet::Editor
 
     private def patch_controls(gui, data)
       patch = Audio::SoundPatch.from_json(data)
-      active = patch.nodes.first(patch.output + 1)
-      controls = active.select(&.op.parameter?)
-      triggers = active.select(&.op.trigger?)
+      active = patch.program
+      controls = active.select(&.live_parameter?)
+      triggers = active.select(&.live_trigger?)
       section(gui, "Live audition") unless controls.empty? && triggers.empty?
       unless triggers.empty?
         gui.row(wrap: true, gap: 4, shrink: 0) do
           triggers.each do |node|
-            label = data["nodes"][node.id]["title"]?.try(&.as_s) || node.id
+            label = data["nodes"][node.id]?.try(&.["title"]?).try(&.as_s) || node.id
             button(gui, "Fire #{label}", "patch-fire:#{node.id}", true) { fire_patch_trigger(node.id) }
           end
         end
@@ -170,7 +171,7 @@ module Garnet::Editor
       unless controls.empty?
         controls.each do |node|
           value, low, high = node.values
-          label = data["nodes"][node.id]["title"]?.try(&.as_s) || node.id
+          label = data["nodes"][node.id]?.try(&.["title"]?).try(&.as_s) || node.id
           slider(gui, label, "patch:#{node.id}", @patch_values.fetch(node.id, value), low, high, (high - low) / 1000, live: true) do |v|
             preview_patch_parameter(node.id, v.to_f64.clamp(low, high))
           end
@@ -181,6 +182,7 @@ module Garnet::Editor
           @seen = nil
         end
       end
+      unused_subpatches(gui, patch)
       section(gui, "Playback")
       input(gui, "Duration in seconds · 0 sustains", patch.duration.to_s) do |v|
         patch_number(v, patch.duration) { |number| edit({op: "set_duration", seconds: number}) }
@@ -206,6 +208,7 @@ module Garnet::Editor
     end
 
     private def trigger_hint(op, pin)
+      return "Source trigger" if op.subpatch?
       case pin.name
       when "start"          then "Starts on play"
       when "stop", "cancel" then "Optional"
@@ -222,7 +225,7 @@ module Garnet::Editor
         button(gui, enabled ? "Fire on play · On" : "Fire on play · Off", "patch-on-play", enabled) do
           edit({op: "set_property", node: id, name: pin.name, value: enabled ? 0 : 1})
         end
-      elsif pin.max > 100 || node.op.parameter? || node.op.event?
+      elsif pin.max > 100 || node.op.subpatch? || node.op.parameter? || node.op.event?
         value = node.values[index]
         label = node.op.event? ? "#{pin.name.capitalize} in seconds" : pin.name.capitalize
         input(gui, label, value.to_s) do |v|
@@ -246,6 +249,9 @@ module Garnet::Editor
       section(gui, "#{node.op}  ·  #{id}")
       title = data["nodes"][id]["title"]?.try(&.as_s) || ""
       input(gui, "Node label", title) { |v| edit({op: "set_title", node: id, title: v.presence}) unless title == v }
+      if name = node.definition
+        subpatch_inspector(gui, data, node, name)
+      end
       if node.op.event?
         gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
           trigger_status(id)
@@ -255,7 +261,7 @@ module Garnet::Editor
         gui.label(clip, color: MUTED)
         button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: id, name: "clip", value: clip_path}) }
       end
-      node.op.pins.each_with_index do |pin, index|
+      patch.pins(node.id).each_with_index do |pin, index|
         source = node.inputs[index]
         if source >= 0
           upstream = patch.nodes[source].id
