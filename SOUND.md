@@ -124,13 +124,54 @@ Pin a clip before creating **Adaptive music**. The first stem starts
 at full level in the default state. Add named stems from pinned clips,
 then set their levels per state. New stems start silent until raised.
 Duplicate a state to try a different mix and choose which state should
-start in the game. Use stems with matching loop lengths and phase.
+start in the game. Each stem loops at its own recorded length. Align
+their first downbeats before import. Tempo sets the scheduling grid and
+leaves the speed of the recordings unchanged.
 
-**Play state** starts the selected mix. Choose another state and press
-**Play state** again while running. The runtime schedules an equal-power
-crossfade at the next bar using the document's tempo and meter. Changing
-the document itself stops the audition. Individual stem listen buttons
-are useful for checking the source recording.
+**Play state** starts the selected mix. Select a different state and
+press **Play state** while running. By default the change begins on a bar
+boundary with a two-beat equal-power fade.
+
+### Design the change between states
+
+Select the destination and open **Transitions**. Choose an outgoing
+state under **From**. **Play source** starts it and keeps the destination
+selected so **Play state** can trigger the change. The transport shows
+the bar, beat, remaining beats to the change and fade status. Editing the
+document stops playback so the next audition uses the saved or draft rules.
+
+- Use **Any state** on either side for a shared rule. An exact pair wins,
+  then a destination rule, a source rule and finally the global rule.
+  Editing inherited timing creates an override. **Reset** removes it.
+- Choose **Immediate**, **Subdivision**, **Beat**, **Bar** or **Stem loop**.
+  Three divisions per beat gives a triplet grid. Two bars per interval
+  schedules on alternate bars. A loop anchor follows a particular stem's
+  recorded length, even when the other stems loop at different times.
+- Set the fade in beats. Zero cuts immediately at the boundary. Linear
+  is useful for related sounds. Equal power helps independent layers hold
+  a steady combined level.
+- Pin a clip in the library and add it under **Accent**. Zero lead plays it
+  once at the boundary. A positive lead starts it earlier as a pickup.
+  The player chooses the first boundary with room for the pickup, or
+  starts the pickup straight away for **Immediate**. Requesting another
+  destination before the change replaces the queued transition and pickup.
+
+The palette command `sound.transitions` opens this page. The mode's
+`audition.music` snapshot reports the source and target, sample rate, clock,
+transition and accent frames, and fade duration in frames. The following
+document operations set a default and a more specific rule.
+
+```json
+[
+  {"op":"set_transition","value":{"from":"*","to":"*","grid":"beat","fade_beats":1}},
+  {"op":"set_transition","value":{"from":"Explore","to":"Battle","grid":"bar",
+   "count":2,"curve":"equal_power","fade_beats":2,"accent":"fill.wav","lead_beats":0.5}}
+]
+```
+
+Use `remove_transition` with `from` and `to` to reset an override.
+Deleting a state removes its rules in the same undo step. Reassign a
+loop anchor before deleting its stem.
 
 ## Files and automation
 
@@ -167,7 +208,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | --- | --- |
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Timed and consecutive auditions, randomized timing and history are available. Persist automatic playback policies in reusable game assets and check editor and game timing against the same trace. |
-| Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Author per-transition rules, pickup clips, arbitrary beat subdivisions and sync changes across different-length clips. |
+| Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). Patch reusable source, control and DSP nodes, then bind parameters to the game and audition them while playing. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |

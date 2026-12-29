@@ -1,0 +1,134 @@
+module Garnet::Editor
+  class SoundMode
+    @transition_source = "*"
+    @all_targets = false
+    @show_transitions = false
+
+    private def music_snapshot
+      player = @monitor.player || return
+      {source: player.source_state, target: player.current_state, pending: player.pending?,
+       clock: @monitor.mixer.sample_clock, start_frame: player.start_frame, sample_rate: @monitor.mixer.sample_rate,
+       transition_frame: player.transition_frame, fade_frames: player.fade_frames, accent_frame: player.accent_frame}
+    end
+
+    private def music_status(player)
+      clock = @monitor.mixer.sample_clock
+      beat = player.music.frames_per_beat(@monitor.mixer.sample_rate)
+      position = ((clock - player.start_frame) / beat).floor.to_i64
+      meter = player.music.beats_per_bar
+      label = "Bar #{position // meter + 1}  ·  Beat #{position % meter + 1}  ·  #{player.source_state}"
+      if frame = player.transition_frame
+        if clock < frame
+          return "#{label} → #{player.current_state} in #{((frame - clock) / beat).round(2)} beats"
+        elsif clock < frame + player.fade_frames
+          return "#{label}  ·  Fading"
+        end
+      end
+      label
+    end
+
+    private def transition_panel(gui, music, target)
+      @transition_source = "*" unless music.states.has_key?(@transition_source)
+      section(gui, "From")
+      gui.row(wrap: true, gap: 5, shrink: 0) do
+        (["*"] + music.states.keys).each do |name|
+          button(gui, name == "*" ? "Any state" : name, "from:#{name}", name == @transition_source) do
+            @transition_source = name
+            @seen = nil
+          end
+        end
+      end
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        gui.label("To", color: MUTED)
+        button(gui, target, "to-selected", !@all_targets) { @all_targets = false; @seen = nil }
+        button(gui, "Any state", "to-all", @all_targets) { @all_targets = true; @seen = nil }
+        gui.spacer
+        if @transition_source != "*"
+          button(gui, "Play source", "play-source") { audition_source(target) }
+        end
+      end
+      destination = @all_targets ? "*" : target
+      effective = music.transition(@transition_source, destination)
+      rule = effective.copy_with(from: @transition_source, to: destination)
+      gui.column(shrink: 0, padding: 10, gap: 6, box: CARD) do
+        transition_heading(gui, music, rule, effective)
+        transition_grid(gui, music, rule)
+        transition_fade(gui, rule)
+        transition_accent(gui, music, rule)
+      end
+    end
+
+    # Keep the destination selected so Play state can trigger it immediately.
+    private def audition_source(target)
+      stop
+      @selected = @transition_source
+      audition
+    ensure
+      @selected = target
+    end
+
+    private def transition_heading(gui, music, rule, effective)
+      gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
+        if !music.transitions.includes?(effective)
+          gui.label("Default timing", color: MUTED)
+        elsif effective != rule
+          gui.label("Inherited from #{effective.from} → #{effective.to}", color: MUTED)
+        else
+          gui.label("Custom timing", color: PRIMARY)
+          gui.spacer
+          button(gui, "Reset", "remove-transition") { edit({op: "remove_transition", from: rule.from, to: rule.to}) }
+        end
+      end
+    end
+
+    private def transition_grid(gui, music, rule)
+      section(gui, "Start on")
+      gui.row(wrap: true, gap: 4, shrink: 0) do
+        {"now" => "Immediate", "division" => "Subdivision", "beat" => "Beat", "bar" => "Bar", "loop" => "Stem loop"}.each do |key, label|
+          button(gui, label, "grid:#{key}", rule.grid == key) do
+            anchor = key == "loop" ? (rule.anchor || music.stems.first.name) : nil
+            update_transition(rule.copy_with(grid: key, count: key == "division" ? 2 : 1, anchor: anchor)) unless key == rule.grid
+          end
+        end
+      end
+      return if rule.grid == "now"
+      if rule.grid == "loop"
+        gui.row(wrap: true, gap: 5, shrink: 0) do
+          music.stems.each do |stem|
+            button(gui, stem.name, "anchor:#{stem.name}", rule.anchor == stem.name) { update_transition(rule.copy_with(anchor: stem.name)) }
+          end
+        end
+      end
+      caption = rule.grid == "division" ? "Divisions per beat" : "#{rule.grid.capitalize}s per interval"
+      slider(gui, caption, "grid-count", rule.count, 1, {32, rule.count}.max, 1) { |v| update_transition(rule.copy_with(count: v.to_i)) }
+    end
+
+    private def transition_fade(gui, rule)
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        gui.label("Crossfade", color: MUTED)
+        button(gui, "Equal power", "curve:power", rule.curve == "equal_power") { update_transition(rule.copy_with(curve: "equal_power")) }
+        button(gui, "Linear", "curve:linear", rule.curve == "linear") { update_transition(rule.copy_with(curve: "linear")) }
+      end
+      slider(gui, "Fade (beats)", "fade", rule.fade_beats, 0, {16.0, rule.fade_beats}.max, 0.125) { |v| update_transition(rule.copy_with(fade_beats: v.to_f64)) }
+    end
+
+    private def transition_accent(gui, music, rule)
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        gui.label("Accent", color: MUTED)
+        button(gui, rule.accent ? "Replace with selected clip" : "+ Selected clip", "accent") { update_transition(rule.copy_with(accent: clip_path)) }
+        if name = rule.accent
+          button(gui, "Listen", "listen-accent") { preview_entry(name, music.bus) }
+          button(gui, "Clear", "clear-accent") { update_transition(rule.copy_with(accent: nil, lead_beats: 0.0)) }
+        end
+      end
+      if name = rule.accent
+        gui.label(name, size: 11, color: MUTED)
+        slider(gui, "Lead (beats)", "lead", rule.lead_beats, 0, {16.0, rule.lead_beats}.max, 0.125) { |v| update_transition(rule.copy_with(lead_beats: v.to_f64)) }
+      end
+    end
+
+    private def update_transition(rule)
+      edit({op: "set_transition", value: rule.to_json_any})
+    end
+  end
+end

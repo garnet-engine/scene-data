@@ -51,6 +51,100 @@
     end
 
     describe E::SoundMode do
+      it "authors directed transitions through the studio and matches game PCM across a pickup and fade" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 820_f32)
+          end
+          click.call("asset:song")
+          file = session.document("song")
+          doc = file.document
+          doc.apply_json(JSON.parse(%([{"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}}])).as_a)
+          editor.run_command("sound.transitions")
+          click.call("state:Quiet")
+          click.call("from:Default")
+          click.call("grid:division")
+          click.call("curve:linear")
+          click.call("accent")
+          rule = A::AdaptiveMusic.from_json(doc.tree).transitions.first
+          rule.should eq(A::MusicTransition.new("Default", "Quiet", "division", 2, 2.0, "linear", "tap.wav"))
+          click.call("remove-transition")
+          doc.tree["transitions"].as_a.should be_empty
+          editor.run_command("workspace.undo")
+          doc.tree["transitions"].as_a.size.should eq(1)
+          edited = rule.copy_with(lead_beats: 0.25, fade_beats: 0.5)
+          doc.apply_json([JSON.parse({op: "set_transition", value: edited.to_json_any}.to_json)])
+          mode.save
+          editor.frame(1280_f32, 820_f32)
+          song = A::AdaptiveMusic.from_json(File.read(file.path))
+          song.transitions.should eq([edited])
+          game = A::Mixer.new
+          tap = A::Sound.load(Garnet::Content::FileSource.new(File.join(File.dirname(file.path), "tap.wav")))
+          runtime = A::AdaptiveMusicPlayer.new(song, {"tap.wav" => tap}, game)
+          runtime.start
+          mode.choose_item("Default")
+          mode.audition(output: false)
+          compare = ->(frames : Int32) do
+            actual = Slice(Float32).new(frames * 2)
+            expected = Slice(Float32).new(frames * 2)
+            mode.monitor.mixer.render(actual)
+            game.render(expected)
+            actual.should eq(expected)
+          end
+          compare.call(1000)
+          mode.choose_item("Quiet")
+          mode.audition(output: false)
+          runtime.transition_to("Quiet")
+          status = mode.mode_state["audition"]["music"]
+          status["source"].as_s.should eq("Default")
+          status["target"].as_s.should eq("Quiet")
+          status["accent_frame"].as_i.should eq(6000)
+          status["transition_frame"].as_i.should eq(12000)
+          status["fade_frames"].as_i.should eq(12000)
+          compare.call(21500)
+          compare.call(4000)
+          mode.monitor.sweep
+          mode.mode_state["audition"]["music"]["pending"].as_bool.should be_false
+          mode.monitor.tracks.size.should eq(1)
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.voice_count.should eq(0)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "validates transition operations atomically and restores related rules on state undo" do
+        type = E::SoundDocumentType.new("music")
+        registry = D::Registry.new
+        schema = type.operations_schema(registry)
+        schema.to_json.should contain("lead_beats")
+        doc = type.create_blank(registry, {"sound" => JSON::Any.new("tap.wav")})
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_state","name":"End","value":{"stem_gains":{}}},
+           {"op":"set_transition","value":{"from":"Default","to":"End","grid":"beat"}},
+           {"op":"set_transition","value":{"from":"*","to":"*","grid":"bar"}}]
+          JSON
+        before = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"remove_transition","from":"*","to":"*"},
+             {"op":"set_transition","value":{"from":"Missing","to":"End"}}]
+            JSON
+        end
+        doc.to_json.should eq(before)
+        doc.apply_json(JSON.parse(%([{"op":"remove_state","name":"End"}])).as_a)
+        doc.tree["transitions"].as_a.map(&.["from"].as_s).should eq(["*"])
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+      end
+    end
+
+    describe E::SoundMode do
       it "edits a mixer from its channel strips and auditions clips, group limits and bar transitions" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new

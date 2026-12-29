@@ -49,8 +49,17 @@ module Garnet::Editor
       when "sfxbank"
         JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object"}}}.to_json)
       else
-        JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}}}.to_json)
+        JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}, transitions: {type: "array", items: transition_schema}}}.to_json)
       end
+    end
+
+    private def transition_schema
+      {type: "object", required: %w[from to], properties: {
+        from: {type: "string"}, to: {type: "string"}, grid: {enum: Audio::MusicTransition::GRIDS},
+        count: {type: "integer", minimum: 1, maximum: 1024}, curve: {enum: Audio::MusicTransition::CURVES},
+        fade_beats: {type: "number", minimum: 0}, lead_beats: {type: "number", minimum: 0},
+        accent: {type: "string"}, anchor: {type: "string"},
+      }}
     end
 
     def operations_schema(registry : SceneData::Registry) : JSON::Any
@@ -64,12 +73,19 @@ module Garnet::Editor
             when "sfxbank"
               {"set_group" => %w[name value], "remove_group" => %w[name]}
             else
-              {"set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
+              {"set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
                "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
             end
       ops["replace_document"] = %w[value]
       variants = ops.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
-      JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+      schema = JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+      if kind == "music"
+        schema["items"]["oneOf"].as_a.each do |variant|
+          props = variant["properties"]
+          props.as_h["value"] = JSON.parse(transition_schema.to_json) if props["op"]["const"].as_s == "set_transition"
+        end
+      end
+      schema
     end
   end
 
@@ -187,6 +203,12 @@ module Garnet::Editor
 
     private def edit_music(draft, op)
       case op["op"].as_s
+      when "set_transition", "remove_transition"
+        edit_transition(draft, op)
+      when "remove_state"
+        key = name(op)
+        edit_named(draft, op, "state")
+        draft["transitions"]?.try(&.as_a.reject! { |rule| rule["from"].as_s == key || rule["to"].as_s == key })
       when "set_bus"
         target = op["bus"].as_s.strip.presence || raise ArgumentError.new("Choose a music bus")
         draft.as_h["bus"] = JSON::Any.new(target)
@@ -212,6 +234,21 @@ module Garnet::Editor
           end
         end
       else edit_named(draft, op, "state")
+      end
+    end
+
+    private def edit_transition(draft, op)
+      rules = list(draft, "transitions")
+      remove = op["op"].as_s == "remove_transition"
+      value = remove ? op : op["value"]
+      from, to = value["from"].as_s, value["to"].as_s
+      index = rules.index { |item| item["from"].as_s == from && item["to"].as_s == to }
+      if remove
+        rules.delete_at(index || raise ArgumentError.new("Unknown transition #{from} → #{to}"))
+      elsif index
+        rules[index] = value
+      else
+        rules << value
       end
     end
 

@@ -168,6 +168,11 @@ module Garnet::Editor
         end
       end
       state = music.states[@selected]? || return
+      gui.row(gap: 8, wrap: true, shrink: 0) do
+        button(gui, "Stem levels", "stems", !@show_transitions) { @show_transitions = false; @seen = nil }
+        button(gui, "Transitions", "transitions", @show_transitions) { @show_transitions = true; @seen = nil }
+      end
+      return transition_panel(gui, music, state.name) if @show_transitions
       section(gui, "Stem levels  ·  #{state.name}")
       music.stems.each do |stem|
         gui.column(shrink: 0, padding: 8, gap: 4, box: CARD) do
@@ -187,7 +192,7 @@ module Garnet::Editor
           end
         end
       end
-      gui.label("Play another state during playback to crossfade on the next bar.", color: MUTED, size: 11)
+      gui.label("Play another state during playback to hear its transition.", color: MUTED, size: 11)
     end
 
     private def music_controls(gui, data)
