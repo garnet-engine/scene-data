@@ -42,6 +42,12 @@ module Garnet::Editor
     @docks : U::DockLayout?
     @pending_layout : JSON::Any?
     @switch = ""
+    @pattern_count = 8
+    @pattern_interval = 0.4
+    @pattern_jitter = 0.0
+    @after_clip = false
+    @fixed_seed = false
+    @show_pattern = false
     @name = ""
 
     def setup : Nil
@@ -52,6 +58,7 @@ module Garnet::Editor
       end
       commands = context.commands
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
+      commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
       commands.register("sound.next", "Select next bus, group or state", category: "Sound", mode: "sound") { select_next }
@@ -143,6 +150,7 @@ module Garnet::Editor
       file = session.document(entry.reference) unless entry.kind == "sound"
       stop
       @loaded.clear
+      @monitor.clear_history
       @wave = nil
       @selected = nil
       @switch = ""
@@ -174,6 +182,7 @@ module Garnet::Editor
     end
 
     def choose_item(id : String)
+      @monitor.stop if @monitor.repeating?
       @selected = id
       @route = id if current.try(&.kind) == "mixer"
       @switch = ""
@@ -226,6 +235,7 @@ module Garnet::Editor
       if @document_stamp != revision
         unless file.try(&.kind) == "mixer"
           @monitor.stop
+          @monitor.clear_history
           @loaded.clear
         end
         ids = choices(file)
@@ -329,8 +339,14 @@ module Garnet::Editor
         {name, {peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
       end
       voices = @monitor.tracks.map { |track| {clip: track.name, bus: track.bus, pitch: track.pitch} }
+      triggers = @monitor.events.map do |item|
+        {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
+      end
+      pattern = {repeating: @monitor.repeating?, count: @pattern_count, interval: @pattern_interval, jitter: @pattern_jitter,
+                 after_clip: @after_clip, fixed_seed: @fixed_seed, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
+                 attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, pattern: pattern,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
     end
 

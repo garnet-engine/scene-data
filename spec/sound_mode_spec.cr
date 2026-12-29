@@ -82,6 +82,20 @@
           mode.audition(output: false)
           mode.monitor.tracks.size.should eq(1)
           mode.monitor.message.should contain("voice limit")
+          mode.mode_state["audition"]["pattern"]["triggers"][1]["skipped"].as_s.should eq("Group voice limit")
+          click.call("timing")
+          click.call("after")
+          click.call("seed")
+          mode.audition(output: false, pattern: true)
+          state = mode.mode_state["audition"]["pattern"]
+          state["repeating"].as_bool.should be_true
+          state["fixed_seed"].as_bool.should be_true
+          state["after_clip"].as_bool.should be_true
+          session.document("bank").dirty?.should be_false
+          mode.monitor.mixer.render(Slice(Float32).new(45000, 0_f32))
+          mode.monitor.events.map(&.frame).should eq([0, 21248])
+          editor.run_command("sound.stop")
+          mode.monitor.repeating?.should be_false
           group = A::SfxGroup.new("step", [A::VariationEntry.new("tap.wav"), A::VariationEntry.new("tap.wav", pitch: 1.5_f32)],
             mode: :switch, switch_parameter: "terrain", switch_cases: {"stone" => 0, "sand" => 1})
           session.document("bank").document.apply_json([JSON.parse({op: "set_group", name: "step", value: group.to_json_any}.to_json)])
@@ -89,11 +103,12 @@
           mode.audition(output: false)
           mode.monitor.tracks.first.pitch.should eq(1.5_f32)
           click.call("asset:song")
+          music_start = mode.monitor.mixer.sample_clock
           mode.audition(output: false)
           mode.monitor.tracks.first.name.should eq("Main")
           mode.monitor.mixer.render(Slice(Float32).new(128, 0_f32))
           mode.audition(output: false)
-          mode.monitor.transition_at.should eq(96000_u64)
+          mode.monitor.transition_at.should eq(music_start + 96000_u64)
           mode.reveal_reference(%w[mix sfx]).should be_true
           mode.reveal_reference(%w[mix missing]).should be_false
           editor.frame(920_f32, 640_f32)
@@ -133,6 +148,57 @@
     end
 
     describe E::SoundMonitor do
+      it "runs a sample-timed bank sequence across render blocks, preserving cooldown decisions and stopping cleanly" do
+        sound = A::Sound.new(Slice(Float32).new(480, 0.5_f32))
+        sounds = {"low" => sound, "high" => sound}
+        group = A::SfxGroup.new("tap", [A::VariationEntry.new("low"), A::VariationEntry.new("high")],
+          mode: :sequence, cooldown_seconds: 0.075)
+        monitor = E::SoundMonitor.new
+        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", count: 5, interval: 0.05)
+        samples = Slice(Float32).new(20000, 0_f32)
+        monitor.mixer.render(samples[0, 4800])
+        monitor.mixer.render(samples[4800, 122])
+        monitor.mixer.render(samples[4922..])
+        monitor.events.map(&.frame).should eq([0, 2400, 4800, 7200, 9600])
+        monitor.events.map(&.clip).should eq(["low", nil, "high", nil, "low"])
+        monitor.events[1].skipped.should eq("Cooldown")
+        monitor.skipped.should eq(2)
+        monitor.attempts.should eq(5)
+        samples[4800].should eq(0)
+        samples[9600].should be > 0
+        monitor.repeating?.should be_false
+        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", count: 0, interval: 0.05)
+        monitor.repeating?.should be_true
+        monitor.stop
+        monitor.mixer.render(samples)
+        samples.max.should eq(0)
+        monitor.repeating?.should be_false
+      ensure
+        monitor.try(&.close)
+      end
+
+      it "repeats after the pitched clip ends, bounds history and supports reproducible random auditions" do
+        monitor = E::SoundMonitor.new
+        sounds = {"short" => A::Sound.new(Slice(Float32).new(4800, 0.25_f32))}
+        entry = A::VariationEntry.new("short", pitch: 2_f32)
+        bank = A::SfxBank.new({"tap" => A::SfxGroup.new("tap", [entry], gain_jitter: 0.25_f32, max_voices: 1)})
+        monitor.run_pattern(bank, sounds, "tap", count: 3, interval: 0.05, after_clip: true)
+        monitor.mixer.render(Slice(Float32).new(20000, 0_f32))
+        monitor.events.map(&.frame).should eq([0, 3600, 7200])
+        monitor.events.none?(&.skipped).should be_true
+        trials = Array.new(2) do
+          start = monitor.mixer.sample_clock
+          monitor.run_pattern(bank, sounds, "tap", count: 48, interval: 0.05, jitter: 0.5, seed: 123_i64)
+          monitor.mixer.render(Slice(Float32).new(400000, 0_f32))
+          monitor.events.size.should eq(32)
+          monitor.events.map { |event| {event.frame - start, event.gain} }
+        end
+        trials.first.should eq(trials.last)
+        trials.first.each_cons_pair { |left, right| (1200..3600).should contain(right[0] - left[0]) }
+      ensure
+        monitor.try(&.close)
+      end
+
       it "seeks a looping audition, wraps the playhead and clears meters on stop" do
         monitor = E::SoundMonitor.new
         sound = A::Sound.new(Slice(Float32).new(2048) { |i| i < 1024 ? 0_f32 : 0.5_f32 })

@@ -17,6 +17,7 @@ module Garnet::Editor
         choose_item(name) if @notice.empty?
       end
       group = bank.groups[@selected]? || return
+      pattern_panel(gui)
       section(gui, "#{group.name}  →  #{group.bus}")
       group.entries.each_with_index do |entry, index|
         variation(gui, data, group, entry, index)
@@ -24,6 +25,41 @@ module Garnet::Editor
       button(gui, "+ Add selected clip", "add-entry") do
         change_group(data, group.name) { |value| value["entries"].as_a << Audio::VariationEntry.new(clip_path).to_json_any }
       end
+    end
+
+    private def pattern_panel(gui)
+      gui.column(shrink: 0, padding: 8, gap: 5, box: CARD) do
+        gui.row(align: :center, wrap: true, gap: 6, shrink: 0) do
+          button(gui, "Run pattern", "repeat", true) { audition(pattern: true) }
+          button(gui, @show_pattern ? "Hide settings" : "Timing & history", "timing", @show_pattern) { @show_pattern = !@show_pattern; @seen = nil }
+          gui.spacer
+          gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
+            @monitor.repeating? ? "Repeating" : "Audition only"
+          end
+        end
+        if @show_pattern
+          pattern_controls(gui)
+          gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
+            "Recent triggers  ·  #{@monitor.attempts} attempts  ·  #{@monitor.skipped} skipped"
+          end
+          5.times do |index|
+            gui.label(size: 11, shrink: 0, color: index.zero? ? SIGNAL : MUTED, revision: -> { @monitor.revision }) do
+              @monitor.events[-index - 1]?.try(&.summary(@monitor.mixer.sample_rate, @monitor.history_start)) || "—"
+            end
+          end
+        end
+      end
+    end
+
+    private def pattern_controls(gui)
+      gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
+        button(gui, "On interval", "interval", !@after_clip) { @after_clip = false; @seen = nil }
+        button(gui, "After clip", "after", @after_clip) { @after_clip = true; @seen = nil }
+        button(gui, "Fixed seed", "seed", @fixed_seed) { @fixed_seed = !@fixed_seed; @seen = nil }
+      end
+      slider(gui, @after_clip ? "Gap (s)" : "Interval (s)", "interval", @pattern_interval, 0.05, 5, 0.05) { |v| @pattern_interval = v.round(3).to_f64.clamp(0.05, 5.0) }
+      slider(gui, "Timing variation (%)", "jitter", @pattern_jitter * 100, 0, 90, 1) { |v| @pattern_jitter = v.to_f64 / 100 }
+      slider(gui, "Attempts (0 loops)", "count", @pattern_count, 0, 64, 1) { |v| @pattern_count = v.to_i }
     end
 
     private def change_group(data, name, &)
@@ -68,7 +104,7 @@ module Garnet::Editor
         section(gui, group.switch_parameter || "Switch")
         gui.row(gap: 4, wrap: true, shrink: 0) do
           group.switch_cases.each_key do |key|
-            button(gui, key, "switch:#{key}", key == (@switch.presence || group.switch_cases.keys.first?)) { @switch = key; @seen = nil }
+            button(gui, key, "switch:#{key}", key == (@switch.presence || group.switch_cases.keys.first?)) { @monitor.stop if @monitor.repeating?; @switch = key; @seen = nil }
           end
         end
       end
