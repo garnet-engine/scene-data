@@ -83,6 +83,16 @@ module Garnet::Editor
       problem(error)
     end
 
+    def layer(*, output = true)
+      raise ArgumentError.new("Open a mixer to layer clips") unless current.try(&.kind) == "mixer"
+      entry = selected_clip || raise ArgumentError.new("Choose a clip first")
+      @monitor.layer(waveform(entry), File.basename(entry.path), @route)
+      @monitor.listen if output
+      @notice = ""
+    rescue error
+      problem(error)
+    end
+
     private def play_music(file)
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       music.stems.each { |stem| load_clip(stem.sound) }
@@ -247,6 +257,7 @@ module Garnet::Editor
         button(gui, "Listen to clip", "listen") { preview_entry(entry.reference, "master", false) }
       else
         button(gui, "Loop", "loop", @monitor.looping?) { toggle_loop }
+        button(gui, "+ Layer", "layer") { layer } if kind == "mixer"
       end
       gui.label(File.basename(entry.path), color: MUTED)
       button(gui, "Waveform", "wave") { waveform(entry) } unless @wave
@@ -383,5 +394,6 @@ module Garnet::Editor
   end
 end
 
+require "./sound_automation"
 require "./sound_strips"
 require "./sound_banks"

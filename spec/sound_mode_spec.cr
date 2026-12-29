@@ -1,7 +1,7 @@
 {% if flag?(:sound_editor) %}
   require "spec"
   require "file_utils"
-  require "garnet-audio"
+  require "garnet-audio/plugin"
   require "garnet-text-harfbuzz"
   require "harfbuzz/testing"
   require "garnet-ui/testing"
@@ -147,7 +147,101 @@
       end
     end
 
+    describe E::SoundMode do
+      it "edits the sidechain in the workspace and auditions both sides of a mix without authoring the preview" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 820_f32)
+          end
+          click.call("bus:music")
+          click.call("duck:dialogue")
+          click.call("routing")
+          click.call("source:music:duck")
+          mode.selected.should eq("dialogue")
+          file = session.document("mix")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry"},
+             {"op":"set_gain","bus":"music","gain":0.2},
+             {"op":"capture_snapshot","name":"Low"},
+             {"op":"set_parameter","name":"depth","from":"Dry","to":"Low","transition_ms":0}]
+            JSON
+          click.call("automation")
+          mode.save
+          config = A::MixerConfig.from_json(File.read(file.path))
+          config.parameters["depth"].from.should eq("Dry")
+          config.buses.first.duck.try(&.source).should eq("dialogue")
+          expect_raises(D::Error) { file.document.apply_json(JSON.parse(%([{"op":"remove_snapshot","name":"Low"}])).as_a) }
+          expect_raises(D::Error) { file.document.apply_json(JSON.parse(%([{"op":"set_duck","bus":"dialogue","source":"music"}])).as_a) }
+          click.call("from:depth")
+          mode.choose_item("music")
+          mode.audition(output: false)
+          mode.choose_item("dialogue")
+          mode.layer(output: false)
+          mode.monitor.tracks.map(&.bus).should eq(%w[music dialogue])
+          mode.monitor.mixer.render(Slice(Float32).new(512, 0_f32))
+          mode.mode_state["audition"]["meters"]["music"]["duck_gain"].as_f.should be < 1
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should eq(1_f32)
+          mode.monitor.mute("music")
+          mode.monitor.preview_parameter("depth", 0.5)
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should eq(0_f32)
+          mode.monitor.mute("music")
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should be_close(0.6, 1e-5)
+          editor.run_command("sound.reset_mix")
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should be_close(0.2, 1e-5)
+          file.dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+    end
+
     describe E::SoundMonitor do
+      it "matches game output sample for sample during overlapping sounds and parameter changes" do
+        config = A::MixerConfig.from_json(<<-JSON)
+          {"version":1,"buses":[{"name":"music","duck":{"source":"sfx","attack_ms":4,"release_ms":20}},{"name":"sfx"}],
+           "snapshots":{"calm":{"name":"calm","bus_gains":{"music":0.25}},
+                        "active":{"name":"active","bus_gains":{"music":0.9}}},
+           "parameters":{"danger":{"from":"calm","to":"active","transition_ms":12}}}
+          JSON
+        monitor = E::SoundMonitor.new(config)
+        output = A::Output.new(mixer_config: config)
+        player = A::Headless.new(output)
+        bed = A::Sound.new(Slice(Float32).new(12288, 0.4_f32))
+        key = A::Sound.new(Slice(Float32).new(2400, 0.2_f32))
+        output.play(bed, :music)
+        monitor.play_clip(bed, "bed", "music")
+        buffer = Slice(Float32).new(512, 0_f32)
+        22.times do |index|
+          if index == 2
+            output.play(key)
+            monitor.layer(key, "key", "sfx")
+          end
+          if index.in?(0, 4, 10)
+            amount = index == 0 ? 0.0 : (index == 4 ? 1.0 : 0.5)
+            output.mix_parameter("danger", amount)
+            monitor.preview_parameter("danger", amount)
+          end
+          monitor.mixer.render(buffer)
+          (buffer == player.render(256)).should be_true
+          monitor.mixer.duck_gain(monitor.buses["music"]).should be < 0.6 if index == 5
+        end
+        # A 20 ms exponential release still has a tail at the last block.
+        # The key starts at block 2, lasts 1200 frames and attacks over 4 ms.
+        depth = 1.0 - 10.0**(-12.0 / 20.0)
+        reduction = depth * (1.0 - ::Math.exp(-1200.0 / 192.0))
+        released_frames = (21 - 2) * 256 - 1200 + 1
+        expected = 0.4 * 0.575 * (1.0 - reduction * ::Math.exp(-released_frames / 960.0))
+        buffer.first.should be_close(expected, 1e-6)
+      ensure
+        monitor.try(&.close)
+        player.try(&.engine.mixer.close)
+      end
+
       it "runs a sample-timed bank sequence across render blocks, preserving cooldown decisions and stopping cleanly" do
         sound = A::Sound.new(Slice(Float32).new(480, 0.5_f32))
         sounds = {"low" => sound, "high" => sound}

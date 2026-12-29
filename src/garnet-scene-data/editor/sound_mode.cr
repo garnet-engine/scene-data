@@ -58,6 +58,8 @@ module Garnet::Editor
       end
       commands = context.commands
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
+      commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
+      commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
@@ -113,6 +115,7 @@ module Garnet::Editor
       stop
       @wave = nil
       @loaded.clear
+      reset_mix
     end
 
     def activated : Nil
@@ -151,9 +154,11 @@ module Garnet::Editor
       stop
       @loaded.clear
       @monitor.clear_history
+      reset_mix
       @wave = nil
       @selected = nil
       @switch = ""
+      @mix_page = :channels
       @reference = entry.reference
       @mix = entry.reference if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
@@ -252,6 +257,7 @@ module Garnet::Editor
     end
 
     private def sync_mix(config)
+      @weights.clear
       previous = @monitor.config
       # A fader or snapshot is live. Structural edits rebuild the DSP graph.
       if previous.master_effects == config.master_effects && previous.buses.map(&.copy_with(gain: 0_f32)) == config.buses.map(&.copy_with(gain: 0_f32))
@@ -336,7 +342,7 @@ module Garnet::Editor
       file = current
       levels = @monitor.buses.keys.to_h do |name|
         meter = @monitor.meter(name)
-        {name, {peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
+        {name, {gain: @monitor.mixer.gain(@monitor.buses[name]), duck_gain: @monitor.mixer.duck_gain(@monitor.buses[name]), peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
       end
       voices = @monitor.tracks.map { |track| {clip: track.name, bus: track.bus, pitch: track.pitch} }
       triggers = @monitor.events.map do |item|
@@ -346,7 +352,7 @@ module Garnet::Editor
                  after_clip: @after_clip, fixed_seed: @fixed_seed, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, pattern: pattern,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
     end
 

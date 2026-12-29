@@ -16,6 +16,8 @@ module Garnet::Editor
     delegate repeating?, to: @mixer
     getter buses : Hash(String, Audio::Bus)
     getter tracks = [] of Track
+    getter parameter_values = {} of String => Float64
+    @preview = {} of String => Float32
     getter muted = Set(String).new
     getter solo : String?
     getter message = ""
@@ -179,6 +181,14 @@ module Garnet::Editor
       @revision &+= 1
     end
 
+    def layer(sound : Audio::Sound, name : String, route : String)
+      sweep
+      voice = @mixer.play(sound, @buses[route])
+      @tracks << Track.new(voice, name, route, 1_f32, 1_f32)
+      @last_active = @mixer.sample_clock
+      place
+    end
+
     def trigger(bank, sounds, group, parameters = {} of String => String)
       stop if @clip
       sweep
@@ -271,13 +281,40 @@ module Garnet::Editor
       @mixer.gain(@buses[name], value)
     end
 
-    def balance(@config : Audio::MixerConfig = @config)
+    def preview_parameter(name, value)
+      snapshot = @config.parameter_snapshot(name, value)
+      @parameter_values[name] = value.to_f64
+      preview_mix(snapshot, @config.parameters[name].tween)
+    end
+
+    def preview_mix(snapshot, tween = Audio::Tween.linear(0.25))
       audible = audible_routes - @muted
-      @mixer.gain(@mixer.master, audible.includes?("master") ? config.master_gain : 0_f32)
+      snapshot.bus_gains.each do |name, gain|
+        @preview[name] = gain
+        @mixer.set_bus_gain(@buses[name], gain, tween) if audible.includes?(name)
+      end
+      @revision &+= 1
+    end
+
+    def reset_mix
+      @preview.clear
+      @parameter_values.clear
+      balance
+    end
+
+    def balance(config : Audio::MixerConfig)
+      @config = config
+      reset_mix
+    end
+
+    def balance
+      config = @config
+      audible = audible_routes - @muted
+      @mixer.gain(@mixer.master, audible.includes?("master") ? (@preview["master"]? || config.master_gain) : 0_f32)
       config.buses.each do |strip|
         bus = @buses[strip.name]
         enabled = audible.includes?(strip.name)
-        @mixer.gain(bus, enabled ? strip.gain : 0_f32)
+        @mixer.gain(bus, enabled ? (@preview[strip.name]? || strip.gain) : 0_f32)
         strip.sends.each do |send|
           @mixer.set_send_gain(bus, @buses[send.target], enabled ? send.gain : 0_f32)
         end

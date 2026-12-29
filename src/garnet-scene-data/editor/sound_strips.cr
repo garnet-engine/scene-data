@@ -32,11 +32,22 @@ module Garnet::Editor
         gui.label("Choose a bus to hear the pinned clip. Open a mixer to edit its processing.", color: MUTED)
       end
       config = @monitor.config
+      if editable
+        mix_navigation(gui)
+        case @mix_page
+        when :routing    then return routing_panel(gui, config)
+        when :automation then return automation_panel(gui, config)
+        end
+      end
       strip(gui, "master", "Output", config.master_gain, config.master_effects, editable)
       config.buses.each do |bus|
         strip(gui, bus.name, "→ #{bus.parent}", bus.gain, bus.effects, editable)
       end
       return unless editable
+      snapshot_panel(gui, config)
+    end
+
+    private def snapshot_panel(gui, config)
       section(gui, "Mix snapshots")
       config.snapshots.each_key do |name|
         gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
@@ -93,6 +104,7 @@ module Garnet::Editor
           end
         end
         send_panel(gui, strip)
+        duck_controls(gui, strip)
       end
       section(gui, "Insert chain")
       (strip ? strip.effects : config.master_effects).each_with_index do |effect, index|
