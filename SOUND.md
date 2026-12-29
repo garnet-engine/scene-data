@@ -1,7 +1,7 @@
 # Sound in Workshop
 
-Open **Sound** or choose **Open in Sound** on a sound, mixer, variation bank
-or music asset. The library uses the project's asset database. To narrow
+Open **Sound** or choose **Open in Sound** on a sound, mixer, variation bank,
+sound patch or music asset. The library uses the project's asset database. To narrow
 the list, enter a name or path under **Find project audio** and leave the field.
 The three panes can be resized and redocked. Workshop remembers the layout.
 
@@ -13,8 +13,8 @@ The output meter, voice names and routes describe this audition. They do
 not measure a running game.
 
 - Selecting a clip pins it while you edit a document. **Play** routes the
-  clip through the highlighted strip. **Loop** repeats it. With a bank or
-  song open, **Listen to clip** previews the pinned clip directly.
+  clip through the highlighted strip. **Loop** repeats it. With a bank, song
+  or patch open, **Listen to clip** previews the pinned clip directly.
 - **Waveform** decodes the pinned clip. Click a point on the waveform to
   listen from there. The waveform is normalized for browsing. Use the
   meters for actual channel peaks. Red marks a peak at or above full scale.
@@ -194,24 +194,58 @@ Use `remove_transition` with `from` and `to` to reset an override.
 Deleting a state removes its rules in the same undo step. Reassign a
 loop anchor before deleting its stem.
 
+## Design a procedural sound
+
+Choose **+ Sound patch** and press **Play**. The starter chime has two
+paths. Pitch sets the sine oscillator's frequency in hertz. Multiply shapes
+the oscillator's volume with the attack and decay of an envelope. Output
+applies a final gain and routes the result to the selected bus.
+
+- **+ Node** opens search. Connect an output to an input to replace its
+  fixed value. Select the receiving node to follow the connection back
+  or disconnect it. **Fit** frames the graph.
+- Sources include sine, triangle, pulse, seeded noise and decoded clips.
+  Pin a library clip before adding a Clip node. Use **Use selected clip**
+  to swap it. Modulate speed with an LFO or parameter. A clip can loop.
+- Use Add, Multiply and Mix for signal arithmetic, then low-pass,
+  high-pass, drive or pan for processing. The graph requires one Output.
+  Inputs accept a single wire. Signal cycles are rejected.
+- Parameter nodes expose the node ID to gameplay. Edit the label without
+  changing this key. Set minimum, maximum and a default in range. Only
+  parameters connected to the output appear under **Live audition**.
+  Drag a control during playback to hear a 240-frame ramp. The audition
+  value carries into the next play without editing the file. **Reset to
+  patch defaults** restores the draft's values.
+- Duration is in seconds. Set it to zero for a sustained sound and use
+  **Stop** to end it. Moving a node leaves playback running. Changes to
+  the active signal stop the audition and clear live overrides.
+
+Play a saved patch with `Audio::Output#play_patch`. Pass decoded sounds
+keyed by the paths in Clip nodes. For the starter patch, use
+`output.patch_parameter(cue, "pitch", 660.0, frames: 240)` on the returned
+cue to reproduce an audition change. Each playing cue has separate state.
+
 ## Files and automation
 
 Creation imports a new file under `audio/` in the asset root. Mixer,
-bank and music documents use `.mixer.json`, `.sfxbank.json` and
-`.music.json`. Clip paths written by the editor are relative to the
+bank, music and patch documents use `.mixer.json`, `.sfxbank.json`,
+`.music.json` and `.soundpatch.json`. Clip paths written by the editor are relative to the
 document. Use Workshop undo, redo and save. Saving an asset does not
 automatically wire it to a game's playback code.
 
 Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
 `sound.stop`, `sound.loop`,
-`sound.next`, `sound.mute`, `sound.solo` or `sound.new_{mixer,sfxbank,music}`
+`sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`
+or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
-link back to the document and selected bus, group or state. A raw clip
+link back to the document and selected bus, group, state or node.
+A patch selection includes the node and adjacent wires. A raw clip
 attachment provides asset metadata. The mode snapshot exposes audition
 voices, routing, peak and RMS levels. Its `audition.pattern` field includes
 the settings, counters, sample rate, start frame and latest 32 trigger
-results in chronological order. Document kinds are `mixer`,
-`sfxbank` and `music`. Use `get_document_schema` for operations and pass
+results in chronological order. Patch playback exposes `audition.patch_frame`
+and `audition.patch_parameters`. Document kinds are `mixer`, `sfxbank`,
+`music` and `soundpatch`. Use `get_document_schema` for operations and pass
 the observed revision with `apply_document_operations`. For example,
 this operation array adds a parallel reverb return to a starter mixer.
 
@@ -230,7 +264,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Test dynamic gameplay modulation of the interval next. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
-| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). Patch reusable source, control and DSP nodes, then bind parameters to the game and audition them while playing. |
+| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Test reusable subgraphs and sample-timed trigger inputs next. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 

@@ -31,6 +31,7 @@ module Garnet::Editor
     @device : Audio::Device?
     @bank : Audio::SfxBankPlayer?
     getter player : Audio::AdaptiveMusicPlayer?
+    getter patch_source : Audio::PatchSource?
     @last_active = 0_u64
     @cooldown_until = 0_u64
     @clip : Audio::Sound?
@@ -54,6 +55,7 @@ module Garnet::Editor
       @playing = false
       @player.try(&.stop)
       @player = nil
+      @patch_source = nil
       @transition_at = nil
       @run.try(&.stop)
       @run = nil
@@ -104,6 +106,7 @@ module Garnet::Editor
     def sweep
       @mixer.drain_events
       @tracks.select! { |track| @mixer.active?(track.voice) }
+      @patch_source = nil if @tracks.empty?
       @transition_at = nil if @transition_at.try { |frame| @mixer.sample_clock >= frame }
     end
 
@@ -123,6 +126,17 @@ module Garnet::Editor
       frames = @offset + {elapsed.to_i64 - queued, 0_i64}.max
       frames %= sound.frames if looping?
       (frames.to_f32 / sound.frames).clamp(0_f32, 1_f32)
+    end
+
+    def play_patch(patch, sounds, values)
+      stop
+      source = Audio::PatchSource.new(patch, sounds)
+      values.each { |id, value| source.parameter(id, value) }
+      route = @buses.has_key?(patch.bus) ? patch.bus : "master"
+      voice = @mixer.play_source(source, bus: @buses[route])
+      @patch_source = source
+      @tracks << Track.new(voice, "Patch", route, 1_f32, 1_f32)
+      @last_active = @mixer.sample_clock
     end
 
     def play_clip(sound : Audio::Sound, name : String, bus : String, fraction = 0_f32)
@@ -232,7 +246,7 @@ module Garnet::Editor
 
     def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction)
       gain, pan = spatial
-      return if @player
+      return if @player || @patch_source
       @tracks.each do |track|
         next unless @mixer.active?(track.voice)
         @mixer.gain(track.voice, gain * track.gain)

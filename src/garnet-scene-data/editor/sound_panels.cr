@@ -39,7 +39,7 @@ module Garnet::Editor
     private def toggle_loop
       @monitor.toggle_loop
       @seen = nil
-      audition if @monitor.playing? && !current.try(&.kind.in?("music", "sfxbank"))
+      audition if @monitor.playing? && !current.try(&.kind.in?("music", "sfxbank", "soundpatch"))
     end
 
     private def mute(name)
@@ -71,8 +71,9 @@ module Garnet::Editor
         @seen = nil
       end
       case file.try(&.kind)
-      when "music"   then play_music(file || return)
-      when "sfxbank" then play_group(file || return, pattern)
+      when "soundpatch" then play_patch(file || return)
+      when "music"      then play_music(file || return)
+      when "sfxbank"    then play_group(file || return, pattern)
       else
         entry = selected_clip || raise ArgumentError.new("Choose a clip in the sound library")
         @monitor.play_clip(waveform(entry), File.basename(entry.path), @route)
@@ -127,9 +128,21 @@ module Garnet::Editor
 
     private def rebuild(file)
       view
-      {@library, @studio, @inspector, @transport}.each { |panel| panel.children.to_a.each(&.kill!) }
+      {@library, @inspector, @transport}.each { |panel| panel.children.to_a.each(&.kill!) }
       build(@library) { |gui| library(gui) }
-      build(@studio) do |gui|
+      if file && file.kind == "soundpatch"
+        mount_patch(file)
+      else
+        build_studio(file)
+      end
+      build_inspector(file)
+      build(@transport) { |gui| transport(gui, file.try(&.kind)) }
+    end
+
+    private def build_studio(file)
+      panel = studio_scroll
+      panel.children.to_a.each(&.kill!)
+      build(panel) do |gui|
         if file
           gui.row(wrap: true, align: :center, gap: 6, shrink: 0) do
             gui.label(File.basename(file.path), size: 15)
@@ -144,19 +157,18 @@ module Garnet::Editor
         else                mixer_panel(gui, !!file)
         end
       end
-      build_inspector(file)
-      build(@transport) { |gui| transport(gui, file.try(&.kind)) }
     end
 
     private def build_inspector(file)
       build(@inspector) do |gui|
         case file.try(&.kind)
-        when "sfxbank" then group_controls(gui, file.document.tree) if file
-        when "music"   then music_controls(gui, file.document.tree) if file
-        when "mixer"   then strip_controls(gui)
-        else                gui.label("Choose a mixer to edit routing.", color: MUTED)
+        when "sfxbank"    then group_controls(gui, file.document.tree) if file
+        when "music"      then music_controls(gui, file.document.tree) if file
+        when "soundpatch" then patch_controls(gui, file.document.tree) if file
+        when "mixer"      then strip_controls(gui)
+        else                   gui.label("Choose a mixer to edit routing.", color: MUTED)
         end
-        spatial_panel(gui) unless file.try(&.kind) == "music"
+        spatial_panel(gui) unless file.try(&.kind.in?("music", "soundpatch"))
       end
     end
 
@@ -231,7 +243,7 @@ module Garnet::Editor
       end
       section(gui, "Find project audio")
       input(gui, "Search", @query) { |value| @query = value.strip.downcase }
-      %w[mixer sfxbank music sound].each do |kind|
+      %w[mixer sfxbank music soundpatch sound].each do |kind|
         items = entries(kind).select { |entry| entry.path.downcase.includes?(@query) || entry.reference.downcase.includes?(@query) }
         next if items.empty?
         section(gui, "#{title(kind)}  ·  #{items.size}")
@@ -258,7 +270,7 @@ module Garnet::Editor
         gui.label("No clip selected", color: MUTED)
         return
       end
-      if kind.in?("music", "sfxbank")
+      if kind.in?("music", "sfxbank", "soundpatch")
         button(gui, "Listen to clip", "listen") { preview_entry(entry.reference, "master", false) }
       else
         button(gui, "Loop", "loop", @monitor.looping?) { toggle_loop }
@@ -404,3 +416,4 @@ require "./sound_automation"
 require "./sound_strips"
 require "./sound_banks"
 require "./sound_transitions"
+require "./sound_patch"

@@ -36,6 +36,7 @@
       asset(dir, "audio/world.sfxbank.json", "sfxbank", "bank", bank.to_json)
       music = E::SoundDocumentType.new("music").create_blank(D::Registry.new, {"sound" => JSON::Any.new("tap.wav")})
       asset(dir, "audio/song.music.json", "music", "song", music.to_json)
+      asset(dir, "audio/chime.soundpatch.json", "soundpatch", "patch", E::PatchGraph.starter.to_json)
       session = E::ProjectSession.new(E::Project.open(dir), ->(_project : E::Project) { D::Registry.new },
         documents: E::PluginSet.discover.document_registry)
       face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
@@ -51,6 +52,77 @@
     end
 
     describe E::SoundMode do
+      it "edits the playable graph through its canvas, preserves layout and rejects feedback atomically" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch pitch]).should be_true
+          editor.frame(1280_f32, 820_f32)
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.any? { |item| item.test_id == "sound-slider:patch:pitch" }.should be_true
+          file = session.document("patch")
+          graph = mode.patch_editor || fail "Missing patch canvas"
+          graph.select_items(["amp"])
+          editor.frame(1280_f32, 820_f32)
+          mode.selected.should eq("amp")
+          JSON.parse(mode.attachment_sources.last.capture.text)["edges"].as_a.size.should eq(3)
+          graph.open_search(query: "clip")
+          clip = graph.accept_search || fail "Missing clip type"
+          editor.frame(1280_f32, 820_f32)
+          mode.selected.should eq(clip)
+          file.document.tree["nodes"][clip]["properties"]["clip"].should eq("tap.wav")
+          graph.emit([Garnet::UIGraph::MoveNodes.new([clip], 100.0, 48.0)] of Garnet::UIGraph::Operation)
+          before = file.document.tree
+          expect_raises(D::Error) do
+            file.document.apply_json(JSON.parse(<<-JSON).as_a)
+              [{"op":"set_duration","seconds":2},{"op":"disconnect","to":["tone","frequency"]},
+               {"op":"connect","from":["amp","out"],"to":["tone","frequency"]}]
+              JSON
+          end
+          file.document.tree.should eq(before)
+          editor.run_command("workspace.undo")
+          editor.frame(1040_f32, 740_f32)
+          file.document.tree["nodes"][clip]["position"].should_not eq(before["nodes"][clip]["position"])
+          editor.run_command("workspace.redo")
+          editor.frame(1040_f32, 740_f32)
+          mode.save
+          JSON.parse(File.read(file.path)).should eq(before)
+          mode.open_asset("bank").should be_true
+          editor.frame(1040_f32, 740_f32)
+          mode.patch_editor.should be_nil
+        end
+      end
+
+      it "renders the same samples in the studio and game through live control ramps without changing the draft" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 820_f32)
+          file = session.document("patch")
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          mode.monitor.tracks.first.bus.should eq("sfx")
+          pcm = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(pcm)
+          pcm.max.should be > 0.1
+          pcm.should eq(game.render(1024))
+          mode.preview_patch_parameter("pitch", 880.0)
+          game.output.patch_parameter(cue, "pitch", 880.0, frames: 240)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          mode.mode_state["audition"]["patch_parameters"]["pitch"].should eq(880.0)
+          file.dirty?.should be_false
+          file.document.apply_json([JSON.parse({op: "move_nodes", nodes: ["tone"], delta: [40, 35]}.to_json)])
+          editor.frame(1180_f32, 820_f32)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          file.document.apply_json([JSON.parse({op: "set_property", node: "pitch", name: "value", value: 220}.to_json)])
+          editor.frame(1180_f32, 820_f32)
+          mode.monitor.patch_source.should be_nil
+          mode.mode_state["audition"]["patch_parameters"].as_h.should be_empty
+        ensure
+          game.try(&.close)
+        end
+      end
+
       it "keeps previews local until applied, isolates groups and restores authored timing on undo" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
@@ -302,9 +374,9 @@
     end
 
     describe E::SoundMode do
-      it "creates all three document kinds through the palette and reopens them by their project IDs" do
+      it "creates all four document kinds through the palette and reopens them by their project IDs" do
         SoundSpec.project do |editor, session, mode|
-          %w[mixer sfxbank music].each do |kind|
+          %w[mixer sfxbank soundpatch music].each do |kind|
             editor.run_command("sound.new_#{kind}")
             deadline = Time.instant + 8.seconds
             while session.refreshing? && Time.instant < deadline
