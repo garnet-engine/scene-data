@@ -1,0 +1,301 @@
+require "../animation_assets"
+require "./modes"
+
+module Garnet::Editor
+  @[Plugin(id: "sound.documents")]
+  class SoundDocuments < DocumentPlugin
+    KINDS = %w[mixer sfxbank music]
+
+    def register(documents : SceneData::DocumentRegistry) : Nil
+      KINDS.each { |kind| documents.register(SoundDocumentType.new(kind)) }
+    end
+  end
+
+  class SoundDocumentType < SceneData::DocumentType
+    getter kind : String
+
+    def initialize(@kind : String)
+    end
+
+    def extensions : Array(String)
+      [".#{kind}.json"]
+    end
+
+    def open(registry : SceneData::Registry, source : String | JSON::Any) : SceneData::AssetDocument
+      SoundDocument.new(kind, source.is_a?(String) ? JSON.parse(source) : source)
+    rescue error : JSON::ParseException
+      raise SceneData::Error.new(error.message || "Invalid audio asset", code: "invalid_json")
+    end
+
+    def create_blank(registry : SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : SceneData::AssetDocument
+      case kind
+      when "mixer"
+        buses = %w[music sfx ambience dialogue].map { |name| Audio::BusConfig.new(name) }
+        open(registry, Audio::MixerConfig.new(buses: buses).to_json_any)
+      when "sfxbank"
+        open(registry, Audio::SfxBank.new.to_json_any)
+      else
+        sound = options["sound"]?.try(&.as_s?) || raise SceneData::Error.new("Select a sound for the first stem")
+        stem = Audio::MusicStem.new("Main", sound)
+        state = Audio::MusicState.new("Default", {"Main" => 1_f32})
+        open(registry, Audio::AdaptiveMusic.new(120.0, stems: [stem], states: {"Default" => state}, initial_state: "Default").to_json_any)
+      end
+    end
+
+    def document_schema(registry : SceneData::Registry, subschema : String? = nil) : JSON::Any
+      case kind
+      when "mixer"
+        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}}}.to_json)
+      when "sfxbank"
+        JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object"}}}.to_json)
+      else
+        JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}}}.to_json)
+      end
+    end
+
+    def operations_schema(registry : SceneData::Registry) : JSON::Any
+      ops = case kind
+            when "mixer"
+              {"add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
+               "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
+               "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
+               "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
+            when "sfxbank"
+              {"set_group" => %w[name value], "remove_group" => %w[name]}
+            else
+              {"set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
+               "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
+            end
+      ops["replace_document"] = %w[value]
+      variants = ops.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
+      JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+    end
+  end
+
+  # Keep the source tree, including author metadata unknown to the player.
+  # Round-trip every proposed edit through the same parsers as the game.
+  class SoundDocument < SceneData::SnapshotAssetDocument
+    getter kind : String
+    @data : JSON::Any
+
+    def initialize(@kind : String, value : JSON::Any)
+      @data = value.clone
+      validate
+    end
+
+    def tree : JSON::Any
+      @data.clone
+    end
+
+    protected def restore(tree : JSON::Any) : Nil
+      @data = tree
+    end
+
+    def validate : Nil
+      check(@data)
+    end
+
+    private def check(draft)
+      case kind
+      when "mixer"   then check_mixer(Audio::MixerConfig.from_json(draft))
+      when "sfxbank" then check_bank(draft)
+      when "music"   then Audio::AdaptiveMusic.from_json(draft)
+      else                raise ArgumentError.new("Unknown sound document #{kind}")
+      end
+    rescue ex : ArgumentError | Audio::Error | KeyError | TypeCastError | OverflowError
+      raise SceneData::Error.new(ex.message || "Invalid #{kind}", code: "invalid_value")
+    end
+
+    private def check_bank(draft)
+      draft["groups"].as_h
+      Audio::SfxBank.from_json(draft).groups.each_value do |group|
+        raise ArgumentError.new("Group gain must be in 0..1") unless (0..1).includes?(group.gain)
+        raise ArgumentError.new("Group pitch must be positive") unless group.pitch > 0
+        if group.mode.switch? && (!group.switch_parameter.try(&.presence) || group.switch_cases.empty?)
+          raise ArgumentError.new("A switch needs a parameter and at least one case")
+        end
+        group.entries.each do |entry|
+          raise ArgumentError.new("Choose a variation sound") if entry.sound.strip.empty?
+          raise ArgumentError.new("Weight and pitch must be positive") unless entry.weight > 0 && entry.pitch > 0
+          raise ArgumentError.new("Clip gain must be in 0..1") unless (0..1).includes?(entry.gain)
+        end
+      end
+    end
+
+    private def check_mixer(config)
+      # Applying to an offline mixer checks parent order, DSP settings and
+      # feedback through sends without touching the active audio device.
+      mixer = Audio::Mixer.new
+      buses = config.apply_to(mixer)
+      raise ArgumentError.new("Bus names cannot be empty") if buses.keys.any?(&.strip.empty?)
+      config.snapshots.each_value do |snapshot|
+        snapshot.bus_gains.each_key do |bus|
+          raise ArgumentError.new("Snapshot #{snapshot.name} references missing bus #{bus}") unless buses.has_key?(bus)
+        end
+      end
+    ensure
+      mixer.try(&.close)
+    end
+
+    def apply_json(operations : Array(JSON::Any), expected_revision : UInt64? = nil) : Array(JSON::Any)
+      check_revision(expected_revision)
+      draft = tree
+      operations.each do |op|
+        check_operation_revision(op.as_h)
+        if op["op"].as_s == "replace_document"
+          draft = op["value"].clone
+        else
+          edit(draft, op.clone)
+        end
+      end
+      return [] of JSON::Any if draft == @data
+      check(draft)
+      inverse = JSON.parse({op: "replace_document", value: @data}.to_json)
+      record(@data)
+      @data = draft
+      [inverse]
+    rescue ex : ArgumentError | KeyError | TypeCastError | IndexError | OverflowError
+      raise SceneData::Error.new(ex.message || "Invalid audio edit", code: "invalid_value")
+    end
+
+    private def name(op)
+      op["name"].as_s.strip.presence || raise ArgumentError.new("Enter a name")
+    end
+
+    private def edit(draft, op)
+      case kind
+      when "mixer"   then edit_mixer(draft, op)
+      when "sfxbank" then edit_named(draft, op, "group")
+      when "music"   then edit_music(draft, op)
+      end
+    end
+
+    private def edit_named(draft, op, type)
+      collection = draft["#{type}s"].as_h
+      key = name(op)
+      case op["op"].as_s
+      when "set_#{type}"
+        value = op["value"]
+        value.as_h["name"] = JSON::Any.new(key)
+        collection[key] = value
+      when "remove_#{type}"
+        collection.delete(key) || raise ArgumentError.new("Unknown #{type} #{key}")
+      else raise ArgumentError.new("Unknown #{kind} operation")
+      end
+    end
+
+    private def edit_music(draft, op)
+      case op["op"].as_s
+      when "set_bus"
+        target = op["bus"].as_s.strip.presence || raise ArgumentError.new("Choose a music bus")
+        draft.as_h["bus"] = JSON::Any.new(target)
+      when "set_tempo"
+        draft.as_h["bpm"] = op["bpm"]
+        draft.as_h["beats_per_bar"] = op["beats_per_bar"]
+      when "set_initial_state"
+        draft.as_h["initial_state"] = JSON::Any.new(name(op))
+      when "set_stem", "remove_stem"
+        stems = draft["stems"].as_a
+        key = name(op)
+        index = stems.index { |item| item["name"].as_s == key }
+        if op["op"].as_s == "remove_stem"
+          stems.delete_at(index || raise ArgumentError.new("Unknown stem #{key}"))
+          draft["states"].as_h.each_value { |state| state["stem_gains"]?.try(&.as_h.delete(key)) }
+        else
+          value = op["value"]
+          value.as_h["name"] = JSON::Any.new(key)
+          if index
+            stems[index] = value
+          else
+            stems << value
+          end
+        end
+      else edit_named(draft, op, "state")
+      end
+    end
+
+    private def list(obj, key)
+      (obj.as_h[key] ||= JSON::Any.new([] of JSON::Any)).as_a
+    end
+
+    private def bus(draft, key)
+      list(draft, "buses").find { |item| item["name"].as_s == key } || raise ArgumentError.new("Unknown bus #{key}")
+    end
+
+    private def set_gain(draft, key, gain)
+      level = gain.as_f? || gain.as_i64.to_f64
+      raise ArgumentError.new("Gain must be in 0..1") unless (0..1).includes?(level)
+      if key == "master"
+        draft.as_h["master_gain"] = gain
+      else
+        bus(draft, key).as_h["gain"] = gain
+      end
+    end
+
+    private def edit_mixer(draft, op)
+      action = op["op"].as_s
+      case action
+      when "add_bus"
+        parent = op["parent"]?.try(&.as_s) || "master"
+        list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
+      when "capture_snapshot", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
+      else                                                               edit_strip(draft, op, op["bus"].as_s)
+      end
+    end
+
+    private def edit_strip(draft, op, key)
+      case op["op"].as_s
+      when "set_gain" then set_gain(draft, key, op["gain"])
+      when "remove_bus"
+        list(draft, "buses").delete(bus(draft, key))
+        draft["snapshots"]?.try(&.as_h.each_value(&.["bus_gains"].as_h.delete(key)))
+      when "set_parent"
+        bus(draft, key).as_h["parent"] = op["parent"]
+      when "set_send", "remove_send"
+        sends = list(bus(draft, key), "sends")
+        target = op["target"].as_s
+        sends.reject! { |route| route["target"].as_s == target }
+        if op["op"].as_s == "set_send"
+          gain = op["gain"].as_f? || op["gain"].as_i64.to_f64
+          sends << Audio::SendConfig.new(target, gain.to_f32, op["pre_fader"]?.try(&.as_bool) || false).to_json_any
+        end
+      else
+        effects = key == "master" ? list(draft, "master_effects") : list(bus(draft, key), "effects")
+        edit_effects(effects, op)
+      end
+    end
+
+    private def edit_effects(effects, op)
+      if op["op"].as_s == "add_effect"
+        effects << op["effect"]
+        return
+      end
+      index = op["index"].as_i
+      raise ArgumentError.new("Missing effect") unless 0 <= index < effects.size
+      case op["op"].as_s
+      when "remove_effect" then effects.delete_at(index)
+      when "set_effect"    then effects[index] = op["effect"]
+      when "move_effect"
+        target = op["to"].as_i
+        raise ArgumentError.new("Invalid effect position") unless 0 <= target < effects.size
+        effects.insert(target, effects.delete_at(index))
+      else raise ArgumentError.new("Unknown mixer operation")
+      end
+    end
+
+    private def snapshot(draft, op)
+      snaps = (draft.as_h["snapshots"] ||= JSON.parse("{}")).as_h
+      key = name(op)
+      case op["op"].as_s
+      when "capture_snapshot"
+        config = Audio::MixerConfig.from_json(draft)
+        gains = config.buses.to_h { |strip| {strip.name, strip.gain} }
+        gains["master"] = config.master_gain
+        snaps[key] = Audio::MixerSnapshot.new(key, gains).to_json_any
+      when "recall_snapshot"
+        snaps[key]["bus_gains"].as_h.each { |id, gain| set_gain(draft, id, gain) }
+      else snaps.delete(key) || raise ArgumentError.new("Unknown snapshot #{key}")
+      end
+    end
+  end
+end

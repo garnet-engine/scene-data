@@ -1,0 +1,201 @@
+{% if flag?(:sound_editor) %}
+  require "spec"
+  require "file_utils"
+  require "garnet-audio"
+  require "garnet-text-harfbuzz"
+  require "harfbuzz/testing"
+  require "garnet-ui/testing"
+  require "../src/garnet-scene-data/editor/workspace"
+
+  module SoundSpec
+    alias E = Garnet::Editor
+    alias A = Garnet::Audio
+    alias D = Garnet::SceneData
+
+    def self.asset(dir, file, kind, id, data)
+      path = File.join(dir, "assets", file)
+      File.write(path, data) if data
+      File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
+    end
+
+    def self.project(&)
+      dir = File.tempname("sound-project")
+      Dir.mkdir_p(File.join(dir, "assets/audio"))
+      File.write(File.join(dir, "garnet.project.json"), {
+        schema: 1, name: "Studio", app_id: "org.example.studio", assets: {roots: ["assets"]},
+        scenes: {start: "main"}, targets: {desktop: {backend: "gl"}},
+      }.to_json)
+      asset(dir, "main.scene.json", "scene", "main", %({"version":1,"root":{"id":"world"}}))
+      doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
+      asset(dir, "audio/main.mixer.json", "mixer", "mix", doc.to_json)
+      wav = A::Recording.new(48000, 2)
+      wav.append(Slice(Float32).new(4096, 0.2_f32))
+      wav.write_wav(File.join(dir, "assets/audio/tap.wav"))
+      asset(dir, "audio/tap.wav", "sound", "tap", nil)
+      bank = A::SfxBank.new({"step" => A::SfxGroup.new("step", [A::VariationEntry.new("tap.wav")], max_voices: 1)})
+      asset(dir, "audio/world.sfxbank.json", "sfxbank", "bank", bank.to_json)
+      music = E::SoundDocumentType.new("music").create_blank(D::Registry.new, {"sound" => JSON::Any.new("tap.wav")})
+      asset(dir, "audio/song.music.json", "music", "song", music.to_json)
+      session = E::ProjectSession.new(E::Project.open(dir), ->(_project : E::Project) { D::Registry.new },
+        documents: E::PluginSet.discover.document_registry)
+      face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
+      font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
+      workspace = E::Workspace.new(session.active.document.to_json, font, session.active.path, project_session: session)
+      workspace.frame(1280_f32, 820_f32)
+      workspace.run_command("workspace.mode.sound")
+      workspace.frame(1280_f32, 820_f32)
+      yield workspace, session, workspace.plugins.mode("sound").mode.as(E::SoundMode)
+    ensure
+      workspace.try(&.close)
+      FileUtils.rm_rf(dir) if dir
+    end
+
+    describe E::SoundMode do
+      it "edits a mixer from its channel strips and auditions clips, group limits and bar transitions" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 820_f32)
+          end
+          click.call("bus:sfx")
+          editor.mode_snapshot["selection"]["target"].as_s.should eq("garnet://sound/mix/sfx")
+          click.call("insert:reverb")
+          file = session.document("mix")
+          file.document.tree["buses"][1]["effects"][0]["type"].as_s.should eq("reverb")
+          editor.run_command("workspace.undo")
+          file.document.tree["buses"][1]["effects"].as_a.should be_empty
+          editor.run_command("workspace.redo")
+          mode.save.should be_true
+          A::MixerConfig.from_json(File.read(file.path)).buses[1].effects.first.type.should eq("reverb")
+          mode.audition(output: false)
+          mode.monitor.tracks.first.bus.should eq("sfx")
+          editor.frame(1280_f32, 820_f32).accessibility.any? { |entry| entry.test_id == "sound-waveform" }.should be_true
+          click.call("insert:biquad")
+          click.call("option:1:high_pass")
+          file.document.tree["buses"][1]["effects"][1]["params"]["mode"].as_s.should eq("high_pass")
+          click.call("asset:bank")
+          mode.audition(output: false)
+          mode.audition(output: false)
+          mode.monitor.tracks.size.should eq(1)
+          mode.monitor.message.should contain("voice limit")
+          group = A::SfxGroup.new("step", [A::VariationEntry.new("tap.wav"), A::VariationEntry.new("tap.wav", pitch: 1.5_f32)],
+            mode: :switch, switch_parameter: "terrain", switch_cases: {"stone" => 0, "sand" => 1})
+          session.document("bank").document.apply_json([JSON.parse({op: "set_group", name: "step", value: group.to_json_any}.to_json)])
+          click.call("switch:sand")
+          mode.audition(output: false)
+          mode.monitor.tracks.first.pitch.should eq(1.5_f32)
+          click.call("asset:song")
+          mode.audition(output: false)
+          mode.monitor.tracks.first.name.should eq("Main")
+          mode.monitor.mixer.render(Slice(Float32).new(128, 0_f32))
+          mode.audition(output: false)
+          mode.monitor.transition_at.should eq(96000_u64)
+          mode.reveal_reference(%w[mix sfx]).should be_true
+          mode.reveal_reference(%w[mix missing]).should be_false
+          editor.frame(920_f32, 640_f32)
+          mode.audition(output: false)
+          mode.monitor.tracks.should_not be_empty
+          editor.run_command("workspace.mode.scenes")
+          mode.monitor.tracks.should be_empty
+        ensure
+          router.try(&.close)
+        end
+      end
+    end
+
+    describe E::SoundMode do
+      it "creates all three document kinds through the palette and reopens them by their project IDs" do
+        SoundSpec.project do |editor, session, mode|
+          %w[mixer sfxbank music].each do |kind|
+            editor.run_command("sound.new_#{kind}")
+            deadline = Time.instant + 8.seconds
+            while session.refreshing? && Time.instant < deadline
+              session.poll
+              sleep 10.milliseconds
+            end
+            session.refreshing?.should be_false
+            editor.frame(1024_f32, 700_f32)
+            id = "#{kind}.#{kind}"
+            mode.reference.should eq(id)
+            session.document(id).kind.should eq(kind)
+          end
+          mode.audition(output: false)
+          mode.monitor.tracks.first.name.should eq("Main")
+          mode.open_asset("tap").should be_true
+          editor.frame(1024_f32, 700_f32)
+          editor.mode_snapshot["selection"]["target"].as_s.should eq("garnet://sound/tap")
+        end
+      end
+    end
+
+    describe E::SoundMonitor do
+      it "seeks a looping audition, wraps the playhead and clears meters on stop" do
+        monitor = E::SoundMonitor.new
+        sound = A::Sound.new(Slice(Float32).new(2048) { |i| i < 1024 ? 0_f32 : 0.5_f32 })
+        monitor.toggle_loop
+        monitor.play_clip(sound, "pulse", "master", 0.75_f32)
+        monitor.playhead(sound).should eq(0.75_f32)
+        samples = Slice(Float32).new(512, 0_f32)
+        monitor.mixer.render(samples)
+        samples.max.should be > 0
+        monitor.playhead(sound).should eq(0_f32)
+        monitor.stop
+        monitor.playhead(sound).should be_nil
+        monitor.meter("master").peak_left.should eq(0)
+      ensure
+        monitor.try(&.close)
+      end
+
+      it "routes real samples, mutes pre-fader sends, restores gain and pans in listener space" do
+        sound = A::Sound.new(Slice(Float32).new(4096, 0.25_f32))
+        monitor = E::SoundMonitor.new(A::MixerConfig.new(buses: [
+          A::BusConfig.new("room"), A::BusConfig.new("sfx", sends: [A::SendConfig.new("room", 0.25_f32, true)]),
+        ]))
+        output = Slice(Float32).new(256, 0_f32)
+        monitor.play_clip(sound, "tap", "sfx")
+        monitor.mixer.render(output)
+        monitor.meter("room").peak_left.should be > 0
+        monitor.mute("sfx")
+        monitor.mixer.render(output)
+        monitor.meter("master").peak_left.should eq(0)
+        monitor.mute("sfx")
+        monitor.place(3_f32, 0_f32)
+        monitor.mixer.render(output)
+        monitor.meter("master").peak_right.should be > monitor.meter("master").peak_left
+        monitor.place(20_f32, 0_f32)
+        monitor.mixer.render(output)
+        monitor.meter("master").peak_right.should eq(0)
+      ensure
+        monitor.try(&.close)
+      end
+    end
+
+    describe E::SoundDocument do
+      it "edits routing atomically with undo, revision checks and send cycle rejection" do
+        doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
+        before = doc.to_json
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_bus","name":"Hall"},{"op":"set_send","bus":"sfx","target":"Hall","gain":0.4,"pre_fader":true},
+           {"op":"add_effect","bus":"Hall","effect":{"type":"reverb"}},{"op":"capture_snapshot","name":"Day"}]
+          JSON
+        config = A::MixerConfig.from_json(doc.tree)
+        config.buses.find!(&.name.==("sfx")).sends.first.pre_fader.should be_true
+        config.snapshots["Day"].bus_gains["Hall"].should eq(1)
+        changed = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(%([{"op":"set_gain","bus":"master","gain":0.1},{"op":"set_send","bus":"Hall","target":"sfx","gain":0.2}])).as_a)
+        end
+        doc.to_json.should eq(changed)
+        expect_raises(D::Error) { doc.apply_json([] of JSON::Any, 0_u64) }
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.redo.should be_true
+        doc.to_json.should eq(changed)
+      end
+    end
+  end
+{% end %}

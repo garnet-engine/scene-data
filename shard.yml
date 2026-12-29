@@ -67,6 +67,9 @@ dependencies:
     github: garnet-engine/cli
     branch: main
 development_dependencies:
+  garnet-audio:
+    github: garnet-engine/audio
+    branch: main
   garnet-ui-glfw:
     github: garnet-engine/ui-glfw
     branch: main

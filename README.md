@@ -2585,6 +2585,13 @@ and optional zero-based index after removal. Updates and styles take a
 `values` object where null clears a field. Theme edits use `set_base` and
 `set_token`. Both kinds support `replace_document` and revision guards.
 
+### Sound
+
+Require `garnet-audio` before `garnet-scene-data/editor/host` in a project's
+editor entry point to enable **Sound**. The audio runtime is optional for
+projects using the other tabs. See the [Sound guide](SOUND.md) for audition,
+mixing, variation banks, adaptive music, automation and current limits.
+
 ### Modes, plugins and commands
 
 The editor is assembled from **modes**, the workspaces in the top bar, and
