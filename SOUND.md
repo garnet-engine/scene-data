@@ -264,8 +264,8 @@ loop anchor before deleting its stem.
 
 ## Design a procedural sound
 
-Choose **+ Sound patch** and press **Play**. The starter chime has two
-paths. Pitch sets the sine oscillator's frequency in hertz. Multiply shapes
+Choose **+ Sound patch** and press **Play**. In the starter chime,
+Pitch sets the sine oscillator's frequency in hertz. Multiply shapes
 the oscillator's volume with the attack and decay of an envelope. Output
 applies a final gain and routes the result to the selected bus.
 
@@ -288,10 +288,36 @@ applies a final gain and routes the result to the selected bus.
   **Stop** to end it. Moving a node leaves playback running. Changes to
   the active signal stop the audition and clear live overrides.
 
+### Trigger clips and envelopes
+
+Press **Fire Strike** in **Live audition** to strike the chime again while
+its pitch control and oscillator keep running. A stopped patch starts with
+the hit at frame zero. Select **Strike** and turn **Fire on play** off to
+make the envelope wait for the first manual hit. For an instrument that
+stays ready between hits, set the patch duration to zero. A hit does not
+extend a finite duration.
+
+Orange wires carry trigger events. Connect a **Trigger** to the Trigger
+input of a Clip or Envelope to restart it on each hit. Leave that input
+open to play from the beginning as usual. Only triggers that feed the output
+get a **Fire** button. Each event node's inspector shows how many times
+it fired and the last frame, even after the patch ends naturally.
+
+- **Trigger repeat** starts on play unless Start is wired. A Start hit
+  plays immediately and restarts the rhythm. Stop silences future hits.
+  Set Interval in seconds or wire a Parameter to vary the next interval.
+- **Trigger delay** holds one hit. Another hit replaces the pending one.
+  Cancel clears it. A simultaneous Stop or Cancel takes priority.
+- **Trigger merge** combines two event streams. Two hits at the same
+  sample become one. A single output can feed several inputs, so one
+  event can start multiple layers together.
+
 Play a saved patch with `Audio::Output#play_patch`. Pass decoded sounds
 keyed by the paths in Clip nodes. For the starter patch, use
 `output.patch_parameter(cue, "pitch", 660.0, frames: 240)` on the returned
-cue to reproduce an audition change. Each playing cue has separate state.
+cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
+for an immediate hit or queue one in advance with `at_frame: 24000_i64`
+for half a second into a 48 kHz voice. Each playing cue has separate state.
 
 ## Files and automation
 
@@ -304,7 +330,8 @@ automatically wire it to a game's playback code.
 Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
 `sound.stop`, `sound.loop`, `sound.waveform`, `sound.zoom_region`,
 `sound.show_clip`, `sound.clear_region`,
-`sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`
+`sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`,
+`sound.patch_trigger` (fire the selected Trigger)
 or `sound.new_{mixer,sfxbank,music,soundpatch}`
 from the palette or MCP via `run_command`. File and selection attachments
 link back to the document and selected bus, group, state or node.
@@ -318,8 +345,9 @@ Both the view and `audition.region` use mixer frames from `first` inclusive
 to `limit` exclusive.
 The `audition.pattern` field includes
 the settings, counters, sample rate, start frame and latest 32 trigger
-results in chronological order. Patch playback exposes `audition.patch_frame`
-and `audition.patch_parameters`. Document kinds are `mixer`, `sfxbank`,
+results in chronological order. Patch playback exposes `audition.patch_frame`, `audition.patch_parameters` and `audition.patch_triggers`. The latter maps
+each active event node ID to its `count` and `last_frame`. Stop or replay
+clears the previous run. Document kinds are `mixer`, `sfxbank`,
 `music` and `soundpatch`. Use `get_document_schema` for operations and pass
 the observed revision with `apply_document_operations`. For example,
 this operation array adds a parallel reverb return to a starter mixer.
@@ -339,7 +367,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Custom per-control curves remain open. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
-| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Test reusable subgraphs and sample-timed trigger inputs next. |
+| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable subgraphs remain open. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 

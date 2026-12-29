@@ -36,6 +36,8 @@ module Garnet::Editor
       style.node_border = Color.hex(0x505b68)
       style.category_colors = {"Control" => Color.hex(0x51416b), "Source" => Color.hex(0x345d56),
                                "Math" => Color.hex(0x414955), "Process" => Color.hex(0x3a5067), "Output" => Color.hex(0x794933)}
+      style.category_colors["Trigger"] = Color.hex(0x704932)
+      style.type_colors["trigger"] = PRIMARY
       style.type_colors["signal"] = SIGNAL
       style.selection = PRIMARY
       style.font_size = 13_f32
@@ -132,11 +134,40 @@ module Garnet::Editor
       @patch_values[id] = value.to_f64
     end
 
+    # Schedule before opening the output device, which primes several blocks.
+    # Subsequent hits leave pitch, oscillators and other voices in the patch alone.
+    def fire_patch_trigger(id : String?, *, output = true)
+      file = current
+      raise ArgumentError.new("Select a Trigger node in a sound patch") unless file && file.kind == "soundpatch" && id
+      patch = Audio::SoundPatch.from_json(file.document.tree)
+      unless patch.nodes.first(patch.output + 1).any? { |node| node.id == id && node.op.trigger? }
+        raise ArgumentError.new("Select a Trigger connected to the output")
+      end
+      reset_audition(file)
+      starting = @monitor.patch_source.nil?
+      play_patch(file) if starting
+      @monitor.patch_source.try(&.trigger(id))
+      @monitor.listen if starting && output
+      @notice = ""
+    rescue error
+      problem(error)
+    end
+
     private def patch_controls(gui, data)
       patch = Audio::SoundPatch.from_json(data)
-      controls = patch.nodes.first(patch.output + 1).select(&.op.parameter?)
+      active = patch.nodes.first(patch.output + 1)
+      controls = active.select(&.op.parameter?)
+      triggers = active.select(&.op.trigger?)
+      section(gui, "Live audition") unless controls.empty? && triggers.empty?
+      unless triggers.empty?
+        gui.row(wrap: true, gap: 4, shrink: 0) do
+          triggers.each do |node|
+            label = data["nodes"][node.id]["title"]?.try(&.as_s) || node.id
+            button(gui, "Fire #{label}", "patch-fire:#{node.id}", true) { fire_patch_trigger(node.id) }
+          end
+        end
+      end
       unless controls.empty?
-        section(gui, "Live audition")
         controls.each do |node|
           value, low, high = node.values
           label = data["nodes"][node.id]["title"]?.try(&.as_s) || node.id
@@ -174,11 +205,52 @@ module Garnet::Editor
       end
     end
 
+    private def trigger_hint(op, pin)
+      case pin.name
+      when "start"          then "Starts on play"
+      when "stop", "cancel" then "Optional"
+      else                       op.trigger_merge? || op.trigger_delay? ? "Connect a trigger" : "Starts on play"
+      end
+    end
+
+    private def patch_pin(gui, node, pin, index)
+      id = node.id
+      if pin.trigger
+        gui.label("#{pin.name.capitalize} · #{trigger_hint(node.op, pin)}", color: MUTED)
+      elsif node.op.trigger?
+        enabled = node.values[index] >= 0.5
+        button(gui, enabled ? "Fire on play · On" : "Fire on play · Off", "patch-on-play", enabled) do
+          edit({op: "set_property", node: id, name: pin.name, value: enabled ? 0 : 1})
+        end
+      elsif pin.max > 100 || node.op.parameter? || node.op.event?
+        value = node.values[index]
+        label = node.op.event? ? "#{pin.name.capitalize} in seconds" : pin.name.capitalize
+        input(gui, label, value.to_s) do |v|
+          patch_number(v, value) { |number| edit({op: "set_property", node: id, name: pin.name, value: number}) }
+        end
+      else
+        slider(gui, pin.name.capitalize, "pin:#{pin.name}", node.values[index], pin.min, pin.max, pin.step) do |v|
+          edit({op: "set_property", node: id, name: pin.name, value: v.to_f64.clamp(pin.min, pin.max)})
+        end
+      end
+    end
+
+    private def trigger_status(id)
+      state = @monitor.patch_triggers[id]?
+      return "No hits" unless state && state[:last_frame]
+      "#{state[:count]} fired  ·  Last frame #{state[:last_frame]}"
+    end
+
     private def patch_node(gui, data, patch, node)
       id = node.id
       section(gui, "#{node.op}  ·  #{id}")
       title = data["nodes"][id]["title"]?.try(&.as_s) || ""
       input(gui, "Node label", title) { |v| edit({op: "set_title", node: id, title: v.presence}) unless title == v }
+      if node.op.event?
+        gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
+          trigger_status(id)
+        end
+      end
       if clip = node.clip
         gui.label(clip, color: MUTED)
         button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: id, name: "clip", value: clip_path}) }
@@ -191,15 +263,8 @@ module Garnet::Editor
             button(gui, "#{pin.name.capitalize} ← #{upstream}", "source:#{pin.name}") { choose_item(upstream) }
             button(gui, "Disconnect", "disconnect:#{pin.name}") { edit({op: "disconnect", to: [id, pin.name]}) }
           end
-        elsif pin.max > 100 || node.op.parameter?
-          value = node.values[index]
-          input(gui, pin.name.capitalize, value.to_s) do |v|
-            patch_number(v, value) { |number| edit({op: "set_property", node: id, name: pin.name, value: number}) }
-          end
         else
-          slider(gui, pin.name.capitalize, "pin:#{pin.name}", node.values[index], pin.min, pin.max, pin.step) do |v|
-            edit({op: "set_property", node: id, name: pin.name, value: v.to_f64.clamp(pin.min, pin.max)})
-          end
+          patch_pin(gui, node, pin, index)
         end
       end
       button(gui, "Remove node", "patch-remove") { edit({op: "remove_node", id: id}) } unless node.op.output?

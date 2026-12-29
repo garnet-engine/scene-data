@@ -73,6 +73,7 @@ module Garnet::Editor
       end
       commands = context.commands
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
+      commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
       commands.register("sound.patch_fit", "Frame sound patch", category: "Sound", mode: "sound") { @patch_editor.try(&.frame_all) }
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
       commands.register("sound.waveform", "Analyze pinned clip", category: "Sound", mode: "sound") { selected_clip.try { |entry| waveform(entry) } }
@@ -435,7 +436,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_parameters: @patch_values, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 

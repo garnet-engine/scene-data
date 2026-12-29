@@ -34,6 +34,8 @@ module Garnet::Editor
     @bank : Audio::SfxBankPlayer?
     getter player : Audio::AdaptiveMusicPlayer?
     getter patch_source : Audio::PatchSource?
+    @last_triggers = {} of String => NamedTuple(count: Int64, last_frame: Int64?)
+
     @last_active = 0_u64
     @cooldown_until = 0_u64
     @clip : Audio::Sound?
@@ -64,6 +66,7 @@ module Garnet::Editor
       @player.try(&.stop)
       @player = nil
       @patch_source = nil
+      @last_triggers.clear
       @transition_at = nil
       @run.try(&.stop)
       @run = nil
@@ -121,7 +124,11 @@ module Garnet::Editor
         @stream_error = "Stream error · #{event.error}" if event.error
       end
       @tracks.select! { |track| @mixer.active?(track.voice) }
-      @patch_source = nil if @tracks.empty?
+      if @tracks.empty? && (source = @patch_source)
+        @last_triggers = source.trigger_state
+        @patch_source = nil
+        @revision &+= 1
+      end
       @transition_at = nil if @transition_at.try { |frame| @mixer.sample_clock >= frame }
     end
 
@@ -169,6 +176,10 @@ module Garnet::Editor
       end
       @last_active = @mixer.sample_clock
       place
+    end
+
+    def patch_triggers
+      @patch_source.try(&.trigger_state) || @last_triggers
     end
 
     def play_patch(patch, sounds, values)

@@ -219,6 +219,94 @@
         end
       end
 
+      it "fires the starter trigger from the inspector and palette without restarting or editing the patch" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch strike]).should be_true
+          editor.frame(1280_f32, 820_f32)
+          file = session.document("patch")
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-fire:strike")).entity).should be_true
+          editor.frame(1280_f32, 820_f32)
+          game.output.patch_trigger(cue, "strike")
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          editor.run_command("sound.patch_trigger")
+          game.output.patch_trigger(cue, "strike")
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          audition = mode.mode_state["audition"]
+          audition["patch_frame"].should eq(3072)
+          audition["patch_triggers"]["strike"].should eq(JSON.parse(%({"count":3,"last_frame":2048})))
+          file.dirty?.should be_false
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-on-play")).entity).should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.patch_source.should be_nil
+          mode.audition(output: false)
+          mode.monitor.mixer.render(pcm)
+          pcm.all?(&.zero?).should be_true
+          mode.monitor.stop
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          pcm.max.should be > 0.1
+          editor.run_command("workspace.undo")
+          file.document.tree["nodes"]["strike"]["properties"]["on_play"].should eq(1)
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "saves a repeating trigger graph and rejects incompatible wires as a single edit" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 820_f32)
+          file = session.document("patch")
+          schema = E::PatchGraph.schema
+          schema["outputs"]["trigger_repeat"].should eq("trigger")
+          schema["pins"]["envelope"].as_a.last["type"].should eq("trigger")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["shape","trigger"]},
+             {"op":"add_node","id":"clock","type":"trigger_repeat","position":[0,330],"properties":{"interval":0.01}},
+             {"op":"connect","from":["strike","out"],"to":["clock","start"]},
+             {"op":"connect","from":["clock","out"],"to":["shape","trigger"]}]
+            JSON
+          before = file.document.tree
+          expect_raises(D::Error) do
+            file.document.apply_json(JSON.parse(<<-JSON).as_a)
+              [{"op":"disconnect","to":["shape","trigger"]},
+               {"op":"connect","from":["pitch","out"],"to":["shape","trigger"]}]
+              JSON
+          end
+          file.document.tree.should eq(before)
+          editor.frame(1280_f32, 820_f32)
+          mode.save
+          game = A::Headless.new
+          game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          mode.mode_state["audition"]["patch_triggers"]["clock"]["last_frame"].should eq(960)
+          48.times { mode.monitor.mixer.render(pcm) }
+          mode.monitor.sweep
+          mode.monitor.patch_source.should be_nil
+          mode.mode_state["audition"]["patch_triggers"]["clock"]["count"].should eq(100)
+          mode.monitor.stop
+          mode.mode_state["audition"]["patch_triggers"].as_h.should be_empty
+        ensure
+          game.try(&.close)
+        end
+      end
+
       it "renders the same samples in the studio and game through live control ramps without changing the draft" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

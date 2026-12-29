@@ -2593,7 +2593,7 @@ projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 whole-mix and per-strip snapshots, curved send and effect automation,
 variation banks with live gameplay intensity, adaptive music,
-procedural patches, automation and current limits.
+procedural patches with sample-timed triggers, automation and current limits.
 
 ### Modes, plugins and commands
 
