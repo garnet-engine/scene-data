@@ -58,6 +58,7 @@ module Garnet::Editor
     @saved_pattern : Audio::BankPattern?
     @pattern_key : Tuple(String?, String?)?
     @show_pattern = false
+    @pattern_intensity = 0.0
     @name = ""
 
     def setup : Nil
@@ -75,6 +76,15 @@ module Garnet::Editor
       commands.register("sound.transitions", "Show music transitions", category: "Sound", mode: "sound") do
         @show_transitions = true
         @seen = nil
+      end
+      {0, 50, 100}.each do |percent|
+        commands.register("sound.intensity_#{percent}", "Audition pattern at #{percent}% intensity", category: "Sound", mode: "sound") do
+          if @draft_pattern.dynamics
+            preview_intensity(percent / 100.0)
+            @show_pattern = true
+            @seen = nil
+          end
+        end
       end
       commands.register("sound.apply_pattern", "Apply timing to variation group", category: "Sound", mode: "sound") { apply_pattern }
       commands.register("sound.reset_pattern", "Revert audition timing", category: "Sound", mode: "sound") { revert_pattern }
@@ -372,7 +382,11 @@ module Garnet::Editor
       triggers = @monitor.events.map do |item|
         {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
       end
-      pattern = {repeating: @monitor.repeating?, count: @draft_pattern.count, interval: @draft_pattern.interval, jitter: @draft_pattern.jitter,
+      point = @draft_pattern.at(@pattern_intensity)
+      pattern = {intensity: @pattern_intensity, dynamics: @draft_pattern.dynamics.try(&.to_json_any),
+                 effective: {interval: point.interval, gain: point.gain, pitch: point.pitch},
+                 next_frame: @monitor.repeating? ? @monitor.run.try(&.next_frame) : nil,
+                 repeating: @monitor.repeating?, count: @draft_pattern.count, interval: @draft_pattern.interval, jitter: @draft_pattern.jitter,
                  after_clip: @draft_pattern.after_clip, delay: @draft_pattern.delay, fixed_seed: !@draft_pattern.seed.nil?, seed: @draft_pattern.seed,
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}

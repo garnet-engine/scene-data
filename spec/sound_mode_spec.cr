@@ -123,6 +123,73 @@
         end
       end
 
+      it "authors an intensity curve, previews it in place, and saves only the designer settings" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[bank step]).should be_true
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1380_f32, 1100_f32)
+          end
+          click.call("timing")
+          click.call("dynamics")
+          click.call("curve:ease_in")
+          editor.run_command("sound.intensity_50")
+          pattern = mode.mode_state["audition"]["pattern"]
+          pattern["effective"]["interval"].as_f.should be_close(0.35, 1e-6)
+          file = session.document("bank")
+          file.dirty?.should be_false
+          editor.run_command("sound.apply_pattern")
+          editor.frame(1380_f32, 1100_f32)
+          mode.save
+          saved = A::SfxBank.from_json(File.read(file.path)).groups["step"].pattern
+          saved.should eq(A::BankPattern.new(dynamics: A::BankDynamics.new(0.2, curve: "ease_in")))
+          editor.run_command("workspace.undo")
+          editor.frame(1380_f32, 1100_f32)
+          mode.mode_state["audition"]["pattern"]["dynamics"].raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "retimes a running pattern through the palette with identical game and studio audio" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("bank")
+          settings = A::BankPattern.new(3, 0.4, dynamics: A::BankDynamics.new(0.1, gain_to: 0.5, pitch_to: 1.2))
+          file.document.apply_json([JSON.parse({op: "set_pattern", name: "step", value: settings.to_json_any}.to_json)])
+          file.save
+          before = file.document.to_json
+          bad = settings.copy_with(dynamics: A::BankDynamics.new(0.01))
+          expect_raises(D::Error) { file.document.apply_json([JSON.parse({op: "set_pattern", name: "step", value: bad.to_json_any}.to_json)]) }
+          file.document.to_json.should eq(before)
+          mode.reveal_reference(%w[bank step]).should be_true
+          editor.frame(1200_f32, 800_f32)
+          mode.audition(output: false, pattern: true)
+          game = A::Headless.new
+          bank = A::SfxBank.from_json(File.read(file.path))
+          clips = {"tap.wav" => A::Sound.load(Garnet::Content::FileSource.new(File.join(File.dirname(file.path), "tap.wav")))}
+          cue = game.output.play_pattern(bank, clips, "step")
+          pcm = Slice(Float32).new(9600)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(4800))
+          editor.run_command("sound.intensity_100")
+          editor.frame(1200_f32, 800_f32)
+          game.output.pattern_intensity(cue, 1.0)
+          mode.mode_state["audition"]["pattern"]["next_frame"].as_i.should eq(8400)
+          3.times do
+            mode.monitor.mixer.render(pcm)
+            4.times { |i| (game.render(1200) == pcm[i * 2400, 2400]).should be_true }
+          end
+          mode.monitor.events.map(&.frame).should eq([0, 8400, 13200])
+          file.dirty?.should be_false
+        ensure
+          game.try(&.close)
+        end
+      end
+
       it "keeps previews local until applied, isolates groups and restores authored timing on undo" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
@@ -499,7 +566,7 @@
         group = A::SfxGroup.new("tap", [A::VariationEntry.new("low"), A::VariationEntry.new("high")],
           mode: :sequence, cooldown_seconds: 0.075)
         monitor = E::SoundMonitor.new
-        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", count: 5, interval: 0.05)
+        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", settings: A::BankPattern.new(count: 5, interval: 0.05))
         samples = Slice(Float32).new(20000, 0_f32)
         monitor.mixer.render(samples[0, 4800])
         monitor.mixer.render(samples[4800, 122])
@@ -512,7 +579,7 @@
         samples[4800].should eq(0)
         samples[9600].should be > 0
         monitor.repeating?.should be_false
-        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", count: 0, interval: 0.05)
+        monitor.run_pattern(A::SfxBank.new({"tap" => group}), sounds, "tap", settings: A::BankPattern.new(count: 0, interval: 0.05))
         monitor.repeating?.should be_true
         monitor.stop
         monitor.mixer.render(samples)
@@ -527,13 +594,13 @@
         sounds = {"short" => A::Sound.new(Slice(Float32).new(4800, 0.25_f32))}
         entry = A::VariationEntry.new("short", pitch: 2_f32)
         bank = A::SfxBank.new({"tap" => A::SfxGroup.new("tap", [entry], gain_jitter: 0.25_f32, max_voices: 1)})
-        monitor.run_pattern(bank, sounds, "tap", count: 3, interval: 0.05, after_clip: true)
+        monitor.run_pattern(bank, sounds, "tap", settings: A::BankPattern.new(count: 3, interval: 0.05, after_clip: true))
         monitor.mixer.render(Slice(Float32).new(20000, 0_f32))
         monitor.events.map(&.frame).should eq([0, 3600, 7200])
         monitor.events.none?(&.skipped).should be_true
         trials = Array.new(2) do
           start = monitor.mixer.sample_clock
-          monitor.run_pattern(bank, sounds, "tap", count: 48, interval: 0.05, jitter: 0.5, seed: 123_i64)
+          monitor.run_pattern(bank, sounds, "tap", settings: A::BankPattern.new(count: 48, interval: 0.05, jitter: 0.5, seed: 123_i64))
           monitor.mixer.render(Slice(Float32).new(400000, 0_f32))
           monitor.events.size.should eq(32)
           monitor.events.map { |event| {event.frame - start, event.gain} }

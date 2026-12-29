@@ -64,8 +64,8 @@ module Garnet::Editor
     end
 
     private def revert_pattern
-      @draft_pattern = @saved_pattern || Audio::BankPattern.new
-      @seen = nil
+      preview_intensity(0.0)
+      self.pattern_draft = @saved_pattern || Audio::BankPattern.new
     end
 
     private def apply_pattern
@@ -78,26 +78,107 @@ module Garnet::Editor
       @saved_pattern == @draft_pattern ? "On group" : "Preview edited"
     end
 
+    private def pattern_draft=(value)
+      @monitor.stop if @monitor.repeating? && value != @draft_pattern
+      @draft_pattern = value
+      @seen = nil
+    end
+
+    private def preview_intensity(value)
+      @pattern_intensity = value
+      @monitor.run.try(&.intensity=(value))
+    end
+
+    private def dynamics_controls(gui, settings, minimum)
+      dynamics = settings.dynamics
+      gui.row(wrap: true, align: :center, gap: 6, shrink: 0) do
+        button(gui, dynamics ? "Disable intensity" : "+ Gameplay intensity", "dynamics", !!dynamics) do
+          target = dynamics ? nil : Audio::BankDynamics.new({settings.interval / 2, minimum}.max)
+          @pattern_intensity = 0.0
+          self.pattern_draft = settings.copy_with(dynamics: target)
+        end
+        if dynamics
+          Audio::BankDynamics::CURVES.each_key do |key|
+            button(gui, key.tr("_", " ").capitalize, "curve:#{key}", dynamics.curve == key) do
+              self.pattern_draft = settings.copy_with(dynamics: dynamics.copy_with(curve: key))
+            end
+          end
+        end
+      end
+      return unless dynamics
+      slider(gui, settings.after_clip ? "Gap at 100% (s)" : "Interval at 100% (s)", "full-interval", dynamics.interval, minimum, 10, 0.05) do |v|
+        self.pattern_draft = settings.copy_with(dynamics: dynamics.copy_with(interval: v.to_f64.round(3).clamp(minimum, 10.0)))
+      end
+      {false, true}.each do |full|
+        endpoint = full ? "100%" : "0%"
+        gui.row(gap: 8, shrink: 0) do
+          gui.column(grow: 1, basis: 0, min_width: 0) do
+            slider(gui, "Gain #{endpoint}", "gain-#{endpoint}", full ? dynamics.gain_to : dynamics.gain_from) do |v|
+              change = full ? dynamics.copy_with(gain_to: v.to_f64.round(3)) : dynamics.copy_with(gain_from: v.to_f64.round(3))
+              self.pattern_draft = settings.copy_with(dynamics: change)
+            end
+          end
+          gui.column(grow: 1, basis: 0, min_width: 0) do
+            slider(gui, "Pitch #{endpoint}", "pitch-#{endpoint}", full ? dynamics.pitch_to : dynamics.pitch_from, 0.1, 4) do |v|
+              change = full ? dynamics.copy_with(pitch_to: v.to_f64.round(3)) : dynamics.copy_with(pitch_from: v.to_f64.round(3))
+              self.pattern_draft = settings.copy_with(dynamics: change)
+            end
+          end
+        end
+      end
+      intensity_preview(gui, settings, dynamics)
+    end
+
+    private def intensity_preview(gui, settings, dynamics)
+      curve = Audio::BankDynamics::CURVES[dynamics.curve]
+      graph = gui.panel(height: 50, shrink: 0, box: CARD)
+      graph << U::Semantics.new(:image, "Intensity response", test_id: "sound-intensity-response")
+      graph << U::ContentPaint.new do |canvas, width, height|
+        step = (width - 8) / 80
+        81.times do |index|
+          y = 4 + (1 - curve.apply(index / 80.0)) * (height - 8)
+          quad(canvas, 4 + index * step, y - 1, step, 2, SIGNAL)
+        end
+        x = 4 + @pattern_intensity * (width - 8)
+        y = 4 + (1 - curve.apply(@pattern_intensity)) * (height - 8)
+        quad(canvas, x, 0, 1, height, PRIMARY)
+        quad(canvas, x - 3, y - 3, 6, 6, PRIMARY)
+      end
+      slider(gui, "Live intensity (%)", "intensity", @pattern_intensity * 100, 0, 100, 1, live: true) do |value|
+        preview_intensity(value.to_f64 / 100)
+      end
+      gui.label(size: 11, color: SIGNAL, shrink: 0) do
+        point = settings.at(@pattern_intensity)
+        "#{settings.after_clip ? "Gap" : "Interval"} #{point.interval.round(3)} s  ·  Gain ×#{point.gain.round(2)}  ·  Pitch ×#{point.pitch.round(2)}"
+      end
+    end
+
+    private def spacing_label(settings)
+      name = settings.after_clip ? "Gap" : "Interval"
+      settings.dynamics ? "#{name} at 0% (s)" : "#{name} (s)"
+    end
+
     private def pattern_controls(gui)
       settings = @draft_pattern
       gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
         button(gui, "On interval", "interval", !settings.after_clip) do
-          @draft_pattern = @draft_pattern.copy_with(after_clip: false, interval: {0.05, @draft_pattern.interval}.max)
-          @seen = nil
+          dynamics = @draft_pattern.dynamics
+          dynamics = dynamics.copy_with(interval: 0.05) if dynamics && dynamics.interval < 0.05
+          self.pattern_draft = @draft_pattern.copy_with(after_clip: false, interval: {0.05, @draft_pattern.interval}.max, dynamics: dynamics)
         end
-        button(gui, "After clip", "after", settings.after_clip) { @draft_pattern = @draft_pattern.copy_with(after_clip: true); @seen = nil }
+        button(gui, "After clip", "after", settings.after_clip) { self.pattern_draft = @draft_pattern.copy_with(after_clip: true) }
         button(gui, "Fixed seed", "seed", !settings.seed.nil?) do
-          @draft_pattern = @draft_pattern.copy_with(seed: @draft_pattern.seed ? nil : 1_i64)
-          @seen = nil
+          self.pattern_draft = @draft_pattern.copy_with(seed: @draft_pattern.seed ? nil : 1_i64)
         end
       end
       minimum = settings.after_clip ? 0.0 : 0.05
-      slider(gui, settings.after_clip ? "Gap (s)" : "Interval (s)", "interval", settings.interval, minimum, 10, 0.05) do |v|
-        @draft_pattern = @draft_pattern.copy_with(interval: v.to_f64.round(3).clamp(minimum, 10.0))
+      slider(gui, spacing_label(settings), "interval", settings.interval, minimum, 10, 0.05) do |v|
+        self.pattern_draft = @draft_pattern.copy_with(interval: v.to_f64.round(3).clamp(minimum, 10.0))
       end
-      slider(gui, "Start delay (s)", "delay", settings.delay, 0, 10, 0.05) { |v| @draft_pattern = @draft_pattern.copy_with(delay: v.to_f64.round(3)) }
-      slider(gui, "Timing variation (%)", "jitter", settings.jitter * 100, 0, 90, 1) { |v| @draft_pattern = @draft_pattern.copy_with(jitter: v.to_f64 / 100) }
-      slider(gui, "Attempts (0 loops)", "count", settings.count, 0, 128, 1) { |v| @draft_pattern = @draft_pattern.copy_with(count: v.to_i) }
+      slider(gui, "Start delay (s)", "delay", settings.delay, 0, 10, 0.05) { |v| self.pattern_draft = @draft_pattern.copy_with(delay: v.to_f64.round(3)) }
+      slider(gui, "Timing variation (%)", "jitter", settings.jitter * 100, 0, 90, 1) { |v| self.pattern_draft = @draft_pattern.copy_with(jitter: v.to_f64 / 100) }
+      slider(gui, "Attempts (0 loops)", "count", settings.count, 0, 128, 1) { |v| self.pattern_draft = @draft_pattern.copy_with(count: v.to_i) }
+      dynamics_controls(gui, settings, minimum)
       gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
         button(gui, "Apply to group", "apply-pattern", true) { apply_pattern }
         button(gui, "Revert", "reset-pattern") { revert_pattern }
