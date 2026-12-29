@@ -25,7 +25,8 @@ module Garnet::Editor
   # holds (a slider being dragged) collapse into one undo step: each write
   # of the same gesture replaces the previous one when it is still the
   # newest transaction.
-  class DocumentTarget(T) < UI::Target(T)
+  class DocumentTarget(T)
+    include UI::Target(T)
     getter session : ProjectSession
     # The document's asset reference (or anything `ProjectSession#document` takes).
     getter document : String
@@ -147,7 +148,8 @@ module Garnet::Editor
   #   operations: ->(value : Bool) { [JSON.parse({op: "set", key: "mipmaps", value: value}.to_json)] })
   # target.mixed? # => true while the selection disagrees
   # ```
-  class DocumentsTarget(T) < UI::Target(T)
+  class DocumentsTarget(T)
+    include UI::Target(T)
     getter session : ProjectSession
     # The documents' asset references.
     getter documents : Array(String)
