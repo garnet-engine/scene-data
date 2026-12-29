@@ -60,6 +60,10 @@ module Garnet::Editor
       commands.register("sound.play", "Audition selection", category: "Sound", mode: "sound") { audition }
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }
+      commands.register("sound.transitions", "Show music transitions", category: "Sound", mode: "sound") do
+        @show_transitions = true
+        @seen = nil
+      end
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
@@ -159,6 +163,8 @@ module Garnet::Editor
       @selected = nil
       @switch = ""
       @mix_page = :channels
+      @transition_source = "*"
+      @all_targets = false
       @reference = entry.reference
       @mix = entry.reference if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
@@ -352,7 +358,7 @@ module Garnet::Editor
                  after_clip: @after_clip, fixed_seed: @fixed_seed, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, message: @monitor.message}}.to_json)
     end
 
@@ -372,7 +378,12 @@ module Garnet::Editor
         id = @selected || raise ArgumentError.new("Select a bus, group or music state")
         parts << id
         data = case file.kind
-               when "music" then data["states"][id]
+               when "music"
+                 selected = data["states"][id].clone
+                 selected.as_h["transitions"] = JSON::Any.new((data["transitions"]?.try(&.as_a) || [] of JSON::Any).select do |rule|
+                   rule["from"].as_s.in?(id, "*") || rule["to"].as_s.in?(id, "*")
+                 end)
+                 selected
                when "mixer" then id == "master" ? JSON.parse({gain: data["master_gain"]?, effects: data["master_effects"]?}.to_json) : data["buses"].as_a.find! { |b| b["name"].as_s == id }
                else              data["groups"][id]
                end

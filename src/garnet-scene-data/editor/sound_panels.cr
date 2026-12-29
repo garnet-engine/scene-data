@@ -96,7 +96,11 @@ module Garnet::Editor
     private def play_music(file)
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       music.stems.each { |stem| load_clip(stem.sound) }
-      @monitor.music(music, @loaded, @selected || music.initial_state)
+      target = @selected || music.initial_state
+      if player = @monitor.player
+        music.transition(player.source_state, target).accent.try { |name| load_clip(name) }
+      end
+      @monitor.music(music, @loaded, target)
     end
 
     private def play_group(file, pattern)
@@ -286,13 +290,14 @@ module Garnet::Editor
           @notice
         elsif !@monitor.message.empty?
           @monitor.message
+        elsif player = @monitor.player
+          music_status(player)
         elsif @monitor.repeating? && @monitor.tracks.empty?
           "Waiting for next trigger"
         elsif @monitor.tracks.empty?
           "Ready  ·  #{@mix || "Direct to master"}"
         else
-          queued = @monitor.transition_at ? "  ·  Next bar" : ""
-          "#{@monitor.tracks.size} voices#{queued}  ·  " + @monitor.tracks.first(5).join("   ·   ") { |track| "#{track.name} → #{track.bus}" }
+          "#{@monitor.tracks.size} voices  ·  " + @monitor.tracks.first(5).join("   ·   ") { |track| "#{track.name} → #{track.bus}" }
         end
       end
     end
@@ -397,3 +402,4 @@ end
 require "./sound_automation"
 require "./sound_strips"
 require "./sound_banks"
+require "./sound_transitions"

@@ -31,7 +31,7 @@ module Garnet::Editor
     getter revision = 0_u64
     @device : Audio::Device?
     @bank : Audio::SfxBankPlayer?
-    @music : Audio::AdaptiveMusicPlayer?
+    getter player : Audio::AdaptiveMusicPlayer?
     @last_active = 0_u64
     @cooldown_until = 0_u64
     @clip : Audio::Sound?
@@ -53,8 +53,8 @@ module Garnet::Editor
       @device.try(&.close)
       @device = nil
       @playing = false
-      @music.try(&.stop)
-      @music = nil
+      @player.try(&.stop)
+      @player = nil
       @transition_at = nil
       @mixer.cancel_pattern
       @deadlines.clear
@@ -219,15 +219,21 @@ module Garnet::Editor
     end
 
     def music(music, sounds, state)
-      if player = @music
+      if player = @player
+        rule = music.transition(player.source_state, state)
         @transition_at = player.transition_to(state)[0]
+        sweep
+        if (voice = player.accent_voice) && (name = rule.accent)
+          @tracks << Track.new(voice, name, @tracks.first.bus, 1_f32, 1_f32)
+        end
+        @revision &+= 1
         return
       end
       stop
       route = @buses.has_key?(music.bus) ? music.bus : "master"
       @message = "Missing bus #{music.bus} · using master" unless route == music.bus
       player = Audio::AdaptiveMusicPlayer.new(music, sounds, @mixer, @buses[route])
-      @music = player
+      @player = player
       player.transition_to(state, quantize_bars: 0)
       player.start
       player.voices.each do |stem, voice|
@@ -237,7 +243,7 @@ module Garnet::Editor
 
     def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction)
       gain, pan = spatial
-      return if @music
+      return if @player
       @tracks.each do |track|
         next unless @mixer.active?(track.voice)
         @mixer.gain(track.voice, gain * track.gain)
