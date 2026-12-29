@@ -617,9 +617,11 @@
              {"op":"set_parameter","name":"depth","from":"Dry","to":"Low","transition_ms":0}]
             JSON
           click.call("automation")
+          click.call("easing:depth:ease_out")
           mode.save
           config = A::MixerConfig.from_json(File.read(file.path))
           config.parameters["depth"].from.should eq("Dry")
+          config.parameters["depth"].curve.should eq("ease_out")
           config.buses.first.duck.try(&.source).should eq("dialogue")
           expect_raises(D::Error) { file.document.apply_json(JSON.parse(%([{"op":"remove_snapshot","name":"Low"}])).as_a) }
           expect_raises(D::Error) { file.document.apply_json(JSON.parse(%([{"op":"set_duck","bus":"dialogue","source":"music"}])).as_a) }
@@ -781,6 +783,114 @@
     end
 
     describe E::SoundDocument do
+      it "updates scoped captures without claiming the other strips" do
+        doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"master","effect":{"type":"reverb"}},
+           {"op":"add_effect","bus":"music","effect":{"type":"volume"}},
+           {"op":"set_send","bus":"music","target":"master","gain":0.1},
+           {"op":"capture_snapshot","name":"Distant","scope":"music"},
+           {"op":"set_gain","bus":"music","gain":0.3},
+           {"op":"capture_snapshot","name":"Distant"},
+           {"op":"set_gain","bus":"master","gain":0.7},
+           {"op":"set_gain","bus":"music","gain":1},
+           {"op":"recall_snapshot","name":"Distant"}]
+          JSON
+        config = A::MixerConfig.from_json(doc.tree)
+        snap = config.snapshots["Distant"]
+        snap.bus_gains.should eq({"music" => 0.3_f32})
+        snap.sends.keys.map(&.bus).should eq(["music"])
+        snap.inserts.keys.map(&.bus).should eq(["music"])
+        config.master_gain.should eq(0.7_f32)
+        config.buses.first.gain.should eq(0.3_f32)
+        expect_raises(D::Error) { doc.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"music"}])).as_a) }
+        expect_raises(D::Error) { doc.apply_json(JSON.parse(%([{"op":"capture_snapshot","name":"Lost","scope":"missing"}])).as_a) }
+      end
+
+      it "follows identical inserts across reorder and removal, recalls defaults and undoes the whole mix" do
+        doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"master","effect":{"type":"reverb"}},
+           {"op":"add_effect","bus":"master","effect":{"type":"reverb","params":{"mix":0.8}}},
+           {"op":"set_send","bus":"sfx","target":"music","gain":0.4},
+           {"op":"capture_snapshot","name":"Port"},
+           {"op":"move_effect","bus":"master","index":1,"to":0},
+           {"op":"set_effect","bus":"master","index":1,"effect":{"type":"reverb","params":{"mix":0.1},"bypassed":true}},
+           {"op":"set_send","bus":"sfx","target":"music","gain":0.9,"pre_fader":true}]
+          JSON
+        before = doc.to_json
+        doc.apply_json(JSON.parse(%([{"op":"recall_snapshot","name":"Port"}])).as_a)
+        config = A::MixerConfig.from_json(doc.tree)
+        config.master_effects.map(&.params["mix"].as_f).should eq([0.8, 0.25])
+        config.master_effects.last.bypassed.should be_true
+        config.buses.find!(&.name.==("sfx")).sends.first.should eq(A::SendConfig.new("music", 0.4_f32, true))
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"remove_effect","bus":"master","index":0},
+           {"op":"remove_send","bus":"sfx","target":"music"},
+           {"op":"recall_snapshot","name":"Port"}]
+          JSON
+        config = A::MixerConfig.from_json(doc.tree)
+        config.snapshots["Port"].sends.should be_empty
+        config.master_effects.first.params["mix"].as_f.should eq(0.25)
+        doc.apply_json(JSON.parse(%([{"op":"set_effect","bus":"master","index":0,"effect":{"type":"delay"}}])).as_a)
+        A::MixerConfig.from_json(doc.tree).snapshots["Port"].inserts.should be_empty
+      end
+
+      it "keeps playback live on recall and matches the game during curved pre-fader and insert automation" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"sfx","gain":0},
+             {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.2},
+             {"op":"add_effect","bus":"sfx","effect":{"type":"volume"}},
+             {"op":"capture_snapshot","name":"A"},
+             {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.8},
+             {"op":"set_effect","bus":"sfx","index":0,"effect":{"type":"volume","params":{"gain":0.4}}},
+             {"op":"capture_snapshot","name":"B"},
+             {"op":"set_parameter","name":"depth","from":"A","to":"B","curve":"smooth","transition_ms":10}]
+            JSON
+          editor.frame(1280_f32, 820_f32)
+          monitor = mode.monitor
+          output = A::Output.new(mixer_config: monitor.config)
+          player = A::Headless.new(output)
+          tone = A::Sound.new(Slice(Float32).new(8192, 0.5_f32))
+          monitor.play_clip(tone, "test", "sfx")
+          output.play(tone)
+          before = doc.to_json
+          [0.0, 0.9, 0.25].each do |amount|
+            output.mix_parameter("depth", amount)
+            monitor.preview_parameter("depth", amount)
+            [17, 130, 221].each do |frames|
+              block = Slice(Float32).new(2 * frames, 0_f32)
+              monitor.mixer.render(block)
+              block.should eq(player.render(frames))
+            end
+          end
+          monitor.mute("sfx")
+          monitor.preview_parameter("depth", 0.5)
+          monitor.mixer.sends(monitor.buses["sfx"]).first.gain.should eq(0)
+          monitor.mute("sfx")
+          mode.mode_state["audition"]["controls"]["sends"][0]["gain"].as_f.should be_close(0.5, 1e-5)
+          monitor.preview_control(A::SendTarget.new("sfx", "music"), 0.15_f32)
+          monitor.preview_control(A::InsertTarget.new("sfx", 0, "volume", "gain"), 0.3_f32)
+          state = mode.mode_state["audition"]["controls"]
+          state["sends"][0]["gain"].as_f.should be_close(0.15, 1e-5)
+          state["inserts"][0]["value"].as_f.should be_close(0.3, 1e-5)
+          monitor.reset_mix
+          mode.mode_state["audition"]["controls"]["inserts"][0]["value"].as_f.should be_close(0.4, 1e-5)
+          doc.to_json.should eq(before)
+          doc.apply_json(JSON.parse(%([{"op":"recall_snapshot","name":"A"}])).as_a)
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.same?(monitor).should be_true
+          mode.monitor.tracks.size.should eq(1)
+          mode.mode_state["audition"]["controls"]["inserts"][0]["value"].as_f.should eq(1)
+        ensure
+          player.try(&.engine.mixer.close)
+        end
+      end
+
       it "edits routing atomically with undo, revision checks and send cycle rejection" do
         doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
         before = doc.to_json

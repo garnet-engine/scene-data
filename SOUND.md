@@ -44,17 +44,31 @@ not measure a running game.
 Enter an asset name and choose **+ Mixer** for a starting mix with music,
 sound effects, ambience and dialogue. Each channel strip has a stereo
 meter, peak readout, gain, mute and solo. Mute and solo are temporary.
-A gain drag previews the change and commits one edit on release.
-Use the name field below the strips to add a bus or capture a snapshot.
-Snapshots store master and bus gains. Recall is undoable.
+Drag a fader, send level or continuous insert control to hear the
+change while the clip plays. Releasing the slider commits one edit.
+
+Use the name field below the strips to create a bus or snapshot.
+**Capture mix** stores the whole mix. Choose a strip and use its capture
+button (for example, **Capture music**) to control that strip independently
+of dialogue and the other buses. The snapshot includes gain, outgoing send
+levels and supported insert settings. **Update** keeps that scope.
+**Preview** lets you listen without editing the document. **Recall** writes
+those values to the mixer as one undoable edit.
+
+Snapshots follow inserts through rack reordering, even when adjacent
+effects have the same type. Removing a send or insert removes its stored
+values. Remove single-strip snapshots before deleting their strip.
 
 Select a bus name to inspect its output, parallel sends and ordered
 effect chain. Outputs can go to master or an earlier bus. A **Pre** send
 continues when you lower the source fader. **Mute** silences the send too.
 Feedback routes are rejected. Add inserts, bypass them, change parameters
-or move an insert up in the chain. HRTF angles use radians. A routing
-or effect change rebuilds the graph and stops playback. Press **Play**
-again to hear it. Gain and snapshot changes work during playback.
+or move an insert up in the chain. HRTF angles use radians.
+Changing topology or a fixed setting can rebuild the graph and stop
+playback. Press **Play** again to hear it. Delay length, lookahead time,
+impulse construction, smoothing time, waveshaper drive, bit depth, bypass
+and discrete choices stay on the insert. For a delay throw, automate the
+send level or wet mix to preserve the repeats.
 
 ### Hear and trace a sidechain
 
@@ -74,11 +88,17 @@ it. The processing order accounts for both signal routes and detectors.
 
 Capture two different mixes in **Channels**, then open **Automation**.
 Give the parameter a name, choose the snapshots for zero and one, set
-a transition duration and add it. Move **Preview** while playing or click
-either endpoint to hear the ramp. To interpolate more than two snapshots,
-move their relative weight sliders. Missing levels use the authored
-bus gain. **Reset audition** clears preview gains. These previews leave
-the saved faders unchanged. Changing the mixer document also ends a preview.
+a transition duration and add it. Choose **Linear**, **Smooth**, **Ease in**
+or **Ease out**. The graph shows how far the mix travels over time.
+For example, **Ease in** covers one quarter of the change at half the
+transition time. The preview slider sets the destination between snapshots.
+Click either endpoint to hear the full transition.
+
+To interpolate more than two snapshots, move their relative weight sliders.
+A missing value uses the authored setting. A control absent from every
+selected snapshot keeps its current automation. **Reset audition** restores
+the authored mix without stopping playback. Editing the document also
+ends a preview.
 
 Give the game the saved asset via
 `Garnet::Audio::Plugin.new(mixer_config: config)`. When your game state
@@ -89,8 +109,11 @@ and applies the same post-fader sidechains as the editor.
 
 The palette and MCP support `sound.layer` and `sound.reset_mix`.
 The mode snapshot exposes audition parameters, gain and the current
-linear ducking multiplier. Document operations include `set_parameter`
-(name, from, to and optional transition_ms), `remove_parameter`,
+linear ducking multiplier. Read `audition.controls` for the current
+`bus_gains`, `sends` and `inserts`. Document operations include
+`capture_snapshot` (name and optional scope bus), `recall_snapshot` (name),
+`set_parameter` (name, from, to and optional transition_ms and curve),
+`remove_parameter`,
 `set_duck` (bus, source and optional threshold_db, depth_db, attack_ms,
 release_ms), and `remove_duck`. Removing a snapshot used by a parameter
 requires removing or retargeting that parameter in the same transaction.
@@ -313,7 +336,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 | Workflow | Reference and next acceptance test |
 | --- | --- |
-| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
+| Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Custom per-control curves remain open. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Test reusable subgraphs and sample-timed trigger inputs next. |

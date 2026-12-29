@@ -17,6 +17,7 @@ module Garnet::Editor
     getter tracks = [] of Track
     getter parameter_values = {} of String => Float64
     @preview = {} of String => Float32
+    @preview_sends = {} of Audio::SendTarget => Float32
     getter muted = Set(String).new
     getter solo : String?
     @message = ""
@@ -325,6 +326,20 @@ module Garnet::Editor
       sources | returns
     end
 
+    def preview_control(control, value)
+      case control
+      when String
+        preview_gain(control, value)
+      when Audio::SendTarget
+        return if @muted.includes?(control.bus) || !audible_routes.includes?(control.bus)
+        @mixer.set_send_gain(@buses[control.bus], @buses[control.target], value)
+      when Audio::InsertTarget
+        state = Audio::MixerSnapshot.new("Drag", {} of String => Float32, inserts: {control => value.to_f64})
+        @mixer.apply_controls(state, @buses, Audio::Tween.instant)
+      end
+      @revision &+= 1
+    end
+
     def preview_gain(name, value)
       return if @muted.includes?(name) || !audible_routes.includes?(name)
       @mixer.gain(@buses[name], value)
@@ -338,15 +353,18 @@ module Garnet::Editor
 
     def preview_mix(snapshot, tween = Audio::Tween.linear(0.25))
       audible = audible_routes - @muted
-      snapshot.bus_gains.each do |name, gain|
-        @preview[name] = gain
-        @mixer.set_bus_gain(@buses[name], gain, tween) if audible.includes?(name)
-      end
+      @preview.merge!(snapshot.bus_gains)
+      @preview_sends.merge!(snapshot.sends)
+      state = snapshot.copy_with(bus_gains: snapshot.bus_gains.select { |name, _| audible.includes?(name) },
+        sends: snapshot.sends.select { |key, _| audible.includes?(key.bus) })
+      @mixer.apply_snapshot(state, @buses, tween)
       @revision &+= 1
     end
 
     def reset_mix
       @preview.clear
+      @preview_sends.clear
+      @mixer.apply_snapshot(@config.capture_snapshot("Base"), @buses, Audio::Tween.instant)
       @parameter_values.clear
       balance
     end
@@ -365,7 +383,8 @@ module Garnet::Editor
         enabled = audible.includes?(strip.name)
         @mixer.gain(bus, enabled ? (@preview[strip.name]? || strip.gain) : 0_f32)
         strip.sends.each do |send|
-          @mixer.set_send_gain(bus, @buses[send.target], enabled ? send.gain : 0_f32)
+          level = @preview_sends[Audio::SendTarget.new(strip.name, send.target)]? || send.gain
+          @mixer.set_send_gain(bus, @buses[send.target], enabled ? level : 0_f32)
         end
       end
       @revision &+= 1

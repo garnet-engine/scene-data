@@ -6,6 +6,7 @@ module Garnet::Editor
     @param_to : String?
     @param_name = ""
     @duration_ms = 250.0
+    @new_curve = "linear"
 
     private def reset_mix
       @monitor.reset_mix
@@ -136,8 +137,29 @@ module Garnet::Editor
           button(gui, "Remove", "remove-param:#{name}") { edit({op: "remove_parameter", name: name}) }
         end
         slider(gui, "Preview", "preview:#{name}", @monitor.parameter_values[name]? || 0.0, live: true) { |v| @monitor.preview_parameter(name, v) }
+        curve_editor(gui, name, parameter.curve) do |curve|
+          edit({op: "set_parameter", name: name, from: parameter.from, to: parameter.to, transition_ms: parameter.transition_ms, curve: curve})
+        end
         slider(gui, "Transition (ms)", "time:#{name}", parameter.transition_ms, 0, 5000, 10) do |value|
-          edit({op: "set_parameter", name: name, from: parameter.from, to: parameter.to, transition_ms: value})
+          edit({op: "set_parameter", name: name, from: parameter.from, to: parameter.to, transition_ms: value, curve: parameter.curve})
+        end
+      end
+    end
+
+    private def curve_editor(gui, id, selected, &change : String ->)
+      curve = Audio::MixParameter::CURVES[selected]
+      gui.row(gap: 8, align: :center, shrink: 0, wrap: true) do
+        graph = gui.panel(width: 74, height: 36, shrink: 0, box: CARD)
+        graph << U::Semantics.new(:image, "Transition easing · #{selected.tr("_", " ")}", test_id: "sound-transition:#{id}")
+        graph << U::ContentPaint.new do |canvas, width, height|
+          step = (width - 8) / 64
+          65.times do |i|
+            y = 4 + (1 - curve.apply(i / 64.0)) * (height - 8)
+            quad(canvas, 4 + i * step, y - 1, step + 1, 2, SIGNAL)
+          end
+        end
+        Audio::MixParameter::CURVES.each_key do |key|
+          button(gui, key.tr("_", " ").capitalize, "easing:#{id}:#{key}", key == selected) { change.call(key) }
         end
       end
     end
@@ -162,11 +184,15 @@ module Garnet::Editor
           end
         end
       end
+      curve_editor(gui, "draft", @new_curve) do |key|
+        @new_curve = key
+        @seen = nil
+      end
       slider(gui, "Transition (ms)", "duration", @duration_ms, 0, 5000, 10) { |v| @duration_ms = v.to_f64 }
       button(gui, "+ Parameter", "add-parameter") do
         key = name.buffer.text.strip
         raise ArgumentError.new("Parameter already exists") if @monitor.config.parameters.has_key?(key)
-        edit({op: "set_parameter", name: key, from: @param_from, to: @param_to, transition_ms: @duration_ms})
+        edit({op: "set_parameter", name: key, from: @param_from, to: @param_to, transition_ms: @duration_ms, curve: @new_curve})
         @param_name = "" if @notice.empty?
       end
     end

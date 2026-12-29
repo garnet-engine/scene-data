@@ -283,7 +283,7 @@ module Garnet::Editor
       field
     end
 
-    private def slider(gui, caption, id, value, low = 0.0, high = 1.0, step = 0.01, *, live = false, fader : String? = nil, &change : Float32 ->)
+    private def slider(gui, caption, id, value, low = 0.0, high = 1.0, step = 0.01, *, live = false, control : (String | Audio::SendTarget | Audio::InsertTarget)? = nil, &change : Float32 ->)
       gui.row(align: :center, gap: 6, shrink: 0) do
         gui.label(caption, size: 11, color: MUTED) unless caption.empty?
         bar = gui.slider(value, U::Semantics.new(:slider, caption.empty? ? id : caption, test_id: "sound-slider:#{id}"),
@@ -302,9 +302,9 @@ module Garnet::Editor
             end
           end
         end
-        if fader
-          state.on(:pointer_move) { |event| event.defer { @monitor.preview_gain(fader, bar[U::Amount].value); nil } if state.pressed? }
-          state.on(:pointer_cancel) { |event| event.defer { bar << U::Amount.new(previous); @monitor.balance; nil } }
+        if control
+          state.on(:pointer_move) { |event| event.defer { @monitor.preview_control(control, bar[U::Amount].value); nil } if state.pressed? }
+          state.on(:pointer_cancel) { |event| event.defer { bar << U::Amount.new(previous); @monitor.preview_control(control, previous); nil } }
         elsif live
           state.on(:pointer_move) { |event| event.defer { change.call(bar[U::Amount].value); nil } if state.pressed? }
         end

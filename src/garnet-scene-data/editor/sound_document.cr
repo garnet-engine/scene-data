@@ -98,6 +98,17 @@ module Garnet::Editor
       ops["replace_document"] = %w[value]
       variants = ops.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
       schema = JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+      if kind == "mixer"
+        schema["items"]["oneOf"].as_a.each do |variant|
+          props = variant["properties"]
+          if props["op"]["const"].as_s == "capture_snapshot"
+            props.as_h["scope"] = JSON.parse({type: "string", description: "Bus name for a single strip. Omit to keep the previous scope or capture the whole mix."}.to_json)
+          end
+          next unless props["op"]["const"].as_s == "set_parameter"
+          props.as_h["curve"] = JSON.parse({enum: Audio::MixParameter::CURVES.keys}.to_json)
+          props.as_h["transition_ms"] = JSON.parse({type: "number", minimum: 0, maximum: 60000}.to_json)
+        end
+      end
       if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
@@ -340,20 +351,65 @@ module Garnet::Editor
       when "set_gain" then set_gain(draft, key, op["gain"])
       when "remove_bus"
         list(draft, "buses").delete(bus(draft, key))
-        draft["snapshots"]?.try(&.as_h.each_value(&.["bus_gains"].as_h.delete(key)))
+        draft["snapshots"]?.try &.as_h.each_value do |snap|
+          if snap["scope"]?.try(&.as_s) == key
+            raise ArgumentError.new("Remove snapshot #{snap["name"]} before removing #{key}")
+          end
+          snap["bus_gains"]?.try(&.as_h.delete(key))
+          snap["inserts"]?.try(&.as_a.reject! { |entry| entry["bus"].as_s == key })
+          snap["sends"]?.try(&.as_a.reject! { |entry| entry["bus"].as_s == key || entry["target"].as_s == key })
+        end
       when "set_parent"
         bus(draft, key).as_h["parent"] = op["parent"]
       when "set_send", "remove_send"
-        sends = list(bus(draft, key), "sends")
-        target = op["target"].as_s
+        edit_send(draft, op, key)
+      else
+        effects = rack(draft, key)
+        order = (0...effects.size).to_a
+        edit_effects(effects, op)
+        remap_inserts(draft, key, order, op) unless op["op"].as_s == "add_effect"
+      end
+    end
+
+    private def rack(draft, key)
+      key == "master" ? list(draft, "master_effects") : list(bus(draft, key), "effects")
+    end
+
+    private def edit_send(draft, op, key)
+      sends = list(bus(draft, key), "sends")
+      target = op["target"].as_s
+      if op["op"].as_s == "remove_send"
         sends.reject! { |route| route["target"].as_s == target }
-        if op["op"].as_s == "set_send"
-          gain = op["gain"].as_f? || op["gain"].as_i64.to_f64
-          sends << Audio::SendConfig.new(target, gain.to_f32, op["pre_fader"]?.try(&.as_bool) || false).to_json_any
+        draft["snapshots"]?.try &.as_h.each_value do |snap|
+          snap["sends"]?.try(&.as_a.reject! { |entry| entry["bus"].as_s == key && entry["target"].as_s == target })
         end
       else
-        effects = key == "master" ? list(draft, "master_effects") : list(bus(draft, key), "effects")
-        edit_effects(effects, op)
+        gain = op["gain"].as_f? || op["gain"].as_i64.to_f64
+        route = Audio::SendConfig.new(target, gain.to_f32, op["pre_fader"]?.try(&.as_bool) || false).to_json_any
+        if index = sends.index { |item| item["target"].as_s == target }
+          sends[index].as_h.merge!(route.as_h)
+        else
+          sends << route
+        end
+      end
+    end
+
+    # Follow the actual insert through rack edits, including identical adjacent effects.
+    private def remap_inserts(draft, key, order, op)
+      index = op["index"].as_i
+      case op["op"].as_s
+      when "remove_effect" then order.delete_at(index)
+      when "move_effect"   then order.insert(op["to"].as_i, order.delete_at(index))
+      end
+      effects = rack(draft, key)
+      draft["snapshots"]?.try &.as_h.each_value do |snap|
+        snap["inserts"]?.try &.as_a.reject! do |entry|
+          next false unless entry["bus"].as_s == key
+          slot = order.index(entry["index"].as_i)
+          next true unless slot && effects[slot]["type"] == entry["type"]
+          entry.as_h["index"] = JSON::Any.new(slot.to_i64)
+          false
+        end
       end
     end
 
@@ -375,17 +431,41 @@ module Garnet::Editor
       end
     end
 
+    private def recall_snapshot(draft, snapshot)
+      snapshot["bus_gains"]?.try &.as_h.each { |id, gain| set_gain(draft, id, gain) }
+      snapshot["sends"]?.try &.as_a.each do |entry|
+        routes = list(bus(draft, entry["bus"].as_s), "sends")
+        route = routes.find! { |item| item["target"] == entry["target"] }
+        route.as_h["gain"] = entry["gain"]
+      end
+      snapshot["inserts"]?.try &.as_a.each do |entry|
+        effect = rack(draft, entry["bus"].as_s)[entry["index"].as_i]
+        params = (effect.as_h["params"] ||= JSON.parse("{}"))
+        params.as_h[entry["param"].as_s] = entry["value"]
+      end
+    end
+
+    private def capture_snapshot(config, key, scope)
+      snap = config.capture_snapshot(key)
+      return snap.to_json_any unless scope
+      raise ArgumentError.new("Unknown strip #{scope}") unless snap.bus_gains.has_key?(scope)
+      snap.bus_gains.select! { |bus, _| bus == scope }
+      snap.sends.select! { |route, _| route.bus == scope }
+      snap.inserts.select! { |insert, _| insert.bus == scope }
+      data = snap.to_json_any
+      data.as_h["scope"] = JSON::Any.new(scope)
+      data
+    end
+
     private def snapshot(draft, op)
       snaps = (draft.as_h["snapshots"] ||= JSON.parse("{}")).as_h
       key = name(op)
       case op["op"].as_s
       when "capture_snapshot"
-        config = Audio::MixerConfig.from_json(draft)
-        gains = config.buses.to_h { |strip| {strip.name, strip.gain} }
-        gains["master"] = config.master_gain
-        snaps[key] = Audio::MixerSnapshot.new(key, gains).to_json_any
+        scope = op["scope"]?.try(&.as_s) || snaps[key]?.try(&.["scope"]?).try(&.as_s)
+        snaps[key] = capture_snapshot(Audio::MixerConfig.from_json(draft), key, scope)
       when "recall_snapshot"
-        snaps[key]["bus_gains"].as_h.each { |id, gain| set_gain(draft, id, gain) }
+        recall_snapshot(draft, snaps[key])
       else snaps.delete(key) || raise ArgumentError.new("Unknown snapshot #{key}")
       end
     end
