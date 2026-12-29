@@ -131,6 +131,38 @@ to remove it.
   "interval":0.4,"jitter":0.25,"after_clip":false,"seed":1}}]
 ```
 
+### Drive repetition from gameplay
+
+Under **Timing & history**, enable **Gameplay intensity**. Set the
+interval and gain and pitch multipliers at 0% and 100%. The curve shows
+how far the sound has moved between those settings as intensity increases.
+**Linear** changes at a constant rate. **Smooth** eases at both ends.
+**Ease in** responds slowly at first, and **Ease out** responds quickly.
+
+For footsteps, try a 0.4 s interval at 0% and 0.2 s at 100%. Choose
+**Linear**, set attempts to zero and **Run pattern**. Drag **Live intensity**
+to 50% and the interval becomes 0.3 s. The next step keeps the progress
+already made through the interval. **After clip** changes only the gap.
+Existing voices finish with their original pitch and gain. Editing
+endpoints or changing curves stops the run so you can start a fresh one.
+
+**Apply to group** stores the response settings. The slider position
+is local to the audition. In gameplay, supply `intensity: 0.5` when calling
+`output.play_pattern`, then call `output.pattern_intensity(cue, value)`
+as a value between 0 and 1 changes. This works alongside switch choices.
+
+The palette and MCP commands `sound.intensity_0`, `sound.intensity_50`
+and `sound.intensity_100` audition the endpoints and midpoint. Inspect
+`audition.pattern.effective` for spacing and multipliers before random
+variation, and `next_frame` for the next scheduled mixer frame. A
+`set_pattern` operation can include a `dynamics` object in its value.
+
+```json
+{"op":"set_pattern","name":"step","value":{"count":0,"interval":0.4,
+ "dynamics":{"interval":0.2,"curve":"linear","gain_from":0.6,"gain_to":1,
+             "pitch_from":0.95,"pitch_to":1.1}}}
+```
+
 ### Select variations with gameplay parameters
 
 For a switch, enter a game parameter such as `terrain` and a case value
@@ -262,7 +294,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Workflow | Reference and next acceptance test |
 | --- | --- |
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Gameplay blends and sidechain routing are supported. Extend snapshots and automation to effect settings and send levels, with editable interpolation curves. |
-| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Test dynamic gameplay modulation of the interval next. |
+| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Test reusable subgraphs and sample-timed trigger inputs next. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |

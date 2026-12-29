@@ -163,9 +163,7 @@ module Garnet::Editor
     end
 
     def run_pattern(bank, sounds, group, parameters = {} of String => String, *,
-                    count : Int32, interval : Float64, jitter : Float64 = 0.0,
-                    after_clip : Bool = false, seed : Int64? = nil, delay : Float64 = 0.0)
-      settings = Audio::BankPattern.new(count, interval, jitter, after_clip, seed, delay)
+                    settings : Audio::BankPattern, intensity : Float64 = 0.0)
       settings.validate
       stop
       clear_history
@@ -176,7 +174,7 @@ module Garnet::Editor
         record_trigger(bank, event.group, event.result, event.skipped)
         nil
       end
-      @run = player.start_pattern(group, settings, parameters: parameters, observer: observer)
+      @run = player.start_pattern(group, settings, parameters: parameters, observer: observer, intensity: intensity)
     end
 
     private def remember(group, result : Audio::BankPlayResult?, skipped : String? = nil)

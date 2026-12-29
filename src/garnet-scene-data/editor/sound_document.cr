@@ -62,6 +62,12 @@ module Garnet::Editor
         interval: {type: "number", minimum: 0, maximum: 10, description: "Seconds, minimum 0.05 unless after_clip"},
         after_clip: {type: "boolean"}, delay: {type: "number", minimum: 0, maximum: 10},
         jitter: {type: "number", minimum: 0, maximum: 0.9}, seed: {type: "integer"},
+        dynamics: {type: "object", required: ["interval"], properties: {
+          interval: {type: "number", minimum: 0, maximum: 10, description: "Seconds at full intensity, minimum 0.05 unless after_clip"},
+          gain_from: {type: "number", minimum: 0, maximum: 1}, gain_to: {type: "number", minimum: 0, maximum: 1},
+          pitch_from: {type: "number", minimum: 0.1, maximum: 4}, pitch_to: {type: "number", minimum: 0.1, maximum: 4},
+          curve: {enum: Audio::BankDynamics::CURVES.keys},
+        }},
       }}
     end
 
