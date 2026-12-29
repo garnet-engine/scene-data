@@ -62,12 +62,17 @@ module Garnet::Editor
       sound
     end
 
-    def audition(*, output = true)
+    def audition(*, output = true, pattern = false)
       @notice = ""
       file = current
+      if pattern
+        raise ArgumentError.new("Select a variation bank first") unless file.try(&.kind) == "sfxbank"
+        @show_pattern = true
+        @seen = nil
+      end
       case file.try(&.kind)
       when "music"   then play_music(file || return)
-      when "sfxbank" then play_group(file || return)
+      when "sfxbank" then play_group(file || return, pattern)
       else
         entry = selected_clip || raise ArgumentError.new("Choose a clip in the sound library")
         @monitor.play_clip(waveform(entry), File.basename(entry.path), @route)
@@ -84,14 +89,19 @@ module Garnet::Editor
       @monitor.music(music, @loaded, @selected || music.initial_state)
     end
 
-    private def play_group(file)
+    private def play_group(file, pattern)
       bank = Audio::SfxBank.from_json(file.document.tree)
       name = @selected || raise ArgumentError.new("Create a group from a clip first")
       group = bank.groups[name]
       group.entries.each { |entry| load_clip(entry.sound) }
       params = {} of String => String
       group.switch_parameter.try { |key| params[key] = @switch.presence || group.switch_cases.keys.first? || "" }
-      @monitor.trigger(bank, @loaded, name, params)
+      if pattern
+        @monitor.run_pattern(bank, @loaded, name, params, count: @pattern_count, interval: @pattern_interval,
+          jitter: @pattern_jitter, after_clip: @after_clip, seed: @fixed_seed ? 1_i64 : nil)
+      else
+        @monitor.trigger(bank, @loaded, name, params)
+      end
     end
 
     private def preview_entry(name, bus, relative = true)
@@ -256,11 +266,17 @@ module Garnet::Editor
       if wave = @wave
         timeline(gui, wave[1], wave[2], kind == "mixer" || !kind ? @route : "master")
       end
+      transport_status(gui)
+    end
+
+    private def transport_status(gui)
       gui.label(size: 11, color: @notice.empty? ? MUTED : PRIMARY, shrink: 0) do
         if !@notice.empty?
           @notice
         elsif !@monitor.message.empty?
           @monitor.message
+        elsif @monitor.repeating? && @monitor.tracks.empty?
+          "Waiting for next trigger"
         elsif @monitor.tracks.empty?
           "Ready  ·  #{@mix || "Direct to master"}"
         else
