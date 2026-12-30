@@ -1084,9 +1084,78 @@
     end
 
     describe E::SoundMode do
-      it "creates all four document kinds through the palette and reopens them by their project IDs" do
+      it "scrubs a distance profile and matches saved game playback through live edits and undo" do
         SoundSpec.project do |editor, session, mode|
-          %w[mixer sfxbank soundpatch music].each do |kind|
+          editor.run_command("sound.new_falloff")
+          deadline = Time.instant + 8.seconds
+          while session.refreshing? && Time.instant < deadline
+            session.poll
+            sleep 10.milliseconds
+          end
+          editor.frame(1280_f32, 820_f32)
+          file = session.document("falloff.falloff")
+          doc = file.document
+          doc.apply_json([JSON.parse(%({"op":"set_inner","value":0.5}))])
+          mode.audition(output: false)
+          voice = mode.monitor.tracks.first.voice
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-distance:Smooth")).entity).should be_true
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-distance")).bounds
+          router.move(bounds.x + bounds.width / 2, bounds.y + 50)
+          router.down
+          router.move(bounds.x + bounds.width * 0.75_f32, bounds.y + 50)
+          router.up
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.tracks.first.voice.should eq(voice)
+          mode.mode_state["audition"]["spatial"]["gain"].as_f.should be_close(0.5, 0.001)
+          mode.save
+          profile = A::Falloff.from_json(File.read(file.path))
+          A::Falloff.from_json(mode.attachment_sources.last.capture.text).should eq(profile)
+          game = A::Mixer.new
+          spatial = A::SpatialMixer.new(game)
+          spatial.listeners = [A::Listener.new(A::Position.new(0, 0, 0), A::Position.new(1, 0, 0))]
+          point = A::Position.new(0, mode.monitor.y, 0)
+          path = File.join(File.dirname(file.path), "tap.wav")
+          source = game.play_stream(path)
+          spatial.place(source, position: point, falloff: profile)
+          studio = Slice(Float32).new(128)
+          expected = Slice(Float32).new(128)
+          mode.monitor.mixer.render(studio)
+          game.render(expected)
+          studio[0].should be_close(0.1, 0.001)
+          studio.should eq(expected)
+          editor.run_command("workspace.undo")
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.mixer.render(studio)
+          studio[0].should be_close(0.05, 0.001)
+          mode.open_asset("tap")
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.falloff.should eq(A::Falloff.new)
+        ensure
+          game.try(&.close)
+          router.try(&.close)
+        end
+      end
+
+      it "validates distance edits atomically and describes them for agents" do
+        type = E::SoundDocumentType.new("falloff")
+        registry = D::Registry.new
+        type.operations_schema(registry).to_json.should contain("exclusiveMaximum")
+        doc = type.create_blank(registry)
+        before = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(%([{"op":"set_inner","value":0.4},{"op":"set_curve","value":{"early":2,"late":0}}])).as_a)
+        end
+        doc.to_json.should eq(before)
+      end
+
+      it "creates all sound document kinds through the palette and reopens them by their project IDs" do
+        SoundSpec.project do |editor, session, mode|
+          %w[mixer sfxbank soundpatch falloff music].each do |kind|
             editor.run_command("sound.new_#{kind}")
             deadline = Time.instant + 8.seconds
             while session.refreshing? && Time.instant < deadline

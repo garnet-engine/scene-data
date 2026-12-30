@@ -28,6 +28,7 @@ module Garnet::Editor
     getter x = 0_f32
     getter y = 0_f32
     getter range = 18_f32
+    getter falloff = Audio::Falloff.new
     getter obstruction = 0_f32
     getter transition_at : UInt64?
     getter revision = 0_u64
@@ -340,7 +341,7 @@ module Garnet::Editor
       end
     end
 
-    def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction)
+    def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction, @falloff : Audio::Falloff = @falloff)
       gain, pan = spatial
       return if @player || @playlist || @patch_source
       @tracks.each do |track|
@@ -353,7 +354,7 @@ module Garnet::Editor
     end
 
     def spatial
-      @listener.mix_at(Audio::Position.new(@x, @y, 0), @range)
+      @listener.mix_at(Audio::Position.new(@x, @y, 0), @range, @falloff)
     end
 
     def mute(name)

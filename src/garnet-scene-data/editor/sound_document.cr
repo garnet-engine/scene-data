@@ -5,7 +5,7 @@ require "./sound_patch_document"
 module Garnet::Editor
   @[Plugin(id: "sound.documents")]
   class SoundDocuments < DocumentPlugin
-    KINDS = %w[mixer sfxbank music soundpatch]
+    KINDS = %w[mixer sfxbank music soundpatch falloff]
 
     def register(documents : SceneData::DocumentRegistry) : Nil
       KINDS.each { |kind| documents.register(SoundDocumentType.new(kind)) }
@@ -30,6 +30,7 @@ module Garnet::Editor
 
     def create_blank(registry : SceneData::Registry, options : Hash(String, JSON::Any) = {} of String => JSON::Any) : SceneData::AssetDocument
       case kind
+      when "falloff"    then open(registry, Audio::Falloff.new.to_json_any)
       when "soundpatch" then open(registry, PatchGraph.starter)
       when "mixer"
         buses = %w[music sfx ambience dialogue].map { |name| Audio::BusConfig.new(name) }
@@ -46,6 +47,12 @@ module Garnet::Editor
 
     def document_schema(registry : SceneData::Registry, subschema : String? = nil) : JSON::Any
       case kind
+      when "falloff"
+        unit = {type: "number", minimum: 0, maximum: 1}
+        JSON.parse({type: "object", required: %w[format version inner], properties: {
+          format: {const: Audio::Falloff::FORMAT}, version: {const: 1}, inner: {type: "number", minimum: 0, exclusiveMaximum: 1},
+          curve: {type: "object", required: %w[early late], properties: {early: unit, late: unit, influence: unit}},
+        }}.to_json)
       when "soundpatch" then PatchGraph.schema
       when "mixer"
         JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}}}.to_json)
@@ -106,24 +113,39 @@ module Garnet::Editor
       ]}.to_json)
     end
 
+    private def sound_operations
+      case kind
+      when "falloff"    then {"set_inner" => %w[value], "set_curve" => %w[value], "reset_curve" => [] of String}
+      when "soundpatch" then PatchGraph.operations
+      when "mixer"
+        {"set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
+         "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
+         "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
+         "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
+         "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
+      when "sfxbank"
+        {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
+      else
+        {"set_playlist" => %w[value], "remove_playlist" => [] of String, "set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
+         "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
+      end
+    end
+
     def operations_schema(registry : SceneData::Registry) : JSON::Any
-      ops = case kind
-            when "soundpatch" then PatchGraph.operations
-            when "mixer"
-              {"set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
-               "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
-               "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
-               "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
-               "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
-            when "sfxbank"
-              {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
-            else
-              {"set_playlist" => %w[value], "remove_playlist" => [] of String, "set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
-               "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
-            end
+      ops = sound_operations
       ops["replace_document"] = %w[value]
       variants = ops.map { |op, keys| {type: "object", required: ["op"] + keys, properties: {op: {const: op}}} }
       schema = JSON.parse({type: "array", items: {oneOf: variants}}.to_json)
+      if kind == "falloff"
+        properties = document_schema(registry)["properties"]
+        schema["items"]["oneOf"].as_a.each do |variant|
+          props = variant["properties"]
+          case props["op"]["const"].as_s
+          when "set_inner" then props.as_h["value"] = properties["inner"]
+          when "set_curve" then props.as_h["value"] = properties["curve"]
+          end
+        end
+      end
       if kind == "mixer"
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
@@ -173,6 +195,7 @@ module Garnet::Editor
 
     private def check(draft)
       case kind
+      when "falloff"    then Audio::Falloff.from_json(draft)
       when "soundpatch" then PatchGraph.check(draft)
       when "mixer"      then check_mixer(Audio::MixerConfig.from_json(draft))
       when "sfxbank"    then check_bank(draft)
@@ -241,6 +264,13 @@ module Garnet::Editor
 
     private def edit(draft, op)
       case kind
+      when "falloff"
+        case op["op"].as_s
+        when "set_inner"   then draft.as_h["inner"] = op["value"]
+        when "set_curve"   then draft.as_h["curve"] = op["value"]
+        when "reset_curve" then draft.as_h.delete("curve")
+        else                    raise ArgumentError.new("Unknown distance profile operation")
+        end
       when "soundpatch" then PatchGraph.apply(draft, op)
       when "mixer"      then edit_mixer(draft, op)
       when "sfxbank"    then edit_bank(draft, op)

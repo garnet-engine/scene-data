@@ -25,7 +25,7 @@ module Garnet::Editor
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
       @patch_values.clear
-      return if file.try(&.kind) == "mixer"
+      return if file.try(&.kind.in?("mixer", "falloff"))
       cancel_music_scan
       @monitor.stop
       @monitor.clear_history

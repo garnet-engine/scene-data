@@ -189,6 +189,7 @@ module Garnet::Editor
 
     private def title(kind)
       case kind
+      when "falloff"    then "Distance profile"
       when "soundpatch" then "Sound patch"
       when "mixer"      then "Mixer"
       when "music"      then "Adaptive music"
@@ -221,6 +222,7 @@ module Garnet::Editor
       @transition_source = "*"
       @all_targets = false
       @reference = entry.reference
+      sync_distance(file)
       @mix = entry.reference if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
       @selected = file && file.kind == "music" ? Audio::AdaptiveMusic.from_json(file.document.tree).initial_state : choices(file).first?
@@ -237,6 +239,7 @@ module Garnet::Editor
       data = file.document.tree
       case file.kind
       when "mixer"      then ["master"] + Audio::MixerConfig.from_json(data).buses.map(&.name)
+      when "falloff"    then ["distance"]
       when "soundpatch" then data["nodes"].as_h.keys
       when "music"      then data["states"].as_h.keys
       else                   data["groups"]?.try(&.as_h.keys) || [] of String
@@ -282,7 +285,7 @@ module Garnet::Editor
       choose_mix(session)
       return if @reference.try { |id| session.database.entry?(id) }
       @reference = nil
-      first = %w[mixer sfxbank music soundpatch sound].each.compact_map { |kind| entries(kind).first? }.first?
+      first = (SoundDocuments::KINDS + ["sound"]).each.compact_map { |kind| entries(kind).first? }.first?
       open_asset(first.reference) if first
     end
 
@@ -311,6 +314,7 @@ module Garnet::Editor
       revision = {@reference, file.try(&.document.object_id), file.try(&.document.revision), context.assets.try(&.revision)}.hash
       if @document_stamp != revision
         reset_audition(file)
+        sync_distance(file)
         ids = choices(file)
         @selected = ids.first? unless ids.includes?(@selected)
         @route = @selected || "master" if file.try(&.kind) == "mixer"
@@ -351,7 +355,7 @@ module Garnet::Editor
         @monitor.balance(config)
       else
         fresh = SoundMonitor.new(config)
-        fresh.place(@monitor.x, @monitor.y, @monitor.range, @monitor.obstruction)
+        fresh.place(@monitor.x, @monitor.y, @monitor.range, @monitor.obstruction, @monitor.falloff)
         fresh.toggle_loop if @monitor.looping?
         @monitor.muted.each { |name| fresh.mute(name) if fresh.buses.has_key?(name) }
         if (solo = @monitor.solo) && fresh.buses.has_key?(solo)
@@ -461,7 +465,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@music_page == :playlist ? playlist_section.try(&.["name"].as_s) : @selected].compact, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, audition: {music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@music_page == :playlist ? playlist_section.try(&.["name"].as_s) : @selected].compact, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, audition: {spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                                                                                                                                                       voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
@@ -491,6 +495,7 @@ module Garnet::Editor
 
     private def selected_sound_data(kind, data, id)
       case kind
+      when "falloff" then data
       when "soundpatch"
         edges = data["edges"].as_a.select { |edge| edge["from"][0].as_s == id || edge["to"][0].as_s == id }
         patch_attachment(data, id, edges)
