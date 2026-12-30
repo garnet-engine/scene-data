@@ -32,7 +32,10 @@ module Garnet::Editor
         next if op.subpatch?
         name = op.to_s.underscore
         ports = op.pins.select(&.connect).map { |pin| G::PortSpec.input(pin.name, pin.port_type, label: pin.name.capitalize) }
-        ports << G::PortSpec.output("out", op.output_type, label: op.event? ? "Trigger" : "Out") unless op.output?
+        op.output_ports.each do |port, type|
+          label = op.event? ? "Trigger" : port.capitalize
+          ports << G::PortSpec.output(port, type, label: label)
+        end
         registry.register(G::NodeType.new(name, name.tr("_", " ").capitalize, ports, width: 184.0, category: op.category))
       end
       if definitions = tree["subpatches"]?
@@ -85,13 +88,14 @@ module Garnet::Editor
       pins = ops.to_h do |op|
         {op.to_s.underscore, op.pins.map { |pin| {name: pin.name, type: pin.port_type, default: pin.trigger ? nil : pin.default, min: pin.min, max: pin.max, connect: pin.connect} }}
       end
-      outputs = ops.reject(&.output?).to_h { |op| {op.to_s.underscore, op.output_type} }
+      output_ports = ops.reject(&.output?).to_h { |op| {op.to_s.underscore, op.output_ports} }
+      outputs = output_ports.transform_values(&.["out"])
       JSON.parse({type: "object", required: %w[format version nodes edges], properties: {
         format: {const: Audio::SoundPatch::FORMAT}, version: {const: 1}, duration: {type: "number", minimum: 0, maximum: 600},
         bus: {type: "string"}, nodes: {type: "object", additionalProperties: {type: "object", required: ["type"], properties: {type: {oneOf: [{enum: types}, {pattern: "^patch:[a-zA-Z0-9_:-]{1,96}$"}]}}}},
         subpatches: {type: "object", description: "patch:NAME instances share a local definition. Active top-level parameter and trigger IDs are input ports. The output is a signal.", additionalProperties: {type: "object", required: ["patch"], properties: {source: {type: "string"}, patch: {type: "object"}}}},
-        edges: {type: "array", description: "Each edge links [source, out] to [destination, input] of the same type. Trigger pins accept wires only."},
-      }, pins: pins, outputs: outputs}.to_json)
+        edges: {type: "array", description: "Each edge links [source, port] to [destination, input] of the same type. See output_ports for each node type. Trigger pins accept wires only."},
+      }, pins: pins, outputs: outputs, output_ports: output_ports}.to_json)
     end
 
     def operations

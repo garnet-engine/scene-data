@@ -638,6 +638,60 @@
         game.try(&.close)
       end
 
+      it "wires completion events through the inspector and ends a saved clip chain on the game sample" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"clip","id":"intro","position":[0,450],"properties":{"clip":"tap.wav","speed":2}},
+             {"op":"add_node","type":"clip","id":"tail","position":[240,450],"properties":{"clip":"tap.wav"}},
+             {"op":"add_node","type":"add","id":"sum","position":[500,450]},
+             {"op":"connect","from":["intro","out"],"to":["sum","a"]},
+             {"op":"connect","from":["tail","out"],"to":["sum","b"]},
+             {"op":"connect","from":["intro","finished"],"to":["tail","trigger"]},
+             {"op":"connect","from":["sum","out"],"to":["output","signal"]},
+             {"op":"connect","from":["tail","finished"],"to":["output","finish"]},
+             {"op":"set_duration","seconds":0}]
+            JSON
+          schema = E::PatchGraph.schema
+          schema["outputs"]["clip"].should eq("signal")
+          schema["output_ports"]["clip"].as_h.keys.sort.should eq(%w[finished looped out stopped])
+          schema["output_ports"]["clip"]["finished"].should eq("trigger")
+          editor.frame(1280_f32, 1000_f32)
+          mode.choose_item("tail")
+          frame = editor.frame(1280_f32, 1000_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          link = frame.accessibility.find!(&.test_id.==("sound-source:trigger"))
+          link.label.to_s.should contain("intro.finished")
+          router.activate(link.entity).should be_true
+          editor.frame(1280_f32, 1000_f32)
+          mode.selected.should eq("intro")
+          mode.save
+          game = A::Headless.new
+          path = File.join(File.dirname(file.path), "tap.wav")
+          game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)), streams: {"tap.wav" => A::MusicStream.new(path)})
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(1024)
+          7.times do
+            mode.monitor.mixer.render(pcm)
+            (pcm == game.render(512)).should be_true
+          end
+          mode.monitor.sweep
+          state = mode.mode_state["audition"]
+          state["patch_triggers"]["intro.finished"]["last_frame"].should eq(1024)
+          state["patch_triggers"]["tail.finished"]["last_frame"].should eq(3072)
+          state["patch_profile"]["frames"].should eq(3072)
+          mode.monitor.patch_source.should be_nil
+          game.events.first.as(A::CueFinished).kind.finished?.should be_true
+          file.dirty?.should be_false
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
       it "auditions a long patch stream with a short hit and switches loading without editing the graph" do
         SoundSpec.project(long_clip: true, varied: true) do |editor, session, mode|
           mode.open_asset("patch").should be_true

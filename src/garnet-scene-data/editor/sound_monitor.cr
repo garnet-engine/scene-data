@@ -266,6 +266,13 @@ module Garnet::Editor
       @revision &+= 1
     end
 
+    def patch_trigger_state(name)
+      if source = @patch_source
+        return source.trigger_state(name)
+      end
+      @last_triggers[name]?
+    end
+
     def patch_triggers
       @patch_source.try(&.trigger_state) || @last_triggers
     end
