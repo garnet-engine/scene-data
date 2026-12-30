@@ -48,12 +48,16 @@ module Garnet::Editor
     private def playlist_snapshot
       list = @monitor.playlist || return
       {section: list.current.name, sound: list.current.sound, bpm: list.current.bpm,
+       outgoing: list.outgoing.try(&.name), curve: list.outgoing.try(&.curve), fade_frames: list.fade_frames, fade_remaining: list.fade_remaining,
        position: list.position, remaining: list.remaining, queued: list.queued.try(&.name), sample_rate: @monitor.mixer.sample_rate}
     end
 
     private def playlist_status(list)
       elapsed = list.position / @monitor.mixer.sample_rate
       label = "#{list.current.name}  ·  #{list.current.bpm.round(2)} BPM  ·  Beat #{(elapsed * list.current.bpm / 60).floor.to_i64 + 1}"
+      if prior = list.outgoing
+        label = "#{prior.name} → #{list.current.name}  ·  Fading  #{(list.fade_remaining / @monitor.mixer.sample_rate).round(2)} s"
+      end
       if target = list.queued
         label += " → #{target.name} in #{(list.remaining / @monitor.mixer.sample_rate).round(2)} s"
       end
@@ -119,7 +123,12 @@ module Garnet::Editor
             button(gui, "Start here", "start-section:#{index}") { choose_section(index); audition_playlist(start: index) }
           end
           length = item.length_beats.try { |beats| "#{beats} beats" } || "To end"
-          gui.label("#{File.basename(item.sound)}   ·   Offset #{item.entry_beats}   ·   #{length}", size: 11, color: MUTED)
+          gui.row(shrink: 0, wrap: true, gap: 6) do
+            gui.label("#{File.basename(item.sound)}   ·   Offset #{item.entry_beats}   ·   #{length}", size: 11, color: MUTED)
+            if item.fade_beats > 0
+              gui.label("#{item.curve == "linear" ? "Linear" : "Equal power"}  ·  #{item.fade_beats} beats", size: 11, color: SIGNAL)
+            end
+          end
         end
       end
     end
@@ -138,12 +147,43 @@ module Garnet::Editor
         change_playlist { |_, items| items[@section_index].as_h["sound"] = JSON::Any.new(clip_path) }
       end
       section_fields(gui, item)
+      section_fade(gui, item)
       section(gui, "Jump to selection")
       gui.row(gap: 5, wrap: true, shrink: 0) do
         %w[beat bar end].each do |grid|
           button(gui, grid == "end" ? "At end" : "Next #{grid}", "queue:#{grid}") { queue_section(grid) }
         end
         button(gui, "Cancel", "cancel-jump") { @monitor.playlist.try(&.cancel_jump) }
+      end
+    end
+
+    private def section_fade(gui, item)
+      section(gui, "Crossfade to next section")
+      gui.row(gap: 5, wrap: true, shrink: 0) do
+        button(gui, "Cut", "section-cut", item.fade_beats == 0) { change_fade(0.0, item.curve) }
+        Audio::MusicTransition::CURVES.each do |key|
+          caption = key == "linear" ? "Linear" : "Equal power"
+          button(gui, caption, "section-curve:#{key}", item.fade_beats > 0 && item.curve == key) do
+            change_fade(item.fade_beats > 0 ? item.fade_beats : 1.0, key)
+          end
+        end
+      end
+      return if item.fade_beats == 0
+      slider(gui, "Fade (beats)", "section-fade", item.fade_beats, 0, {16.0, item.fade_beats}.max, 0.125) do |beats|
+        change_fade(beats.to_f64, item.curve)
+      end
+    end
+
+    private def change_fade(beats, curve)
+      change_playlist do |_, items|
+        fields = items[@section_index].as_h
+        if beats > 0
+          fields["fade_beats"] = JSON::Any.new(beats)
+          fields["curve"] = JSON::Any.new(curve)
+        else
+          fields.delete("fade_beats")
+          fields.delete("curve")
+        end
       end
     end
 

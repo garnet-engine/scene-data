@@ -78,6 +78,7 @@ module Garnet::Editor
         loop: {type: "boolean"}, sections: {type: "array", minItems: 1, maxItems: Audio::MusicPlaylist::MAX_SECTIONS,
                                             items: {type: "object", required: %w[name sound bpm], properties: {
                                               name: text, sound: text, bpm: positive, entry_beats: {type: "number", minimum: 0}, length_beats: positive,
+                                              fade_beats: {type: "number", minimum: 0, description: "Overlap in outgoing beats. Zero cuts."}, curve: {enum: Audio::MusicTransition::CURVES},
                                             }}},
       }}
     end
