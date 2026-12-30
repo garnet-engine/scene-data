@@ -86,8 +86,15 @@ module Garnet::Editor
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.reset_mix", "Reset mix audition", category: "Sound", mode: "sound") { reset_mix }
       commands.register("sound.transitions", "Show music transitions", category: "Sound", mode: "sound") do
-        @show_transitions = true
-        @seen = nil
+        music_page(:transitions) if current.try(&.kind) == "music"
+      end
+      commands.register("sound.playlist", "Show music playlist", category: "Sound", mode: "sound") do
+        music_page(:playlist) if current.try(&.kind) == "music"
+      end
+      commands.register("sound.play_playlist", "Play music playlist", category: "Sound", mode: "sound") { audition_playlist }
+      commands.register("sound.cancel_jump", "Cancel playlist jump", category: "Sound", mode: "sound") { @monitor.playlist.try(&.cancel_jump) }
+      %w[beat bar end].each do |grid|
+        commands.register("sound.queue_#{grid}", "Cue selected section on #{grid}", category: "Sound", mode: "sound") { queue_section(grid) }
       end
       {0, 50, 100}.each do |percent|
         commands.register("sound.intensity_#{percent}", "Audition pattern at #{percent}% intensity", category: "Sound", mode: "sound") do
@@ -103,7 +110,7 @@ module Garnet::Editor
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
-      commands.register("sound.next", "Select next bus, group, state or node", category: "Sound", mode: "sound") { select_next }
+      commands.register("sound.next", "Select next bus, group, state, section or node", category: "Sound", mode: "sound") { select_next }
       commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
       commands.register("sound.solo", "Solo audition bus", category: "Sound", mode: "sound") { solo(@route) }
       SoundDocuments::KINDS.each do |kind|
@@ -209,6 +216,8 @@ module Garnet::Editor
       @show_patch_profile = false
       @curve_snapshot = nil
       @curve_target = nil
+      @music_page = :stems
+      @section_index = 0
       @transition_source = "*"
       @all_targets = false
       @reference = entry.reference
@@ -235,6 +244,12 @@ module Garnet::Editor
     end
 
     private def select_next
+      if @music_page == :playlist
+        list = current.try(&.document.tree["playlist"]?) || return
+        count = list["sections"].as_a.size
+        choose_section((@section_index + 1) % count)
+        return
+      end
       ids = choices(current)
       return if ids.empty?
       choose_item(ids[((ids.index(@selected) || -1) + 1) % ids.size])
@@ -260,7 +275,7 @@ module Garnet::Editor
       catalog = {session.database.object_id, session.database.revision}.hash
       return if catalog == @catalog_stamp
       @catalog_stamp = catalog
-      @measured_loops.clear
+      @measured_music.clear
       @loaded.clear
       clear_wave
       @clip = entries("sound").first?.try(&.reference) unless @clip.try { |id| session.database.entry?(id) }
@@ -446,8 +461,8 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
-                                                                                 voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
+                  ids: [@music_page == :playlist ? playlist_section.try(&.["name"].as_s) : @selected].compact, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, audition: {music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                                                                                                                                                                                                                      voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
     def attachment_sources : Array(AttachmentSource)
@@ -462,30 +477,49 @@ module Garnet::Editor
       end
       parts = [file.reference]
       data = file.document.tree
-      if selection
+      if selection && @music_page == :playlist
+        section = playlist_section || raise ArgumentError.new("Select a playlist section")
+        parts << "playlist" << section["name"].as_s
+        data = section
+      elsif selection
         id = @selected || raise ArgumentError.new("Select a bus, group, music state or patch node")
         parts << id
-        data = case file.kind
-               when "soundpatch"
-                 edges = data["edges"].as_a.select { |edge| edge["from"][0].as_s == id || edge["to"][0].as_s == id }
-                 patch_attachment(data, id, edges)
-               when "music"
-                 selected = data["states"][id].clone
-                 selected.as_h["transitions"] = JSON::Any.new((data["transitions"]?.try(&.as_a) || [] of JSON::Any).select do |rule|
-                   rule["from"].as_s.in?(id, "*") || rule["to"].as_s.in?(id, "*")
-                 end)
-                 selected
-               when "mixer" then id == "master" ? JSON.parse({gain: data["master_gain"]?, effects: data["master_effects"]?}.to_json) : data["buses"].as_a.find! { |b| b["name"].as_s == id }
-               else              data["groups"][id]
-               end
+        data = selected_sound_data(file.kind, data, id)
       end
       ModeAttachment.new(parts.last, data.to_json, source_path: file.path, target: ModeAttachment.link("sound", parts))
     end
 
+    private def selected_sound_data(kind, data, id)
+      case kind
+      when "soundpatch"
+        edges = data["edges"].as_a.select { |edge| edge["from"][0].as_s == id || edge["to"][0].as_s == id }
+        patch_attachment(data, id, edges)
+      when "music"
+        selected = data["states"][id].clone
+        selected.as_h["transitions"] = JSON::Any.new((data["transitions"]?.try(&.as_a) || [] of JSON::Any).select do |rule|
+          rule["from"].as_s.in?(id, "*") || rule["to"].as_s.in?(id, "*")
+        end)
+        selected
+      when "mixer" then id == "master" ? JSON.parse({gain: data["master_gain"]?, effects: data["master_effects"]?}.to_json) : data["buses"].as_a.find! { |b| b["name"].as_s == id }
+      else              data["groups"][id]
+      end
+    end
+
+    private def reveal_section(session, entry, parts)
+      return false unless entry.kind == "music" && parts[1] == "playlist"
+      list = session.document(entry.reference).document.tree["playlist"]? || return false
+      index = list["sections"].as_a.index { |item| item["name"].as_s == parts[2] } || return false
+      return false unless open_asset(parts.first)
+      music_page(:playlist)
+      choose_section(index)
+      true
+    end
+
     def reveal_reference(parts : Array(String)) : Bool
-      return false unless 1 <= parts.size <= 2
+      return false unless 1 <= parts.size <= 3
       session = context.session || return false
       entry = session.database.entry?(parts.first) || return false
+      return reveal_section(session, entry, parts) if parts.size == 3
       if id = parts[1]?
         return false unless SoundDocuments::KINDS.includes?(entry.kind) && choices(session.document(entry.reference)).includes?(id)
       end

@@ -33,6 +33,7 @@ module Garnet::Editor
     getter revision = 0_u64
     @device : Audio::Device?
     @bank : Audio::SfxBankPlayer?
+    getter playlist : Audio::PlaylistSource?
     getter player : Audio::AdaptiveMusicPlayer?
     getter patch_source : Audio::PatchSource?
     getter patch_profile : PatchProfile?
@@ -69,6 +70,7 @@ module Garnet::Editor
       @playing = false
       @player.try(&.stop)
       @player = nil
+      @playlist = nil
       @patch_source = nil
       @last_triggers.clear
       @transition_at = nil
@@ -138,6 +140,7 @@ module Garnet::Editor
         return
       end
       @tracks.select! { |track| @mixer.active?(track.voice) }
+      @playlist = nil if @tracks.empty?
       if @tracks.empty? && (source = @patch_source)
         @last_triggers = source.trigger_state
         @patch_source = nil
@@ -300,6 +303,20 @@ module Garnet::Editor
       place
     end
 
+    def play_playlist(music, streams, index)
+      stop
+      list = music.playlist || raise ArgumentError.new("Add a section first")
+      route = @buses.has_key?(music.bus) ? music.bus : "master"
+      source = Audio::PlaylistSource.new(list, streams, @mixer.sample_rate, beats_per_bar: music.beats_per_bar, start: index)
+      voice = @mixer.play_source(source, bus: @buses[route])
+      @playlist = source
+      @tracks << Track.new(voice, "Playlist", route, 1_f32, 1_f32)
+      @last_active = @mixer.sample_clock
+    rescue ex
+      source.try(&.close)
+      raise ex
+    end
+
     def music(music, sounds, state, *, streams = {} of String => Audio::MusicStream)
       if player = @player
         rule = music.transition(player.source_state, state)
@@ -325,7 +342,7 @@ module Garnet::Editor
 
     def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction)
       gain, pan = spatial
-      return if @player || @patch_source
+      return if @player || @playlist || @patch_source
       @tracks.each do |track|
         next unless @mixer.active?(track.voice)
         @mixer.gain(track.voice, gain * track.gain)

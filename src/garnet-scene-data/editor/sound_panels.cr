@@ -148,8 +148,9 @@ module Garnet::Editor
       end
       case file.try(&.kind)
       when "soundpatch" then play_patch(file || return)
-      when "music"      then return play_music(file || return, output)
-      when "sfxbank"    then play_group(file || return, pattern)
+      when "music"
+        return play_music(file || return, output)
+      when "sfxbank" then play_group(file || return, pattern)
       else
         entry = selected_clip || raise ArgumentError.new("Choose a clip in the sound library")
         stream_clip(entry, @route)
@@ -364,6 +365,7 @@ module Garnet::Editor
     private def transport(gui, kind)
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         action = kind == "music" ? "Play state" : (kind == "sfxbank" ? "Trigger" : "Play")
+        action = "Play playlist" if kind == "music" && @music_page == :playlist
         button(gui, action, "play", true) { audition }
         button(gui, "Stop", "stop") { stop }
         clip_controls(gui, kind)
@@ -383,9 +385,11 @@ module Garnet::Editor
         if !@notice.empty?
           @notice
         elsif @music_job
-          "Measuring music loops…"
+          "Measuring music clips…"
         elsif !@monitor.message.empty?
           @monitor.message
+        elsif list = @monitor.playlist
+          playlist_status(list)
         elsif player = @monitor.player
           music_status(player)
         elsif @monitor.repeating? && @monitor.tracks.empty?
@@ -576,5 +580,6 @@ require "./sound_strips"
 require "./sound_curves"
 require "./sound_banks"
 require "./sound_transitions"
+require "./sound_playlist"
 require "./sound_patch"
 require "./sound_subpatches"

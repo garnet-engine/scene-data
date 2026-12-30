@@ -2593,6 +2593,7 @@ projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 whole-mix and per-strip snapshots, editable fader, send and insert curves,
 variation banks with live gameplay intensity, streamed adaptive music stems,
+playlists with per-section tempos and beat or bar jumps,
 procedural patches with reusable subgraphs, sample-timed triggers and a live audition profiler,
 automation and current limits.
 

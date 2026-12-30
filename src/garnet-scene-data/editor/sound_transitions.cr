@@ -2,10 +2,10 @@ module Garnet::Editor
   class SoundMode
     @transition_source = "*"
     @all_targets = false
-    @show_transitions = false
+    @music_page = :stems
 
     @music_job : Job?
-    @measured_loops = {} of String => Audio::MusicStream
+    @measured_music = {} of String => Audio::MusicStream
 
     private def cancel_music_scan
       @music_job.try(&.cancel)
@@ -14,6 +14,7 @@ module Garnet::Editor
     end
 
     private def play_music(file, output)
+      return audition_playlist(output: output) if @music_page == :playlist
       cancel_music_scan
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       target = @selected || music.initial_state
@@ -23,28 +24,26 @@ module Garnet::Editor
         @monitor.listen if output
         return
       end
-      streams = {} of String => Audio::MusicStream
-      music.stems.each do |stem|
-        path = resolve_clip(stem.sound)
-        streams[stem.sound] = @measured_loops[path]? || Audio::MusicStream.new(path)
-      end
-      missing = music.loop_sounds.reject { |name| streams[name].frames }
-      if missing.empty?
+      prepare_music(file, music.stems.map(&.sound), music.loop_sounds) do |streams|
         @monitor.music(music, @loaded, target, streams: streams)
         @monitor.listen if output
-      else
-        @monitor.stop
-        prepare_music(file, music, target, output, streams, missing)
       end
     end
 
-    # Only the worker reads through loop anchors. Opening the playback
+    # Only the worker measures loop anchors and playlist recordings. Opening the playback
     # decoders and starting the voices stays on the mixer owner thread.
-    private def prepare_music(file, music, target, output, streams, missing)
+    private def prepare_music(file, sounds, measured, &play : Hash(String, Audio::MusicStream) ->)
+      streams = sounds.to_h do |name|
+        path = resolve_clip(name)
+        {name, @measured_music[path]? || Audio::MusicStream.new(path)}
+      end
+      missing = measured.reject { |name| streams[name].frames }
+      return play.call(streams) if missing.empty?
+      @monitor.stop
       rate = @monitor.mixer.sample_rate
       revision = file.document.revision
       catalog = context.assets.try(&.revision)
-      job = context.jobs.submit("Measure music loops", category: "audio") do |progress|
+      job = context.jobs.submit("Measure music clips", category: "audio") do |progress|
         missing.each do |name|
           progress.check!
           progress.message = File.basename(streams[name].path)
@@ -55,10 +54,9 @@ module Garnet::Editor
       @music_job = job
       job.on_success do |ready|
         next unless @music_job == job && current == file && file.document.revision == revision && context.assets.try(&.revision) == catalog
-        missing.each { |name| @measured_loops[ready[name].path] = ready[name] }
+        missing.each { |name| @measured_music[ready[name].path] = ready[name] }
         begin
-          @monitor.music(music, @loaded, target, streams: ready)
-          @monitor.listen if output
+          play.call(ready)
         rescue error
           @monitor.stop
           problem(error)
