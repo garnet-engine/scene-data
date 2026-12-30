@@ -19,7 +19,7 @@
       File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
     end
 
-    def self.project(long_clip = false, *, subpatch = false, spatial = false, &)
+    def self.project(long_clip = false, *, subpatch = false, spatial = false, varied = false, &)
       dir = File.tempname("sound-project")
       Dir.mkdir_p(File.join(dir, "assets/audio"))
       File.write(File.join(dir, "garnet.project.json"), {
@@ -30,7 +30,7 @@
       doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
       asset(dir, "audio/main.mixer.json", "mixer", "mix", doc.to_json)
       wav = A::Recording.new(48000, 2)
-      wav.append(Slice(Float32).new(4096, 0.2_f32))
+      wav.append(Slice(Float32).new(4096) { |i| varied ? (i % 101 - 50) / 100_f32 : 0.2_f32 })
       wav.write_wav(File.join(dir, "assets/audio/tap.wav"))
       asset(dir, "audio/tap.wav", "sound", "tap", nil)
       if long_clip
@@ -1248,6 +1248,8 @@
           editor.frame(1280_f32, 820_f32)
           JSON.parse(mode.attachment_sources.last.capture.text)["sound"].as_s.should eq("tap.wav")
           mode.mode_state["ids"][0].as_s.should eq("tap")
+          editor.run_command("sound.section_waveform").should be_true
+          SoundSpec.await_wave(editor, mode)
           editor.run_command("sound.record_mix").should be_true
           mode.audition(output: false)
           deadline = Time.instant + 10.seconds
@@ -1256,28 +1258,40 @@
             editor.frame(1280_f32, 820_f32)
             sleep 5.milliseconds
           end
-          saved = A::AdaptiveMusic.from_json(File.read(file.path)).playlist.not_nil!
+          song = A::AdaptiveMusic.from_json(File.read(file.path))
+          saved = song.playlist.not_nil!
           saved.sections.should eq(edited.sections)
           streams = saved.sounds.to_h { |sound| {sound, A::MusicStream.measure(File.join(File.dirname(file.path), sound))} }
-          game = A::Mixer.new
-          source = A::PlaylistSource.new(saved, streams)
-          game.play_source(source)
+          game = A::Headless.new
+          cue = game.output.play_playlist(song, streams)
           compare = ->(frames : Int32) do
             studio = Slice(Float32).new(frames * 2)
-            expected = Slice(Float32).new(frames * 2)
-            mode.monitor.mixer.render(studio)
-            game.render(expected)
-            studio.should eq(expected)
+            mode.monitor.mixer.render(studio) if frames > 0
+            studio.should eq(game.render(frames))
+            state = mode.mode_state["audition"]["playlist"]
+            status = game.output.playlist_status(cue).as(A::PlaylistStatus)
+            state["section"].as_s.should eq(status.section)
+            state["position"].as_i64.should eq(status.position)
+            state["remaining"].as_i64.should eq(status.remaining)
+            state["queued"].as_s?.should eq(status.queued)
+            state["outgoing"].as_s?.should eq(status.outgoing)
+            state["fade_remaining"].as_i64.should eq(status.fade_remaining)
           end
           compare.call(251)
+          mode.mode_state["audition"]["waveform"]["position"].raw.should be_nil
           editor.run_command("sound.queue_bar")
+          game.output.queue_section(cue, "tap", "bar")
+          compare.call(0)
           mode.mode_state["audition"]["playlist"]["remaining"].as_i.should eq(48000 - 251)
           editor.run_command("sound.cancel_jump")
+          game.output.cancel_jump(cue)
+          compare.call(0)
           mode.mode_state["audition"]["playlist"]["queued"].raw.should be_nil
           click.call("queue:beat")
-          source.queue("tap", "beat")
+          game.output.queue_section(cue, "tap", "beat")
           compare.call(12000)
           state = mode.mode_state["audition"]["playlist"]
+          mode.mode_state["audition"]["waveform"]["position"].as_i.should eq(251)
           state["section"].as_s.should eq("tap")
           state["outgoing"].as_s.should eq("long")
           state["curve"].as_s.should eq("linear")
@@ -1292,6 +1306,132 @@
         ensure
           game.try(&.close)
           router.try(&.close)
+        end
+      end
+
+      it "edits a playlist on the resampled waveform and splits at a snapped bar without changing the recording" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          file = session.document("song")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_playlist","value":{"loop":true,"sections":[
+            {"name":"Verse","sound":"long.wav","bpm":120,"entry_beats":2,"length_beats":16,"fade_beats":1,"curve":"linear","note":"Keep"},
+            {"name":"Verse 2","sound":"tap.wav","bpm":120}]}}]
+            JSON
+          file.save
+          mode.reveal_reference(%w[song playlist Verse]).should be_true
+          router = Garnet::UI::Router.new
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.section_waveform").should be_true
+          wave = SoundSpec.await_wave(editor, mode)
+          wave["source_rate"].should eq(24000)
+          read = ->{ mode.mode_state["audition"]["region"] }
+          read.call["first"].as_i.should eq(48000)
+          read.call["limit"].as_i.should eq(432000)
+          editor.run_command("sound.zoom_region")
+          SoundSpec.await_wave(editor, mode)
+          editor.run_command("sound.section_snap_bar").should be_true
+          mode.mode_state["audition"]["section_snap"].as_s.should eq("bar")
+          frame = editor.frame(1280_f32, 900_f32)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-waveform")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.65_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.36_f32, y)
+          router.up
+          editor.frame(1280_f32, 900_f32)
+          read.call["first"].as_i.should eq(144000)
+          read.call["limit"].as_i.should eq(336000)
+          file.dirty?.should be_false
+          editor.run_command("sound.use_section_region").should be_true
+          rows = ->{ doc.tree["playlist"]["sections"].as_a }
+          rows.call.first["entry_beats"].as_f.should eq(6.0)
+          rows.call.first["length_beats"].as_f.should eq(8.0)
+          rows.call.first["note"].as_s.should eq("Keep")
+          editor.run_command("workspace.undo")
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.split_section").should be_true
+          items = rows.call
+          items.map(&.["name"].as_s).should eq(["Verse", "Verse 3", "Verse 2"])
+          items[0]["length_beats"].as_f.should eq(4.0)
+          items[0]["fade_beats"]?.should be_nil
+          items[1]["entry_beats"].as_f.should eq(6.0)
+          items[1]["length_beats"].as_f.should eq(12.0)
+          items[1]["fade_beats"].as_i.should eq(1)
+          items[1]["curve"].as_s.should eq("linear")
+          doc.tree["playlist"]["loop"].as_bool.should be_true
+          editor.run_command("workspace.undo")
+          rows.call.size.should eq(2)
+          rows.call.first["length_beats"].as_i.should eq(16)
+          editor.run_command("workspace.redo")
+          mode.save
+          A::AdaptiveMusic.from_json(File.read(file.path)).playlist.not_nil!.sections.size.should eq(3)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "builds a new playlist from regions and keeps the original samples across a split" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          file = session.document("song")
+          path = File.join(File.dirname(file.path), "tap.wav")
+          before = File.read(path)
+          mode.open_asset("song")
+          editor.run_command("sound.playlist")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(128, 1920)
+          editor.run_command("sound.add_section_region").should be_true
+          editor.frame(1280_f32, 820_f32)
+          original = A::AdaptiveMusic.from_json(file.document.tree)
+          mode.select_region(901, 1350)
+          editor.run_command("sound.split_section").should be_true
+          split = A::AdaptiveMusic.from_json(file.document.tree)
+          split.playlist.not_nil!.sounds.should eq(["tap.wav"])
+          streams = {"tap.wav" => A::MusicStream.measure(path)}
+          render = ->(song : A::AdaptiveMusic) do
+            game = A::Headless.new
+            begin
+              cue = game.output.play_playlist(song, streams)
+              samples = game.render(1792).dup
+              samples.first.should be_close(0.04, 0.001)
+              game.events.should eq([A::CueFinished.new(cue, :finished)])
+              samples
+            ensure
+              game.close
+            end
+          end
+          render.call(original).should eq(render.call(split))
+          mode.save
+          File.read(path).should eq(before)
+        end
+      end
+
+      it "keeps playlist ranges isolated from other pinned clips and preserves open ends" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("song")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_playlist","value":{"sections":[{"name":"Hit","sound":"tap.wav","bpm":137},{"name":"Other","sound":"missing.wav","bpm":120}]}}]
+            JSON
+          file.save
+          mode.reveal_reference(%w[song playlist Hit]).should be_true
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.section_waveform").should be_true
+          SoundSpec.await_wave(editor, mode)
+          editor.run_command("sound.split_section").should be_false
+          mode.select_region(1024, 2048)
+          editor.run_command("sound.split_section").should be_true
+          rows = file.document.tree["playlist"]["sections"].as_a
+          rows[1]["length_beats"]?.should be_nil
+          (rows[1]["entry_beats"].as_f * 48000 * 60 / 137).round.should eq(1024)
+          editor.run_command("workspace.undo")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.next")
+          editor.run_command("sound.use_section_region").should be_false
+          editor.run_command("sound.split_section").should be_false
+          file.document.tree["playlist"]["sections"].as_a.size.should eq(2)
         end
       end
 

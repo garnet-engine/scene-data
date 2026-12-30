@@ -40,6 +40,7 @@ module Garnet::Editor
     @take_frames = 0
     @bank : Audio::SfxBankPlayer?
     getter playlist : Audio::PlaylistSource?
+    @playlist_streams : Hash(String, Audio::MusicStream)?
     getter player : Audio::AdaptiveMusicPlayer?
     getter patch_source : Audio::PatchSource?
     getter patch_profile : PatchProfile?
@@ -83,6 +84,7 @@ module Garnet::Editor
       @player.try(&.stop)
       @player = nil
       @playlist = nil
+      @playlist_streams = nil
       @patch_source = nil
       @last_triggers.clear
       @transition_at = nil
@@ -185,7 +187,10 @@ module Garnet::Editor
         return
       end
       @tracks.select! { |track| @mixer.active?(track.voice) }
-      @playlist = nil if @tracks.empty?
+      if @tracks.empty?
+        @playlist = nil
+        @playlist_streams = nil
+      end
       if @tracks.empty? && (source = @patch_source)
         @last_triggers = source.trigger_state
         @patch_source = nil
@@ -220,6 +225,12 @@ module Garnet::Editor
     end
 
     def stream_position(path, frames)
+      if list = @playlist
+        item = list.current
+        return if list.finished? || @playlist_streams.try(&.[item.sound]?.try(&.path)) != path
+        beat = @mixer.sample_rate * 60.0 / item.bpm
+        return (item.entry_beats * beat).round.to_i64 + list.position
+      end
       return unless @stream_path == path
       first = @stream_region.try(&.first) || 0_i64
       limit = @stream_region.try(&.limit) || frames
@@ -361,6 +372,7 @@ module Garnet::Editor
       source = Audio::PlaylistSource.new(list, streams, @mixer.sample_rate, beats_per_bar: music.beats_per_bar, start: index)
       voice = @mixer.play_source(source, bus: @buses[route])
       @playlist = source
+      @playlist_streams = streams
       @tracks << Track.new(voice, "Playlist", route, 1_f32, 1_f32)
       @last_active = @mixer.sample_clock
     rescue ex

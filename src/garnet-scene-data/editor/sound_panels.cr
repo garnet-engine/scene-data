@@ -20,12 +20,17 @@ module Garnet::Editor
 
     # Only assets in the project database can be decoded. Relative paths
     # inside banks are resolved against their document's folder.
-    private def resolve_clip(name : String, relative = true)
-      database = context.assets || raise ArgumentError.new("Open a project")
+    private def clip_entry(name : String, relative = true)
+      database = context.assets || return
       parent = database.entry?(@reference.to_s)
       path = relative && parent ? Path[parent.path].parent.join(name).normalize.to_posix.to_s : name
       entry = database.entry?(path) || database.entry?(name)
-      raise ArgumentError.new("Missing sound · #{name}") unless entry && entry.kind == "sound"
+      entry if entry && entry.kind == "sound"
+    end
+
+    private def resolve_clip(name : String, relative = true)
+      database = context.assets || raise ArgumentError.new("Open a project")
+      entry = clip_entry(name, relative) || raise ArgumentError.new("Missing sound · #{name}")
       File.join(database.root, entry.path)
     end
 
@@ -108,7 +113,7 @@ module Garnet::Editor
       end
     end
 
-    private def waveform(entry, region : Audio::StreamRegion? = nil)
+    private def waveform(entry, region : Audio::StreamRegion? = nil, *, ready : Proc(Nil)? = nil)
       return if @wave_job || (@wave && !region)
       path = resolve_clip(entry.reference, false)
       revision = entry.revision.presence
@@ -123,6 +128,7 @@ module Garnet::Editor
             @detail = result
           else
             @wave = result
+            ready.try(&.call)
           end
         end
       end
@@ -475,23 +481,25 @@ module Garnet::Editor
           gui.label("Click to listen  ·  Drag to select", size: 11, color: MUTED)
         end
       end
-      strip = gui.panel(height: 36, shrink: 0, box: CARD)
+      grid = section_grid
+      section_wave_controls(gui, grid) if grid
+      strip = gui.panel(height: grid ? 60 : 36, shrink: 0, box: CARD)
       strip << U::Semantics.new(:button, "Audition from position or drag a region", test_id: "sound-waveform")
       strip << U::Interactive.new
-      bind_wave(strip, wave, bus)
+      bind_wave(strip, wave, bus, grid)
     end
 
-    private def bind_wave(strip, wave, bus)
+    private def bind_wave(strip, wave, bus, grid)
       state = strip[U::Interactive].state
       anchor = nil.as(Float32?)
       drag = nil.as(Audio::StreamRegion?)
       strip << U::ContentPaint.new do |canvas, width, height|
-        draw_wave(canvas, width, height, wave, drag || @region)
+        draw_wave(canvas, width, height, wave, drag || @region, grid)
       end
       state.on(:pointer_down) { |event| anchor = event.local_position.try(&.[0]) }
       state.on(:pointer_move) do |event|
         if (start = anchor) && (point = event.local_position)
-          drag = dragged_region(wave, start, point[0], event.target_width)
+          drag = dragged_region(wave, start, point[0], event.target_width, grid)
         end
       end
       state.on(:pointer_cancel) { |_| anchor = nil; drag = nil }
@@ -500,7 +508,7 @@ module Garnet::Editor
         anchor = nil
         drag = nil
         next unless start && (point = event.local_position) && event.target_width > 0
-        region = dragged_region(wave, start, point[0], event.target_width)
+        region = dragged_region(wave, start, point[0], event.target_width, grid)
         frame = frame_at(wave, point[0], event.target_width)
         event.defer do
           if (@detail || @wave) == wave
@@ -516,13 +524,14 @@ module Garnet::Editor
       wave.first + ((x.to_f64 / width).clamp(0.0, 1.0) * wave.frames).to_i64.clamp(0_i64, wave.frames - 1)
     end
 
-    private def dragged_region(wave, start, finish, width)
+    private def dragged_region(wave, start, finish, width, grid)
       return if width <= 0 || (finish - start).abs < 3
       first, last = {frame_at(wave, start, width), frame_at(wave, finish, width)}.minmax
-      Audio::StreamRegion.new(first, last + 1)
+      region = Audio::StreamRegion.new(first, last + 1)
+      grid ? grid.snap(region, wave, @section_snap) : region
     end
 
-    private def draw_wave(canvas, width, height, wave, region)
+    private def draw_wave(canvas, width, height, wave, region, grid)
       full = @wave || return
       if (frame = @monitor.stream_position(wave.path, full.frames)) && wave.first <= frame < wave.limit
         x = ((frame - wave.first) / wave.frames * width).to_f32
@@ -534,10 +543,12 @@ module Garnet::Editor
         quad(canvas, left, 0, 1, height, PRIMARY)
         quad(canvas, right - 1, 0, 1, height, PRIMARY)
       end
+      top = grid ? 17_f32 : 0_f32
+      section_ticks(canvas, width, wave, grid) if grid
       spacing = width / wave.peaks.size
       wave.peaks.each_with_index do |peak, index|
         left = index * spacing
-        quad(canvas, left, height * (1 - peak) / 2, spacing * 0.74, height * peak, x && left < x ? SIGNAL : MUTED)
+        quad(canvas, left, top + (height - top) * (1 - peak) / 2, spacing * 0.74, (height - top) * peak, x && left < x ? SIGNAL : MUTED)
       end
       quad(canvas, x, 0, 2, height, PRIMARY) if x
     end
