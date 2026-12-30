@@ -26,10 +26,15 @@ module Garnet::Editor
     getter peak = 0_f32
     getter? trim = false
     getter? normalize = false
+    getter? reversed = false
+    getter fade_in_ms = 0
+    getter fade_out_ms = 0
+    getter origin : Audio::StreamRegion?
+    getter asset : String?
     @first : Int32?
     @last = 0
 
-    def initialize(@limit : Int32 = LIMIT)
+    def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil)
       raise ArgumentError.new("Invalid recording length") unless (1..LIMIT).includes?(@limit)
       @samples = Slice(Float32).new(@limit * 2)
     end
@@ -74,6 +79,17 @@ module Garnet::Editor
       @normalize = !@normalize
     end
 
+    def toggle_reverse
+      @reversed = !@reversed
+    end
+
+    def fades(fade_in_ms : Int32, fade_out_ms : Int32)
+      unless (0..60_000).includes?(fade_in_ms) && (0..60_000).includes?(fade_out_ms)
+        raise ArgumentError.new("Fade length must be between 0 and 60000 ms")
+      end
+      @fade_in_ms, @fade_out_ms = fade_in_ms, fade_out_ms
+    end
+
     def range
       if @trim && (first = @first)
         margin = Audio::SAMPLE_RATE // 100
@@ -91,23 +107,28 @@ module Garnet::Editor
     def snapshot
       first, limit = range
       {active: @active, full: full?, frames: @frames, max_frames: @limit, peak: @peak,
+       asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
+       reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}
     end
 
-    # Only called by the export job, while the take is sealed against edits.
-    def encode(io, progress)
-      raise ArgumentError.new("Finish recording first") if active? || @frames == 0
+    # Each playback and export has its own cursor and frozen edit settings.
+    # The shared PCM stays read-only once the take is finished.
+    def source
+      raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @samples.empty?
       first, limit = range
       gain = @normalize && @peak > 0 ? 10.0 ** (-1.0 / 20) / @peak : 1.0
-      recording = Audio::Recording.new(Audio::SAMPLE_RATE, 2, limit - first)
+      TakeSource.new(@samples[first * 2, (limit - first) * 2], @reversed, gain, @fade_in_ms, @fade_out_ms)
+    end
+
+    def encode(io, progress)
+      stream = source
+      recording = Audio::Recording.new(Audio::SAMPLE_RATE, 2, stream.frames)
       buffer = Slice(Float32).new(8192)
-      cursor = first * 2
-      while cursor < limit * 2
+      until stream.finished?
         progress.check!
-        count = {buffer.size, limit * 2 - cursor}.min
-        count.times { |i| buffer[i] = (@samples[cursor + i] * gain).to_f32 }
-        recording.append(buffer[0, count])
-        cursor += count
+        count = stream.render(buffer, Audio::SAMPLE_RATE)
+        recording.append(buffer[0, count * 2])
       end
       progress.report(0.5, "Writing stereo WAV")
       recording.write_wav(io, bits: 32)
@@ -117,6 +138,42 @@ module Garnet::Editor
     # Completed jobs keep their callbacks for the Jobs list.
     def release
       @samples = Slice(Float32).empty
+    end
+  end
+
+  # Read in output order so reversing a take preserves the stereo image and
+  # the fade-in always belongs to the beginning of the resulting clip.
+  class TakeSource < Audio::SoundSource
+    @cursor = 0
+    @attack : Int32
+    @release : Int32
+    getter frames : Int32
+
+    def initialize(@samples : Slice(Float32), @reversed : Bool, @gain : Float64, fade_in_ms : Int32, fade_out_ms : Int32)
+      @frames = @samples.size // 2
+      @attack = {fade_in_ms * (Audio::SAMPLE_RATE // 1000), @frames - 1}.min
+      @release = {fade_out_ms * (Audio::SAMPLE_RATE // 1000), @frames - 1}.min
+    end
+
+    def finished? : Bool
+      @cursor == @frames
+    end
+
+    def render(output : Slice(Float32), sample_rate : Int32) : Int32
+      raise ArgumentError.new("Unexpected take sample rate") unless sample_rate == Audio::SAMPLE_RATE
+      count = {output.size // 2, @frames - @cursor}.min
+      count.times do |index|
+        frame = @cursor + index
+        remaining = @frames - 1 - frame
+        offset = 2 * (@reversed ? remaining : frame)
+        scale = @gain
+        scale *= frame / @attack if frame < @attack
+        scale *= remaining / @release if remaining < @release
+        output[index * 2] = (@samples[offset] * scale).clamp(-1.0, 1.0).to_f32
+        output[index * 2 + 1] = (@samples[offset + 1] * scale).clamp(-1.0, 1.0).to_f32
+      end
+      @cursor += count
+      count
     end
   end
 end

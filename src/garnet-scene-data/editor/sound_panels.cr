@@ -43,7 +43,7 @@ module Garnet::Editor
       return if @scene_audition
       @monitor.toggle_loop
       @seen = nil
-      audition if @monitor.playing? && !current.try(&.kind.in?("music", "sfxbank", "soundpatch"))
+      audition if @monitor.playing? && !@monitor.previewing_take? && !current.try(&.kind.in?("music", "sfxbank", "soundpatch"))
     end
 
     private def mute(name)
@@ -66,6 +66,7 @@ module Garnet::Editor
     end
 
     private def cancel_scan
+      cancel_extract
       @wave_job.try(&.cancel)
       @wave_job = nil
       @seen = nil
@@ -216,6 +217,7 @@ module Garnet::Editor
 
     private def rebuild(file)
       view
+      clear_fade_menus
       {@library, @inspector, @transport}.each { |panel| panel.children.to_a.each(&.kill!) }
       build(@library) { |gui| library(gui) }
       if scene = @scene_audition
@@ -429,6 +431,8 @@ module Garnet::Editor
       gui.label(size: 11, color: @notice.empty? ? MUTED : PRIMARY, shrink: 0) do
         if !@notice.empty?
           @notice
+        elsif @monitor.previewing_take?
+          "Previewing take · bypassing the mixer rack"
         elsif @music_job
           "Measuring music clips…"
         elsif !@monitor.message.empty?
@@ -468,6 +472,9 @@ module Garnet::Editor
         gui.label("#{span}  ·  #{wave.source_rate} Hz  ·  #{wave.channels} ch", size: 11)
         gui.label("Peak #{level_text(wave.peak)}  ·  RMS #{level_text(wave.rms)} dBFS", size: 11, color: MUTED)
         gui.spacer
+        if take_available?
+          button(gui, @region ? "Edit selection" : "Edit copy", "edit-clip") { extract_take }
+        end
         if region = @region
           same = region.first == wave.first && region.limit == wave.limit
           unless same

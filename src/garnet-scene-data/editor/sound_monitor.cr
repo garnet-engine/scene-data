@@ -34,6 +34,8 @@ module Garnet::Editor
     getter transition_at : UInt64?
     getter revision = 0_u64
     @device : Audio::Device?
+    @take_output : Audio::Mixer?
+    @take_frames = 0
     @bank : Audio::SfxBankPlayer?
     getter playlist : Audio::PlaylistSource?
     getter player : Audio::AdaptiveMusicPlayer?
@@ -71,6 +73,8 @@ module Garnet::Editor
       @mixer.finish_take(disarm: disarm)
       @device.try(&.close)
       @device = nil
+      @take_output.try(&.close)
+      @take_output = nil
       @playing = false
       @scene_playing = false
       @scene_voices.clear
@@ -95,11 +99,30 @@ module Garnet::Editor
       @revision &+= 1
     end
 
+    # A recorded master has already passed through the rack. Use a dry
+    # output so previewing it cannot apply the same processing twice.
+    def preview_take
+      source = @mixer.take.try(&.source) || raise ArgumentError.new("No take to preview")
+      stop
+      dry = Audio::Mixer.new
+      @take_output = dry
+      @take_frames = source.frames
+      dry.play_source(source)
+    end
+
+    def output_mixer : Audio::Mixer
+      @take_output || @mixer
+    end
+
+    def previewing_take?
+      !!@take_output
+    end
+
     def listen
       return if @device
       device = Audio::Device.new(capacity: 8192)
       @device = device
-      device.pump(@mixer, target_frames: 4096)
+      device.pump(output_mixer, target_frames: 4096)
       device.start
       sample_patch_device
       @playing = true
@@ -110,7 +133,21 @@ module Garnet::Editor
 
     def advance
       device = @device || return
-      device.pump(@mixer, target_frames: 4096)
+      device.pump(output_mixer, target_frames: 4096)
+      if dry = @take_output
+        # Keep the device alive until the last rendered frames have drained.
+        stop if dry.sample_clock.to_i64 - device.queued_frames >= @take_frames
+        @revision &+= 1
+        return
+      end
+      advance_mix(device)
+      @revision &+= 1
+    rescue ex : Audio::Error
+      stop
+      @message = ex.message || "Audio unavailable"
+    end
+
+    private def advance_mix(device)
       sample_patch_device
       sweep
       # Allow delay and reverb to decay after a one-shot, then release the device.
@@ -129,10 +166,6 @@ module Garnet::Editor
         @stream_path = nil
         @stream_region = nil
       end
-      @revision &+= 1
-    rescue ex : Audio::Error
-      stop
-      @message = ex.message || "Audio unavailable"
     end
 
     def sweep
@@ -158,6 +191,9 @@ module Garnet::Editor
     end
 
     def meter(name)
+      if dry = @take_output
+        return name == "master" ? dry.meter(dry.master) : Audio::BusMeter.new
+      end
       return Audio::BusMeter.new if !playing? && @tracks.empty?
       @mixer.meter(@buses[name])
     end
@@ -189,7 +225,7 @@ module Garnet::Editor
 
     def play_stream(path : String, name : String, bus : String, region : Audio::StreamRegion? = nil,
                     *, layer = false, start : Int64? = nil)
-      layer ? sweep : stop
+      layer && !@take_output ? sweep : stop
       voice = @mixer.play_stream(path, @buses[bus], loop: !layer && @looping, region: region)
       @tracks << Track.new(voice, name, bus, 1_f32, 1_f32)
       unless layer
@@ -279,6 +315,7 @@ module Garnet::Editor
     end
 
     def layer(sound : Audio::Sound, name : String, route : String)
+      stop if @take_output
       sweep
       voice = @mixer.play(sound, @buses[route])
       @tracks << Track.new(voice, name, route, 1_f32, 1_f32)
@@ -287,7 +324,7 @@ module Garnet::Editor
     end
 
     def trigger(bank, sounds, group, parameters = {} of String => String)
-      stop if @clip || @stream_path
+      stop if @clip || @stream_path || @take_output
       sweep
       player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
       result = player.trigger(group, parameters: parameters)
