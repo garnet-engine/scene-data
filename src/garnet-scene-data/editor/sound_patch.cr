@@ -1,3 +1,5 @@
+require "./sound_adsr"
+
 module Garnet::Editor
   class SoundMode
     private alias PG = Garnet::UIGraph
@@ -223,6 +225,7 @@ module Garnet::Editor
       return "Source trigger" if op.subpatch?
       case pin.name
       when "start"          then "Starts on play"
+      when "note_off"       then "Holds until stopped"
       when "finish"         then "Optional · end the voice"
       when "stop", "cancel" then "Optional"
       else                       op.trigger_merge? || op.trigger_delay? ? "Connect a trigger" : "Starts on play"
@@ -232,11 +235,16 @@ module Garnet::Editor
     private def patch_pin(gui, node, pin, index)
       id = node.id
       if pin.trigger
-        gui.label("#{pin.name.capitalize} · #{trigger_hint(node.op, pin)}", color: MUTED)
+        gui.label("#{pin.name.tr("_", " ").capitalize} · #{trigger_hint(node.op, pin)}", color: MUTED)
       elsif node.op.trigger?
         enabled = node.values[index] >= 0.5
         button(gui, enabled ? "Fire on play · On" : "Fire on play · Off", "patch-on-play", enabled) do
           edit({op: "set_property", node: id, name: pin.name, value: enabled ? 0 : 1})
+        end
+      elsif node.op.adsr? && pin.name.in?("attack", "decay", "release")
+        value = node.values[index]
+        input(gui, "#{pin.name.capitalize} (ms)", (value * 1000).round(4).to_s) do |v|
+          patch_number(v, value * 1000) { |milliseconds| edit({op: "set_property", node: id, name: pin.name, value: milliseconds / 1000}) }
         end
       elsif pin.max > 100 || node.op.subpatch? || node.op.parameter? || node.op.event?
         value = node.values[index]
@@ -245,7 +253,7 @@ module Garnet::Editor
           patch_number(v, value) { |number| edit({op: "set_property", node: id, name: pin.name, value: number}) }
         end
       else
-        slider(gui, pin.name.capitalize, "pin:#{pin.name}", node.values[index], pin.min, pin.max, pin.step) do |v|
+        slider(gui, pin.name.tr("_", " ").capitalize, "pin:#{pin.name}", node.values[index], pin.min, pin.max, pin.step) do |v|
           edit({op: "set_property", node: id, name: pin.name, value: v.to_f64.clamp(pin.min, pin.max)})
         end
       end
@@ -269,6 +277,18 @@ module Garnet::Editor
         end
       end
       button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: node.id, name: "clip", value: clip_path}) }
+    end
+
+    private def patch_node_controls(gui, patch, node)
+      if node.op.event?
+        gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
+          trigger_status(node.id)
+        end
+        return
+      end
+      patch_clip_controls(gui, node) if node.op.clip?
+      envelope_controls(gui, patch, node) if node.op.envelope? || node.op.adsr?
+
       node.op.output_ports.each do |port, type|
         next unless type == "trigger"
         key = "#{node.id}.#{port}"
@@ -280,18 +300,13 @@ module Garnet::Editor
 
     private def patch_node(gui, data, patch, node)
       id = node.id
-      section(gui, "#{node.op}  ·  #{id}")
+      section(gui, "#{node.op.adsr? ? "ADSR" : node.op.to_s}  ·  #{id}")
       title = data["nodes"][id]["title"]?.try(&.as_s) || ""
       input(gui, "Node label", title) { |v| edit({op: "set_title", node: id, title: v.presence}) unless title == v }
       if name = node.definition
         subpatch_inspector(gui, data, node, name)
       end
-      if node.op.event?
-        gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
-          trigger_status(id)
-        end
-      end
-      patch_clip_controls(gui, node) if node.op.clip?
+      patch_node_controls(gui, patch, node)
       patch.pins(node.id).each_with_index do |pin, index|
         source = node.inputs[index]
         if source >= 0
@@ -299,7 +314,7 @@ module Garnet::Editor
           port = node.source_port(index)
           origin = port == "out" ? upstream : "#{upstream}.#{port}"
           gui.row(wrap: true, gap: 4, shrink: 0) do
-            button(gui, "#{pin.name.capitalize} ← #{origin}", "source:#{pin.name}") { choose_item(upstream) }
+            button(gui, "#{pin.name.tr("_", " ").capitalize} ← #{origin}", "source:#{pin.name}") { choose_item(upstream) }
             button(gui, "Disconnect", "disconnect:#{pin.name}") { edit({op: "disconnect", to: [id, pin.name]}) }
           end
         else

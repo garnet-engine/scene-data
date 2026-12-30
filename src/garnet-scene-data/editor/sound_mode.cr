@@ -78,6 +78,7 @@ module Garnet::Editor
       setup_section_wave
       commands = context.commands
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
+      commands.register("sound.patch_adsr", "Convert selected envelope to ADSR with a release trigger", category: "Sound", mode: "sound") { add_note_off(convert: true) }
       commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
       commands.register("sound.patch_refresh", "Refresh selected subpatch from source", category: "Sound", mode: "sound") { refresh_subpatch }
       commands.register("sound.patch_profile", "Toggle sound patch profiler", category: "Sound", mode: "sound") { toggle_patch_profile }

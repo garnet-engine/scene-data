@@ -638,6 +638,92 @@
         game.try(&.close)
       end
 
+      it "converts a chime into a held note, previews its stages and releases it on the same sample as the game" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          file = session.document("patch")
+          original = file.document.tree.to_json
+          frame = editor.frame(1280_f32, 1000_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-adsr")).entity).should be_true
+          converted = file.document.tree
+          converted["nodes"]["shape"]["type"].should eq("adsr")
+          converted["nodes"]["shape"]["properties"].should eq(JSON.parse(original)["nodes"]["shape"]["properties"])
+          converted["nodes"]["note_off"]["type"].should eq("trigger")
+          converted["duration"].should eq(1.0)
+          editor.run_command("workspace.undo")
+          file.document.tree.to_json.should eq(original)
+          editor.frame(1280_f32, 1000_f32)
+          editor.run_command("sound.patch_adsr")
+          file.document.tree.should eq(converted)
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},
+             {"op":"set_property","node":"shape","name":"decay","value":0.01},
+             {"op":"set_property","node":"shape","name":"release","value":0.02},
+             {"op":"set_property","node":"shape","name":"release_curve","value":2},
+             {"op":"connect","from":["shape","finished"],"to":["output","finish"]}]
+            JSON
+          frame = editor.frame(1280_f32, 1000_f32)
+          frame.accessibility.find!(&.test_id.==("sound-adsr-curve")).label.to_s.should contain("65%")
+          E::PatchGraph.schema["output_ports"]["adsr"]["finished"].should eq("trigger")
+          mode.save
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(4096)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(2048))
+          frame = editor.frame(1280_f32, 1000_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-fire:note_off")).entity).should be_true
+          game.output.patch_trigger(cue, "note_off")
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(2048))
+          mode.monitor.sweep
+          events = mode.mode_state["audition"]["patch_triggers"]
+          events["shape.peak"]["last_frame"].should eq(960)
+          events["shape.sustained"]["last_frame"].should eq(1440)
+          events["shape.finished"]["last_frame"].should eq(3008)
+          game.events.first.as(A::CueFinished).kind.finished?.should be_true
+          mode.monitor.patch_source.should be_nil
+          file.dirty?.should be_false
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "preserves implicit one-shot timing when converting a bare Envelope" do
+        tree = E::PatchGraph.starter
+        tree["nodes"]["shape"].as_h.delete("properties")
+        before = A::SoundPatch.from_json(tree).nodes.find!(&.id.==("shape"))
+        E::PatchGraph.apply(tree, JSON.parse(%({"op":"convert_to_adsr","node":"shape"})))
+        after = A::SoundPatch.from_json(tree).nodes.find!(&.id.==("shape"))
+        after.values.first(2).should eq(before.values.first(2))
+      end
+
+      it "keeps existing triggers when converting and rejects a second conversion atomically" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse({op: "add_node", type: "trigger", id: "note_off", position: [0, 400]}.to_json)])
+          editor.frame(1280_f32, 1000_f32)
+          editor.run_command("sound.patch_adsr")
+          converted = doc.tree.to_json
+          patch = A::SoundPatch.from_json(doc.tree)
+          patch.program.select(&.live_trigger?).map(&.id).sort.should eq(%w[note_off_2 strike])
+          doc.tree["nodes"]["note_off"]["type"].should eq("trigger")
+          expect_raises(D::Error) do
+            doc.apply_json([JSON.parse({op: "convert_to_adsr", node: "shape"}.to_json)])
+          end
+          doc.tree.to_json.should eq(converted)
+          editor.run_command("workspace.undo")
+          doc.tree["nodes"]["shape"]["type"].should eq("envelope")
+          doc.tree["nodes"]["note_off_2"]?.should be_nil
+        end
+      end
+
       it "wires completion events through the inspector and ends a saved clip chain on the game sample" do
         SoundSpec.project(varied: true) do |editor, session, mode|
           mode.open_asset("patch").should be_true
