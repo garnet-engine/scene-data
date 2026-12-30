@@ -1,7 +1,7 @@
 # Sound in Workshop
 
 Open **Sound** or choose **Open in Sound** on a sound, mixer, variation bank,
-sound patch or music asset. The library uses the project's asset database. To narrow
+sound patch, distance profile or music asset. The library uses the project's asset database. To narrow
 the list, enter a name or path under **Find project audio** and leave the field.
 The three panes can be resized and redocked. Workshop remembers the layout.
 
@@ -38,6 +38,28 @@ not measure a running game.
 - The first mixer in path order is the default. Open a different mixer
   to use it for subsequent auditions. With no mixer, clips go to master.
   If a bank or song names a missing bus, the transport reports the fallback.
+
+## Shape distance falloff
+
+Choose **+ Distance profile**, pin a clip, enable **Loop** and press **Play**.
+Drag across **Gain by distance** to move the source along the center line
+without changing pan. The left edge is the listener. The right edge is the
+audible range. The orange marker follows the source as you move it on the
+graph or the listener pad. Gain here is distance attenuation before occlusion
+and mixing.
+
+**Inner radius %** sets how much of the range plays at full gain. At 25%
+and a range of 20 units, attenuation begins at 5 units. **Squared** uses the
+default shape. **Linear** and **Smooth** reach half gain halfway through the
+fade. **Carry** holds the level longer and **Drop fast** emphasizes nearby
+sources. Adjust the near and far Bézier handles, then reduce **Influence** to
+blend toward the squared curve. Edits and undo update the active voice.
+The file stores the inner fraction and shape. Range, position, occlusion
+and the pinned clip stay in the preview.
+
+Load the saved file with `Garnet::Audio::Falloff.from_json(File.read(path))`
+and pass the result as `falloff:` to `Output#play_at` or `SpatialMixer#play`.
+Use the same profile on subsequent direct mixer placements.
 
 ## Mix and route
 
@@ -461,8 +483,8 @@ Block `first` is a zero-based patch frame. A `load` of 1 means 100%.
 ## Files and automation
 
 Creation imports a new file under `audio/` in the asset root. Mixer,
-bank, music and patch documents use `.mixer.json`, `.sfxbank.json`,
-`.music.json` and `.soundpatch.json`. Clip paths written by the editor are relative to the
+bank, music, patch and distance documents use `.mixer.json`, `.sfxbank.json`,
+`.music.json`, `.soundpatch.json` and `.falloff.json`. Clip paths written by the editor are relative to the
 document. Use Workshop undo, redo and save. Saving an asset does not
 automatically wire it to a game's playback code.
 
@@ -472,9 +494,14 @@ Use `workspace.mode.sound` and `sound.play`, `sound.repeat`,
 `sound.next`, `sound.mute`, `sound.solo`, `sound.patch_add`, `sound.patch_fit`,
 `sound.patch_trigger` (fire the selected Trigger),
 `sound.patch_refresh` (update the selected subpatch from its saved source)
-or `sound.new_{mixer,sfxbank,music,soundpatch}`
+or `sound.new_{mixer,sfxbank,music,soundpatch,falloff}`
 from the palette or MCP via `run_command`. File and selection attachments
 link back to the document and selected bus, group, state or node.
+For a `falloff` document, `set_inner` takes a numeric `value` in [0, 1).
+`set_curve` takes a `value` object containing `early` (far handle), `late`
+(near handle) and optional `influence`, each in [0, 1]. `reset_curve`
+restores squared attenuation. `audition.spatial` exposes the current preview
+position, range, obstruction, gain, pan and profile.
 The mixer operation `set_snapshot_curve` takes the snapshot name, a captured
 control and a curve. For example, this brings the Hall send in early.
 
@@ -507,7 +534,7 @@ the settings, counters, sample rate, start frame and latest 32 trigger
 results in chronological order. Patch playback exposes `audition.patch_frame`, `audition.patch_parameters` and `audition.patch_triggers`. The latter maps
 each active event node ID to its `count` and `last_frame`. Stop or replay
 clears the previous run. Document kinds are `mixer`, `sfxbank`,
-`music` and `soundpatch`. Use `get_document_schema` for operations and pass
+`music`, `soundpatch` and `falloff`. Use `get_document_schema` for operations and pass
 the observed revision with `apply_document_operations`. For example,
 this operation array adds a parallel reverb return to a starter mixer.
 
@@ -527,7 +554,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
-| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
+| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles are editable and tested against game playback. Next, place emitters and acoustic zones in the scene and follow a moving listener. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 
 Standalone clip previews, mixer layers and music stems stream from disk. The waveform

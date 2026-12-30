@@ -223,6 +223,7 @@ module Garnet::Editor
           end
         end
         case file.try(&.kind)
+        when "falloff" then distance_panel(gui)
         when "sfxbank" then bank_panel(gui, file.document.tree) if file
         when "music"   then music_panel(gui, file.document.tree) if file
         else                mixer_panel(gui, !!file)
@@ -237,6 +238,7 @@ module Garnet::Editor
         when "music"      then music_controls(gui, file.document.tree) if file
         when "soundpatch" then patch_controls(gui, file.document.tree) if file
         when "mixer"      then strip_controls(gui)
+        when "falloff"    then distance_controls(gui)
         else                   gui.label("Choose a mixer to edit routing.", color: MUTED)
         end
         spatial_panel(gui) unless file.try(&.kind.in?("music", "soundpatch"))
@@ -314,7 +316,7 @@ module Garnet::Editor
       end
       section(gui, "Find project audio")
       input(gui, "Search", @query) { |value| @query = value.strip.downcase }
-      %w[mixer sfxbank music soundpatch sound].each do |kind|
+      (SoundDocuments::KINDS + ["sound"]).each do |kind|
         items = entries(kind).select { |entry| entry.path.downcase.includes?(@query) || entry.reference.downcase.includes?(@query) }
         next if items.empty?
         section(gui, "#{title(kind)}  ·  #{items.size}")
@@ -551,7 +553,10 @@ module Garnet::Editor
         quad(canvas, width / 2, 0, 1, height, MUTED)
         quad(canvas, 0, height / 2, width, 1, MUTED)
         quad(canvas, width / 2 - 3, height / 2 - 3, 6, 6, SIGNAL)
-        quad(canvas, (1 + @monitor.x / 24) * width / 2 - 5, (1 + @monitor.y / 24) * height / 2 - 5, 10, 10, PRIMARY)
+        extent = {24_f32, @monitor.range}.max
+        x = (@monitor.x / extent).clamp(-1_f32, 1_f32)
+        y = (@monitor.y / extent).clamp(-1_f32, 1_f32)
+        quad(canvas, (1 + x) * (width - 10) / 2, (1 + y) * (height - 10) / 2, 10, 10, PRIMARY)
       end
       state = pad[U::Interactive].state
       {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
@@ -561,7 +566,8 @@ module Garnet::Editor
           next unless event.target_width > 0
           x = (point[0] / event.target_width).clamp(0_f32, 1_f32)
           y = (point[1] / pad_height).clamp(0_f32, 1_f32)
-          event.defer { @monitor.place(x * 48 - 24, y * 48 - 24); nil }
+          extent = {24_f32, @monitor.range}.max
+          event.defer { @monitor.place((2 * x - 1) * extent, (2 * y - 1) * extent); nil }
         end
       end
       gui.label(size: 11, color: MUTED) do
@@ -578,6 +584,7 @@ end
 require "./sound_automation"
 require "./sound_strips"
 require "./sound_curves"
+require "./sound_distance"
 require "./sound_banks"
 require "./sound_transitions"
 require "./sound_playlist"
