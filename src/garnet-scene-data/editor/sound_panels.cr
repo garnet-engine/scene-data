@@ -34,6 +34,7 @@ module Garnet::Editor
     end
 
     private def stop(*, keep_profile = true)
+      cancel_music_scan
       @monitor.stop(keep_profile: keep_profile)
       @notice = ""
     end
@@ -147,7 +148,7 @@ module Garnet::Editor
       end
       case file.try(&.kind)
       when "soundpatch" then play_patch(file || return)
-      when "music"      then play_music(file || return)
+      when "music"      then return play_music(file || return, output)
       when "sfxbank"    then play_group(file || return, pattern)
       else
         entry = selected_clip || raise ArgumentError.new("Choose a clip in the sound library")
@@ -169,16 +170,6 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def play_music(file)
-      music = Audio::AdaptiveMusic.from_json(file.document.tree)
-      music.stems.each { |stem| load_clip(stem.sound) }
-      target = @selected || music.initial_state
-      if player = @monitor.player
-        music.transition(player.source_state, target).accent.try { |name| load_clip(name) }
-      end
-      @monitor.music(music, @loaded, target)
-    end
-
     private def play_group(file, pattern)
       bank = Audio::SfxBank.from_json(file.document.tree)
       name = @selected || raise ArgumentError.new("Create a group from a clip first")
@@ -194,6 +185,7 @@ module Garnet::Editor
     end
 
     private def preview_entry(name, bus, relative = true)
+      cancel_music_scan
       @notice = ""
       route = @monitor.buses.has_key?(bus) ? bus : "master"
       if !relative && (entry = selected_clip) && entry.reference == name
@@ -390,6 +382,8 @@ module Garnet::Editor
       gui.label(size: 11, color: @notice.empty? ? MUTED : PRIMARY, shrink: 0) do
         if !@notice.empty?
           @notice
+        elsif @music_job
+          "Measuring music loops…"
         elsif !@monitor.message.empty?
           @monitor.message
         elsif player = @monitor.player

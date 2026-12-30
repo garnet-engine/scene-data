@@ -118,7 +118,7 @@ module Garnet::Editor
         scope.on_frame { |_| @monitor.advance }
         scope.on_close do
           clear_wave
-          @monitor.stop
+          stop
         end
         root << U::Retained.new(scope)
         panels = [U::DockPanel.new(:library, U::Label.new("Sound library", context.font, 14_f32), @library),
@@ -260,6 +260,7 @@ module Garnet::Editor
       catalog = {session.database.object_id, session.database.revision}.hash
       return if catalog == @catalog_stamp
       @catalog_stamp = catalog
+      @measured_loops.clear
       @loaded.clear
       clear_wave
       @clip = entries("sound").first?.try(&.reference) unless @clip.try { |id| session.database.entry?(id) }
@@ -341,6 +342,7 @@ module Garnet::Editor
         if (solo = @monitor.solo) && fresh.buses.has_key?(solo)
           fresh.isolate(solo)
         end
+        cancel_music_scan
         @monitor.close
         @monitor = fresh
         @route = "master" unless fresh.buses.has_key?(@route)
@@ -444,7 +446,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: [@selected].compact, mixer: @mix, clip: @clip, audition: {music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
