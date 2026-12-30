@@ -166,6 +166,7 @@ module Garnet::Editor
     end
 
     def deactivated : Nil
+      @zone_stage.try(&.cancel)
       stop
       clear_wave
       @loaded.clear
@@ -218,6 +219,7 @@ module Garnet::Editor
       @patch_values.clear
       @switch = ""
       restore_source
+      @zone_stage = nil
       @mix_page = :channels
       @zone_name = nil
       @zone_point = Audio::Position.new(0, 0, 0)

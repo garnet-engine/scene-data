@@ -130,12 +130,39 @@ independent. Open **Zones** and pick the outdoor snapshot.
   while testing the room. Leaving Zones restores its previous placement
   and occlusion. The listener position is temporary.
 
+### Edit zones in 3D
+
+In **Sound → Zones**, choose **Edit in 3D** to see the open scene behind
+the mixer's zones. Right-drag to orbit, scroll to zoom and choose **Frame**
+to fit the selected zone. **Next** frames the next zone. The scene camera
+and entity selection stay where you left them.
+
+- **Shape** moves the gold center parallel to the screen. Orbit to move
+  along a different plane. Drag a red, green or blue handle to resize a
+  box along X, Y or Z. Any of the handles adjusts a sphere's radius.
+  The shape cannot shrink past its fade.
+- **Fade** adjusts the distance between the outer boundary and full
+  strength. Drag inward to widen the band, or outward to narrow it.
+  Use the inspector for exact dimensions. Releasing a handle applies
+  one mixer edit. Undo and Redo work on that mixer.
+- **Listener** lets you click a mesh to hear the mix at its surface.
+  Clicking empty space places the listener at the selected center's
+  depth. Drag the green point to move parallel to the screen. The mix
+  percentages update as you move. This leaves the saved listener alone.
+  To position a zone on a surface, click there and choose **Move center
+  to listener** in the inspector.
+
+Choose **‹ Zones** to return to the XY or XZ map. The palette and MCP
+command `sound.zone_3d` toggles the 3D editor. The Sound state reports
+`audition.acoustics.editing_3d`.
+
 Choose **View in Scenes** to frame the selected zone in the 3D viewport.
 The mixer’s spheres and boxes appear in world coordinates. The selected
 zone is gold with a second outline where its fade reaches full strength.
 The overlay follows the open mixer, including unsaved edits. Use
-`sound.view_zones` from Sound and `sound.toggle_zones` in Scenes. Edit the
-boundaries in Sound. The overlay is a guide and is hidden in 2D.
+`sound.view_zones` from Sound and `sound.toggle_zones` in Scenes. The
+overlay is a guide and is hidden in 2D. From Scenes, choose **Edit acoustic
+zones in Sound** (`sound.edit_zones`) to return to the 3D editor.
 
 Save the mixer to persist its `acoustics` map. A game using
 `Audio::Plugin.new(mixer_config: config)` and the audio scene plugin
@@ -671,7 +698,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
-| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Zone boundaries are edited in Sound. |
+| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Sound's [3D zone editor](#edit-zones-in-3d) renders the open scene. Tests exercise zone handles, undo, save and listener placement on mesh surfaces. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. PCM clips support [priority-based virtualization](#set-an-audible-clip-limit). Streams and procedural sources stay active. |
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform

@@ -9,6 +9,7 @@ module Garnet::Editor
 
     private def mix_page(page)
       reset_mix if page != @mix_page && (page == :zones || @mix_page == :zones)
+      @zone_stage = nil if page != :zones
       restore_source if page != :zones
       @mix_page = page
       @seen = nil
@@ -52,10 +53,12 @@ module Garnet::Editor
       config = @monitor.config
       unless map = config.acoustics
         @zone_name = nil
+        @zone_stage = nil
         return
       end
       zones = map.zones
       @zone_name = zones.keys.first? unless zones.has_key?(@zone_name)
+      @zone_stage = nil if zones.empty?
       @zone_player = Audio::ZonePlayback.new(config)
       hear_position(@zone_point)
     end
@@ -78,7 +81,7 @@ module Garnet::Editor
     private def zone_snapshot
       return unless @mix_page == :zones
       point = @zone_point
-      {selected: @zone_name, listener: [point.x, point.y, point.z], weights: @monitor.config.acoustics.try(&.weights({zone_listener}))}
+      {selected: @zone_name, editing_3d: !!@zone_stage, listener: [point.x, point.y, point.z], weights: @monitor.config.acoustics.try(&.weights({zone_listener}))}
     end
 
     private def change_map(&)
@@ -131,6 +134,7 @@ module Garnet::Editor
       end
       unless map.zones.empty?
         gui.row(wrap: true, gap: 4, shrink: 0) do
+          button(gui, "Edit in 3D", "zone-3d") { open_zone_stage }
           button(gui, "View in Scenes", "view-zones") { view_scene_zones }
           button(gui, "Hide overlay", "hide-zones") { toggle_scene_zones } if @scene_zones
         end

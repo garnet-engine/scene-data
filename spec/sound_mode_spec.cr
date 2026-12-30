@@ -1096,6 +1096,124 @@
     end
 
     describe E::SoundMode do
+      it "edits acoustic volumes over the scene without moving scene entities or committing audition gestures" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry"},
+             {"op":"capture_snapshot","name":"Room"},
+             {"op":"set_acoustics","value":{"outside":"Dry","zones":{
+               "Hall":{"snapshot":"Room","center":[0,0,0],"half_size":[4,3,2],"priority":3,"fade":1},
+               "Porch":{"snapshot":"Room","center":[10,0,0],"radius":4,"fade":1}}}}]
+            JSON
+          file.save
+          scene = editor.document.to_json
+          camera = editor.viewport.camera_distance
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1400_f32, 960_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            item = present.call.accessibility.find!(&.test_id.==("sound-#{id}"))
+            router.activate(item.entity).should be_true
+          end
+          editor.run_command("sound.zone_3d").should be_true
+          stage = mode.zone_stage.not_nil!
+          drag = ->(axis : Int32?, dx : Float32, dy : Float32) do
+            bounds = present.call.accessibility.find!(&.test_id.==("sound-zone-stage")).bounds
+            point = stage.handles.find! { |h| h.axis == axis && h.sign == 1 }.point
+            x, y = bounds.x + point[0], bounds.y + point[1]
+            router.move(x, y)
+            router.down
+            router.move(x + dx * 0.5_f32, y + dy * 0.5_f32)
+            router.move(x + dx, y + dy)
+          end
+          zone = ->(key : String) { A::AcousticZone.from_json_any(doc.tree["acoustics"]["zones"][key]) }
+          original = doc.tree
+          drag.call(0, 32_f32, 0_f32)
+          stage.preview.not_nil!.half_size.not_nil!.x.should be > 4
+          doc.tree.should eq(original)
+          router.blur
+          stage.preview.should be_nil
+          doc.tree.should eq(original)
+          drag.call(0, 32_f32, 0_f32)
+          router.up
+          hall = zone.call("Hall")
+          hall.half_size.not_nil!.x.should be > 4
+          hall.half_size.not_nil!.y.should eq(3)
+          hall.priority.should eq(3)
+          editor.run_command("workspace.undo")
+          doc.tree.should eq(original)
+          editor.run_command("workspace.redo")
+          zone.call("Hall").should eq(hall)
+          drag.call(nil, 16_f32, 16_f32)
+          router.up
+          zone.call("Hall").center.should_not eq(hall.center)
+          click.call("zone-tool-fade")
+          drag.call(0, -240_f32, 0_f32)
+          router.up
+          zone.call("Hall").fade.should eq(2)
+          click.call("zone-tool-shape")
+          click.call("zone-next")
+          drag.call(0, 25_f32, 0_f32)
+          router.up
+          zone.call("Porch").radius.not_nil!.should be > 4
+          click.call("zone-tool-listen")
+          editor.run_command("sound.zone_center")
+          before = doc.revision
+          drag.call(nil, 42_f32, 0_f32)
+          router.up
+          mode.mode_state["audition"]["acoustics"]["listener"][0].as_f.should be > 10
+          bounds = present.call.accessibility.find!(&.test_id.==("sound-zone-stage")).bounds
+          cx = bounds.x + bounds.width / 2
+          cy = bounds.y + bounds.height / 2
+          router.move(cx, cy)
+          router.down
+          router.up
+          mode.mode_state["audition"]["acoustics"]["listener"][0].as_f.should be_close(10, 0.01)
+          # Center the camera on the porch, then pick the front face of
+          # a mesh there rather than the plane through the zone center.
+          root = editor.document.preview.root
+          root << Garnet::Scene::Components::Transform3D.new(10, 0, 0)
+          root << Garnet::Scene::Components::MeshDrawable3D.new(Garnet::Graphics::Mesh3D::UNIT_BOX)
+          drag.call(nil, 35_f32, 0_f32)
+          router.up
+          present.call
+          router.move(cx, cy)
+          router.down
+          router.up
+          mode.mode_state["audition"]["acoustics"]["listener"][2].as_f.should be_close(0.5, 0.01)
+          distance = stage.distance
+          router.wheel(cx, cy, -50_f32)
+          stage.distance.should be < distance
+          click.call("zone-frame")
+          present.call
+          stage.distance.should be > distance
+          doc.revision.should eq(before)
+          editor.run_command("workspace.save")
+          file.dirty?.should be_false
+          saved = A::MixerConfig.from_json(File.read(file.path))
+          saved.acoustics.not_nil!.zones["Hall"].should eq(zone.call("Hall"))
+          editor.document.to_json.should eq(scene)
+          editor.viewport.camera_distance.should eq(camera)
+          click.call("zone-back")
+          present.call.accessibility.any?(&.test_id.==("sound-zone-map")).should be_true
+          editor.run_command("sound.view_zones")
+          editor.run_command("sound.edit_zones").should be_true
+          editor.mode.should eq("sound")
+          present.call
+          mode.mode_state["audition"]["acoustics"]["editing_3d"].as_bool.should be_true
+          doc.apply_json([JSON.parse(%({"op":"remove_acoustics"}))])
+          present.call
+          mode.zone_stage.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "moves a listener through serialized acoustic zones and compares game and studio ramps" do
         SoundSpec.project do |editor, session, mode|
           file = session.document("mix")

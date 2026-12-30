@@ -1640,14 +1640,14 @@ class Garnet::Editor::WorkshopViewport
 
   # Ground lines `SnapSettings#grid_size` apart around the camera's focus,
   # spaced out by doubling when the camera is far away.
-  private def draw_ground_grid(canvas : G::Recorder, view : E::ViewportProjection) : Nil
+  private def draw_ground_grid(canvas : G::Recorder, view : E::ViewportProjection, focus = @focus, distance = @distance) : Nil
     color = Garnet::Color.new(0.45_f32, 0.52_f32, 0.62_f32, 0.22_f32)
     step = snap_settings.grid_size
-    while step < @distance / 24
+    while step < distance / 24
       step *= 2
     end
     lines = 24
-    cx, cz = (@focus.x / step).round * step, (@focus.z / step).round * step
+    cx, cz = (focus.x / step).round * step, (focus.z / step).round * step
     extent = step * lines
     positions = Array(Float32).new((lines * 2 + 1) * 16)
     indices = Array(UInt32).new((lines * 2 + 1) * 12)
