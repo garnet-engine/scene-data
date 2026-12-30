@@ -579,6 +579,7 @@ end
 
 require "./sound_automation"
 require "./sound_strips"
+require "./sound_curves"
 require "./sound_banks"
 require "./sound_transitions"
 require "./sound_patch"

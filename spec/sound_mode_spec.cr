@@ -820,6 +820,46 @@
     end
 
     describe E::SoundMode do
+      it "edits a captured fader with a preset and one undoable handle drag" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(%([{"op":"capture_snapshot","name":"Dive"}])).as_a)
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1440_f32, 1500_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1440_f32, 1500_f32)
+          end
+          click.call("curves:Dive")
+          click.call("curve-bus:music")
+          frame = click.call("curve-preset:Late")
+          original = doc.to_json
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-control-curve")).bounds
+          x = bounds.x + bounds.width / 3
+          router.move(x, bounds.y + bounds.height - 6)
+          router.down
+          router.move(x, bounds.y + 75)
+          router.move(x, bounds.y + 50)
+          doc.to_json.should eq(original)
+          router.up
+          editor.frame(1440_f32, 1500_f32)
+          mode.save
+          saved = A::MixerConfig.from_json(File.read(file.path))
+          saved.snapshots["Dive"].curves["music"].early.should be_close(0.5, 0.01)
+          doc.undo.should be_true
+          doc.to_json.should eq(original)
+          doc.redo.should be_true
+          click.call("curve-inherit")
+          A::MixerConfig.from_json(doc.tree).snapshots["Dive"].curves.should be_empty
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "edits the sidechain in the workspace and auditions both sides of a mix without authoring the preview" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
@@ -1009,6 +1049,43 @@
     end
 
     describe E::SoundDocument do
+      it "retains curves across recapture and rack moves and removes them with their targets" do
+        kind = E::SoundDocumentType.new("mixer")
+        schema = kind.operations_schema(D::Registry.new)
+        op = schema["items"]["oneOf"].as_a.find! { |item| item["properties"]["op"]["const"].as_s == "set_snapshot_curve" }
+        op["properties"]["control"]["oneOf"].as_a.size.should eq(3)
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"music","effect":{"type":"reverb"}},
+           {"op":"add_effect","bus":"music","effect":{"type":"reverb"}},
+           {"op":"set_send","bus":"music","target":"sfx","gain":0.3},
+           {"op":"capture_snapshot","name":"Port"},
+           {"op":"set_snapshot_curve","name":"Port","control":{"kind":"gain","bus":"music"},"curve":{"early":1,"late":1}},
+           {"op":"set_snapshot_curve","name":"Port","control":{"kind":"send","bus":"music","target":"sfx"},"curve":{"early":0,"late":1}},
+           {"op":"set_snapshot_curve","name":"Port","control":{"kind":"insert","bus":"music","index":0,"type":"reverb","param":"mix"},"curve":{"early":0.5,"late":1,"influence":0.7}},
+           {"op":"move_effect","bus":"music","index":0,"to":1},
+           {"op":"capture_snapshot","name":"Port"}]
+          JSON
+        curves = A::MixerConfig.from_json(doc.tree).snapshots["Port"].curves
+        curves.size.should eq(3)
+        curves[A::InsertTarget.new("music", 1, "reverb", "mix")].influence.should eq(0.7)
+        before = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_snapshot_curve","name":"Port","control":{"kind":"gain","bus":"music"},"curve":null},
+             {"op":"set_snapshot_curve","name":"Port","control":{"kind":"send","bus":"music","target":"dialogue"},"curve":{"early":0,"late":1}}]
+            JSON
+        end
+        doc.to_json.should eq(before)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"remove_send","bus":"music","target":"sfx"},
+           {"op":"remove_effect","bus":"music","index":1}]
+          JSON
+        A::MixerConfig.from_json(doc.tree).snapshots["Port"].curves.keys.should eq(["music"])
+        doc.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"music"}])).as_a)
+        A::MixerConfig.from_json(doc.tree).snapshots["Port"].curves.should be_empty
+      end
+
       it "updates scoped captures without claiming the other strips" do
         doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
         doc.apply_json(JSON.parse(<<-JSON).as_a)
@@ -1075,6 +1152,8 @@
              {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.8},
              {"op":"set_effect","bus":"sfx","index":0,"effect":{"type":"volume","params":{"gain":0.4}}},
              {"op":"capture_snapshot","name":"B"},
+             {"op":"set_snapshot_curve","name":"B","control":{"kind":"send","bus":"sfx","target":"music"},"curve":{"early":0,"late":0}},
+             {"op":"set_snapshot_curve","name":"B","control":{"kind":"insert","bus":"sfx","index":0,"type":"volume","param":"gain"},"curve":{"early":1,"late":1}},
              {"op":"set_parameter","name":"depth","from":"A","to":"B","curve":"smooth","transition_ms":10}]
             JSON
           editor.frame(1280_f32, 820_f32)

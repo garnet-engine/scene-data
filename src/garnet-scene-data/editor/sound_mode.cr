@@ -202,6 +202,8 @@ module Garnet::Editor
       @patch_values.clear
       @switch = ""
       @mix_page = :channels
+      @curve_snapshot = nil
+      @curve_target = nil
       @transition_source = "*"
       @all_targets = false
       @reference = entry.reference
