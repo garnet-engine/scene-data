@@ -87,6 +87,121 @@
       mode.mode_state["audition"]["waveform"]
     end
 
+    describe E::SoundAnalyzer do
+      it "measures stereo tones without summing opposite polarities or changing samples" do
+        size = E::SoundAnalyzer::SIZE
+        probe = E::SoundAnalyzer.new("master")
+        tone = Slice(Float32).new(size * 2) do |i|
+          value = Math.sin(2 * Math::PI * 64 * (i // 2) / size).to_f32
+          i.even? ? value : -0.5_f32 * value
+        end
+        original = tone.dup
+        probe.process(tone[0, 146], A::SAMPLE_RATE)
+        probe.measure
+        probe.frames.should eq(73)
+        probe.process(tone[146..], A::SAMPLE_RATE)
+        probe.process(tone[0, 134], A::SAMPLE_RATE)
+        probe.measure
+        tone.should eq(original)
+        probe.frames.should eq(size)
+        probe.left.dominant.should eq(750.0)
+        probe.right.dominant.should eq(750.0)
+        probe.left.peak.should be_close(0, 0.001)
+        probe.right.peak.should be_close(-6.0206, 0.001)
+        probe.left.rms.should be_close(-3.0103, 0.001)
+        probe.correlation.not_nil!.should be_close(-1.0, 0.00001)
+        probe.toggle_freeze
+        silence = Slice(Float32).new(size * 3)
+        probe.process(silence, A::SAMPLE_RATE)
+        probe.measure
+        probe.left.dominant.should eq(750.0)
+        probe.toggle_freeze
+        probe.measure
+        probe.left.dominant.should be_nil
+        probe.correlation.should be_nil
+        probe.left.hold.max.should be_close(0, 0.001)
+        probe.clear_peaks
+        probe.left.hold.max.should eq(E::SoundAnalyzer::FLOOR)
+        JSON.parse(probe.snapshot.to_json)["right"]["dominant_hz"].raw.should be_nil
+      end
+
+      it "keeps stopped readings and starts a short replay without trailing samples from the previous run" do
+        probe = E::SoundAnalyzer.new("master")
+        probe.process(Slice(Float32).new(8192, 0.75_f32), A::SAMPLE_RATE)
+        probe.finish
+        probe.frames.should eq(4096)
+        probe.left.rms.should be_close(-2.499, 0.001)
+        probe.process(Slice(Float32).new(512, 0_f32), A::SAMPLE_RATE)
+        probe.measure
+        probe.frames.should eq(256)
+        probe.left.rms.should eq(E::SoundAnalyzer::FLOOR)
+        probe.correlation.should be_nil
+      end
+
+      it "taps the end of the active rack without changing routing, samples or saved inserts" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_effect","bus":"music","effect":{"type":"volume","params":{"gain":0.5,"smoothing_seconds":0}}},
+             {"op":"set_gain","bus":"music","gain":0.25}]
+            JSON
+          before = doc.tree.to_json
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-analyzer")).entity).should be_true
+          monitor = mode.monitor
+          master = monitor.buses["master"]
+          music = monitor.buses["music"]
+          monitor.analyzer.not_nil!.bus.should eq("master")
+          editor.run_command("sound.analyzer_next").should be_true
+          monitor.mixer.effects(master).should be_empty
+          monitor.mixer.effects(music).size.should eq(2)
+          source = A::Sound.new(Slice(Float32).new(8192, 0.5_f32))
+          monitor.mixer.play(source, music)
+          block = Slice(Float32).new(8192)
+          monitor.mixer.render(block)
+          block.first.should be_close(0.0625, 0.00001)
+          report = mode.mode_state["audition"]["analyzer"]
+          report["bus"].should eq("music")
+          report["left"]["rms_dbfs"].as_f.should be_close(-12.0412, 0.001)
+          report["correlation"].as_f.should eq(1)
+          report["left"]["dominant_hz"].raw.should be_nil
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-spectrum")).bounds
+          router.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+          router.down
+          router.up
+          mode.mode_state["audition"]["analyzer"]["cursor"].as_i.should be > 0
+          editor.run_command("sound.analyzer_freeze").should be_true
+          editor.run_command("sound.analyzer_clear").should be_true
+          monitor.analyzer.not_nil!.frozen?.should be_true
+          editor.run_command("sound.analyzer").should be_true
+          monitor.mixer.effects(music).size.should eq(1)
+          monitor.mixer.play(source, music)
+          plain = Slice(Float32).new(block.size)
+          monitor.mixer.render(plain)
+          plain.should eq(block)
+          doc.tree.to_json.should eq(before)
+          mode.mode_state["audition"]["analyzer"].raw.should be_nil
+        end
+      end
+
+      it "reconnects after a rack rebuild and releases the probe when Sound closes" do
+        SoundSpec.project do |editor, session, mode|
+          editor.run_command("sound.analyzer")
+          editor.run_command("sound.analyzer_next")
+          session.document("mix").document.apply_json([JSON.parse(%({"op":"remove_bus","bus":"music"}))])
+          editor.frame(900_f32, 600_f32)
+          mode.monitor.analyzer.not_nil!.bus.should eq("master")
+          editor.run_command("workspace.mode.scenes")
+          mode.monitor.analyzer.should be_nil
+          mode.monitor.mixer.effects(mode.monitor.mixer.master).should be_empty
+        end
+      end
+    end
+
     describe E::SoundMode do
       it "zooms into a selection, keeps absolute frame positions and discards superseded scans" do
         SoundSpec.project do |editor, _, mode|

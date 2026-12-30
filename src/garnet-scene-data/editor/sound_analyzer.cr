@@ -1,0 +1,298 @@
+module Garnet::Editor
+  # Temporary last insert. Only copy into a bounded stereo ring in the render
+  # path. The editor reads the latest window on the same thread as Device#pump.
+  class SoundAnalyzer < Audio::Effect
+    SIZE  =     4096
+    BANDS =       60
+    FLOOR =    -96.0
+    LOW   =     20.0
+    HIGH  = 20_000.0
+
+    WINDOW = Slice(Float64).new(SIZE) { |i| Audio::FFT.blackman_window(i, SIZE) }
+    # Keep every low band at least one mixer FFT bin wide. The rest use a
+    # logarithmic scale. Precompute the mapping once for the 48 kHz monitor.
+    STEP  = Audio::SAMPLE_RATE / SIZE
+    EDGES = Array.new(BANDS + 1) { |i| {LOW + i * STEP, LOW * (HIGH / LOW) ** (i / BANDS)}.max }
+    BINS  = Array.new(SIZE // 2) { |bin| band_at(bin * STEP) }
+
+    class Channel
+      getter levels = Array(Float64).new(BANDS, FLOOR)
+      getter hold = Array(Float64).new(BANDS, FLOOR)
+      getter dominant : Float64?
+      getter peak = FLOOR
+      getter rms = FLOOR
+
+      def update(re, im, scale, rms)
+        @rms = SoundAnalyzer.db(rms)
+        @peak = FLOOR
+        @dominant = nil
+        @levels.fill(FLOOR)
+        (1...(SIZE // 2)).each do |bin|
+          hz = bin * STEP
+          next unless LOW <= hz <= HIGH
+          amplitude = ::Math.hypot(re[bin], im[bin]) * scale
+          db = SoundAnalyzer.db(amplitude)
+          if db > @peak
+            @peak = db
+            @dominant = hz
+          end
+          band = BINS[bin]
+          @levels[band] = db if db > @levels[band]
+        end
+        BANDS.times { |i| @hold[i] = @levels[i] if @levels[i] > @hold[i] }
+      end
+
+      def snapshot
+        {dominant_hz: @dominant, dominant_dbfs: @peak, rms_dbfs: @rms, bands_dbfs: @levels, hold_dbfs: @hold}
+      end
+    end
+
+    getter bus : String
+    getter left = Channel.new
+    getter right = Channel.new
+    getter correlation : Float64?
+    getter? frozen = false
+    getter frames = 0
+    getter cursor : Int32?
+    @ring = Slice(Float32).new(SIZE * 2)
+    @re = Slice(Float64).new(SIZE)
+    @im = Slice(Float64).new(SIZE)
+    @write = 0
+    @dirty = false
+    @captured = 0
+
+    def initialize(@bus)
+    end
+
+    # Keep the last reading on Stop, but don't splice two auditions together.
+    def finish
+      measure
+      @write = @captured = 0
+      @dirty = false
+    end
+
+    def process(buffer : Slice(Float32), sample_rate : Int32) : Nil
+      return if buffer.empty?
+      count = {buffer.size, @ring.size}.min
+      offset = buffer.size - count
+      first = {count, @ring.size - @write}.min
+      @ring[@write, first].copy_from(buffer[offset, first])
+      @ring[0, count - first].copy_from(buffer[offset + first, count - first]) if first < count
+      @write = (@write + count) % @ring.size
+      @dirty = true
+      @captured = {SIZE, @captured + count // 2}.min
+    end
+
+    def self.db(value)
+      value > 0 ? {20.0 * ::Math.log10(value), FLOOR}.max : FLOOR
+    end
+
+    def self.band_at(hz)
+      ((EDGES.bsearch_index { |edge| edge > hz } || EDGES.size) - 1).clamp(0, BANDS - 1)
+    end
+
+    def self.edge(index)
+      EDGES[index]
+    end
+
+    def inspect_band(fraction)
+      @cursor = 0 <= fraction <= 1 ? (fraction * BANDS).to_i.clamp(0, BANDS - 1) : nil
+    end
+
+    def toggle_freeze
+      measure
+      @frozen = !@frozen
+    end
+
+    def clear_peaks
+      measure
+      @cursor = nil
+      @left.hold.fill(FLOOR)
+      @right.hold.fill(FLOOR)
+    end
+
+    def measure
+      return if @frozen || !@dirty
+      @dirty = false
+      @frames = @captured
+      ll = rr = lr = sum_l = sum_r = 0.0
+      @frames.times do |i|
+        l = @ring[2 * i].to_f64
+        r = @ring[2 * i + 1].to_f64
+        sum_l += l
+        sum_r += r
+        ll += l * l
+        rr += r * r
+        lr += l * r
+      end
+      @correlation = ll > 0 && rr > 0 ? (lr / ::Math.sqrt(ll * rr)).clamp(-1.0, 1.0) : nil
+      transform(@left, 0, ll, sum_l / @frames)
+      transform(@right, 1, rr, sum_r / @frames)
+    end
+
+    private def transform(channel, offset, power, mean)
+      # Center short captures in a zero-padded window. Compensate the actual
+      # window sum so a bin-centered full-scale sine reads 0 dBFS.
+      padding = (SIZE - @frames) // 2
+      start = @frames == SIZE ? @write : 0
+      @re.fill(0.0)
+      @im.fill(0.0)
+      weight = 0.0
+      @frames.times do |i|
+        coefficient = WINDOW[padding + i]
+        @re[padding + i] = (@ring[(start + 2 * i + offset) % @ring.size] - mean) * coefficient
+        weight += coefficient
+      end
+      ::Garnet::Audio::FFT.transform!(@re, @im)
+      channel.update(@re, @im, 2.0 / weight, ::Math.sqrt(power / @frames))
+    end
+
+    def snapshot
+      measure
+      {bus: @bus, stage: "post_inserts_pre_fader", sample_rate: Audio::SAMPLE_RATE, fft_size: SIZE, frames: @frames,
+       frozen: @frozen, correlation: @correlation, band_edges_hz: EDGES,
+       cursor: @cursor, left: @left.snapshot, right: @right.snapshot}
+    end
+  end
+
+  class SoundMonitor
+    getter analyzer : SoundAnalyzer?
+
+    # Append after all authored inserts. Their indices must remain stable for
+    # snapshots, automation and the strip inspector. Never modify MixerConfig.
+    def analyze(name : String?)
+      if previous = @analyzer
+        @mixer.effects(@buses[previous.bus]).delete(previous)
+        @analyzer = nil
+      end
+      if name
+        probe = SoundAnalyzer.new(name)
+        @mixer.add_effect(@buses[name], probe)
+        @analyzer = probe
+      end
+    end
+  end
+
+  class SoundMode
+    private alias ScopeDraw = Profiler::CanvasDraw
+
+    private def setup_analyzer
+      commands = context.commands
+      commands.register("sound.analyzer", "Toggle stereo analyzer", category: "Sound", mode: "sound") { toggle_analyzer }
+      commands.register("sound.analyzer_next", "Analyze next bus", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.analyzer }) { change_analysis_bus(1) }
+      commands.register("sound.analyzer_freeze", "Freeze or resume analyzer", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.analyzer }) { freeze_analyzer }
+      commands.register("sound.analyzer_clear", "Clear spectrum peaks", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.analyzer }) { @monitor.analyzer.try(&.clear_peaks) }
+    end
+
+    private def toggle_analyzer
+      initial = current.try(&.kind) == "mixer" && !@scene_audition ? @route : "master"
+      @monitor.analyze(@monitor.analyzer ? nil : initial)
+      @seen = nil
+    end
+
+    private def change_analysis_bus(direction)
+      probe = @monitor.analyzer || return
+      names = @monitor.buses.keys
+      index = names.index(probe.bus) || return
+      @monitor.analyze(names[(index + direction) % names.size])
+      @seen = nil
+    end
+
+    private def freeze_analyzer
+      @monitor.analyzer.try(&.toggle_freeze)
+      @seen = nil
+    end
+
+    private def analyzer_panel(gui, probe)
+      gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
+        button(gui, "‹", "analyzer-prev") { change_analysis_bus(-1) }
+        gui.label(probe.bus, size: 12)
+        button(gui, "›", "analyzer-next") { change_analysis_bus(1) }
+        gui.label("Pre-fader", size: 11, color: MUTED)
+        gui.label("L", size: 12, color: SIGNAL)
+        gui.label("R", size: 12, color: PRIMARY)
+        gui.label(size: 11) { analyzer_readout(probe) }
+        gui.spacer
+        button(gui, probe.frozen? ? "Resume" : "Freeze", "analyzer-freeze", probe.frozen?) { freeze_analyzer }
+        button(gui, "Clear peaks", "analyzer-clear") { probe.clear_peaks }
+      end
+      plot = gui.panel(height: 112, shrink: 0, box: CARD)
+      plot << U::Semantics.new(:slider, "Inspect frequency band", test_id: "sound-spectrum")
+      plot << U::Interactive.new
+      plot << U::ContentPaint.new do |canvas, width, height|
+        paint_analyzer(canvas, width, height, probe)
+      end
+      state = plot[U::Interactive].state
+      {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
+        state.on(kind) do |event|
+          next unless kind.pointer_down? || state.pressed?
+          point = event.local_position || next
+          next unless event.target_width > 48
+          probe.inspect_band((point[0] - 32) / (event.target_width - 48))
+        end
+      end
+    end
+
+    private def analyzer_readout(probe)
+      probe.measure
+      return "Play to measure the mix" if probe.frames == 0
+      phase = probe.correlation.try(&.round(2).to_s) || "—"
+      if index = probe.cursor
+        lo = SoundAnalyzer.edge(index).round.to_i
+        hi = SoundAnalyzer.edge(index + 1).round.to_i
+        levels = "#{lo}–#{hi} Hz   #{probe.left.levels[index].round(1)} / #{probe.right.levels[index].round(1)} dBFS"
+      else
+        left = probe.left.dominant.try(&.round.to_i.to_s) || "—"
+        right = probe.right.dominant.try(&.round.to_i.to_s) || "—"
+        levels = "Peak  #{left} / #{right} Hz   ·   RMS  #{probe.left.rms.round(1)} / #{probe.right.rms.round(1)} dBFS"
+      end
+      "#{levels}   ·   Correlation  #{phase}"
+    end
+
+    private def paint_analyzer(canvas, width, height, probe)
+      return unless width > 90 && height > 30
+      probe.measure
+      plot = width - 48_f32
+      bottom = height - 18_f32
+      step = plot / SoundAnalyzer::BANDS
+      analyzer_grid(canvas, plot, bottom)
+      if index = probe.cursor
+        quad(canvas, 32 + index * step, 5, step, bottom - 5, ScopeDraw::SELECT_FILL)
+      end
+      {probe.left, probe.right}.each_with_index do |channel, side|
+        color = side == 0 ? SIGNAL : PRIMARY
+        bar = step * 0.44_f32
+        channel.levels.each_with_index do |db, i|
+          x = 32 + step * i + side * bar
+          h = (1 - db / SoundAnalyzer::FLOOR).clamp(0.0, 1.0) * (bottom - 5)
+          quad(canvas, x, bottom - h, bar, h, color)
+          peak = channel.hold[i]
+          next if peak <= SoundAnalyzer::FLOOR
+          y = 5 + (peak / SoundAnalyzer::FLOOR).clamp(0.0, 1.0) * (bottom - 5)
+          quad(canvas, x, y, bar, 1.5, peak >= 0 ? ScopeDraw::RED : color)
+        end
+      end
+    end
+
+    private def analyzer_grid(canvas, plot, bottom)
+      5.times do |i|
+        y = 5_f32 + i * (bottom - 5) / 4
+        quad(canvas, 32, y, plot, 1, ScopeDraw::GRID_LINE)
+        ScopeDraw.draw_text(canvas, context.font, (-24 * i).to_s, 5_f32, y - 5, 26_f32, color: MUTED)
+      end
+      {20, 80, 160, 300, 1000, 3000, 10000, 20000}.each_with_index do |freq, i|
+        next if plot < 360 && i.odd?
+        band = SoundAnalyzer.band_at(freq)
+        low = SoundAnalyzer.edge(band)
+        fraction = (freq - low) / (SoundAnalyzer.edge(band + 1) - low)
+        x = 32_f32 + plot * ((band + fraction) / SoundAnalyzer::BANDS).to_f32
+        quad(canvas, x, 5, 1, bottom - 5, ScopeDraw::GRID_LINE)
+        label = freq >= 1000 ? "#{freq // 1000}k" : freq.to_s
+        ScopeDraw.draw_text(canvas, context.font, label, x - 9, bottom + 2, 32_f32, color: MUTED)
+      end
+    end
+  end
+end
