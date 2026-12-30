@@ -32,6 +32,8 @@ module Garnet::Editor
     getter falloff = Audio::Falloff.new
     getter obstruction = 0_f32
     getter transition_at : UInt64?
+    getter music_rule : Audio::MusicTransition?
+    getter music_from : String?
     getter revision = 0_u64
     @device : Audio::Device?
     @take_output : Audio::Mixer?
@@ -84,6 +86,8 @@ module Garnet::Editor
       @patch_source = nil
       @last_triggers.clear
       @transition_at = nil
+      @music_rule = nil
+      @music_from = nil
       @run.try(&.stop)
       @run = nil
       @bank = nil
@@ -364,10 +368,14 @@ module Garnet::Editor
       raise ex
     end
 
-    def music(music, sounds, state, *, streams = {} of String => Audio::MusicStream)
+    def music(music, sounds, state, *, streams = {} of String => Audio::MusicStream, accent_stream : Audio::MusicStream? = nil)
       if player = @player
-        rule = music.transition(player.source_state, state)
-        @transition_at = player.transition_to(state)[0]
+        source = player.source_state
+        rule = player.music.transition(source, state)
+        @transition_at = player.transition_to(state, accent_stream: accent_stream)[0]
+        @music_from = source
+        @music_rule = rule
+        @stream_error = nil
         sweep
         if @player && (voice = player.accent_voice) && (name = rule.accent)
           @tracks << Track.new(voice, name, @tracks.first.bus, 1_f32, 1_f32)

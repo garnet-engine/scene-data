@@ -35,6 +35,7 @@ module Garnet::Editor
 
     private def stop(*, keep_profile = true, disarm = false)
       cancel_stream_scan
+      cancel_accent_load
       @monitor.stop(keep_profile: keep_profile, disarm: disarm)
       @notice = ""
     end

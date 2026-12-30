@@ -1380,6 +1380,141 @@
         end
       end
 
+      it "streams a long pickup on demand and preserves its scheduled change if a replacement is missing" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          file = session.document("song")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}},
+             {"op":"set_state","name":"Broken","value":{"stem_gains":{"Main":1}}},
+             {"op":"set_transition","value":{"from":"Default","to":"Quiet","grid":"beat","accent":"long.wav","lead_beats":0.5,"fade_beats":0.25}},
+             {"op":"set_transition","value":{"from":"Default","to":"Broken","grid":"beat","accent":"missing.wav"}}]
+            JSON
+          file.save
+          mode.reveal_reference(%w[song Default]).should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.audition(output: false)
+          game = A::Headless.new
+          streams = %w[tap.wav long.wav].to_h { |name| {name, A::MusicStream.new(File.join(File.dirname(file.path), name))} }
+          song = A::AdaptiveMusic.from_json(file.document.tree)
+          cue = game.output.play_music(song, streams: streams)
+          compare = ->(frames : Int32) do
+            block = Slice(Float32).new(frames * 2)
+            mode.monitor.mixer.render(block)
+            (game.render(frames) == block).should be_true
+          end
+          compare.call(1024)
+          mode.choose_item("Quiet")
+          mode.audition(output: false)
+          game.output.transition_music(cue, "Quiet")
+          mode.monitor.mixer.voice_count.should eq(2)
+          info = mode.mode_state["audition"]["music"]
+          info["streamed_accent"].as_bool.should be_true
+          info["accent"].as_s.should eq("long.wav")
+          info["accent_frame"].as_i.should eq(12000)
+          info["transition_frame"].as_i.should eq(24000)
+          info["fade_end_frame"].as_i.should eq(30000)
+          {% if flag?(:garnet_profile) %}
+            mode.monitor.mixer.profile_snapshot.clip_bytes.should eq(0)
+            mode.monitor.mixer.profile_snapshot.stream_buffer_bytes.should eq(2 * 4096 * 8)
+          {% end %}
+          compare.call(12000)
+          mode.choose_item("Broken")
+          mode.audition(output: false)
+          mode.mode_state["audition"]["message"].as_s.should contain("missing.wav")
+          mode.mode_state["audition"]["music"]["target"].as_s.should eq("Quiet")
+          mode.monitor.mixer.voice_count.should eq(2)
+          compare.call(20000)
+          mode.monitor.sweep
+          mode.mode_state["audition"]["music"]["source"].as_s.should eq("Quiet")
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.voice_count.should eq(0)
+          file.dirty?.should be_false
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "can preload a pickup independently of its streamed stem and release it for later transitions" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("song")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}},
+             {"op":"set_transition","value":{"from":"*","to":"Quiet","grid":"beat","accent":"tap.wav"}}]
+            JSON
+          file.save
+          mode.reveal_reference(%w[song Default]).should be_true
+          editor.run_command("sound.transitions")
+          editor.frame(1280_f32, 820_f32)
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(16))
+          mode.choose_item("Quiet")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.stream_accent").should be_false
+          editor.run_command("sound.preload_accent").should be_true
+          editor.run_command("sound.preload_accent").should be_false
+          editor.run_command("sound.stream_accent").should be_true
+          mode.mode_state["audition"]["accent_cache"]["job"].raw.should be_nil
+          editor.run_command("sound.preload_accent").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["accent_cache"]["job"].raw
+            fail "Accent preload timed out" if Time.instant > deadline
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          mode.mode_state["audition"]["accent_cache"]["clips"].as_a.map(&.as_s).should eq(["tap.wav"])
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music"]["streamed_accent"].as_bool.should be_false
+          editor.run_command("sound.stream_accent")
+          mode.monitor.mixer.voice_count.should eq(2)
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music"]["streamed_accent"].as_bool.should be_true
+          mode.monitor.mixer.voice_count.should eq(2)
+          file.dirty?.should be_false
+        end
+      end
+
+      it "drags pickup and fade lengths around a fixed change point with one undo per gesture" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("song")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}},
+             {"op":"set_transition","value":{"from":"*","to":"Quiet","accent":"tap.wav","lead_beats":0.5,"fade_beats":1}}]
+            JSON
+          file.save
+          mode.reveal_reference(%w[song Quiet]).should be_true
+          editor.run_command("sound.transitions")
+          router = Garnet::UI::Router.new
+          drag = ->(start : Float32, finish : Float32) do
+            frame = editor.frame(1280_f32, 900_f32)
+            router.present(frame)
+            strip = frame.accessibility.find { |item| item.test_id == "sound-transition-timing" } || fail "Missing transition timing strip"
+            bounds = strip.bounds
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width * start, y)
+            router.down
+            router.move(bounds.x + bounds.width * ((start + finish) / 2), y)
+            router.move(bounds.x + bounds.width * finish, y)
+            router.up
+            editor.frame(1280_f32, 900_f32)
+          end
+          rule = ->{ A::AdaptiveMusic.from_json(file.document.tree).transitions.first }
+          drag.call(0.375_f32, 0.25_f32)
+          rule.call.lead_beats.should eq(1.0)
+          drag.call(0.75_f32, 0.875_f32)
+          rule.call.fade_beats.should eq(1.5)
+          editor.run_command("workspace.undo")
+          rule.call.fade_beats.should eq(1.0)
+          rule.call.lead_beats.should eq(1.0)
+          editor.run_command("workspace.undo")
+          rule.call.lead_beats.should eq(0.5)
+          drag.call(0.75_f32, 0.25_f32)
+          rule.call.fade_beats.should eq(0.0)
+          rule.call.lead_beats.should eq(0.5)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "authors directed transitions through the studio and matches game PCM across a pickup and fade" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new

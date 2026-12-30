@@ -585,10 +585,28 @@ document stops playback so the next audition uses the saved or draft rules.
   starts the pickup straight away for **Immediate**. Requesting another
   destination before the change replaces the queued transition and pickup.
 
-The palette command `sound.transitions` opens this page. The mode's
-`audition.music` snapshot reports the source and target, sample rate, clock,
-transition and accent frames, and fade duration in frames. The following
-document operations set a default and a more specific rule.
+The timing strip keeps **Change** at the center. Drag on the left to set
+how early the pickup starts, or on the right to set how long the fade
+lasts. Each gesture snaps to eighths of a beat and creates one undo step.
+Drag toward the center to reach zero. Use the sliders for a longer range.
+During playback, a marker follows the mixer clock through the active rule.
+
+Accents stream on demand, even for recordings longer than a minute.
+If the next clip cannot open, the current song and any queued change
+keep playing. Choose **Preload** for a short clip to decode it in the
+background. Until it finishes, transitions still stream. **Stream** frees
+the cached copy for future transitions without interrupting a scheduled
+voice. This choice only affects the audition. In a game, pass accent
+recordings in the streams or decoded sounds supplied to `play_music`.
+
+The palette command `sound.transitions` opens this page. Use
+`sound.preload_accent` and `sound.stream_accent` on the selected rule.
+The mode's `audition.accent_cache` reports decoded clips and the pending job.
+`audition.music` includes the source at scheduling time (`scheduled_from`),
+target, sample rate, clock, accent, transition and fade end frames.
+`streamed_accent` identifies the source type and `accent_active` includes
+voices waiting for their start frame. The following document operations
+set a default and a more specific rule.
 
 ```json
 [
@@ -853,8 +871,8 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform
 worker reduces blocks to 192 bars without retaining the whole PCM recording.
-Codec buffering and seek cost vary by format. **+ PCM**, music accents
-and patch sample nodes still preload their sounds with the runtime's
+Codec buffering and seek cost vary by format. **+ PCM**, explicitly preloaded
+accents and patch sample nodes use the runtime's
 2,880,000-frame limit per clip (60 seconds at 48 kHz). Device-specific
 output checks remain open.
 
