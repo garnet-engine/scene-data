@@ -87,7 +87,138 @@
       mode.mode_state["audition"]["waveform"]
     end
 
+    def self.await_extract(editor, mode)
+      deadline = Time.instant + 10.seconds
+      while mode.mode_state["audition"]["extract_job"].raw
+        fail "Clip extraction timed out" if Time.instant > deadline
+        editor.frame(1280_f32, 820_f32)
+        sleep 5.milliseconds
+      end
+      mode.mode_state["audition"]["recording"]
+    end
+
     describe E::SoundTake do
+      it "extracts exact frames from sequential audio and reverses frames without swapping channels" do
+        wav = A::Recording.new(48_000, 2)
+        wav.append(Slice[0.9_f32, 0.9_f32, 0.25_f32, -0.25_f32, 0.5_f32, 0.125_f32, 0.8_f32, 0.8_f32])
+        io = IO::Memory.new
+        wav.write_wav(io, bits: 32)
+        source = Garnet::Content::MemorySource.new(io.to_slice)
+        progress = E::JobProgress.new
+        take = E::SoundWave.extract(source, "voice", A::StreamRegion.new(1, 3), progress)
+        take.frames.should eq(2)
+        take.peak.should eq(0.5_f32)
+        original = take.source
+        take.toggle_reverse
+        buffer = Slice(Float32).new(4)
+        take.source.render(buffer, A::SAMPLE_RATE).should eq(2)
+        buffer.should eq(Slice[0.5_f32, 0.125_f32, 0.25_f32, -0.25_f32])
+        original.render(buffer, A::SAMPLE_RATE).should eq(2)
+        buffer.should eq(Slice[0.25_f32, -0.25_f32, 0.5_f32, 0.125_f32])
+        expect_raises(ArgumentError, "Selection past end of clip") do
+          E::SoundWave.extract(source, "voice", A::StreamRegion.new(3, 5), progress)
+        end
+        expect_raises(ArgumentError, "Select up to 60 seconds to edit") do
+          E::SoundWave.extract(source, "voice", A::StreamRegion.new(0, E::SoundTake::LIMIT + 1), progress)
+        end
+      end
+
+      it "renders overlapping fades in output order across uneven blocks and restores the original" do
+        take = E::SoundTake.new(97)
+        samples = Slice(Float32).new(194) { |i| i.even? ? 0.5_f32 : -0.25_f32 }
+        take.append(samples)
+        take.fades(1, 2)
+        stream = take.source
+        output = Slice(Float32).new(194)
+        stream.render(output[0, 42], A::SAMPLE_RATE).should eq(21)
+        stream.render(output[42..], A::SAMPLE_RATE).should eq(76)
+        stream.finished?.should be_true
+        output.first.should eq(0)
+        output[48].should eq(0.1875_f32)
+        output[97].should eq(-0.125_f32)
+        output.last.should eq(0)
+        take.fades(0, 0)
+        take.source.render(output, A::SAMPLE_RATE)
+        output.should eq(samples)
+      end
+
+      it "edits a late region in a long stream, previews dry and saves the same samples without modifying the source" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          mode.open_asset("long")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          original = File.join(session.database.root, "audio/long.wav")
+          bytes = File.read(original)
+          mode.select_region(2_880_000, 2_881_024)
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-edit-clip")).entity).should be_true
+          state = SoundSpec.await_extract(editor, mode)
+          state["asset"].should eq("long")
+          state["origin"]["first"].should eq(2_880_000)
+          state["frames"].should eq(1024)
+          editor.run_command("sound.reverse_take").should be_true
+          editor.run_command("sound.fade_out").should be_true
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-fade-in")).entity).should be_true
+          frame = editor.frame(1280_f32, 820_f32)
+          router.present(frame)
+          choice = frame.accessibility.find! { |item| item.label == "10 ms" }
+          router.activate(choice.entity).should be_true
+          state = mode.mode_state["audition"]["recording"]
+          state["fade_in_ms"].should eq(10)
+          state["fade_out_ms"].should eq(5)
+          state["reversed"].should eq(true)
+          mode.monitor.mixer.gain(mode.monitor.mixer.master, 0_f32)
+          mode.preview_take(output: false)
+          preview = Slice(Float32).new(2048)
+          mode.monitor.output_mixer.render(preview)
+          preview[0].should eq(0)
+          preview[480].should be_close(0.125, 0.0001)
+          preview[1024].should be_close(0.25, 0.0001)
+          preview.last.should eq(0)
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Clip import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          mode.monitor.previewing_take?.should be_false
+          mode.clip.should eq("sound.#{state["name"]}")
+          A::Sound.load(session.database.source(mode.clip.not_nil!)).samples.should eq(preview)
+          File.read(original).should eq(bytes)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "drops superseded extractions and protects existing takes" do
+        SoundSpec.project do |editor, _, mode|
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          editor.run_command("sound.edit_clip").should be_true
+          mode.select_region(10, 100)
+          editor.job_runner.wait(5.seconds).should be_true
+          mode.monitor.mixer.take.should be_nil
+          editor.run_command("sound.edit_clip").should be_true
+          SoundSpec.await_extract(editor, mode)["frames"].should eq(90)
+          editor.run_command("sound.record_mix")
+          editor.run_command("sound.edit_clip")
+          mode.monitor.mixer.take.not_nil!.frames.should eq(90)
+          mode.preview_take(output: false)
+          mode.layer(output: false)
+          mode.monitor.previewing_take?.should be_false
+          mode.monitor.mixer.voice_count.should eq(1)
+          editor.run_command("sound.discard_take")
+          mode.monitor.mixer.take.should be_nil
+        end
+      end
+
       it "caps a partial block and trims stereo silence with handles before normalizing both channels together" do
         take = E::SoundTake.new(2100)
         block = Slice(Float32).new(5000)

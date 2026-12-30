@@ -1,5 +1,9 @@
 module Garnet::Editor
   class SoundMode
+    private FADE_TIMES = {0, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000}
+
+    @fade_menus = [] of Entity
+    @extract_job : Job?
     @take_job : Job?
     @take_import : String?
     @take_name = ""
@@ -7,27 +11,90 @@ module Garnet::Editor
     private def setup_recording
       commands = context.commands
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
-        enabled: -> { @monitor.mixer.take.nil? }) { start_take }
+        enabled: -> { take_available? }) { start_take }
+      commands.register("sound.edit_clip", "Edit clip or selection as a copy", category: "Sound", mode: "sound",
+        enabled: -> { take_available? && !!@wave && !@scene_audition }) { extract_take }
+      commands.register("sound.preview_take", "Preview edited take", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { preview_take }
+      commands.register("sound.reverse_take", "Reverse take", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { edit_take(&.toggle_reverse) }
+      commands.register("sound.fade_in", "Cycle take fade in", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { cycle_fade(true) }
+      commands.register("sound.fade_out", "Cycle take fade out", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { cycle_fade(false) }
       commands.register("sound.end_take", "End mix recording", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.mixer.take.try(&.active?) }) { end_take }
       commands.register("sound.trim_take", "Toggle silence trimming", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { edit_take(&.toggle_trim) }
       commands.register("sound.normalize_take", "Toggle peak normalization", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { edit_take(&.toggle_normalize) }
-      commands.register("sound.save_take", "Save recorded mix as WAV", category: "Sound", mode: "sound",
+      commands.register("sound.save_take", "Save take as WAV", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { export_take }
-      commands.register("sound.discard_take", "Discard recorded mix", category: "Sound", mode: "sound",
+      commands.register("sound.discard_take", "Discard take", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { discard_take }
     end
 
     private def recording_snapshot
       @monitor.mixer.take.try do |take|
-        take.snapshot.merge({name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+        take.snapshot.merge({previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
       end
     end
 
+    private def take_available?
+      !@monitor.mixer.take && !@extract_job
+    end
+
+    private def cancel_extract
+      @extract_job.try(&.cancel)
+      @extract_job = nil
+      @seen = nil
+    end
+
+    private def extract_take
+      return unless take_available?
+      entry = selected_clip || return
+      wave = @wave || return
+      region = @region || Audio::StreamRegion.new(0, wave.frames)
+      raise ArgumentError.new("Select up to 60 seconds to edit") if region.limit - region.first > SoundTake::LIMIT
+      asset = entry.reference
+      source = Content::FileSource.new(wave.path, revision: entry.revision.presence)
+      job = context.jobs.submit("Extract · #{File.basename(entry.path)}", category: "audio") do |progress|
+        SoundWave.extract(source, asset, region, progress)
+      end
+      @extract_job = job
+      @notice = ""
+      @seen = nil
+      job.on_success do |take|
+        if @extract_job == job && !job.cancel_requested? && @clip == asset
+          @take_name = "edit_#{Time.utc.to_unix_ms}"
+          @monitor.mixer.take = take
+        else
+          take.release
+        end
+      end
+      job.on_failure { |error| problem(error) if @extract_job == job }
+      job.on_finish do
+        if @extract_job == job
+          @extract_job = nil
+          @seen = nil
+        end
+      end
+    rescue error
+      problem(error)
+    end
+
+    def preview_take(*, output = true)
+      return unless editable_take?
+      cancel_music_scan
+      @notice = ""
+      @monitor.preview_take
+      @monitor.listen if output
+    rescue error
+      problem(error)
+    end
+
     private def start_take
-      return if @monitor.mixer.take
+      return unless take_available?
       @take_name = "mix_#{Time.utc.to_unix_ms}"
       @monitor.mixer.take = SoundTake.new
       @notice = ""
@@ -46,6 +113,7 @@ module Garnet::Editor
     private def edit_take(&)
       return unless editable_take?
       if take = @monitor.mixer.take
+        @monitor.stop if @monitor.previewing_take?
         yield take
         @seen = nil
       end
@@ -69,7 +137,7 @@ module Garnet::Editor
       path = "audio/#{name}.wav"
       file = take_destination(session, id, path)
       Dir.mkdir_p(File.dirname(file))
-      job = context.jobs.submit("Save mix · #{name}", category: "audio") do |progress|
+      job = context.jobs.submit("Save take · #{name}", category: "audio") do |progress|
         write_take(take, File.dirname(file), progress)
       end
       @take_job = job
@@ -145,7 +213,9 @@ module Garnet::Editor
     end
 
     private def record_button(gui)
-      if take = @monitor.mixer.take
+      if @extract_job
+        button(gui, "Cancel extraction", "cancel-extract") { cancel_extract }
+      elsif take = @monitor.mixer.take
         button(gui, "End take", "end-take", true) { end_take } if take.active?
       else
         button(gui, "Record mix", "record-mix") { start_take }
@@ -165,12 +235,47 @@ module Garnet::Editor
       end
     end
 
+    private def cycle_fade(attack)
+      take = @monitor.mixer.take || return
+      value = attack ? take.fade_in_ms : take.fade_out_ms
+      set_fade(attack, FADE_TIMES.find { |duration| duration > value } || 0)
+    end
+
+    private def set_fade(attack, ms)
+      edit_take do |take|
+        take.fades(attack ? ms : take.fade_in_ms, attack ? take.fade_out_ms : ms)
+      end
+    end
+
+    private def clear_fade_menus
+      @fade_menus.each { |menu| menu.kill! unless menu.dead? }
+      @fade_menus.clear
+    end
+
+    private def fade_menu(gui, attack, value)
+      title = attack ? "Fade in" : "Fade out"
+      key = attack ? "in" : "out"
+      label = value == 0 ? "Off" : "#{value} ms"
+      anchor = gui.button("#{title} · #{label} ▾", U::Semantics.new(:combo_box, title, test_id: "sound-fade-#{key}"),
+        size: 12, padding: 5, shrink: 0)
+      actions = FADE_TIMES.map do |duration|
+        option = duration == 0 ? "Off" : "#{duration} ms"
+        U::MenuAction.new(U::Label.new(option, context.font, 12_f32), -> { set_fade(attack, duration); nil })
+      end
+      @fade_menus << U::Widgets.dropdown_menu(context.workspace.view.entity, anchor, actions, width: 118_f32)
+    end
+
     private def take_actions(gui, take)
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
-        gui.label(take.full? ? "Take · 60 s limit reached" : "Take", size: 12, color: PRIMARY)
+        title = take.origin ? "Clip copy" : (take.full? ? "Take · 60 s limit reached" : "Take")
+        gui.label(title, size: 12, color: PRIMARY)
         gui.label("#{take.duration} s  ·  Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
         button(gui, "Trim silence", "trim-take", take.trim?) { edit_take(&.toggle_trim) }
         button(gui, "Normalize −1 dB", "normalize-take", take.normalize?) { edit_take(&.toggle_normalize) }
+        button(gui, "Reverse", "reverse-take", take.reversed?) { edit_take(&.toggle_reverse) }
+        fade_menu(gui, true, take.fade_in_ms)
+        fade_menu(gui, false, take.fade_out_ms)
+        button(gui, "Preview", "preview-take") { preview_take }
         gui.spacer
         field = U::TextField.new(@take_name, context.font, 12_f32)
         item = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take name", test_id: "sound-take-name"),

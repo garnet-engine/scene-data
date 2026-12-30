@@ -14,6 +14,31 @@ module Garnet::Editor
     def self.scan(source : Content::Source, path : String, progress : JobProgress? = nil, *, bins = BINS,
                   region : Audio::StreamRegion? = nil)
       raise ArgumentError.new("Invalid waveform size") unless (1..4096).includes?(bins)
+      with_decoder(source, region, progress) do |decoder|
+        wave = scan_blocks(path, decoder, progress, bins, region)
+        raise ArgumentError.new("Selection past end of clip") if region && wave.limit != region.limit
+        wave
+      end
+    end
+
+    # Decode just the selected mixer frames, even in long streaming assets.
+    def self.extract(source : Content::Source, asset : String, region : Audio::StreamRegion, progress : JobProgress)
+      frames = region.limit - region.first
+      raise ArgumentError.new("Select up to 60 seconds to edit") if frames > SoundTake::LIMIT
+      with_decoder(source, region, progress) do |decoder|
+        take = SoundTake.new(frames.to_i, origin: region, asset: asset)
+        buffer = Slice(Float32).new(8192)
+        while (count = read_block(decoder, buffer, region)) > 0
+          progress.check!
+          take.append(buffer[0, count * 2])
+          progress.report(take.frames / frames, "Reading selection")
+        end
+        raise ArgumentError.new("Selection past end of clip") unless take.full?
+        take
+      end
+    end
+
+    private def self.with_decoder(source, region, progress, &)
       progress.try(&.check!)
       source.open do |io|
         decoder = Kino::Audio::Decoder.new(io, sample_rate: Audio::SAMPLE_RATE, channels: 2)
@@ -24,9 +49,7 @@ module Garnet::Editor
             skip_frames(decoder, region.first, progress)
           end
         end
-        wave = scan_blocks(path, decoder, progress, bins, region)
-        raise ArgumentError.new("Selection past end of clip") if region && wave.limit != region.limit
-        wave
+        yield decoder
       end
     end
 

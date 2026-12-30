@@ -39,6 +39,35 @@ not measure a running game.
   to use it for subsequent auditions. With no mixer, clips go to master.
   If a bank or song names a missing bus, the transport reports the fallback.
 
+## Edit a clip without changing the original
+
+Choose **Waveform** on a pinned clip. **Edit copy** takes the whole clip,
+or drag a range and choose **Edit selection** to take just that passage.
+Zooming in helps isolate a transient. The selection may start anywhere in
+a long recording but must fit in 60 seconds. Workshop decodes the copy on a
+worker at 48 kHz. Changing the selection while it loads cancels the old job.
+
+Clip copies and [recorded mixes](#record-a-mix) share one temporary take.
+You can change the following settings in any order.
+
+- **Trim silence** and **Normalize −1 dB** work on the original samples.
+- **Reverse** changes playback direction and keeps left and right intact.
+- **Fade in** and **Fade out** apply linear gain ramps after normalization
+  and reversal. Choose **Off** or a duration from 5 ms to 5 seconds. Fades
+  longer than the take span the take. Overlapping ramps multiply. A fade
+  can lower the final peak below the normalization target.
+- **Preview** plays exactly the samples that **Save WAV** will write.
+  It bypasses the current rack, spatial controls and master fader. Stop or
+  change a setting to end the preview. Press Preview again to hear the edit.
+
+**Save WAV** creates and pins a new asset. **Discard** leaves the source
+and its waveform selection available. Neither operation rewrites the original.
+The palette and MCP expose `sound.edit_clip`, `sound.reverse_take`,
+`sound.fade_in`, `sound.fade_out` and `sound.preview_take`. The fade commands
+cycle through the same durations as the menus. Look under `audition.extract_job`
+for pending work and `audition.recording` for the source asset, original frame
+range and edit settings.
+
 ## Record a mix
 
 Choose **Record mix** during an audition or arm it before pressing **Play**.
