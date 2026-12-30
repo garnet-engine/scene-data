@@ -651,6 +651,50 @@ Select a row to reorder it, replace the recording or edit its timing.
   the current section, tempo, beat and time until a queued change. During
   a fade it shows both section names and the remaining overlap.
 
+#### Trim and split on the waveform
+
+Choose **Show on waveform** in the section inspector. This pins the
+recording and selects the section's range without editing the asset.
+Use **Zoom to region** to work on a short passage in a long track.
+The numbered ruler starts at bar 1 on the section entry. Earlier bars
+have negative labels. The playhead follows the current section when
+it uses this recording, including its entry offset.
+
+Drag in either direction to select a passage. **Free** selects by frame.
+**Beat** and **Bar** snap new drags to the selected section's tempo and
+the song's beats per bar. Zooming keeps the same grid origin. Listen
+with **Play region** before committing an edit.
+
+- **+ From region** appends the selection as a new section. It also
+  works on an empty playlist. It uses the selected section's tempo
+  for the same recording and the song tempo otherwise.
+- **Use region** sets the section entry and duration. Selecting through
+  the last frame leaves the duration open so it follows the file's end.
+- **Split at start** cuts at the selection's left edge when it falls
+  inside the section. The two sections share the original recording.
+  The second gets a unique name and inherits the outgoing crossfade.
+  The new internal boundary is a cut.
+
+Each edit is one undo step. The source recording stays unchanged. Select
+**Show on waveform** again to restore the authored range. If a shorter
+replacement recording puts the section outside the file, drag a valid
+range and choose **Use region** to repair it.
+
+The palette and MCP expose `sound.section_waveform`, `sound.section_snap_free`,
+`sound.section_snap_beat`, `sound.section_snap_bar`, `sound.use_section_region`,
+`sound.split_section` and `sound.add_section_region`. Check `audition.section_snap`, `audition.region`
+and `audition.waveform.position` for the grid and mixer-frame positions.
+
+#### Drive the playlist in a game
+
+Measure the recordings at the output rate during loading. Start the sequence
+with `output.play_playlist(music, streams)`. Use
+`output.queue_section(cue, "Chorus", "bar")` to line up a change,
+`output.cancel_jump(cue)` to restore the usual order and
+`output.playlist_status(cue)` to follow the current section and fade.
+The editor integration test compares these commands with studio playback
+through cancellation, a beat jump and the overlap.
+
 The palette exposes `sound.playlist`, `sound.play_playlist`, `sound.next`,
 `sound.queue_beat`, `sound.queue_bar`, `sound.queue_end` and `sound.cancel_jump`.
 The assistant can attach a section and follow its link by name. The mode

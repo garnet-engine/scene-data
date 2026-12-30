@@ -1,3 +1,5 @@
+require "./sound_section_wave"
+
 module Garnet::Editor
   class SoundMode
     @section_index = 0
@@ -77,17 +79,25 @@ module Garnet::Editor
       end
     end
 
-    private def append_section(music)
+    private def section_name(items, base)
+      name = base
+      index = 1
+      while items.any? { |item| item["name"].as_s == name }
+        index += 1
+        name = "#{base} #{index}"
+      end
+      name
+    end
+
+    private def append_section(music, region = nil)
       path = clip_path
+      tempo = region ? (section_grid.try(&.item.bpm) || music.bpm) : music.bpm
       change_playlist do |_, items|
         base = File.basename(path, File.extname(path))
-        name = base
-        index = 1
-        while items.any? { |item| item["name"].as_s == name }
-          index += 1
-          name = "#{base} #{index}"
-        end
-        items << Audio::MusicSection.new(name, path, music.bpm).to_json_any
+        name = section_name(items, base)
+        item = Audio::MusicSection.new(name, path, tempo).to_json_any
+        write_section_region(item.as_h, region, tempo) if region
+        items << item
         choose_section(items.size - 1)
       end
     end
@@ -102,7 +112,10 @@ module Garnet::Editor
     private def playlist_panel(gui, music)
       list = music.playlist
       gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
-        button(gui, "+ Pinned clip", "add-section") { append_section(music) }
+        if section_room?
+          button(gui, "+ Pinned clip", "add-section") { append_section(music) }
+          button(gui, "+ From region", "add-section-region") { append_region } if @region
+        end
         if list
           button(gui, "Loop playlist", "playlist-loop", list.loop?) do
             change_playlist { |data, _| data.as_h["loop"] = JSON::Any.new(!list.loop?) }
@@ -122,9 +135,9 @@ module Garnet::Editor
             gui.spacer
             button(gui, "Start here", "start-section:#{index}") { choose_section(index); audition_playlist(start: index) }
           end
-          length = item.length_beats.try { |beats| "#{beats} beats" } || "To end"
+          length = item.length_beats.try { |beats| "#{beats.round(4)} beats" } || "To end"
           gui.row(shrink: 0, wrap: true, gap: 6) do
-            gui.label("#{File.basename(item.sound)}   ·   Offset #{item.entry_beats}   ·   #{length}", size: 11, color: MUTED)
+            gui.label("#{File.basename(item.sound)}   ·   Offset #{item.entry_beats.round(4)}   ·   #{length}", size: 11, color: MUTED)
             if item.fade_beats > 0
               gui.label("#{item.curve == "linear" ? "Linear" : "Equal power"}  ·  #{item.fade_beats} beats", size: 11, color: SIGNAL)
             end
@@ -143,6 +156,7 @@ module Garnet::Editor
         button(gui, "Remove", "remove-section") { change_playlist { |_, items| items.delete_at(@section_index) } }
       end
       gui.label(item.sound, color: MUTED, size: 11)
+      button(gui, "Show on waveform", "section-waveform") { show_section_wave }
       button(gui, "Replace with pinned clip", "section-replace") do
         change_playlist { |_, items| items[@section_index].as_h["sound"] = JSON::Any.new(clip_path) }
       end
