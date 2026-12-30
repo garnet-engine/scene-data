@@ -71,7 +71,7 @@ jobs:
 
       - name: Test Sound mode with the optional audio runtime
         working-directory: scene-data
-        run: CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context -Dsound_editor spec/sound_mode_spec.cr
+        run: CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context -Dsound_editor -Dgarnet_profile spec/sound_mode_spec.cr
 
   windows:
     # vcpkg is preinstalled on the runner; its binary cache is kept between runs.

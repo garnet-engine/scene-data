@@ -41,7 +41,7 @@ module Garnet::Editor::Profiler
     end
 
     # Builds the Chrome DevTools-style bottom tab bar:
-    # `Summary | Bottom-Up | Call Tree | Event Log | [Diff]`
+    # `Summary | Bottom-Up | Call Tree | Event Log | Audio | [Diff]`
     # with an optional active Execution Context scope pill and resource summary.
     def self.build_detail_tab_bar(
       container : Garnet::Entity,
@@ -64,6 +64,9 @@ module Garnet::Editor::Profiler
           end
           add_tab_button(gui, font, "Event Log", mode.active_tab.event_log?, "profiler-tab-events") do
             mode.select_tab(ProfilerMode::ViewTab::EventLog)
+          end
+          add_tab_button(gui, font, "Audio", mode.active_tab.audio?, "profiler-tab-audio") do
+            mode.select_tab(ProfilerMode::ViewTab::Audio)
           end
           if cmp = comparison
             diff_label = if cmp.regressions.empty?

@@ -1893,3 +1893,85 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
     end
   end
 end
+
+describe "Recorded audio in the Profiler" do
+  it "scopes measurements, jumps to the peak frame and exposes the same data over MCP" do
+    ProfilerWorkbenchFixture.with_project do |root, factory|
+      project = Garnet::Editor::Project.open(root)
+      plugins = Garnet::Editor::PluginSet.discover
+      session = Garnet::Editor::ProjectSession.new(project, factory, documents: plugins.document_registry)
+      editor = Garnet::Editor::Workspace.new(session.active.document.to_json, ProfilerWorkbenchFixture.font, session.active.path,
+        project_session: session, plugins: plugins)
+      begin
+        recorded = ProfilerWorkbenchFixture.sample_session
+        {
+          "audio.render_load_pct" => [150.0, 80.0, 110.0],
+          "audio.underrun_frames" => [500.0, 12.0, 32.0],
+          "audio.voices"          => [10.0, 2.0, 4.0],
+          "audio.clip_bytes"      => [0.0, 1024.0, 2048.0],
+          "audio.master_peak"     => [1.0, 0.0, 0.5],
+        }.each do |name, values|
+          key = recorded.names.size.to_u16
+          recorded.names << name
+          values.each_with_index { |value, idx| recorded.counters << Garnet::Profile::CounterSample.new(idx.to_u32, key, value) }
+        end
+        path = File.join(root, ".garnet", "profiles", "audio.gprof")
+        recorded.write(path)
+        editor.open_profile_session(path)
+        editor.set_mode("profiler")
+        mode = plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+        mode.select_range({1_u32, 2_u32})
+        mode.refresh
+        driver = Garnet::UI::TestDriver.new(editor.view.entity, 1280_f32, 860_f32)
+        begin
+          driver.click(test_id: "profiler-tab-audio")
+          mode.refresh
+          driver.refresh
+          tree = driver.frame.accessibility
+          tree.find! { |node| node.test_id == "audio-total-underrun_frames" }.label.should eq("Sum 44")
+          tree.find! { |node| node.test_id == "audio-peak-render_load_pct" }.label.should eq("110.0%")
+          driver.click(test_id: "audio-jump-render_load_pct")
+          mode.refresh
+          driver.refresh
+          mode.timeline_frame.should eq(2)
+          driver.frame.accessibility.find! { |node| node.test_id == "audio-value-voices" }.label.should eq("4")
+          mode.select_frame(6)
+          mode.refresh
+          driver.refresh
+          driver.frame.find(test_id: "profiler-audio-empty").size.should eq(1)
+          driver.click(test_id: "profiler-audio-reset")
+          mode.refresh
+          driver.refresh
+          mode.narrowed?.should be_false
+          driver.frame.accessibility.find! { |node| node.test_id == "audio-total-underrun_frames" }.label.should eq("Sum 544")
+        ensure
+          driver.close
+        end
+        url = editor.start_mcp
+        summary = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_summary", {
+          "range" => JSON.parse(%({"start_frame": 1, "end_frame": 2})),
+        })["structuredContent"]["audio"]
+        summary["underrun_frames"]["total"].should eq(44)
+        summary["voices"]["avg"].should eq(3)
+        summary["voices"].as_h.has_key?("total").should be_false
+        summary["render_load_pct"]["peak_frame"].should eq(2)
+        summary["clip_bytes"]["peak"].should eq(2048)
+        timeline = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_timeline", {
+          "frame" => JSON::Any.new(2_i64),
+        })["structuredContent"]
+        timeline["audio"]["master_peak"].should eq(0.5)
+        timeline["audio"].as_h.has_key?("stream_read_ms").should be_false
+        editor.run_command("profiler.tab_summary")
+        mode.active_tab.summary?.should be_true
+        editor.run_command("profiler.tab_audio")
+        mode.active_tab.audio?.should be_true
+        missing = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_timeline", {
+          "frame" => JSON::Any.new(6_i64),
+        })["structuredContent"]
+        missing.as_h.has_key?("audio").should be_false
+      ensure
+        editor.close
+      end
+    end
+  end
+end
