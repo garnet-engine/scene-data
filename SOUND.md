@@ -233,6 +233,14 @@ start in the game. Each stem loops at its own recorded length. Align
 their first downbeats before import. Tempo sets the scheduling grid and
 leaves the speed of the recordings unchanged.
 
+Stems stream from disk, including recordings longer than a minute. When
+a transition uses a **Loop** grid, the first audition measures the anchor
+in the background so the transition lands on the exact loop frame after
+resampling. **Stop** cancels preparation. Later auditions reuse the measured
+length until the asset catalog changes. Other stems start without a scan.
+The audition state exposes the background job as `music_job` and the names
+of streamed stems as `music.streamed_stems`.
+
 **Play state** starts the selected mix. Select a different state and
 press **Play state** while running. By default the change begins on a bar
 boundary with a two-beat equal-power fade.
@@ -475,12 +483,12 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 
-Standalone clip previews and mixer layers stream from disk. The waveform
+Standalone clip previews, mixer layers and music stems stream from disk. The waveform
 worker reduces blocks to 192 bars without retaining the whole PCM recording.
-Codec buffering and seek cost vary by format. Bank triggers, adaptive music
+Codec buffering and seek cost vary by format. Bank triggers, music accents
 and patch sample nodes still preload their sounds with the runtime's
-2,880,000-frame limit per clip (60 seconds at 48 kHz). Long-form music stems
-and device-specific output checks remain open.
+2,880,000-frame limit per clip (60 seconds at 48 kHz). Device-specific
+output checks remain open.
 
 Run the audio-enabled integration suite with
 `CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context -Dsound_editor spec/sound_mode_spec.cr`.

@@ -129,6 +129,14 @@ module Garnet::Editor
       @mixer.drain_events.each do |event|
         @stream_error = "Stream error · #{event.error}" if event.error
       end
+      # Stems are infinite loops. A missing voice leaves the state machine
+      # unable to restore the mix, so release the other stems and allow retry.
+      if (player = @player) && (lost = player.voices.find { |_, voice| !@mixer.active?(voice) })
+        error = @stream_error || "Music stem ended unexpectedly · #{lost[0]}"
+        stop
+        @stream_error = error
+        return
+      end
       @tracks.select! { |track| @mixer.active?(track.voice) }
       if @tracks.empty? && (source = @patch_source)
         @last_triggers = source.trigger_state
@@ -292,12 +300,12 @@ module Garnet::Editor
       place
     end
 
-    def music(music, sounds, state)
+    def music(music, sounds, state, *, streams = {} of String => Audio::MusicStream)
       if player = @player
         rule = music.transition(player.source_state, state)
         @transition_at = player.transition_to(state)[0]
         sweep
-        if (voice = player.accent_voice) && (name = rule.accent)
+        if @player && (voice = player.accent_voice) && (name = rule.accent)
           @tracks << Track.new(voice, name, @tracks.first.bus, 1_f32, 1_f32)
         end
         @revision &+= 1
@@ -306,7 +314,7 @@ module Garnet::Editor
       stop
       route = @buses.has_key?(music.bus) ? music.bus : "master"
       @message = "Missing bus #{music.bus} · using master" unless route == music.bus
-      player = Audio::AdaptiveMusicPlayer.new(music, sounds, @mixer, @buses[route])
+      player = Audio::AdaptiveMusicPlayer.new(music, sounds, @mixer, @buses[route], streams: streams)
       @player = player
       player.transition_to(state, quantize_bars: 0)
       player.start

@@ -748,6 +748,75 @@
     end
 
     describe E::SoundMode do
+      it "streams music beyond the short clip limit and loops at the resampled boundary" do
+        SoundSpec.project(true) do |editor, session, mode|
+          mode.open_asset("song")
+          doc = session.document("song").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_stem","name":"Main","value":{"sound":"long.wav"}},
+             {"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}}]
+            JSON
+          editor.frame(1280_f32, 820_f32)
+          mode.choose_item("Default")
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music_job"].raw.should be_nil
+          mode.mode_state["audition"]["music"]["streamed_stems"].as_a.map(&.as_s).should eq(["Main"])
+          block = Slice(Float32).new(4800 * 2)
+          610.times { mode.monitor.mixer.render(block) }
+          mode.monitor.mixer.render(block)
+          block[0].should be_close(0.75, 0.001)
+          block[4].should be_close(0.25, 0.001)
+          mode.monitor.mixer.stop(mode.monitor.tracks.first.voice)
+          mode.monitor.sweep
+          mode.monitor.player.should be_nil
+          mode.monitor.message.should contain("Main")
+          mode.audition(output: false)
+          mode.monitor.mixer.voice_count.should eq(1)
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.voice_count.should eq(0)
+        end
+      end
+
+      it "cancels stale loop scans, then caches the measured anchor across auditions" do
+        SoundSpec.project(true) do |editor, session, mode|
+          mode.open_asset("song")
+          doc = session.document("song").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_stem","name":"Main","value":{"sound":"long.wav"}},
+             {"op":"set_state","name":"Quiet","value":{"stem_gains":{"Main":0}}},
+             {"op":"set_transition","value":{"from":"Default","to":"Quiet","grid":"loop","anchor":"Main"}}]
+            JSON
+          editor.frame(1280_f32, 820_f32)
+          mode.choose_item("Default")
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music_job"].as_i64.should be > 0
+          editor.run_command("sound.stop")
+          mode.mode_state["audition"]["music_job"].raw.should be_nil
+          mode.monitor.player.should be_nil
+          mode.audition(output: false)
+          doc.apply_json(JSON.parse(%([{"op":"set_tempo","bpm":100,"beats_per_bar":4}])).as_a)
+          editor.frame(1280_f32, 820_f32)
+          mode.mode_state["audition"]["music_job"].raw.should be_nil
+          mode.monitor.player.should be_nil
+          mode.audition(output: false)
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["music_job"].as_i64?
+            fail "Music scan timed out" if Time.instant > deadline
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          mode.monitor.mixer.voice_count.should eq(1)
+          mode.monitor.mixer.render(Slice(Float32).new(32))
+          mode.choose_item("Quiet")
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music"]["transition_frame"].as_i.should eq(61 * 48000 + 2)
+          editor.run_command("sound.stop")
+          mode.audition(output: false)
+          mode.mode_state["audition"]["music_job"].raw.should be_nil
+          mode.monitor.mixer.voice_count.should eq(1)
+        end
+      end
+
       it "authors directed transitions through the studio and matches game PCM across a pickup and fade" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new

@@ -4,9 +4,78 @@ module Garnet::Editor
     @all_targets = false
     @show_transitions = false
 
+    @music_job : Job?
+    @measured_loops = {} of String => Audio::MusicStream
+
+    private def cancel_music_scan
+      @music_job.try(&.cancel)
+      @music_job = nil
+      @seen = nil
+    end
+
+    private def play_music(file, output)
+      cancel_music_scan
+      music = Audio::AdaptiveMusic.from_json(file.document.tree)
+      target = @selected || music.initial_state
+      if player = @monitor.player
+        music.transition(player.source_state, target).accent.try { |name| load_clip(name) }
+        @monitor.music(music, @loaded, target)
+        @monitor.listen if output
+        return
+      end
+      streams = {} of String => Audio::MusicStream
+      music.stems.each do |stem|
+        path = resolve_clip(stem.sound)
+        streams[stem.sound] = @measured_loops[path]? || Audio::MusicStream.new(path)
+      end
+      missing = music.loop_sounds.reject { |name| streams[name].frames }
+      if missing.empty?
+        @monitor.music(music, @loaded, target, streams: streams)
+        @monitor.listen if output
+      else
+        @monitor.stop
+        prepare_music(file, music, target, output, streams, missing)
+      end
+    end
+
+    # Only the worker reads through loop anchors. Opening the playback
+    # decoders and starting the voices stays on the mixer owner thread.
+    private def prepare_music(file, music, target, output, streams, missing)
+      rate = @monitor.mixer.sample_rate
+      revision = file.document.revision
+      catalog = context.assets.try(&.revision)
+      job = context.jobs.submit("Measure music loops", category: "audio") do |progress|
+        missing.each do |name|
+          progress.check!
+          progress.message = File.basename(streams[name].path)
+          streams[name] = Audio::MusicStream.measure(streams[name].path, rate) { progress.check! }
+        end
+        streams
+      end
+      @music_job = job
+      job.on_success do |ready|
+        next unless @music_job == job && current == file && file.document.revision == revision && context.assets.try(&.revision) == catalog
+        missing.each { |name| @measured_loops[ready[name].path] = ready[name] }
+        begin
+          @monitor.music(music, @loaded, target, streams: ready)
+          @monitor.listen if output
+        rescue error
+          @monitor.stop
+          problem(error)
+        end
+      end
+      job.on_failure { |error| problem(error) if @music_job == job }
+      job.on_finish do
+        if @music_job == job
+          @music_job = nil
+          @seen = nil
+        end
+      end
+    end
+
     private def music_snapshot
       player = @monitor.player || return
-      {source: player.source_state, target: player.current_state, pending: player.pending?,
+      {source: player.source_state, target: player.current_state, pending: player.pending?, streamed_stems: player.streamed_stems,
        clock: @monitor.mixer.sample_clock, start_frame: player.start_frame, sample_rate: @monitor.mixer.sample_rate,
        transition_frame: player.transition_frame, fade_frames: player.fade_frames, accent_frame: player.accent_frame}
     end

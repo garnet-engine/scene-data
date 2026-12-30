@@ -2592,7 +2592,7 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 whole-mix and per-strip snapshots, editable fader, send and insert curves,
-variation banks with live gameplay intensity, adaptive music,
+variation banks with live gameplay intensity, streamed adaptive music stems,
 procedural patches with reusable subgraphs, sample-timed triggers and a live audition profiler,
 automation and current limits.
 
