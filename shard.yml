@@ -67,6 +67,9 @@ dependencies:
     github: garnet-engine/cli
     branch: main
 development_dependencies:
+  garnet-audio-scene:
+    github: garnet-engine/audio-scene
+    branch: main
   garnet-audio:
     github: garnet-engine/audio
     branch: main

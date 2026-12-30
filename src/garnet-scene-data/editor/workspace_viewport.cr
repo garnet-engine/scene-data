@@ -496,8 +496,24 @@ class Garnet::Editor::WorkshopViewport
     low, high = selection_bounds(ids) || return
     @focus = (low + high) * 0.5_f32
     radius = {(high - low).length * 0.5_f32, 0.5_f32}.max
+    {% if Garnet::SceneData.has_constant?(:SpatialAudio) %}
+      if ids.size == 1 && (entity = @document.preview[ids.first]?) && (source = entity[Garnet::Audio::Scene::LoopSource]?)
+        return frame_audio_region(@scene.world_position_3d(entity), {radius, source.range.to_f32}.max)
+      end
+    {% end %}
     # Fits a sphere around the bounds in the 0.83 radian field of view.
     @distance = (radius / ::Math.sin(0.83 / 2).to_f32 * 1.1_f32).clamp(1.6_f32, 120_f32)
+  end
+
+  # Fit the audible region even for a source without a mesh.
+  def frame_audio_region(center : V, radius : Float32) : Nil
+    @focus = center
+    aspect = 1_f32
+    if (bounds = scene_bounds) && bounds.width > 0 && bounds.height > 0
+      aspect = {bounds.width / bounds.height, 1_f32}.min
+    end
+    scale = planar? ? 0.35_f32 : ::Math.sin(0.83 / 2).to_f32
+    @distance = (radius * 1.12_f32 / (scale * aspect)).clamp(1.6_f32, 120_f32)
   end
 
   # The selected nodes and everything under them.
@@ -1654,6 +1670,9 @@ class Garnet::Editor::WorkshopViewport
       next unless entity && !entity.dead? && entity[S::Transform3D]?
       pos = @scene.world_position_3d(entity)
       is_sel = entity.same?(selected)
+      {% if Garnet::SceneData.has_constant?(:SpatialAudio) %}
+        draw_audio_marker(canvas, view, entity, node.id, pos, is_sel, markers)
+      {% end %}
       if light_comp = entity[S::Light3D]?
         if pt = view.project(pos)
           markers << {node.id, pt}
@@ -1692,15 +1711,7 @@ class Garnet::Editor::WorkshopViewport
           draw_ring_3d(canvas, view, pos, zone.radius, 1, col, w_line)
           draw_ring_3d(canvas, view, pos, zone.radius, 0, Garnet::Color.new(col.red, col.green, col.blue, col.alpha * 0.55_f32), 1.0_f32)
         in .box?
-          hx, hy, hz = zone.size.x * 0.5_f32, zone.size.y * 0.5_f32, zone.size.z * 0.5_f32
-          stroke = Garnet::Vector::Stroke.new(width: w_line)
-          corners = [
-            V.new(-hx, -hy, -hz), V.new(hx, -hy, -hz), V.new(hx, -hy, hz), V.new(-hx, -hy, hz),
-            V.new(-hx, hy, -hz), V.new(hx, hy, -hz), V.new(hx, hy, hz), V.new(-hx, hy, hz),
-          ].map { |c| pos + c }
-          { {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7} }.each do |(a, b)|
-            draw_segment(canvas, view, corners[a], corners[b], col, stroke)
-          end
+          draw_guide_box(canvas, view, pos, zone.size * 0.5_f32, col, w_line)
         end
         if pt = view.project(pos + V.new(0_f32, 0.35_f32, 0_f32))
           markers << {node.id, pt}
@@ -1708,6 +1719,40 @@ class Garnet::Editor::WorkshopViewport
           draw_circle_ring(canvas, pt[0], pt[1], 7.5_f32, 1.2_f32, col)
         end
       end
+    end
+  end
+
+  {% if Garnet::SceneData.has_constant?(:SpatialAudio) %}
+    private def draw_audio_marker(canvas, view, entity, id, pos, selected, markers)
+      listener = entity[Garnet::Audio::Scene::Listener]?
+      return unless listener || entity[Garnet::Audio::Scene::LoopSource]?
+      return if hidden_ids.includes?(id)
+      point = view.project(pos) || return
+      markers << {id, point}
+      color = selected ? Garnet::Color::WHITE : Garnet::Color.new(0.25_f32, 0.94_f32, 0.79_f32)
+      x, y = point
+      if listener
+        draw_circle_ring(canvas, x, y, 7_f32, 1.6_f32, color)
+        {-1_f32, 1_f32}.each { |sign| draw_circle_fill(canvas, x + sign * 7_f32, y, 2.8_f32, color) }
+      else
+        stroke = Garnet::Vector::Stroke.new(width: 2_f32)
+        {-2, -1, 0, 1, 2}.each do |i|
+          height = (8 - i.abs * 3).to_f32
+          line_2d(canvas, {x + i * 3_f32, y - height}, {x + i * 3_f32, y + height}, color, stroke)
+        end
+      end
+    end
+  {% end %}
+
+  private def draw_guide_box(canvas, view, pos, size, col, w_line)
+    hx, hy, hz = size.x, size.y, size.z
+    stroke = Garnet::Vector::Stroke.new(width: w_line)
+    corners = [
+      V.new(-hx, -hy, -hz), V.new(hx, -hy, -hz), V.new(hx, -hy, hz), V.new(-hx, -hy, hz),
+      V.new(-hx, hy, -hz), V.new(hx, hy, -hz), V.new(hx, hy, hz), V.new(-hx, hy, hz),
+    ].map { |c| pos + c }
+    { {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7} }.each do |(a, b)|
+      draw_segment(canvas, view, corners[a], corners[b], col, stroke)
     end
   end
 

@@ -4,8 +4,9 @@
 # label beside the pointer, and files dropped from the OS where no panel
 # takes them.
 class Garnet::Editor::Workspace
-  # The component a dropped model's node gets (see `Editor::StagePreviewer`).
-  MODEL_COMPONENT = E::StagePreviewer::MODEL_COMPONENT
+  # Components assigned to dropped 3D sounds and models.
+  AUDIO_LOOP_COMPONENT = "garnet.audio_loop3d"
+  MODEL_COMPONENT      = E::StagePreviewer::MODEL_COMPONENT
 
   # The drag in progress, if any; the host passes its router's
   # (`UI::Router#drag`), and the workspace draws its label beside the pointer.
@@ -14,10 +15,10 @@ class Garnet::Editor::Workspace
   @drag_label : Entity?
   @drag_shown : Tuple(String, Float32, Float32)?
 
-  # The asset kinds the open scene takes as dropped nodes: scenes, and
-  # models when a model component is registered.
+  # Offer only drops that the project's component registry can build.
   def placeable_kinds : Array(String)
     kinds = ["scene"]
+    kinds << "sound" if @registry.schema?(AUDIO_LOOP_COMPONENT) && @registry.schema?(E::Transform::TYPE)
     kinds << "model" if @registry.schemas.any?(&.id.==(MODEL_COMPONENT))
     kinds
   end
@@ -120,7 +121,11 @@ class Garnet::Editor::Workspace
       draft.append(parent, id)
       draft.rename(id, File.basename(entry.path))
       draft.add_component(id, E::Transform::BINDING, E::Transform.new(position: point))
-      draft.add_component(id, MODEL_COMPONENT, {"asset" => JSON::Any.new(entry.reference)})
+      if entry.kind == "sound"
+        draft.add_component(id, AUDIO_LOOP_COMPONENT, {"sound" => JSON::Any.new(entry.reference)})
+      else
+        draft.add_component(id, MODEL_COMPONENT, {"asset" => JSON::Any.new(entry.reference)})
+      end
     end
   end
 
@@ -147,7 +152,7 @@ class Garnet::Editor::Workspace
     added
   end
 
-  # Drops onto the Scenes viewport place dragged scenes and models where
+  # Drops onto the Scenes viewport place dragged scenes, sounds and models where
   # they land.
   private def wire_viewport_drops : Nil
     panel = viewport.scene_panel

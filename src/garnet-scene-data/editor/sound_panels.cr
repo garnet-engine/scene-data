@@ -367,6 +367,7 @@ module Garnet::Editor
           button(gui, "+ PCM", "layer-pcm") { layer(pcm: true) } if @monitor.config.max_real_clips && !@region
         end
       end
+      button(gui, "Place 3D loop", "place-loop") { place_loop } if can_place_loop?
       gui.label(File.basename(entry.path), color: MUTED)
       if job = @wave_job
         button(gui, "Cancel scan", "cancel-wave") { cancel_scan }
