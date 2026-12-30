@@ -1793,6 +1793,134 @@
         end
       end
 
+      it "matches the game mixer for an authored loop and moves a temporary listener without restarting it" do
+        SoundSpec.project(spatial: true) do |editor, session, mode|
+          doc = editor.document
+          payload = E::AssetDrag.payload(session.database, [session.database.entry("tap").guid.to_s])
+          id = editor.drop_assets(payload, point: Garnet::Math::Vec3.new(3_f32, 0_f32, 0_f32)).first
+          doc.apply([
+            D::Operation.add_component("world", "garnet.audio_listener3d", {} of String => JSON::Any),
+            D::Operation.set(id, "garnet.audio_loop3d", "range", JSON::Any.new(4.0)),
+            D::Operation.set(id, "garnet.audio_loop3d", "gain", JSON::Any.new(0.7)),
+            D::Operation.set(id, "garnet.audio_loop3d", "occlusion", JSON::Any.new(0.4)),
+            D::Operation.set(id, "garnet.audio_loop3d", "falloff", JSON::Any.new("room")),
+          ])
+          session.document("mix").document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry"},
+             {"op":"set_gain","bus":"ambience","gain":0.4},
+             {"op":"capture_snapshot","name":"Indoor"},
+             {"op":"set_gain","bus":"ambience","gain":1},
+             {"op":"set_acoustics","value":{"outside":"Dry","transition_ms":0,"zones":{
+               "Hall":{"snapshot":"Indoor","center":[0,0,0],"radius":2}}}}]
+            JSON
+          editor.frame(1280_f32, 820_f32)
+          original = doc.to_json
+          instance, _ = session.registry.build_with_assets(original, "sound")
+          world = Garnet::World.new
+          config = A::MixerConfig.from_json(session.document("mix").document.tree)
+          audio = world.add_plugin(A::Plugin.new(device: false, mixer_config: config))
+          world.add_plugin(A::Scene::Plugin.new(three_dimensional: true))
+          world.adopt(instance.root)
+          world.frame(0.002_f32)
+          expected = audio.headless.not_nil!.last
+          expected.max.should be > 0
+
+          editor.run_command("sound.scene_loops").should be_true
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.any?(&.test_id.==("sound-scene-stage")).should be_true
+          mode.monitor.mixer.voice_count.should eq(0)
+          mode.audition(output: false)
+          actual = Slice(Float32).new(expected.size)
+          mode.monitor.mixer.render(actual)
+          actual.should eq(expected)
+          mode.mode_state["audition"]["scene"]["weights"]["Indoor"].should eq(1)
+          voice = mode.monitor.tracks.first.voice
+          attachment = JSON.parse(mode.attachment_sources.last.capture.text)
+          attachment["id"].should eq(id)
+          attachment["clip"].should eq(session.database.entry("tap").reference)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-scene-stage")).bounds
+          router.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+          router.down
+          router.up
+          mode.mode_state["audition"]["scene"]["weights"]["Dry"].should eq(1)
+          mode.mode_state["audition"]["scene"]["free_listener"].should eq(true)
+          mode.monitor.tracks.first.gain.should eq(0.7_f32)
+          editor.run_command("sound.scene_listeners").should be_true
+          mode.monitor.tracks.first.voice.should eq(voice)
+          mode.monitor.tracks.first.gain.should be < 0.7_f32
+          doc.to_json.should eq(original)
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.voice_count.should eq(0)
+        ensure
+          world.try(&.close)
+        end
+      end
+
+      it "only enables Scene Loops for spatial projects and stops when the last source disappears" do
+        SoundSpec.project do |editor, _, _|
+          editor.frame(1280_f32, 820_f32).accessibility.any?(&.test_id.==("sound-scene-loops")).should be_false
+        end
+        SoundSpec.project(spatial: true) do |editor, session, mode|
+          editor.run_command("sound.scene_loops")
+          mode.audition(output: false)
+          mode.monitor.scene_playing?.should be_false
+          payload = E::AssetDrag.payload(session.database, [session.database.entry("tap").guid.to_s])
+          editor.drop_assets(payload, point: Garnet::Math::Vec3.new)
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.scene_center").should be_true
+          mode.audition(output: false)
+          mode.monitor.mixer.voice_count.should eq(1)
+          editor.document.undo.should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.scene_playing?.should be_false
+          mode.monitor.mixer.voice_count.should eq(0)
+        end
+      end
+
+      it "keeps silent scenes armed across range changes and follows solo, undo and tab switches" do
+        SoundSpec.project(spatial: true) do |editor, session, mode|
+          payload = E::AssetDrag.payload(session.database, [session.database.entry("tap").guid.to_s])
+          first = editor.drop_assets(payload, point: Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32)).first
+          second = editor.drop_assets(payload, point: Garnet::Math::Vec3.new(40_f32, 0_f32, 0_f32)).first
+          editor.run_command("sound.scene_loops")
+          router = Garnet::UI::Router.new
+          center = -> do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-scene-center")).entity).should be_true
+          end
+          mode.audition(output: false)
+          mode.monitor.scene_playing?.should be_true
+          mode.monitor.tracks.should be_empty
+          center.call
+          mode.monitor.tracks.map(&.name).should eq([first])
+          editor.run_command("sound.scene_solo").should be_true
+          editor.run_command("sound.next")
+          mode.monitor.mixer.voice_count.should eq(0)
+          center.call
+          mode.monitor.tracks.map(&.name).should eq([second])
+          editor.document.undo.should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.mixer.voice_count.should eq(0)
+          mode.mode_state["audition"]["scene"]["solo"].should eq(false)
+          center.call
+          mode.monitor.tracks.map(&.name).should eq([first])
+          editor.document.apply([D::Operation.set_active(first, false)])
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.mixer.voice_count.should eq(0)
+          editor.document.undo.should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.audition(output: false)
+          mode.monitor.mixer.voice_count.should eq(1)
+          editor.run_command("sound.show_emitter").should be_true
+          editor.selected_ids.should eq([first])
+          mode.monitor.scene_playing?.should be_false
+          mode.monitor.mixer.voice_count.should eq(0)
+        end
+      end
+
       it "auditions the selected clip under the budget while streamed layers stay independent" do
         SoundSpec.project do |editor, session, mode|
           doc = session.document("mix").document

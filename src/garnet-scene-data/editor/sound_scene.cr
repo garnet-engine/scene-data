@@ -5,6 +5,7 @@ module Garnet::Editor
     @overlay_map : Audio::AcousticMap?
 
     private def setup_sound_scene
+      setup_scene_audition
       context.commands.register("sound.zone_3d", "Toggle 3D acoustic zone editor", category: "Sound", mode: "sound",
         enabled: -> { !!scene_map.try(&.zones.present?) }) { toggle_zone_stage }
       context.commands.register("sound.edit_zones", "Edit acoustic zones in Sound", category: "Sound", mode: "scenes",
@@ -149,3 +150,4 @@ class Garnet::Editor::WorkshopViewport
 end
 
 require "./sound_zone_stage"
+require "./sound_scene_audition"

@@ -30,7 +30,7 @@ class Garnet::Editor::WorkshopViewport
     end
     view = G::ViewportProjection.new(rect, frame)
     draw_ground_grid(canvas, view, stage.focus, stage.distance)
-    paint_zone_map(E::OverlayContext.new(canvas, view, instance, nil), map, name, stage.preview)
+    paint_zone_map(E::OverlayContext.new(canvas, view, instance, nil), map, name, stage.preview) if map
     view
   end
 end
@@ -98,15 +98,19 @@ module Garnet::Editor
     def draw(viewport, canvas, width, height, map, name, listener)
       return unless width > 1 && height > 1
       zone = @preview || @zone || return
+      radius = zone.radius.try(&.to_f32) || zone.half_size.as(Audio::Position).to_vec3.length
+      view = render(viewport, canvas, width, height, map, name, zone.center.to_vec3, radius)
+      draw_handles(canvas, view, zone, listener)
+    end
+
+    private def render(viewport, canvas, width, height, map, name, center, radius)
       if @fit
-        @focus = zone.center.to_vec3
-        radius = zone.radius.try(&.to_f32) || zone.half_size.as(Audio::Position).to_vec3.length
+        @focus = center
         @distance = (radius * 2.9_f32 * {1_f32, height / width}.max).clamp(0.1_f32, 100_000_f32)
         @fit = false
       end
       @draws.clear
-      view = @view = viewport.draw_zone_stage(canvas, width, height, self, map, name, @draws)
-      draw_handles(canvas, view, zone, listener)
+      @view = viewport.draw_zone_stage(canvas, width, height, self, map, name, @draws)
     end
 
     private def draw_handles(canvas, view, zone, listener)
@@ -135,9 +139,9 @@ module Garnet::Editor
     end
 
     private def place_listener(view, point, listen)
-      zone = @zone || return
+      center = @zone.try(&.center.to_vec3) || @focus
       position = view.pick_hit(@draws, *point).try(&.point) ||
-                 view.ray(*point).on_plane(zone.center.to_vec3, view.forward) || return
+                 view.ray(*point).on_plane(center, view.forward) || return
       listen.call(Audio::Position.new(position.x, position.y, position.z))
       Handle.new(point, position)
     end
@@ -208,6 +212,10 @@ module Garnet::Editor
     end
 
     def bind(panel, listen : Proc(Audio::Position, Nil), &commit : Zone -> Nil)
+      bind_input(panel, listen, commit)
+    end
+
+    def bind_input(panel, listen : Proc(Audio::Position, Nil), commit : Proc(Zone, Nil)? = nil)
       interaction = panel[U::Interactive].state
       interaction.on(:pointer_down) { |event| event.local_position.try { |point| start(point, listen) } }
       interaction.on(:pointer_move) { |event| event.local_position.try { |point| move(point, listen) } }
@@ -215,7 +223,7 @@ module Garnet::Editor
       interaction.on(:pointer_up) do |event|
         value = @preview
         cancel
-        event.defer { commit.call(value) } if value && value != @zone
+        event.defer { commit.call(value) } if commit && value && value != @zone
       end
       interaction.on(:pointer_down, button: :right) do |event|
         event.prevent_default

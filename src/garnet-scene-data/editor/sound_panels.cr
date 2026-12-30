@@ -40,6 +40,7 @@ module Garnet::Editor
     end
 
     private def toggle_loop
+      return if @scene_audition
       @monitor.toggle_loop
       @seen = nil
       audition if @monitor.playing? && !current.try(&.kind.in?("music", "sfxbank", "soundpatch"))
@@ -138,14 +139,24 @@ module Garnet::Editor
       waveform(entry)
     end
 
+    private def prepare_pattern(file)
+      raise ArgumentError.new("Select a variation bank first") unless file.try(&.kind) == "sfxbank"
+      @show_pattern = true
+      @seen = nil
+    end
+
+    private def audition_scene(scene, output)
+      @monitor.play_scene(scene)
+      @monitor.listen if output
+    end
+
     def audition(*, output = true, pattern = false)
       @notice = ""
       file = current
-      if pattern
-        raise ArgumentError.new("Select a variation bank first") unless file.try(&.kind) == "sfxbank"
-        @show_pattern = true
-        @seen = nil
+      if scene = @scene_audition
+        return audition_scene(scene, output)
       end
+      prepare_pattern(file) if pattern
       case file.try(&.kind)
       when "soundpatch" then play_patch(file || return)
       when "music"
@@ -162,6 +173,7 @@ module Garnet::Editor
     end
 
     def layer(*, output = true, pcm = false)
+      raise ArgumentError.new("Leave Scene Loops before layering clips") if @scene_audition
       raise ArgumentError.new("Open a mixer to layer clips") unless current.try(&.kind) == "mixer"
       entry = selected_clip || raise ArgumentError.new("Choose a clip first")
       if pcm
@@ -206,7 +218,9 @@ module Garnet::Editor
       view
       {@library, @inspector, @transport}.each { |panel| panel.children.to_a.each(&.kill!) }
       build(@library) { |gui| library(gui) }
-      if (stage = @zone_stage) && file && file.kind == "mixer" && (map = @monitor.config.acoustics) && (name = @zone_name) && map.zones.has_key?(name)
+      if scene = @scene_audition
+        mount_scene_audition(scene)
+      elsif (stage = @zone_stage) && file && file.kind == "mixer" && (map = @monitor.config.acoustics) && (name = @zone_name) && map.zones.has_key?(name)
         mount_zone_stage(stage, file, map, name)
       elsif file && file.kind == "soundpatch"
         mount_patch(file)
@@ -240,20 +254,28 @@ module Garnet::Editor
 
     private def build_inspector(file)
       build(@inspector) do |gui|
+        if scene = @scene_audition
+          scene_inspector(gui, scene)
+          next
+        end
         if @mix_page == :zones && file.try(&.kind) == "mixer"
           zone_controls(gui, @monitor.config)
           next
         end
-        case file.try(&.kind)
-        when "sfxbank"    then group_controls(gui, file.document.tree) if file
-        when "music"      then music_controls(gui, file.document.tree) if file
-        when "soundpatch" then patch_controls(gui, file.document.tree) if file
-        when "mixer"      then strip_controls(gui)
-        when "falloff"    then distance_controls(gui)
-        else                   gui.label("Choose a mixer to edit routing.", color: MUTED)
-        end
-        spatial_panel(gui) unless file.try(&.kind.in?("music", "soundpatch"))
+        asset_inspector(gui, file)
       end
+    end
+
+    private def asset_inspector(gui, file)
+      case file.try(&.kind)
+      when "sfxbank"    then group_controls(gui, file.document.tree) if file
+      when "music"      then music_controls(gui, file.document.tree) if file
+      when "soundpatch" then patch_controls(gui, file.document.tree) if file
+      when "mixer"      then strip_controls(gui)
+      when "falloff"    then distance_controls(gui)
+      else                   gui.label("Choose a mixer to edit routing.", color: MUTED)
+      end
+      spatial_panel(gui) unless file.try(&.kind.in?("music", "soundpatch"))
     end
 
     private def build(panel, &)
@@ -318,6 +340,7 @@ module Garnet::Editor
     end
 
     private def library(gui)
+      button(gui, "Scene Loops", "scene-loops", !!@scene_audition) { toggle_scene_audition } if can_audition_scene?
       section(gui, "New asset")
       field = input(gui, "Asset name", @name) { |text| @name = text }
       gui.row(wrap: true, gap: 4, shrink: 0) do
@@ -335,7 +358,7 @@ module Garnet::Editor
           id = entry.reference
           if kind == "sound"
             button(gui, File.basename(entry.path), "clip:#{id}", @clip == id) do
-              if current
+              if current && !@scene_audition
                 @clip = id
                 clear_wave
               else
@@ -383,15 +406,16 @@ module Garnet::Editor
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         action = kind == "music" ? "Play state" : (kind == "sfxbank" ? "Trigger" : "Play")
         action = "Play playlist" if kind == "music" && @music_page == :playlist
+        action = "Play scene" if @scene_audition
         button(gui, action, "play", true) { audition }
         button(gui, "Stop", "stop") { stop }
-        clip_controls(gui, kind)
+        clip_controls(gui, kind) unless @scene_audition
         gui.spacer
         gui.label("Audition  ·  Master", size: 11)
         meter(gui, "master", 125)
         gui.label(width: 72, revision: -> { @monitor.revision }) { db_label("master") }
       end
-      if wave = @detail || @wave
+      if !@scene_audition && (wave = @detail || @wave)
         timeline(gui, wave, kind == "mixer" || !kind ? @route : "master")
       end
       transport_status(gui)
@@ -409,14 +433,18 @@ module Garnet::Editor
           playlist_status(list)
         elsif player = @monitor.player
           music_status(player)
-        elsif @monitor.repeating? && @monitor.tracks.empty?
-          "Waiting for next trigger"
         elsif @monitor.tracks.empty?
-          "Ready  ·  #{@mix || "Direct to master"}"
+          idle_status
         else
           "#{@monitor.tracks.size} voices  ·  " + @monitor.tracks.first(5).join("   ·   ") { |track| "#{track.name} → #{track.bus}" }
         end
       end
+    end
+
+    private def idle_status
+      return "Waiting for next trigger" if @monitor.repeating?
+      return "Listening  ·  No audible loops here" if @monitor.scene_playing?
+      "Ready  ·  #{@mix || "Direct to master"}"
     end
 
     private def level_text(level)

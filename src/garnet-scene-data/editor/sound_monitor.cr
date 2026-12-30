@@ -69,6 +69,8 @@ module Garnet::Editor
       @device.try(&.close)
       @device = nil
       @playing = false
+      @scene_playing = false
+      @scene_voices.clear
       @player.try(&.stop)
       @player = nil
       @playlist = nil
@@ -112,7 +114,7 @@ module Garnet::Editor
       peak = meter("master")
       @last_active = @mixer.sample_clock unless @tracks.empty?
       tail = @mixer.sample_clock - @last_active
-      if !repeating? && @tracks.empty? && @mixer.sample_clock >= @cooldown_until && tail > @mixer.sample_rate * 0.3 && ({peak.peak_left, peak.peak_right}.max < 0.0001 || tail > @mixer.sample_rate * 8)
+      if !scene_playing? && !repeating? && @tracks.empty? && @mixer.sample_clock >= @cooldown_until && tail > @mixer.sample_rate * 0.3 && ({peak.peak_left, peak.peak_right}.max < 0.0001 || tail > @mixer.sample_rate * 8)
         # Keep the bank's sequence and no-repeat history between triggers.
         device.close
         @device = nil
@@ -343,7 +345,7 @@ module Garnet::Editor
 
     def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction, @falloff : Audio::Falloff = @falloff)
       gain, pan = spatial
-      return if @player || @playlist || @patch_source
+      return if scene_playing? || @player || @playlist || @patch_source
       @tracks.each do |track|
         next unless @mixer.active?(track.voice)
         @mixer.gain(track.voice, gain * track.gain)
