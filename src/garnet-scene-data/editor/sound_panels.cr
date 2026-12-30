@@ -34,7 +34,7 @@ module Garnet::Editor
     end
 
     private def stop(*, keep_profile = true, disarm = false)
-      cancel_music_scan
+      cancel_stream_scan
       @monitor.stop(keep_profile: keep_profile, disarm: disarm)
       @notice = ""
     end
@@ -162,7 +162,7 @@ module Garnet::Editor
       when "soundpatch" then play_patch(file || return)
       when "music"
         return play_music(file || return, output)
-      when "sfxbank" then play_group(file || return, pattern)
+      when "sfxbank" then return play_group(file || return, pattern, output)
       else
         entry = selected_clip || raise ArgumentError.new("Choose a clip in the sound library")
         stream_clip(entry, @route)
@@ -189,22 +189,8 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def play_group(file, pattern)
-      bank = Audio::SfxBank.from_json(file.document.tree)
-      name = @selected || raise ArgumentError.new("Create a group from a clip first")
-      group = bank.groups[name]
-      group.entries.each { |entry| load_clip(entry.sound) }
-      params = {} of String => String
-      group.switch_parameter.try { |key| params[key] = @switch.presence || group.switch_cases.keys.first? || "" }
-      if pattern
-        @monitor.run_pattern(bank, @loaded, name, params, settings: @draft_pattern, intensity: @pattern_intensity)
-      else
-        @monitor.trigger(bank, @loaded, name, params)
-      end
-    end
-
     private def preview_entry(name, bus, relative = true)
-      cancel_music_scan
+      cancel_stream_scan
       @notice = ""
       route = @monitor.buses.has_key?(bus) ? bus : "master"
       if !relative && (entry = selected_clip) && entry.reference == name
@@ -433,8 +419,8 @@ module Garnet::Editor
           @notice
         elsif @monitor.previewing_take?
           "Previewing take · bypassing the mixer rack"
-        elsif @music_job
-          "Measuring music clips…"
+        elsif @stream_job
+          current.try(&.kind) == "sfxbank" ? "Measuring variations…" : "Measuring music clips…"
         elsif !@monitor.message.empty?
           @monitor.message
         elsif list = @monitor.playlist

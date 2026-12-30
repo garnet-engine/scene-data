@@ -26,10 +26,10 @@ module Garnet::Editor
       @signal_stamp = stamp
       @patch_values.clear
       return if file.try(&.kind.in?("mixer", "falloff"))
-      cancel_music_scan
+      cancel_stream_scan
       @monitor.stop
       @monitor.clear_history
-      @loaded.clear
+      clear_clips
     end
 
     private def patch_style

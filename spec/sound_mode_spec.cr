@@ -1001,6 +1001,93 @@
         end
       end
 
+      it "auditions a mixed bank, measures pitched boundaries once and matches game output" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          file = session.document("bank")
+          settings = A::BankPattern.new(count: 3, interval: 0.0, after_clip: true)
+          entries = [A::VariationEntry.new("tap.wav"), A::VariationEntry.new("long.wav", pitch: 2_f32)]
+          group = A::SfxGroup.new("step", entries, mode: :sequence, max_voices: 1, pattern: settings)
+          file.document.apply_json([JSON.parse({op: "set_group", name: "step", value: group.to_json_any}.to_json)])
+          file.save
+          mode.reveal_reference(%w[bank step]).should be_true
+          editor.frame(1280_f32, 880_f32)
+          mode.audition(output: false)
+          mode.monitor.tracks.map(&.name).should eq(["tap.wav"])
+          mode.monitor.mixer.render(Slice(Float32).new(4096))
+          mode.audition(output: false)
+          mode.monitor.tracks.map(&.name).should eq(["long.wav"])
+          {% if flag?(:garnet_profile) %}
+            profile = mode.monitor.mixer.profile_snapshot
+            profile.clip_bytes.should eq(0)
+            profile.stream_buffer_bytes.should eq(4096 * 8)
+          {% end %}
+          state = mode.mode_state["audition"]["pattern"]
+          state["streams"].as_a.map(&.as_s).should eq(["long.wav"])
+          state["preloaded"].as_a.map(&.as_s).should eq(["tap.wav"])
+
+          mode.audition(output: false, pattern: true)
+          mode.mode_state["audition"]["pattern"]["measurement_job"].as_i64.should be > 0
+          editor.run_command("sound.stop")
+          editor.frame(1280_f32, 880_f32)
+          mode.monitor.run.should be_nil
+          mode.audition(output: false, pattern: true)
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["pattern"]["measurement_job"].raw
+            fail "Variation scan timed out" if Time.instant > deadline
+            editor.frame(1280_f32, 880_f32)
+            sleep 5.milliseconds
+          end
+          mode.monitor.repeating?.should be_true
+          start = mode.monitor.mixer.sample_clock
+          game = A::Headless.new
+          root = File.dirname(file.path)
+          clips = {"tap.wav" => A::Sound.load(Garnet::Content::FileSource.new(File.join(root, "tap.wav")))}
+          streams = {"long.wav" => A::MusicStream.measure(File.join(root, "long.wav"))}
+          game.output.play_pattern(A::SfxBank.new({"step" => group}), clips, "step", streams: streams)
+          studio = Slice(Float32).new(8192)
+          # The 24 kHz mono source ends one frame past 61 seconds.
+          # At double pitch the next tap starts exactly 1,464,001 frames later.
+          359.times do
+            mode.monitor.mixer.render(studio)
+            (studio == game.render(4096)).should be_true
+          end
+          mode.monitor.events.map { |event| event.frame - start }.should eq([0, 2048, 1_466_049])
+          mode.monitor.events[1].pitch.should eq(2_f32)
+          mode.monitor.skipped.should eq(0)
+          mode.audition(output: false, pattern: true)
+          mode.mode_state["audition"]["pattern"]["measurement_job"].raw.should be_nil
+          mode.monitor.repeating?.should be_true
+          file.dirty?.should be_false
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "switches bank loading from the inspector and palette without changing the document" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          mode.reveal_reference(%w[bank step]).should be_true
+          frame = editor.frame(1280_f32, 880_f32)
+          router.present(frame)
+          item = frame.accessibility.find { |entry| entry.test_id == "sound-bank-stream" } || fail "Missing streaming control"
+          router.activate(item.entity).should be_true
+          mode.audition(output: false)
+          state = mode.mode_state["audition"]["pattern"]
+          state["loading"].as_s.should eq("stream")
+          state["streams"].as_a.map(&.as_s).should eq(["tap.wav"])
+          state["preloaded"].as_a.should be_empty
+          editor.run_command("sound.bank_auto").should be_true
+          mode.monitor.tracks.should be_empty
+          mode.audition(output: false)
+          mode.mode_state["audition"]["pattern"]["preloaded"].as_a.map(&.as_s).should eq(["tap.wav"])
+          editor.run_command("sound.bank_stream").should be_true
+          mode.mode_state["audition"]["pattern"]["loading"].as_s.should eq("stream")
+          session.document("bank").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "retimes a running pattern through the palette with identical game and studio audio" do
         SoundSpec.project do |editor, session, mode|
           file = session.document("bank")

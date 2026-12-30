@@ -404,6 +404,33 @@ pitch and listen button. **Trigger** runs the group's actual selection
 policy, cooldown and voice limit. Compare a sequence with random or
 weighted no-repeat. Group gain and pitch jitter vary repeated triggers.
 
+### Choose how variations load
+
+Use **Bank audition** in the inspector to compare memory and streaming
+behavior. The setting applies to this preview and resets when you open
+another asset. Changing it stops playback and releases the bank cache.
+
+- **Auto** checks the first eight distinct clips encountered across groups.
+  It keeps clips up to one second long as decoded stereo PCM and streams
+  longer clips and any additional entries. At 48 kHz the cache holds at
+  most 3,072,000 bytes of sample data.
+- **Stream all** reads even short variations from disk. Use this to test
+  the streaming path with the same pitch, selection and timing controls.
+  Each active stream has its own buffer and decoder. Opening a file for
+  each trigger can add latency for frequently repeated sounds.
+
+After triggering a group, look for **PCM** or **Stream** beside each
+prepared clip. **After clip** measures streamed durations in a background
+job before playback. **Stop** cancels the job. Later runs can reuse the
+measurements until the asset catalog changes.
+
+The palette and MCP commands are `sound.bank_auto` and `sound.bank_stream`.
+Under `audition.pattern`, inspect `loading`, `preloaded`, `streams`,
+`measurement_job` and `error`. In game code, pass separate clip and
+stream lookups to `output.play_pattern(bank, clips, "step", streams: streams)`.
+For **After clip**, prepare each stream with
+`Garnet::Audio::MusicStream.measure(path, output.sample_rate)` before playback.
+
 ### Audition and save a pattern
 
 **Run pattern** uses the selected group's saved settings. Groups without
@@ -818,7 +845,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Workflow | Reference and next acceptance test |
 | --- | --- |
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Individual control curves support handle editing, inheritance, weighted blends and undo. |
-| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
+| Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change and a pitched stream between two short clips. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Sound's [3D zone editor](#edit-zones-in-3d) renders the open scene. [Scene Loops](#audition-scene-loops) compares an authored loop against headless game output in a sample-level regression. Tests exercise zone handles, undo, save and listener placement on mesh surfaces. |
@@ -826,7 +853,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform
 worker reduces blocks to 192 bars without retaining the whole PCM recording.
-Codec buffering and seek cost vary by format. **+ PCM**, bank triggers, music accents
+Codec buffering and seek cost vary by format. **+ PCM**, music accents
 and patch sample nodes still preload their sounds with the runtime's
 2,880,000-frame limit per clip (60 seconds at 48 kHz). Device-specific
 output checks remain open.

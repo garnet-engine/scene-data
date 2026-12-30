@@ -85,7 +85,7 @@ module Garnet::Editor
 
     def preview_take(*, output = true)
       return unless editable_take?
-      cancel_music_scan
+      cancel_stream_scan
       @notice = ""
       @monitor.preview_take
       @monitor.listen if output

@@ -1,5 +1,73 @@
 module Garnet::Editor
   class SoundMode
+    @stream_bank = false
+    @bank_streams = {} of String => Audio::MusicStream
+
+    # The player keeps these tables across manual triggers so that selecting
+    # another group does not reset sequence, voice limit or cooldown state.
+    private def clear_clips
+      @loaded.clear
+      @bank_streams.clear
+    end
+
+    private def bank_loading(stream)
+      return unless current.try(&.kind) == "sfxbank" && stream != @stream_bank
+      stop
+      clear_clips
+      @stream_bank = stream
+    end
+
+    # Probe at most eight distinct clips per bank and one second per clip.
+    # An extra frame distinguishes a complete clip from a longer stream.
+    private def short_variation(path)
+      return if @stream_bank || @loaded.size + @bank_streams.size >= 8
+      rate = @monitor.mixer.sample_rate
+      Content::FileSource.new(path).open do |io|
+        decoder = Kino::Audio::Decoder.new(io, sample_rate: rate, channels: 2)
+        samples = Slice(Float32).new((rate + 1) * 2)
+        frames = decoder.read(samples)
+        raise ArgumentError.new("Empty variation · #{File.basename(path)}") if frames == 0
+        Audio::Sound.new(samples[0, frames * 2], rate) if frames <= rate
+      end
+    end
+
+    private def prepare_variations(group)
+      names = group.entries.map(&.sound).uniq!
+      names.each do |name|
+        next if @loaded.has_key?(name) || @bank_streams.has_key?(name)
+        path = resolve_clip(name)
+        if clip = short_variation(path)
+          @loaded[name] = clip
+        else
+          @bank_streams[name] = Audio::MusicStream.new(path)
+        end
+      end
+      names.select! { |name| @bank_streams.has_key?(name) }
+      names
+    end
+
+    private def play_group(file, pattern, output)
+      cancel_stream_scan
+      bank = Audio::SfxBank.from_json(file.document.tree)
+      name = @selected || raise ArgumentError.new("Create a group from a clip first")
+      group = bank.groups[name]
+      files = prepare_variations(group)
+      params = {} of String => String
+      group.switch_parameter.try { |key| params[key] = @switch.presence || group.switch_cases.keys.first? || "" }
+      settings = @draft_pattern
+      unless pattern
+        @monitor.trigger(bank, @loaded, name, params, streams: @bank_streams)
+        @monitor.listen if output
+        return
+      end
+      measured = settings.after_clip ? files : [] of String
+      prepare_streams(file, measured, measured) do |streams|
+        @bank_streams.merge!(streams)
+        @monitor.run_pattern(bank, @loaded, name, params, settings: settings, intensity: @pattern_intensity, streams: @bank_streams)
+        @monitor.listen if output
+      end
+    end
+
     private def bank_panel(gui, data)
       bank = Audio::SfxBank.from_json(data)
       section(gui, "Variation groups")
@@ -79,6 +147,7 @@ module Garnet::Editor
     end
 
     private def pattern_draft=(value)
+      cancel_stream_scan if value != @draft_pattern && current.try(&.kind) == "sfxbank"
       @monitor.stop if @monitor.repeating? && value != @draft_pattern
       @draft_pattern = value
       @seen = nil
@@ -198,6 +267,11 @@ module Garnet::Editor
       gui.column(shrink: 0, gap: 4, padding: 8, box: CARD) do
         gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
           gui.label(entry.sound)
+          if @bank_streams.has_key?(entry.sound)
+            gui.label("Stream", size: 11, color: SIGNAL)
+          elsif @loaded.has_key?(entry.sound)
+            gui.label("PCM", size: 11, color: MUTED)
+          end
           gui.spacer
           button(gui, "Listen", "entry:#{index}") { preview_entry(entry.sound, group.bus) }
           if group.entries.size > 1 && group.switch_cases.empty?
@@ -217,6 +291,11 @@ module Garnet::Editor
     private def group_controls(gui, data)
       group = Audio::SfxBank.from_json(data).groups[@selected]? || return
       name = group.name
+      section(gui, "Bank audition")
+      gui.row(gap: 4, wrap: true, shrink: 0) do
+        button(gui, "Auto", "bank-auto", !@stream_bank) { bank_loading(false) }
+        button(gui, "Stream all", "bank-stream", @stream_bank) { bank_loading(true) }
+      end
       section(gui, "Selection policy")
       gui.row(gap: 4, wrap: true, shrink: 0) do
         Audio::SelectionMode.each do |mode|
@@ -230,7 +309,7 @@ module Garnet::Editor
         section(gui, group.switch_parameter || "Switch")
         gui.row(gap: 4, wrap: true, shrink: 0) do
           group.switch_cases.each_key do |key|
-            button(gui, key, "switch:#{key}", key == (@switch.presence || group.switch_cases.keys.first?)) { @monitor.stop if @monitor.repeating?; @switch = key; @seen = nil }
+            button(gui, key, "switch:#{key}", key == (@switch.presence || group.switch_cases.keys.first?)) { cancel_stream_scan; @monitor.stop if @monitor.repeating?; @switch = key; @seen = nil }
           end
         end
       end
