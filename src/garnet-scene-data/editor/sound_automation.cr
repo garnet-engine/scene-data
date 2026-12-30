@@ -9,6 +9,7 @@ module Garnet::Editor
     @new_curve = "linear"
 
     private def reset_mix
+      @zone_player = nil
       @monitor.reset_mix
       @weights.clear
       @seen = nil
@@ -16,8 +17,8 @@ module Garnet::Editor
 
     private def mix_navigation(gui)
       gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
-        {:channels => "Channels", :routing => "Routing", :automation => "Automation"}.each do |page, title|
-          button(gui, title, page.to_s, @mix_page == page) { @mix_page = page; @seen = nil }
+        {:channels => "Channels", :routing => "Routing", :automation => "Automation", :zones => "Zones"}.each do |page, title|
+          button(gui, title, page.to_s, @mix_page == page) { mix_page(page) }
         end
         gui.spacer
         button(gui, "Reset audition", "reset-mix") { reset_mix }
