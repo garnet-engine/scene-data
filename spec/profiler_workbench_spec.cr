@@ -1894,7 +1894,23 @@ describe "Profiler Workbench MCP Tools & Interactive UI" do
   end
 end
 
+private alias RecordedVoice = Garnet::Profile::AudioVoiceSample
+
 describe "Recorded audio in the Profiler" do
+  it "keeps independent mixers and anonymous events separate, even at equal frame and voice numbers" do
+    session = ProfilerWorkbenchFixture.sample_session
+    session.audio_voices.concat([
+      RecordedVoice.new(0_u32, :queued, cue: 9_u64),
+      RecordedVoice.new(1_u32, :playing, mixer: 1_u64, voice: 3_u64),
+      RecordedVoice.new(1_u32, :playing, mixer: 2_u64, voice: 3_u64),
+      RecordedVoice.new(1_u32, :skipped),
+      RecordedVoice.new(1_u32, :failed),
+      RecordedVoice.new(2_u32, :finished, mixer: 1_u64, voice: 3_u64),
+    ])
+    traces = Garnet::Editor::Profiler::VoiceTrace.collect(session, Set{1_u32, 2_u32}, Garnet::Editor::Profiler::ActivityFilter.new)
+    traces.map(&.indices).should eq([[1, 5], [2], [3], [4]])
+  end
+
   it "scopes measurements, jumps to the peak frame and exposes the same data over MCP" do
     ProfilerWorkbenchFixture.with_project do |root, factory|
       project = Garnet::Editor::Project.open(root)
@@ -1914,6 +1930,20 @@ describe "Recorded audio in the Profiler" do
           key = recorded.names.size.to_u16
           recorded.names << name
           values.each_with_index { |value, idx| recorded.counters << Garnet::Profile::CounterSample.new(idx.to_u32, key, value) }
+        end
+        bell = recorded.names.size.to_u16
+        recorded.names.concat(["Harbor Bell", "Waves"])
+        owner = Garnet::EntityHandle.new(42_u64, 8, 1_u64)
+        other = Garnet::EntityHandle.new(42_u64, 8, 2_u64)
+        recorded.audio_voices.concat([
+          RecordedVoice.new(0_u32, :queued, cue: UInt64::MAX, entity: owner, name: bell),
+          RecordedVoice.new(1_u32, :playing, cue: UInt64::MAX, mixer: 1_u64, voice: 32_u64,
+            bus: 0, kind: :clip, gain: 0_f32, pan: -0.5_f32, entity: owner, name: bell),
+          RecordedVoice.new(2_u32, :finished, cue: UInt64::MAX, mixer: 1_u64, voice: 32_u64),
+          RecordedVoice.new(2_u32, :skipped, cue: 7_u64, entity: other, name: bell + 1),
+        ])
+        31.times do |i|
+          recorded.audio_voices << RecordedVoice.new(3_u32, :stopped, cue: (i + 100).to_u64)
         end
         path = File.join(root, ".garnet", "profiles", "audio.gprof")
         recorded.write(path)
@@ -1944,6 +1974,43 @@ describe "Recorded audio in the Profiler" do
           driver.refresh
           mode.narrowed?.should be_false
           driver.frame.accessibility.find! { |node| node.test_id == "audio-total-underrun_frames" }.label.should eq("Sum 544")
+          driver.click(test_id: "audio-voices")
+          mode.refresh
+          driver.refresh
+          driver.frame.accessibility.find! { |node| node.test_id == "audio-state-1" }.label.should eq("Skipped")
+          driver.frame.find(test_id: "audio-inspect-32").should be_empty
+          driver.click(test_id: "audio-next")
+          mode.refresh
+          driver.refresh
+          driver.frame.find(test_id: "audio-inspect-32").size.should eq(1)
+          driver.click(test_id: "audio-prev")
+          mode.refresh
+          driver.refresh
+          mode.activity_filter_query = "bell"
+          mode.refresh
+          driver.refresh
+          driver.frame.find(test_id: "audio-state-1").should be_empty
+          driver.click(test_id: "audio-inspect-0")
+          mode.refresh
+          driver.refresh
+          tree = driver.frame.accessibility
+          tree.find! { |node| node.test_id == "audio-trace-title" }.label.should eq("Harbor Bell")
+          tree.find! { |node| node.test_id == "audio-trace-id" }.label.to_s.should contain("World 42 · Entity 8 · Generation 1")
+          tree.find! { |node| node.test_id == "audio-state-0" }.label.should eq("Queued")
+          tree.find! { |node| node.test_id == "audio-gain-0" }.label.should eq("—")
+          tree.find! { |node| node.test_id == "audio-gain-1" }.label.should eq("0.000")
+          tree.find! { |node| node.test_id == "audio-pan-1" }.label.should eq("-0.500")
+          tree.find! { |node| node.test_id == "audio-state-2" }.label.should eq("Finished")
+          driver.click(test_id: "audio-frame-1")
+          mode.refresh
+          driver.refresh
+          mode.timeline_frame.should eq(1)
+          driver.frame.accessibility.find! { |node| node.test_id == "audio-state-0" }.label.should eq("Playing")
+          driver.frame.find(test_id: "audio-state-1").should be_empty
+          driver.click(test_id: "audio-mixer")
+          mode.refresh
+          driver.refresh
+          driver.frame.find(test_id: "audio-value-voices").size.should eq(1)
         ensure
           driver.close
         end
@@ -1959,6 +2026,13 @@ describe "Recorded audio in the Profiler" do
         timeline = ProfilerWorkbenchFixture.call_mcp(editor, url, "get_profile_timeline", {
           "frame" => JSON::Any.new(2_i64),
         })["structuredContent"]
+        voices = timeline["audio_voices"].as_a
+        voices.size.should eq(2)
+        voices.first["cue"].should eq(UInt64::MAX.to_s)
+        voices.first["state"].should eq("finished")
+        voices.last["voice"].raw.should be_nil
+        voices.last["emitter"].should eq("Waves")
+        voices.last["generation"].should eq("2")
         timeline["audio"]["master_peak"].should eq(0.5)
         timeline["audio"].as_h.has_key?("stream_read_ms").should be_false
         editor.run_command("profiler.tab_summary")
@@ -1969,6 +2043,7 @@ describe "Recorded audio in the Profiler" do
           "frame" => JSON::Any.new(6_i64),
         })["structuredContent"]
         missing.as_h.has_key?("audio").should be_false
+        missing.as_h.has_key?("audio_voices").should be_false
       ensure
         editor.close
       end

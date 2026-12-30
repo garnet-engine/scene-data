@@ -218,6 +218,11 @@ module Garnet::Editor::Profiler
 
       audio = AudioProfile.new(session, Set{timeline.frame})
       json["audio"] = JSON::Any.new(audio.series.transform_values { |series| JSON::Any.new(series.values.first) }) unless audio.series.empty?
+      voices = session.audio_voices.compact_map do |sample|
+        next unless sample.frame == timeline.frame
+        sample.trace_args.merge({emitter: sample.name.try { |index| session.name(index) }})
+      end
+      json["audio_voices"] = JSON.parse(voices.to_json) unless voices.empty?
       json["timing_breakdown"] = JSON::Any.new({
         "interval_ms"    => JSON::Any.new(timeline.interval_ms.round(4)),
         "cpu_work_ms"    => JSON::Any.new(timeline.work_ms.round(4)),
