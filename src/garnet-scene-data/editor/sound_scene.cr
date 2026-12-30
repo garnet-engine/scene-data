@@ -5,6 +5,13 @@ module Garnet::Editor
     @overlay_map : Audio::AcousticMap?
 
     private def setup_sound_scene
+      context.commands.register("sound.zone_3d", "Toggle 3D acoustic zone editor", category: "Sound", mode: "sound",
+        enabled: -> { !!scene_map.try(&.zones.present?) }) { toggle_zone_stage }
+      context.commands.register("sound.edit_zones", "Edit acoustic zones in Sound", category: "Sound", mode: "scenes",
+        enabled: -> { @scene_zones && !!scene_map.try(&.zones.present?) }) do
+        open_zone_stage
+        context.switch_mode("sound")
+      end
       context.commands.register("sound.place_loop", "Place pinned clip as a 3D loop", category: "Sound", mode: "sound",
         enabled: -> { can_place_loop? }) { place_loop }
       context.commands.register("sound.view_zones", "View acoustic zones in Scenes", category: "Sound", mode: "sound",
@@ -114,8 +121,13 @@ end
 class Garnet::Editor::WorkshopViewport
   def draw_sound_zones(overlay, map, selected) : Nil
     return if view2d?
+    paint_zone_map(overlay, map, selected)
+  end
+
+  private def paint_zone_map(overlay, map, selected, preview : Garnet::Audio::AcousticZone? = nil)
     map.zones.each do |name, zone|
       active = name == selected
+      zone = preview if active && preview
       color = active ? Garnet::Color.new(1_f32, 0.76_f32, 0.35_f32, 0.94_f32) : Garnet::Color.new(0.28_f32, 0.84_f32, 0.92_f32, 0.58_f32)
       draw_sound_boundary(overlay, zone, 0.0, color, active ? 2_f32 : 1.2_f32)
       if active && zone.fade > 0
@@ -135,3 +147,5 @@ class Garnet::Editor::WorkshopViewport
     end
   end
 end
+
+require "./sound_zone_stage"

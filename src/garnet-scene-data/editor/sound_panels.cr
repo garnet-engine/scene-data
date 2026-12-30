@@ -206,7 +206,9 @@ module Garnet::Editor
       view
       {@library, @inspector, @transport}.each { |panel| panel.children.to_a.each(&.kill!) }
       build(@library) { |gui| library(gui) }
-      if file && file.kind == "soundpatch"
+      if (stage = @zone_stage) && file && file.kind == "mixer" && (map = @monitor.config.acoustics) && (name = @zone_name) && map.zones.has_key?(name)
+        mount_zone_stage(stage, file, map, name)
+      elsif file && file.kind == "soundpatch"
         mount_patch(file)
       else
         build_studio(file)
