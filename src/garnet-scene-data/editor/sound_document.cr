@@ -52,7 +52,7 @@ module Garnet::Editor
       when "sfxbank"
         JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema}}}}}.to_json)
       else
-        JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}, transitions: {type: "array", items: transition_schema}}}.to_json)
+        JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}, transitions: {type: "array", items: transition_schema}, playlist: playlist_schema}}.to_json)
       end
     end
 
@@ -68,6 +68,17 @@ module Garnet::Editor
           pitch_from: {type: "number", minimum: 0.1, maximum: 4}, pitch_to: {type: "number", minimum: 0.1, maximum: 4},
           curve: {enum: Audio::BankDynamics::CURVES.keys},
         }},
+      }}
+    end
+
+    private def playlist_schema
+      text = {type: "string", minLength: 1}
+      positive = {type: "number", exclusiveMinimum: 0}
+      {type: "object", required: ["sections"], properties: {
+        loop: {type: "boolean"}, sections: {type: "array", minItems: 1, maxItems: Audio::MusicPlaylist::MAX_SECTIONS,
+                                            items: {type: "object", required: %w[name sound bpm], properties: {
+                                              name: text, sound: text, bpm: positive, entry_beats: {type: "number", minimum: 0}, length_beats: positive,
+                                            }}},
       }}
     end
 
@@ -106,7 +117,7 @@ module Garnet::Editor
             when "sfxbank"
               {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
             else
-              {"set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
+              {"set_playlist" => %w[value], "remove_playlist" => [] of String, "set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
                "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
             end
       ops["replace_document"] = %w[value]
@@ -127,6 +138,7 @@ module Garnet::Editor
       if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
+          props.as_h["value"] = JSON.parse(playlist_schema.to_json) if props["op"]["const"].as_s == "set_playlist"
           props.as_h["value"] = JSON.parse(pattern_schema.to_json) if props["op"]["const"].as_s == "set_pattern"
           props.as_h["value"] = JSON.parse(transition_schema.to_json) if props["op"]["const"].as_s == "set_transition"
         end
@@ -264,6 +276,8 @@ module Garnet::Editor
       case op["op"].as_s
       when "set_transition", "remove_transition"
         edit_transition(draft, op)
+      when "set_playlist"    then draft.as_h["playlist"] = op["value"]
+      when "remove_playlist" then draft.as_h.delete("playlist")
       when "remove_state"
         key = name(op)
         edit_named(draft, op, "state")
@@ -277,22 +291,26 @@ module Garnet::Editor
       when "set_initial_state"
         draft.as_h["initial_state"] = JSON::Any.new(name(op))
       when "set_stem", "remove_stem"
-        stems = draft["stems"].as_a
-        key = name(op)
-        index = stems.index { |item| item["name"].as_s == key }
-        if op["op"].as_s == "remove_stem"
-          stems.delete_at(index || raise ArgumentError.new("Unknown stem #{key}"))
-          draft["states"].as_h.each_value { |state| state["stem_gains"]?.try(&.as_h.delete(key)) }
-        else
-          value = op["value"]
-          value.as_h["name"] = JSON::Any.new(key)
-          if index
-            stems[index] = value
-          else
-            stems << value
-          end
-        end
+        edit_stem(draft, op)
       else edit_named(draft, op, "state")
+      end
+    end
+
+    private def edit_stem(draft, op)
+      stems = draft["stems"].as_a
+      key = name(op)
+      index = stems.index { |item| item["name"].as_s == key }
+      if op["op"].as_s == "remove_stem"
+        stems.delete_at(index || raise ArgumentError.new("Unknown stem #{key}"))
+        draft["states"].as_h.each_value { |state| state["stem_gains"]?.try(&.as_h.delete(key)) }
+      else
+        value = op["value"]
+        value.as_h["name"] = JSON::Any.new(key)
+        if index
+          stems[index] = value
+        else
+          stems << value
+        end
       end
     end
 

@@ -748,6 +748,94 @@
     end
 
     describe E::SoundMode do
+      it "edits a playlist, follows a section reference, and compares queued studio jumps with game samples" do
+        SoundSpec.project(true) do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 820_f32)
+          end
+          mode.open_asset("song")
+          editor.run_command("sound.playlist")
+          click.call("clip:tap")
+          click.call("add-section")
+          click.call("clip:long")
+          click.call("add-section")
+          click.call("section-up")
+          click.call("playlist-loop")
+          file = session.document("song")
+          doc = file.document
+          list = A::AdaptiveMusic.from_json(doc.tree).playlist.not_nil!
+          list.sounds.should eq(%w[long.wav tap.wav])
+          list.loop?.should be_true
+          click.call("remove-section")
+          editor.run_command("workspace.undo")
+          doc.tree["playlist"]["sections"].as_a.size.should eq(2)
+          edited = A::MusicPlaylist.new([list.sections.first.copy_with(bpm: 240.0, entry_beats: 1.0, length_beats: 8.0), list.sections.last], true)
+          doc.apply_json([JSON.parse({op: "set_playlist", value: edited.to_json_any}.to_json)])
+          mode.save
+          mode.reveal_reference(%w[song playlist tap]).should be_true
+          mode.reveal_reference(%w[song playlist gone]).should be_false
+          editor.frame(1280_f32, 820_f32)
+          JSON.parse(mode.attachment_sources.last.capture.text)["sound"].as_s.should eq("tap.wav")
+          mode.mode_state["ids"][0].as_s.should eq("tap")
+          mode.audition(output: false)
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["music_job"].as_i64?
+            fail "Playlist scan timed out" if Time.instant > deadline
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          saved = A::AdaptiveMusic.from_json(File.read(file.path)).playlist.not_nil!
+          saved.sections.should eq(edited.sections)
+          streams = saved.sounds.to_h { |sound| {sound, A::MusicStream.measure(File.join(File.dirname(file.path), sound))} }
+          game = A::Mixer.new
+          source = A::PlaylistSource.new(saved, streams)
+          game.play_source(source)
+          compare = ->(frames : Int32) do
+            studio = Slice(Float32).new(frames * 2)
+            expected = Slice(Float32).new(frames * 2)
+            mode.monitor.mixer.render(studio)
+            game.render(expected)
+            studio.should eq(expected)
+          end
+          compare.call(251)
+          editor.run_command("sound.queue_bar")
+          mode.mode_state["audition"]["playlist"]["remaining"].as_i.should eq(48000 - 251)
+          editor.run_command("sound.cancel_jump")
+          mode.mode_state["audition"]["playlist"]["queued"].raw.should be_nil
+          click.call("queue:beat")
+          source.queue("tap", "beat")
+          compare.call(12000)
+          mode.mode_state["audition"]["playlist"]["section"].as_s.should eq("tap")
+          compare.call(2100)
+          mode.mode_state["audition"]["playlist"]["section"].as_s.should eq("long")
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.voice_count.should eq(0)
+        ensure
+          game.try(&.close)
+          router.try(&.close)
+        end
+      end
+
+      it "validates playlist operations atomically and publishes their schema" do
+        type = E::SoundDocumentType.new("music")
+        registry = D::Registry.new
+        type.operations_schema(registry).to_json.should contain("entry_beats")
+        doc = type.create_blank(registry, {"sound" => JSON::Any.new("tap.wav")})
+        before = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_tempo","bpm":90,"beats_per_bar":3},
+             {"op":"set_playlist","value":{"sections":[{"name":"Verse","sound":"tap.wav","bpm":90,"entry_beats":-1}]}}]
+            JSON
+        end
+        doc.to_json.should eq(before)
+      end
+
       it "streams music beyond the short clip limit and loops at the resampled boundary" do
         SoundSpec.project(true) do |editor, session, mode|
           mode.open_asset("song")

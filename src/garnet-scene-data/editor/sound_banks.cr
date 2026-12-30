@@ -287,18 +287,21 @@ module Garnet::Editor
 
     private def music_panel(gui, data)
       music = Audio::AdaptiveMusic.from_json(data)
-      section(gui, "#{music.bpm.round(1)} BPM  ·  #{music.beats_per_bar} beats per bar  →  #{music.bus}")
+      tempo = @music_page == :playlist ? "Section tempos" : "#{music.bpm.round(1)} BPM"
+      section(gui, "#{tempo}  ·  #{music.beats_per_bar} beats per bar  →  #{music.bus}")
+      gui.row(gap: 8, wrap: true, shrink: 0) do
+        button(gui, "Stem levels", "stems", @music_page == :stems) { music_page(:stems) }
+        button(gui, "Transitions", "transitions", @music_page == :transitions) { music_page(:transitions) }
+        button(gui, "Playlist", "playlist", @music_page == :playlist) { music_page(:playlist) }
+      end
+      return playlist_panel(gui, music) if @music_page == :playlist
       gui.row(wrap: true, gap: 5, shrink: 0) do
         music.states.each_key do |name|
           button(gui, name, "state:#{name}", name == @selected) { choose_item(name) }
         end
       end
       state = music.states[@selected]? || return
-      gui.row(gap: 8, wrap: true, shrink: 0) do
-        button(gui, "Stem levels", "stems", !@show_transitions) { @show_transitions = false; @seen = nil }
-        button(gui, "Transitions", "transitions", @show_transitions) { @show_transitions = true; @seen = nil }
-      end
-      return transition_panel(gui, music, state.name) if @show_transitions
+      return transition_panel(gui, music, state.name) if @music_page == :transitions
       section(gui, "Stem levels  ·  #{state.name}")
       music.stems.each do |stem|
         gui.column(shrink: 0, padding: 8, gap: 4, box: CARD) do
@@ -323,6 +326,7 @@ module Garnet::Editor
 
     private def music_controls(gui, data)
       music = Audio::AdaptiveMusic.from_json(data)
+      return section_controls(gui, music) if @music_page == :playlist
       state = music.states[@selected]? || return
       section(gui, "Tempo")
       slider(gui, "BPM", "tempo", music.bpm, 30, 300, 1) { |v| edit({op: "set_tempo", bpm: v, beats_per_bar: music.beats_per_bar}) }
