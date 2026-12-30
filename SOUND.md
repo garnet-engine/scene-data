@@ -297,27 +297,37 @@ Select a row to reorder it, replace the recording or edit its timing.
 - **Clip BPM** sets the timing grid without changing playback speed.
   **Skip beats** sets the entry point. **Play beats** sets the duration.
   Leave it blank to play the rest of the file. Choose **Apply section**.
+- **Crossfade to next section** controls how the selected recording exits.
+  **Cut** switches instantly. **Linear** blends the levels evenly and works
+  well on aligned versions of a track. **Equal power** helps keep unrelated
+  recordings from sounding quieter halfway through. Both start at one
+  beat. Adjust **Fade (beats)** to change the overlap. At 120 BPM, two
+  beats overlap the last second with the start of the next section.
 - **Play playlist** begins at the first section. **Start here** begins
   at a specific row. The first audition measures the recordings in the
   background and checks that the sections fit. **Stop** cancels preparation.
 - While listening, select a destination and choose **Next beat**, **Next bar**
   or **At end**. The outgoing section sets the tempo, and the song sets
-  the number of beats per bar. Playback cuts to the destination at the
-  requested boundary or the end of the current section, whichever comes
-  first. Choose clean edit points to avoid clicks. **Cancel** clears the jump.
+  the number of beats per bar. Beat and bar jumps begin the fade on the
+  requested boundary. If the section ends first, playback cuts at the end.
+  **At end** works like the normal playlist order and starts the fade early
+  enough to finish at the end. Short sections shorten the overlap. A fade
+  already in progress finishes before the next jump. **Cancel** clears a pending jump.
 - **Loop playlist** wraps back to the first section. The transport shows
-  the current section, tempo, beat and time until a queued change.
+  the current section, tempo, beat and time until a queued change. During
+  a fade it shows both section names and the remaining overlap.
 
 The palette exposes `sound.playlist`, `sound.play_playlist`, `sound.next`,
 `sound.queue_beat`, `sound.queue_bar`, `sound.queue_end` and `sound.cancel_jump`.
 The assistant can attach a section and follow its link by name. The mode
-reports playback in `audition.playlist`. Use `set_playlist` to replace the
+reports playback in `audition.playlist`, including `outgoing`, `curve`,
+`fade_frames` and `fade_remaining`. Use `set_playlist` to replace the
 sequence in one undo step or `remove_playlist` to remove it.
 
 ```json
 [
   {"op":"set_playlist","value":{"loop":true,"sections":[
-    {"name":"Intro","sound":"intro.wav","bpm":120,"entry_beats":2,"length_beats":8},
+    {"name":"Intro","sound":"intro.wav","bpm":120,"entry_beats":2,"length_beats":8,"fade_beats":2,"curve":"equal_power"},
     {"name":"Chorus","sound":"chorus.wav","bpm":144}
   ]}}
 ]
@@ -515,7 +525,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | --- | --- |
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Individual control curves support handle editing, inheritance, weighted blends and undo. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
-| Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts. Overlapping fades between independent recordings remain open. |
+| Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |

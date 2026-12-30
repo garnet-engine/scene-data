@@ -766,11 +766,17 @@
           click.call("add-section")
           click.call("section-up")
           click.call("playlist-loop")
+          click.call("section-curve:equal_power")
+          click.call("section-curve:linear")
+          click.call("section-cut")
+          editor.run_command("workspace.undo")
           file = session.document("song")
           doc = file.document
           list = A::AdaptiveMusic.from_json(doc.tree).playlist.not_nil!
           list.sounds.should eq(%w[long.wav tap.wav])
           list.loop?.should be_true
+          list.sections.first.fade_beats.should eq(1.0)
+          list.sections.first.curve.should eq("linear")
           click.call("remove-section")
           editor.run_command("workspace.undo")
           doc.tree["playlist"]["sections"].as_a.size.should eq(2)
@@ -810,8 +816,14 @@
           click.call("queue:beat")
           source.queue("tap", "beat")
           compare.call(12000)
-          mode.mode_state["audition"]["playlist"]["section"].as_s.should eq("tap")
+          state = mode.mode_state["audition"]["playlist"]
+          state["section"].as_s.should eq("tap")
+          state["outgoing"].as_s.should eq("long")
+          state["curve"].as_s.should eq("linear")
+          state["fade_frames"].as_i.should eq(2047)
+          state["fade_remaining"].as_i.should eq(2047 - 251)
           compare.call(2100)
+          mode.mode_state["audition"]["playlist"]["outgoing"].raw.should be_nil
           mode.mode_state["audition"]["playlist"]["section"].as_s.should eq("long")
           editor.run_command("sound.stop")
           mode.monitor.mixer.voice_count.should eq(0)
@@ -825,6 +837,7 @@
         type = E::SoundDocumentType.new("music")
         registry = D::Registry.new
         type.operations_schema(registry).to_json.should contain("entry_beats")
+        type.document_schema(registry)["properties"]["playlist"]["properties"]["sections"]["items"]["properties"]["fade_beats"]["minimum"].as_i.should eq(0)
         doc = type.create_blank(registry, {"sound" => JSON::Any.new("tap.wav")})
         before = doc.to_json
         expect_raises(D::Error) do
