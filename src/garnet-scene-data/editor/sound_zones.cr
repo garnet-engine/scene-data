@@ -129,6 +129,12 @@ module Garnet::Editor
           button(gui, "#{name}  ·  #{zone.snapshot}", "zone:#{name}", name == @zone_name) { @zone_name = name; @seen = nil }
         end
       end
+      unless map.zones.empty?
+        gui.row(wrap: true, gap: 4, shrink: 0) do
+          button(gui, "View in Scenes", "view-zones") { view_scene_zones }
+          button(gui, "Hide overlay", "hide-zones") { toggle_scene_zones } if @scene_zones
+        end
+      end
       field = input(gui, "New zone name", @zone_draft) { |text| @zone_draft = text }
       gui.row(wrap: true, gap: 5, shrink: 0) do
         {"Sphere" => true, "Box" => false}.each do |label, sphere|

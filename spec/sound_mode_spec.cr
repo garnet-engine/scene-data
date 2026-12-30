@@ -2,6 +2,7 @@
   require "spec"
   require "file_utils"
   require "garnet-audio/plugin"
+  require "../src/garnet-scene-data/spatial_audio"
   require "garnet-text-harfbuzz"
   require "harfbuzz/testing"
   require "garnet-ui/testing"
@@ -18,7 +19,7 @@
       File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
     end
 
-    def self.project(long_clip = false, *, subpatch = false, &)
+    def self.project(long_clip = false, *, subpatch = false, spatial = false, &)
       dir = File.tempname("sound-project")
       Dir.mkdir_p(File.join(dir, "assets/audio"))
       File.write(File.join(dir, "garnet.project.json"), {
@@ -50,7 +51,18 @@
         child["nodes"].as_h["sample"] = JSON.parse(%({"type":"clip","position":[0,300],"properties":{"clip":"../tap.wav"}}))
         asset(dir, "audio/library/bell.soundpatch.json", "soundpatch", "bell", child.to_json)
       end
-      session = E::ProjectSession.new(E::Project.open(dir), ->(_project : E::Project) { D::Registry.new },
+      if spatial
+        asset(dir, "audio/room.falloff.json", "falloff", "room", A::Falloff.new(0.5).to_json_any.to_json)
+      end
+      factory = ->(_project : E::Project) do
+        registry = D::Registry.new
+        if spatial
+          D::Transform3D.register(registry)
+          D::SpatialAudio.register(registry)
+        end
+        registry
+      end
+      session = E::ProjectSession.new(E::Project.open(dir), factory,
         documents: E::PluginSet.discover.document_registry)
       face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
       font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
@@ -1148,6 +1160,26 @@
           mode.monitor.x.should eq(30)
           mode.monitor.obstruction.should eq(0.5)
           mode.monitor.mixer.gain(mode.monitor.buses["sfx"]).should eq(1)
+          editor.run_command("sound.view_zones")
+          editor.mode.should eq("scenes")
+          editor.frame(1280_f32, 820_f32)
+          mode.mode_state["scene_zones"].as_bool.should be_true
+          view = editor.viewport.scene_view.not_nil!
+          overlay = mode.context.contributions.overlays.find!(&.id.==("sound.zones"))
+          render = -> do
+            canvas = Garnet::Graphics::Recorder.new
+            overlay.draw.call(E::OverlayContext.new(canvas, view.projection, view.instance, nil))
+            canvas.finish.size
+          end
+          render.call.should be > 0
+          doc.apply_json([JSON.parse(%({"op":"remove_acoustics"}))])
+          render.call.should eq(0)
+          doc.undo.should be_true
+          render.call.should be > 0
+          editor.run_command("sound.toggle_zones")
+          mode.mode_state["scene_zones"].as_bool.should be_false
+          render.call.should eq(0)
+          file.dirty?.should be_false
         ensure
           game.try(&.close)
           router.try(&.close)
@@ -1567,6 +1599,80 @@
         config.master_effects.first.params["mix"].as_f.should eq(0.25)
         doc.apply_json(JSON.parse(%([{"op":"set_effect","bus":"master","index":0,"effect":{"type":"delay"}}])).as_a)
         A::MixerConfig.from_json(doc.tree).snapshots["Port"].inserts.should be_empty
+      end
+
+      it "places from Sound, shows selectable handles and commits or cancels a range drag" do
+        SoundSpec.project(spatial: true) do |editor, _, mode|
+          editor.run_command("sound.place_loop")
+          editor.mode.should eq("scenes")
+          editor.viewport.camera_distance.should be > 40
+          id = editor.selected_ids.first
+          doc = editor.document
+          doc.apply(D::Operation.set(id, "garnet.audio_loop3d", "range", JSON::Any.new(2.0)))
+          editor.frame(1280_f32, 820_f32)
+          view = editor.viewport.scene_view.not_nil!
+          view.markers.map(&.first).should contain(id)
+          handles = view.handles.select { |handle| handle.gizmo == "sound.range" }
+          handles.size.should eq(4)
+          gizmo = mode.context.contributions.gizmos.find!(&.id.==("sound.range"))
+          c = E::GizmoContext.new(doc, id, doc.preview[id], view.projection)
+          start = handles.first.point
+          origin = view.projection.project(c.origin).not_nil!
+          larger = {2 * start[0] - origin[0], 2 * start[1] - origin[1]}
+          clip = doc.preview[id][A::Scene::LoopSource].sound
+          [false, true].each do |commit|
+            drag = gizmo.drag.call(c, handles.first.id, start).not_nil!
+            drag.move(start)
+            drag.move(larger)
+            doc.preview[id][A::Scene::LoopSource].range.should be_close(4.0, 0.001)
+            doc.preview[id][A::Scene::LoopSource].sound.same?(clip).should be_true
+            if commit
+              drag.commit
+              doc.undo.should be_true
+            else
+              drag.cancel
+            end
+            doc.preview[id][A::Scene::LoopSource].range.should eq(2)
+          end
+        end
+      end
+
+      it "drops a sound as an undoable 3D loop, then plays the saved scene through its listener" do
+        SoundSpec.project(spatial: true) do |editor, session, mode|
+          doc = editor.document
+          entry = session.database.entry("tap")
+          payload = E::AssetDrag.payload(session.database, [entry.guid.to_s])
+          id = editor.drop_assets(payload, point: Garnet::Math::Vec3.new(2_f32, 0_f32, 0_f32)).first
+          editor.selected_ids.should eq([id])
+          doc.preview[id][A::Scene::LoopSource].range.should eq(18)
+          doc.undo.should be_true
+          doc.preview[id]?.should be_nil
+          doc.redo.should be_true
+          doc.apply([
+            D::Operation.add_component("world", "garnet.audio_listener3d", {} of String => JSON::Any),
+            D::Operation.set(id, "garnet.audio_loop3d", "range", JSON::Any.new(4.0)),
+          ])
+          doc.apply(D::Operation.set(id, "garnet.audio_loop3d", "falloff", JSON::Any.new("room")))
+          doc.preview[id][A::Scene::LoopSource].falloff.inner.should eq(0.5)
+          session.registry.build_with_assets(doc.to_json, "falloff")[1].should eq(["room"])
+          doc.undo.should be_true
+          instance, assets = session.registry.build_with_assets(doc.to_json, "sound")
+          assets.should eq([entry.reference])
+          world = Garnet::World.new
+          mixer = A::Mixer.new
+          world.add_plugin(A::Scene::Plugin.new(mixer, three_dimensional: true))
+          world.adopt(instance.root)
+          world.frame(0_f32)
+          block = Slice(Float32).new(16)
+          mixer.render(block)
+          block[0].should be_close(0.006, 0.0001)
+          block[1].should be_close(0.05, 0.0001)
+          world.destroy(instance[id])
+          mixer.voice_count.should eq(0)
+        ensure
+          world.try &.close
+          mixer.try &.close
+        end
       end
 
       it "auditions the selected clip under the budget while streamed layers stay independent" do

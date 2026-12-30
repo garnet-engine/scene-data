@@ -39,6 +39,51 @@ not measure a running game.
   to use it for subsequent auditions. With no mixer, clips go to master.
   If a bank or song names a missing bus, the transport reports the fallback.
 
+## Place a loop in a 3D scene
+
+With spatial components registered, pin a short clip in Sound and choose
+**Place 3D loop**. Workshop creates a node at the scene root, selects it and
+frames its audible range. To place the source at a specific point instead,
+drag a sound from Assets onto the 3D viewport. Drop it on a hierarchy row
+to parent it to a moving object. Move the node with the usual transform tools.
+
+- Select a waveform marker with scene guides visible. Drag a dot on the
+  range boundary, or enter **Range** in the inspector. Press **F** to frame
+  the range. The scene camera stops at 120 world units, so for very large
+  ranges the handles can remain offscreen. A drag is one undo step. The
+  distance is in world units even when the parent is scaled.
+- Adjust gain and occlusion. Assign a saved **Distance profile** to change
+  the attenuation curve. The inner ring shows the full-gain distance.
+- Add **Audio Listener 3D** to the player or camera. Its local positive X
+  axis defines the right speaker. With no listener the loop is silent.
+  In a running game, moving outside the range releases the loop. Returning
+  starts it again. This uses a decoded clip, so use short looping assets.
+
+The command palette and MCP expose `sound.place_loop`. Scene edits use the
+standard `garnet.audio_loop3d` fields `sound`, `range`, `gain`, `occlusion`
+and optional `falloff`. The marker component is `garnet.audio_listener3d`.
+
+### Enable spatial components
+
+Add `garnet-audio-scene` to the project. Require the adapter before the
+editor host and use the same component registrations in the game and editor.
+
+```crystal
+require "garnet-scene-data/spatial_audio"
+
+registry = Garnet::SceneData::Registry.new
+Garnet::SceneData::Transform3D.register(registry)
+Garnet::SceneData::SpatialAudio.register(registry)
+```
+
+Skip the transform registration if the project already uses
+`Standard3D.register`. Workshop supplies the asset database. For a
+packaged game pass two resolver procs to `SpatialAudio.register` after
+the registry, one returning `Garnet::Audio::Sound` and the other returning
+`Garnet::Audio::Falloff` for a string asset ID. Install
+`world.add_plugin(Garnet::Audio::Scene::Plugin.new(three_dimensional: true))`
+in the game. The scene overlay itself never opens an audio device.
+
 ## Shape distance falloff
 
 Choose **+ Distance profile**, pin a clip, enable **Loop** and press **Play**.
@@ -84,6 +129,13 @@ independent. Open **Zones** and pick the outdoor snapshot.
   listener to hear the transition. The source stays centered and clear
   while testing the room. Leaving Zones restores its previous placement
   and occlusion. The listener position is temporary.
+
+Choose **View in Scenes** to frame the selected zone in the 3D viewport.
+The mixer’s spheres and boxes appear in world coordinates. The selected
+zone is gold with a second outline where its fade reaches full strength.
+The overlay follows the open mixer, including unsaved edits. Use
+`sound.view_zones` from Sound and `sound.toggle_zones` in Scenes. Edit the
+boundaries in Sound. The overlay is a guide and is hidden in 2D.
 
 Save the mixer to persist its `acoustics` map. A game using
 `Audio::Plugin.new(mixer_config: config)` and the audio scene plugin
@@ -619,7 +671,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
-| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. Direct emitter placement and zone overlays in the scene viewport remain open. |
+| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Zone boundaries are edited in Sound. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. PCM clips support [priority-based virtualization](#set-an-audible-clip-limit). Streams and procedural sources stay active. |
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform
