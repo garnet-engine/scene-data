@@ -55,7 +55,7 @@ module Garnet::Editor
         }}.to_json)
       when "soundpatch" then PatchGraph.schema
       when "mixer"
-        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, buses: {type: "array"}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}, acoustics: acoustic_schema}}.to_json)
+        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, max_real_clips: clip_budget_schema, buses: {type: "array", items: {type: "object", properties: {clip_priority: clip_priority_schema}}}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}, acoustics: acoustic_schema}}.to_json)
       when "sfxbank"
         JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema}}}}}.to_json)
       else
@@ -131,7 +131,7 @@ module Garnet::Editor
       when "falloff"    then {"set_inner" => %w[value], "set_curve" => %w[value], "reset_curve" => [] of String}
       when "soundpatch" then PatchGraph.operations
       when "mixer"
-        {"set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
+        {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
          "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
          "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
          "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
@@ -144,10 +144,22 @@ module Garnet::Editor
       end
     end
 
+    private def clip_budget_schema
+      {type: "integer", minimum: 1, maximum: Int32::MAX, description: "Maximum simultaneous audible PCM clips. Other clips continue silently."}
+    end
+
+    private def clip_priority_schema
+      {type: "integer", minimum: Int32::MIN, maximum: Int32::MAX, description: "Higher priorities claim audible slots first. Defaults to zero."}
+    end
+
     private def mixer_operations(schema)
       schema["items"]["oneOf"].as_a.each do |variant|
         props = variant["properties"]
-        props.as_h["value"] = JSON.parse(acoustic_schema.to_json) if props["op"]["const"].as_s == "set_acoustics"
+        case props["op"]["const"].as_s
+        when "set_clip_budget"   then props.as_h["value"] = JSON.parse(clip_budget_schema.to_json)
+        when "set_clip_priority" then props.as_h["value"] = JSON.parse(clip_priority_schema.to_json)
+        when "set_acoustics"     then props.as_h["value"] = JSON.parse(acoustic_schema.to_json)
+        end
         snapshot_curve_schema(props) if props["op"]["const"].as_s == "set_snapshot_curve"
         if props["op"]["const"].as_s == "capture_snapshot"
           props.as_h["scope"] = JSON.parse({type: "string", description: "Bus name for a single strip. Omit to keep the previous scope or capture the whole mix."}.to_json)
@@ -400,6 +412,8 @@ module Garnet::Editor
       when "add_bus"
         parent = op["parent"]?.try(&.as_s) || "master"
         list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
+      when "set_clip_budget"                                        then draft.as_h["max_real_clips"] = op["value"]
+      when "remove_clip_budget"                                     then draft.as_h.delete("max_real_clips")
       when "set_acoustics"                                          then draft.as_h["acoustics"] = op["value"]
       when "remove_acoustics"                                       then draft.as_h.delete("acoustics")
       when "set_snapshot_curve"                                     then edit_snapshot_curve(draft["snapshots"][name(op)], op)
@@ -431,7 +445,8 @@ module Garnet::Editor
 
     private def edit_strip(draft, op, key)
       case op["op"].as_s
-      when "set_gain" then set_gain(draft, key, op["gain"])
+      when "set_clip_priority" then bus(draft, key).as_h["clip_priority"] = op["value"]
+      when "set_gain"          then set_gain(draft, key, op["gain"])
       when "remove_bus"
         list(draft, "buses").delete(bus(draft, key))
         draft["snapshots"]?.try &.as_h.each_value do |snap|

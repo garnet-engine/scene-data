@@ -44,6 +44,7 @@ module Garnet::Editor::Profiler
       ],
       "Voices" => [
         Metric.new("voices", "Allocated voices"),
+        Metric.new("virtual_clips", "Virtual clips"),
         Metric.new("scheduled", "Scheduled"),
         Metric.new("sources", "Custom sources"),
         Metric.new("streams", "Streams"),

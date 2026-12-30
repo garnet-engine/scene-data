@@ -83,6 +83,7 @@ module Garnet::Editor
       commands.register("sound.zoom_region", "Zoom to audition region", category: "Sound", mode: "sound") { zoom_region }
       commands.register("sound.show_clip", "Show entire waveform", category: "Sound", mode: "sound") { show_clip }
       commands.register("sound.clear_region", "Clear audition region", category: "Sound", mode: "sound") { clear_region }
+      commands.register("sound.layer_pcm", "Layer full clip as PCM on selected bus", category: "Sound", mode: "sound") { layer(pcm: true) }
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.zones", "Show acoustic zones", category: "Sound", mode: "sound") { mix_page(:zones) if current.try(&.kind) == "mixer" }
       commands.register("sound.zone_center", "Audition selected zone center", category: "Sound", mode: "sound") { hear_zone_center }
@@ -349,7 +350,7 @@ module Garnet::Editor
     private def mix_shape(config)
       buses = config.buses.map do |bus|
         routes = bus.sends.map(&.copy_with(gain: 0_f32))
-        bus.copy_with(gain: 0_f32, sends: routes, effects: rack_shape(bus.effects))
+        bus.copy_with(gain: 0_f32, clip_priority: 0, sends: routes, effects: rack_shape(bus.effects))
       end
       {rack_shape(config.master_effects), buses}
     end
@@ -460,7 +461,10 @@ module Garnet::Editor
         meter = @monitor.meter(name)
         {name, {gain: @monitor.mixer.gain(@monitor.buses[name]), duck_gain: @monitor.mixer.duck_gain(@monitor.buses[name]), peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
       end
-      voices = @monitor.tracks.map { |track| {clip: track.name, bus: track.bus, pitch: track.pitch} }
+      voices = @monitor.tracks.map do |track|
+        virtual = @monitor.mixer.active?(track.voice) && @monitor.mixer.virtual?(track.voice)
+        {clip: track.name, bus: track.bus, pitch: track.pitch, virtual: virtual}
+      end
       triggers = @monitor.events.map do |item|
         {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
       end
@@ -474,7 +478,7 @@ module Garnet::Editor
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
                   ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, audition: {acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
-                                                                                                                                                  voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
+                                                                                                                                                  max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
     def attachment_sources : Array(AttachmentSource)

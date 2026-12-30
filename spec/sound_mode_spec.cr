@@ -1569,6 +1569,84 @@
         A::MixerConfig.from_json(doc.tree).snapshots["Port"].inserts.should be_empty
       end
 
+      it "auditions the selected clip under the budget while streamed layers stay independent" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(%([{"op":"set_clip_budget","value":1}])).as_a)
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.any? { |entry| entry.test_id == "sound-layer-pcm" }.should be_true
+          mode.choose_item("music")
+          mode.layer(output: false, pcm: true)
+          mode.choose_item("dialogue")
+          mode.layer(output: false, pcm: true)
+          mode.layer(output: false)
+          block = Slice(Float32).new(64)
+          mode.monitor.mixer.render(block)
+          block.first.should be_close(0.4, 0.001)
+          state = mode.mode_state["audition"]
+          state["voices"].as_a.map(&.["virtual"].as_bool).should eq([false, true, false])
+          doc.apply_json(JSON.parse(%([{"op":"set_clip_priority","bus":"dialogue","value":1}])).as_a)
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.mixer.render(block)
+          mode.mode_state["audition"]["voices"].as_a.map(&.["virtual"].as_bool).should eq([true, false, false])
+        end
+      end
+
+      it "edits the audible clip limit live and matches game playback across priorities and undo" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 820_f32)
+          end
+          click.call("bus:master")
+          click.call("budget-16")
+          mode.monitor.mixer.max_real_clips.should eq(16)
+          click.call("budget-off")
+          doc.tree.as_h.has_key?("max_real_clips").should be_false
+          monitor = mode.monitor
+          bed = A::Sound.new(Slice(Float32).new(8192, 0.5_f32))
+          line = A::Sound.new(Slice(Float32).new(8192, 0.125_f32))
+          monitor.play_clip(bed, "bed", "sfx")
+          monitor.layer(line, "line", "dialogue")
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_clip_budget","value":1},{"op":"set_clip_priority","bus":"dialogue","value":10}]
+            JSON
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.same?(monitor).should be_true
+          output = A::Output.new(mixer_config: A::MixerConfig.from_json(doc.tree))
+          player = A::Headless.new(output)
+          output.play(bed)
+          output.play(line, :dialogue)
+          block = Slice(Float32).new(64)
+          monitor.mixer.render(block)
+          block.should eq(player.render(32))
+          block.first.should eq(0.125_f32)
+          state = mode.mode_state["audition"]
+          state["max_real_clips"].as_i.should eq(1)
+          state["virtual_clips"].as_i.should eq(1)
+          state["voices"][0]["virtual"].as_bool.should be_true
+          doc.undo.should be_true
+          editor.frame(1280_f32, 820_f32)
+          monitor.mixer.render(block)
+          block.first.should eq(0.625_f32)
+          monitor.mixer.virtual_voice_count.should eq(0)
+          doc.redo.should be_true
+          editor.frame(1280_f32, 820_f32)
+          monitor.mixer.render(block)
+          block.should eq(player.render(32))
+          expect_raises(D::Error) { doc.apply_json(JSON.parse(%([{"op":"set_clip_budget","value":0}])).as_a) }
+          doc.tree["max_real_clips"].as_i.should eq(1)
+        ensure
+          player.try(&.close)
+          router.try(&.close)
+        end
+      end
+
       it "keeps playback live on recall and matches the game during curved pre-fader and insert automation" do
         SoundSpec.project do |editor, session, mode|
           doc = session.document("mix").document
@@ -1680,6 +1758,7 @@
       trace.indices.map { |index| session.audio_voices[index].frame }.should eq([0, 1])
       trace.last(session).state.playing?.should be_true
       series["voices"].average.should eq(2)
+      series["virtual_clips"].peak.should eq(0)
       series["scheduled"].average.should eq(1)
       series["render_frames"].sum.should eq(240)
       series["clip_bytes"].peak.should eq(3840)
