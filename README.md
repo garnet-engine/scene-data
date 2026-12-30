@@ -2600,7 +2600,7 @@ clip auditions, waveform analysis, region looping,
 [audible clip limits and bus priorities](SOUND.md#set-an-audible-clip-limit),
 whole-mix and per-strip snapshots, editable fader, send and insert curves,
 [mixed PCM and streamed variations](SOUND.md#choose-how-variations-load) with live gameplay intensity,
-streamed adaptive music stems,
+[streamed adaptive music stems and transition pickups](SOUND.md#design-the-change-between-states),
 playlists with per-section tempos and beat or bar jumps,
 procedural patches with reusable subgraphs, sample-timed triggers and a live audition profiler,
 automation and current limits.

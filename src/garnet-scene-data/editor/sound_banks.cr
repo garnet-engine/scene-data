@@ -6,6 +6,7 @@ module Garnet::Editor
     # The player keeps these tables across manual triggers so that selecting
     # another group does not reset sequence, voice limit or cooldown state.
     private def clear_clips
+      cancel_accent_load
       @loaded.clear
       @bank_streams.clear
     end

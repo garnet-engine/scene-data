@@ -1,3 +1,6 @@
+require "./sound_accents"
+require "./sound_transition_timing"
+
 module Garnet::Editor
   class SoundMode
     @transition_source = "*"
@@ -19,15 +22,25 @@ module Garnet::Editor
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       target = @selected || music.initial_state
       if player = @monitor.player
-        music.transition(player.source_state, target).accent.try { |name| load_clip(name) }
-        @monitor.music(music, @loaded, target)
-        @monitor.listen if output
-        return
+        return change_music_state(player, target, output)
       end
       prepare_streams(file, music.stems.map(&.sound), music.loop_sounds) do |streams|
         @monitor.music(music, @loaded, target, streams: streams)
         @monitor.listen if output
       end
+    end
+
+    # Resolve only the active rule. An unavailable replacement must leave
+    # both the looping stems and any pending pickup and fade intact.
+    private def change_music_state(player, target, output)
+      name = player.music.transition(player.source_state, target).accent
+      if name && !@loaded.has_key?(name)
+        stream = Audio::MusicStream.new(resolve_clip(name))
+      end
+      @monitor.music(player.music, @loaded, target, accent_stream: stream)
+      @monitor.listen if output
+    rescue error
+      problem(error)
     end
 
     # The worker measures stems, playlist sections and after-clip variations. Opening the playback
@@ -76,7 +89,10 @@ module Garnet::Editor
       player = @monitor.player || return
       {source: player.source_state, target: player.current_state, pending: player.pending?, streamed_stems: player.streamed_stems,
        clock: @monitor.mixer.sample_clock, start_frame: player.start_frame, sample_rate: @monitor.mixer.sample_rate,
-       transition_frame: player.transition_frame, fade_frames: player.fade_frames, accent_frame: player.accent_frame}
+       scheduled_from: @monitor.music_from, transition_frame: player.transition_frame, fade_frames: player.fade_frames,
+       fade_end_frame: player.transition_frame.try { |frame| frame + player.fade_frames },
+       accent: @monitor.music_rule.try(&.accent), accent_frame: player.accent_frame, streamed_accent: player.streamed_accent?,
+       accent_active: !!player.accent_voice.try { |voice| @monitor.mixer.active?(voice) }}
     end
 
     private def music_status(player)
@@ -120,6 +136,7 @@ module Garnet::Editor
       rule = effective.copy_with(from: @transition_source, to: destination)
       gui.column(shrink: 0, padding: 10, gap: 6, box: CARD) do
         transition_heading(gui, music, rule, effective)
+        transition_timing(gui, rule, effective)
         transition_grid(gui, music, rule)
         transition_fade(gui, rule)
         transition_accent(gui, music, rule)
@@ -190,7 +207,7 @@ module Garnet::Editor
         end
       end
       if name = rule.accent
-        gui.label(name, size: 11, color: MUTED)
+        accent_controls(gui, name)
         slider(gui, "Lead (beats)", "lead", rule.lead_beats, 0, {16.0, rule.lead_beats}.max, 0.125) { |v| update_transition(rule.copy_with(lead_beats: v.to_f64)) }
       end
     end
