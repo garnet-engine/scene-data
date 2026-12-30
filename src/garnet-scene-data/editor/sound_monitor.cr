@@ -58,7 +58,7 @@ module Garnet::Editor
     end
 
     def message
-      @stream_error || @message
+      @stream_error || @run.try(&.error) || @message
     end
 
     def close
@@ -291,12 +291,13 @@ module Garnet::Editor
     end
 
     def run_pattern(bank, sounds, group, parameters = {} of String => String, *,
-                    settings : Audio::BankPattern, intensity : Float64 = 0.0)
+                    settings : Audio::BankPattern, intensity : Float64 = 0.0,
+                    streams = {} of String => Audio::MusicStream)
       settings.validate
       stop
       clear_history
       @history_start = @mixer.sample_clock
-      player = @bank = Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
+      player = @bank = Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses, streams: streams)
       observer = ->(event : Audio::BankAttempt) do
         sweep
         record_trigger(bank, event.group, event.result, event.skipped)
@@ -323,10 +324,11 @@ module Garnet::Editor
       place
     end
 
-    def trigger(bank, sounds, group, parameters = {} of String => String)
-      stop if @clip || @stream_path || @take_output
+    def trigger(bank, sounds, group, parameters = {} of String => String, *,
+                streams = {} of String => Audio::MusicStream)
+      stop if @clip || @stream_path || @take_output || @run.try(&.error) || @stream_error
       sweep
-      player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses)
+      player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses, streams: streams)
       result = player.trigger(group, parameters: parameters)
       record_trigger(bank, group, result, player.last_skip)
       result

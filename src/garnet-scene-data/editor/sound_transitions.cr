@@ -4,18 +4,18 @@ module Garnet::Editor
     @all_targets = false
     @music_page = :stems
 
-    @music_job : Job?
-    @measured_music = {} of String => Audio::MusicStream
+    @stream_job : Job?
+    @measured_streams = {} of String => Audio::MusicStream
 
-    private def cancel_music_scan
-      @music_job.try(&.cancel)
-      @music_job = nil
+    private def cancel_stream_scan
+      @stream_job.try(&.cancel)
+      @stream_job = nil
       @seen = nil
     end
 
     private def play_music(file, output)
       return audition_playlist(output: output) if @music_page == :playlist
-      cancel_music_scan
+      cancel_stream_scan
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       target = @selected || music.initial_state
       if player = @monitor.player
@@ -24,26 +24,27 @@ module Garnet::Editor
         @monitor.listen if output
         return
       end
-      prepare_music(file, music.stems.map(&.sound), music.loop_sounds) do |streams|
+      prepare_streams(file, music.stems.map(&.sound), music.loop_sounds) do |streams|
         @monitor.music(music, @loaded, target, streams: streams)
         @monitor.listen if output
       end
     end
 
-    # Only the worker measures loop anchors and playlist recordings. Opening the playback
+    # The worker measures stems, playlist sections and after-clip variations. Opening the playback
     # decoders and starting the voices stays on the mixer owner thread.
-    private def prepare_music(file, sounds, measured, &play : Hash(String, Audio::MusicStream) ->)
+    private def prepare_streams(file, sounds, measured, &play : Hash(String, Audio::MusicStream) ->)
       streams = sounds.to_h do |name|
         path = resolve_clip(name)
-        {name, @measured_music[path]? || Audio::MusicStream.new(path)}
+        {name, @measured_streams[path]? || Audio::MusicStream.new(path)}
       end
-      missing = measured.reject { |name| streams[name].frames }
+      missing = measured.uniq.reject { |name| streams[name].frames }
       return play.call(streams) if missing.empty?
       @monitor.stop
       rate = @monitor.mixer.sample_rate
       revision = file.document.revision
       catalog = context.assets.try(&.revision)
-      job = context.jobs.submit("Measure music clips", category: "audio") do |progress|
+      title = file.kind == "sfxbank" ? "Measure bank clips" : "Measure music clips"
+      job = context.jobs.submit(title, category: "audio") do |progress|
         missing.each do |name|
           progress.check!
           progress.message = File.basename(streams[name].path)
@@ -51,10 +52,10 @@ module Garnet::Editor
         end
         streams
       end
-      @music_job = job
+      @stream_job = job
       job.on_success do |ready|
-        next unless @music_job == job && current == file && file.document.revision == revision && context.assets.try(&.revision) == catalog
-        missing.each { |name| @measured_music[ready[name].path] = ready[name] }
+        next unless @stream_job == job && current == file && file.document.revision == revision && context.assets.try(&.revision) == catalog
+        missing.each { |name| @measured_streams[ready[name].path] = ready[name] }
         begin
           play.call(ready)
         rescue error
@@ -62,10 +63,10 @@ module Garnet::Editor
           problem(error)
         end
       end
-      job.on_failure { |error| problem(error) if @music_job == job }
+      job.on_failure { |error| problem(error) if @stream_job == job }
       job.on_finish do
-        if @music_job == job
-          @music_job = nil
+        if @stream_job == job
+          @stream_job = nil
           @seen = nil
         end
       end

@@ -113,6 +113,8 @@ module Garnet::Editor
       end
       commands.register("sound.apply_pattern", "Apply timing to variation group", category: "Sound", mode: "sound") { apply_pattern }
       commands.register("sound.reset_pattern", "Revert audition timing", category: "Sound", mode: "sound") { revert_pattern }
+      commands.register("sound.bank_auto", "Auto-load short variations and stream longer clips", category: "Sound", mode: "sound") { bank_loading(false) }
+      commands.register("sound.bank_stream", "Stream all variations during audition", category: "Sound", mode: "sound") { bank_loading(true) }
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop(disarm: true) }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
@@ -175,7 +177,7 @@ module Garnet::Editor
       close_scene_audition
       stop(disarm: true)
       clear_wave
-      @loaded.clear
+      clear_clips
       reset_mix
     end
 
@@ -218,7 +220,7 @@ module Garnet::Editor
       stop(keep_profile: false)
       @document_stamp = nil
       @footprint = nil
-      @loaded.clear
+      clear_clips
       @monitor.clear_history
       reset_mix
       clear_wave
@@ -238,6 +240,7 @@ module Garnet::Editor
       @transition_source = "*"
       @all_targets = false
       @reference = entry.reference
+      @stream_bank = false
       sync_distance(file)
       @mix = entry.reference if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
@@ -277,6 +280,7 @@ module Garnet::Editor
     end
 
     def choose_item(id : String)
+      cancel_stream_scan if current.try(&.kind) == "sfxbank"
       @monitor.stop if @monitor.repeating?
       @selected = id
       @patch_editor.try(&.select_items([id])) if current.try(&.kind) == "soundpatch"
@@ -296,8 +300,8 @@ module Garnet::Editor
       catalog = {session.database.object_id, session.database.revision}.hash
       return if catalog == @catalog_stamp
       @catalog_stamp = catalog
-      @measured_music.clear
-      @loaded.clear
+      @measured_streams.clear
+      clear_clips
       clear_wave
       @clip = entries("sound").first?.try(&.reference) unless @clip.try { |id| session.database.entry?(id) }
       choose_mix(session)
@@ -383,7 +387,7 @@ module Garnet::Editor
         if (solo = @monitor.solo) && fresh.buses.has_key?(solo)
           fresh.isolate(solo)
         end
-        cancel_music_scan
+        cancel_stream_scan
         if probe = @monitor.analyzer
           fresh.analyze(fresh.buses.has_key?(probe.bus) ? probe.bus : "master")
         end
@@ -487,7 +491,10 @@ module Garnet::Editor
         {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
       end
       point = @draft_pattern.at(@pattern_intensity)
-      pattern = {intensity: @pattern_intensity, dynamics: @draft_pattern.dynamics.try(&.to_json_any),
+      bank = file.try(&.kind) == "sfxbank"
+      pattern = {loading: @stream_bank ? "stream" : "auto", streams: @bank_streams.keys, preloaded: bank ? @loaded.keys : [] of String,
+                 measurement_job: bank ? @stream_job.try(&.id) : nil, error: @monitor.run.try(&.error),
+                 intensity: @pattern_intensity, dynamics: @draft_pattern.dynamics.try(&.to_json_any),
                  effective: {interval: point.interval, gain: point.gain, pitch: point.pitch},
                  next_frame: @monitor.repeating? ? @monitor.run.try(&.next_frame) : nil,
                  repeating: @monitor.repeating?, count: @draft_pattern.count, interval: @draft_pattern.interval, jitter: @draft_pattern.jitter,
@@ -495,7 +502,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {extract_job: @extract_job.try(&.id), recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {extract_job: @extract_job.try(&.id), recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: file.try(&.kind) == "music" ? @stream_job.try(&.id) : nil, wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                                                                                                              max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 

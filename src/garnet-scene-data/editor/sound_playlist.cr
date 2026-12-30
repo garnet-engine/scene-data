@@ -27,7 +27,7 @@ module Garnet::Editor
       music = Audio::AdaptiveMusic.from_json(file.document.tree)
       list = music.playlist || raise ArgumentError.new("Add a section first")
       sounds = list.sounds
-      prepare_music(file, sounds, sounds) do |streams|
+      prepare_streams(file, sounds, sounds) do |streams|
         @monitor.play_playlist(music, streams, start)
         @monitor.listen if output
       end
