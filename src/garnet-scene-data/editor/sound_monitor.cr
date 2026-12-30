@@ -1,5 +1,6 @@
 require "./sound_document"
 require "./sound_pattern"
+require "./sound_patch_profile"
 
 module Garnet::Editor
   # Audition through the runtime mixer. Opening a document never opens an
@@ -34,6 +35,7 @@ module Garnet::Editor
     @bank : Audio::SfxBankPlayer?
     getter player : Audio::AdaptiveMusicPlayer?
     getter patch_source : Audio::PatchSource?
+    getter patch_profile : PatchProfile?
     @last_triggers = {} of String => NamedTuple(count: Int64, last_frame: Int64?)
 
     @last_active = 0_u64
@@ -59,7 +61,9 @@ module Garnet::Editor
       @mixer.close
     end
 
-    def stop
+    def stop(*, keep_profile = false)
+      @patch_profile = nil unless keep_profile
+      sample_patch_device
       @device.try(&.close)
       @device = nil
       @playing = false
@@ -89,6 +93,7 @@ module Garnet::Editor
       @device = device
       device.pump(@mixer, target_frames: 4096)
       device.start
+      sample_patch_device
       @playing = true
     rescue ex
       stop
@@ -98,6 +103,7 @@ module Garnet::Editor
     def advance
       device = @device || return
       device.pump(@mixer, target_frames: 4096)
+      sample_patch_device
       sweep
       # Allow delay and reverb to decay after a one-shot, then release the device.
       peak = meter("master")
@@ -178,17 +184,30 @@ module Garnet::Editor
       place
     end
 
+    private def sample_patch_device
+      profile = @patch_profile || return
+      device = @device || return
+      profile.device = device.stats
+    end
+
+    def reset_patch_profile
+      sample_patch_device
+      @patch_profile.try(&.reset)
+      @revision &+= 1
+    end
+
     def patch_triggers
       @patch_source.try(&.trigger_state) || @last_triggers
     end
 
     def play_patch(patch, sounds, values)
       stop
-      source = Audio::PatchSource.new(patch, sounds)
+      source = ProfiledPatchSource.new(patch, sounds, @mixer.sample_rate)
       values.each { |id, value| source.parameter(id, value) }
       route = @buses.has_key?(patch.bus) ? patch.bus : "master"
       voice = @mixer.play_source(source, bus: @buses[route])
       @patch_source = source
+      @patch_profile = source.profile
       @tracks << Track.new(voice, "Patch", route, 1_f32, 1_f32)
       @last_active = @mixer.sample_clock
     end

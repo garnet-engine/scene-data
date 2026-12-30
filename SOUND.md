@@ -366,6 +366,43 @@ share one embedded definition in the parent document.
   applies its own gain. Graphs support eight levels of nesting and up to
   128 nodes after expansion.
 
+### Profile an audition
+
+Open a patch and click **Profile** above the graph. **Active** counts the
+operations that run per sample, including nodes inside subpatches.
+**Expanded** also counts unused canvas branches against the 128-node
+limit. Choose an active instance to frame it and inspect its controls.
+Choose a node under **Outside output path** to find a disconnected branch.
+A node count measures graph size. Individual nodes can have very different
+rendering costs.
+
+Press **Play** and change a live control. The chart shows the last 96
+nonempty source renders, newest on the right. The line marks the time
+available to generate each block. For 480 frames at 48 kHz, that is 10 ms.
+A 2 ms render uses 20%. The average divides total render time by total
+audio duration. **Peak** identifies the highest percentage, including short
+blocks at the end of a sound. The over-budget count covers the entire run.
+
+- Timing measures elapsed time inside the patch source. Mixer effects,
+  the rest of the game and the output device are outside this measurement.
+- The device underrun counter reports missing frames filled with silence
+  during this audition, including effect tails. Buffering can absorb a
+  slow render. An underrun can also have other causes. Offline auditions
+  have no device counters.
+- PCM reports decoded stereo sample storage for the active patch. Two
+  nodes using the same sound object count once. This excludes mixer
+  buffers, other cached assets and graph overhead.
+- **Reset** clears measurements without changing playback or the document.
+  **Stop** keeps the report available. Replay, changing the active signal
+  or opening another asset starts fresh.
+
+Use `sound.patch_profile` and `sound.patch_reset_profile` in the palette
+or through MCP. In `get_mode_context`, `audition.patch_graph` includes the
+operation counts, active instance sizes and disconnected node IDs.
+`audition.patch_profile` includes elapsed milliseconds, clip bytes,
+device counters when available, the worst block and the bounded history.
+Block `first` is a zero-based patch frame. A `load` of 1 means 100%.
+
 ## Files and automation
 
 Creation imports a new file under `audio/` in the asset root. Mixer,
@@ -434,7 +471,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Individual control curves support handle editing, inheritance, weighted blends and undo. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Independent clip playlists with entry offsets and tempo changes remain separate work. |
-| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. Next, test larger graphs and live performance diagnostics. |
+| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Edit emitters, falloff curves and acoustic zones in the scene and follow the listener through them. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 

@@ -225,6 +225,117 @@
         end
       end
 
+      it "profiles a full 128-node signal chain without changing game samples or keeping unbounded history" do
+        tree = E::PatchGraph.starter
+        nodes = tree["nodes"].as_h
+        edges = tree["edges"].as_a
+        edges.pop
+        previous = "amp"
+        (A::SoundPatch::LIMIT - nodes.size).times do |index|
+          id = "stage_#{index}"
+          nodes[id] = JSON.parse({type: "multiply", position: [index * 200, 300], properties: {b: 0.999}}.to_json)
+          edges << JSON.parse({from: [previous, "out"], to: [id, "a"]}.to_json)
+          previous = id
+        end
+        edges << JSON.parse({from: [previous, "out"], to: ["output", "signal"]}.to_json)
+        patch = A::SoundPatch.from_json(tree)
+        graph = E::PatchFootprint.new(patch)
+        graph.active.should eq(128)
+        graph.expanded.should eq(128)
+        graph.operations["multiply"].should eq(123)
+        game = A::Headless.new
+        game.output.play_patch(patch)
+        monitor = E::SoundMonitor.new
+        monitor.play_patch(patch, {} of String => A::Sound, {} of String => Float64)
+        pcm = Slice(Float32).new(64)
+        100.times do
+          monitor.mixer.render(pcm)
+          pcm.should eq(game.render(32))
+        end
+        profile = monitor.patch_profile || fail "Expected a profile"
+        profile.blocks.should eq(100)
+        profile.frames.should eq(3200)
+        profile.history.size.should eq(E::PatchProfile::HISTORY)
+        profile.history.first.first.should eq(128)
+        profile.history.last.first.should eq(3168)
+        profile.elapsed_ms.should be >= 0
+        profile.worst.should_not be_nil
+      ensure
+        monitor.try(&.close)
+        game.try(&.close)
+      end
+
+      it "weights render time by frame count and counts shared clip memory once" do
+        patch = A::SoundPatch.from_json(<<-JSON)
+          {"format":"garnet-sound-patch-v1","version":1,"nodes":{
+           "a":{"type":"clip","properties":{"clip":"a.wav"}},
+           "b":{"type":"clip","properties":{"clip":"b.wav"}},
+           "sum":{"type":"add"},"out":{"type":"output"}},
+           "edges":[{"from":["a","out"],"to":["sum","a"]},{"from":["b","out"],"to":["sum","b"]},
+                    {"from":["sum","out"],"to":["out","signal"]}]}
+          JSON
+        clip = A::Sound.new(Slice(Float32).new(480, 0.1_f32))
+        profile = E::PatchProfile.new(48_000, patch, {"a.wav" => clip, "b.wav" => clip, "unused.wav" => clip})
+        profile.clip_bytes.should eq(1920)
+        profile.clip_count.should eq(1)
+        profile.record(0_i64, 48, 2.0)
+        profile.record(48_i64, 432, 3.0)
+        profile.record(480_i64, 0, 1.0)
+        profile.mean_load.should eq(0.5)
+        profile.over_budget.should eq(1)
+        profile.worst.try(&.load).should eq(2.0)
+        profile.worst.try(&.first).should eq(0)
+        profile.device_counts.should be_nil
+        profile.device = A::PlaybackStats.new(1024_u64, 36_u64)
+        profile.reset
+        profile.device = A::PlaybackStats.new(2048_u64, 40_u64)
+        profile.device_counts.should eq({consumed_frames: 1024_u64, underrun_frames: 4_u64})
+        profile.over_budget.should eq(0)
+      end
+
+      it "locates disconnected nodes and resets measurements without restarting a patch" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json([JSON.parse({op: "add_node", type: "noise", id: "spare", position: [800, 300]}.to_json)])
+          editor.frame(1280_f32, 820_f32)
+          before = file.document.revision
+          editor.run_command("sound.patch_profile")
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.any? { |item| item.test_id == "sound-patch-load" }.should be_true
+          graph = mode.mode_state["audition"]["patch_graph"]
+          graph["active"].should eq(6)
+          graph["expanded"].should eq(7)
+          graph["disconnected"].as_a.map(&.as_s).should eq(["spare"])
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-locate:spare")).entity).should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.selected.should eq("spare")
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(256)
+          mode.monitor.mixer.render(pcm)
+          mode.mode_state["audition"]["patch_profile"]["frames"].should eq(128)
+          editor.run_command("sound.patch_reset_profile")
+          mode.mode_state["audition"]["patch_profile"]["worst"].raw.should be_nil
+          mode.monitor.mixer.render(pcm)
+          editor.run_command("sound.stop")
+          data = mode.mode_state["audition"]["patch_profile"]
+          data["history"][0]["first"].should eq(128)
+          data["frames"].should eq(128)
+          file.document.revision.should eq(before)
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.mode_state["audition"]["patch_graph"]["active"].should eq(6)
+          mode.open_asset("mix").should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.mode_state["audition"]["patch_profile"].raw.should be_nil
+          mode.mode_state["audition"]["patch_graph"].raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "uses a source patch twice, keeps overrides across a refresh and undoes it in one step" do
         SoundSpec.project(subpatch: true) do |editor, session, mode|
           mode.open_asset("patch").should be_true
@@ -256,6 +367,11 @@
              {"op":"set_property","node":"bell_2","name":"pitch","value":330}]
             JSON
           frame = editor.frame(1380_f32, 1100_f32)
+          graph = mode.mode_state["audition"]["patch_graph"]
+          graph["instances"]["bell"].should eq(6)
+          graph["instances"]["bell_2"].should eq(6)
+          graph["active"].should eq(15)
+          graph["expanded"].should eq(19)
           frame.accessibility.any? { |item| item.test_id == "sound-patch-fire:bell_2.strike" }.should be_true
           frame.accessibility.any? { |item| item.test_id == "sound-patch-fire:bell.strike" }.should be_false
           mode.save
@@ -437,6 +553,9 @@
           48.times { mode.monitor.mixer.render(pcm) }
           mode.monitor.sweep
           mode.monitor.patch_source.should be_nil
+          profile = mode.mode_state["audition"]["patch_profile"]
+          profile["frames"].should eq(48_000)
+          profile["history"].as_a.last["frames"].should eq(896)
           mode.mode_state["audition"]["patch_triggers"]["clock"]["count"].should eq(100)
           mode.monitor.stop
           mode.mode_state["audition"]["patch_triggers"].as_h.should be_empty

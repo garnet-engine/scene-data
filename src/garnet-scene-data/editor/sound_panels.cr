@@ -33,8 +33,8 @@ module Garnet::Editor
       @loaded[name] ||= Audio::Sound.load(Content::FileSource.new(resolve_clip(name)))
     end
 
-    private def stop
-      @monitor.stop
+    private def stop(*, keep_profile = true)
+      @monitor.stop(keep_profile: keep_profile)
       @notice = ""
     end
 
