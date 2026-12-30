@@ -1,0 +1,184 @@
+module Garnet::Editor
+  class SoundMode
+    @take_job : Job?
+    @take_import : String?
+    @take_name = ""
+
+    private def setup_recording
+      commands = context.commands
+      commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
+        enabled: -> { @monitor.mixer.take.nil? }) { start_take }
+      commands.register("sound.end_take", "End mix recording", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.mixer.take.try(&.active?) }) { end_take }
+      commands.register("sound.trim_take", "Toggle silence trimming", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { edit_take(&.toggle_trim) }
+      commands.register("sound.normalize_take", "Toggle peak normalization", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { edit_take(&.toggle_normalize) }
+      commands.register("sound.save_take", "Save recorded mix as WAV", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { export_take }
+      commands.register("sound.discard_take", "Discard recorded mix", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { discard_take }
+    end
+
+    private def recording_snapshot
+      @monitor.mixer.take.try do |take|
+        take.snapshot.merge({name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+      end
+    end
+
+    private def start_take
+      return if @monitor.mixer.take
+      @take_name = "mix_#{Time.utc.to_unix_ms}"
+      @monitor.mixer.take = SoundTake.new
+      @notice = ""
+      @seen = nil
+    end
+
+    private def end_take
+      @monitor.mixer.finish_take(disarm: true)
+      @seen = nil
+    end
+
+    private def editable_take?
+      !!(@monitor.mixer.take.try { |take| !take.active? } && !@take_job && !@take_import)
+    end
+
+    private def edit_take(&)
+      return unless editable_take?
+      if take = @monitor.mixer.take
+        yield take
+        @seen = nil
+      end
+    end
+
+    private def discard_take
+      edit_take do |take|
+        take.release
+        @monitor.mixer.take = nil
+        @notice = ""
+      end
+    end
+
+    private def export_take
+      return unless editable_take?
+      session = context.session || return
+      take = @monitor.mixer.take || return
+      name = @take_name.strip
+      raise ArgumentError.new("Use letters, numbers, _ or - for the take name") unless name.matches?(/\A[a-zA-Z0-9_-]+\z/)
+      id = "sound.#{name}"
+      path = "audio/#{name}.wav"
+      file = take_destination(session, id, path)
+      Dir.mkdir_p(File.dirname(file))
+      job = context.jobs.submit("Save mix · #{name}", category: "audio") do |progress|
+        write_take(take, File.dirname(file), progress)
+      end
+      @take_job = job
+      @seen = nil
+      job.on_success do |temp|
+        publish_take(session, id, path, temp) unless job.cancel_requested?
+      rescue error
+        problem(error)
+      ensure
+        File.delete?(temp)
+      end
+      job.on_failure { |error| problem(error) }
+      job.on_finish do
+        @take_job = nil
+        @seen = nil
+      end
+    rescue error
+      problem(error)
+    end
+
+    private def take_destination(session, id, path)
+      raise IO::Error.new("Wait for import to finish") if session.refreshing? || @pending
+      raise IO::Error.new("Save project edits before importing a take") unless session.saved?
+      file = session.project.local_asset_path(path)
+      sidecar = file + Content::AssetDatabase::SIDECAR
+      if session.database.entry?(id) || File.exists?(file) || File.exists?(sidecar) || File.symlink?(sidecar)
+        raise IO::Error.new("Choose a different take name · #{path} is in use")
+      end
+      file
+    end
+
+    private def write_take(take, dir, progress)
+      temp = File.tempfile(".garnet-take-", ".tmp", dir: dir)
+      begin
+        take.encode(temp, progress)
+        temp.close
+        temp.path
+      rescue error
+        temp.close unless temp.closed?
+        File.delete?(temp.path)
+        raise error
+      end
+    end
+
+    private def publish_take(session, id, path, temp)
+      return unless session.same?(context.session)
+      file = take_destination(session, id, path)
+      # Install a complete file without replacing a concurrent writer.
+      File.link(temp, file)
+      begin
+        session.add_asset(id, "sound", path)
+        @take_import = id
+      rescue error
+        File.delete?(file)
+        raise error
+      end
+    end
+
+    private def check_take_import
+      id = @take_import || return
+      session = context.session || return
+      return if session.refreshing?
+      @take_import = nil
+      @seen = nil
+      unless (entry = session.database.entry?(id)) && entry.kind == "sound" && entry.path == "audio/#{@take_name.strip}.wav"
+        @notice = "Could not import #{id} · take retained"
+        return
+      end
+      discard_take
+      clear_wave
+      @clip = entry.reference
+      @notice = "Saved #{entry.path}"
+    end
+
+    private def record_button(gui)
+      if take = @monitor.mixer.take
+        button(gui, "End take", "end-take", true) { end_take } if take.active?
+      else
+        button(gui, "Record mix", "record-mix") { start_take }
+      end
+    end
+
+    private def recording_status(gui)
+      take = @monitor.mixer.take || return
+      if take.active?
+        gui.label(size: 12, color: PRIMARY) do
+          take.frames == 0 ? "Armed · Play to record the master" : "Recording master · #{take.duration} / 60 s · Peak #{level_text(take.peak)} dBFS"
+        end
+      elsif @take_job || @take_import
+        gui.label("Saving #{@take_name}.wav…", size: 12, color: MUTED)
+      else
+        take_actions(gui, take)
+      end
+    end
+
+    private def take_actions(gui, take)
+      gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
+        gui.label(take.full? ? "Take · 60 s limit reached" : "Take", size: 12, color: PRIMARY)
+        gui.label("#{take.duration} s  ·  Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
+        button(gui, "Trim silence", "trim-take", take.trim?) { edit_take(&.toggle_trim) }
+        button(gui, "Normalize −1 dB", "normalize-take", take.normalize?) { edit_take(&.toggle_normalize) }
+        gui.spacer
+        field = U::TextField.new(@take_name, context.font, 12_f32)
+        item = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take name", test_id: "sound-take-name"),
+          width: 165, height: 28, padding: 5, shrink: 0)
+        item[U::Interactive].state.on(:blur) { |_| @take_name = field.buffer.text }
+        button(gui, "Save WAV", "save-take", true) { @take_name = field.buffer.text; export_take }
+        button(gui, "Discard", "discard-take") { discard_take }
+      end
+    end
+  end
+end

@@ -1,4 +1,5 @@
 require "./sound_document"
+require "./sound_take"
 require "./sound_pattern"
 require "./sound_patch_profile"
 
@@ -8,7 +9,7 @@ module Garnet::Editor
   class SoundMonitor
     record Track, voice : Audio::Voice, name : String, bus : String, gain : Float32, pitch : Float32
     getter config : Audio::MixerConfig
-    getter mixer : Audio::Mixer
+    getter mixer : AuditionMixer
     getter events = [] of SoundTrigger
     getter attempts = 0_u64
     getter skipped = 0_u64
@@ -50,7 +51,7 @@ module Garnet::Editor
     @listener = Audio::Listener.new(Audio::Position.new(0, 0, 0), Audio::Position.new(1, 0, 0))
 
     def initialize(@config = Audio::MixerConfig.new)
-      @mixer = Audio::Mixer.new
+      @mixer = AuditionMixer.new
       @buses = config.apply_to(@mixer)
     end
 
@@ -63,10 +64,11 @@ module Garnet::Editor
       @mixer.close
     end
 
-    def stop(*, keep_profile = false)
+    def stop(*, keep_profile = false, disarm = false)
       @patch_profile = nil unless keep_profile
       sample_patch_device
       @analyzer.try(&.finish)
+      @mixer.finish_take(disarm: disarm)
       @device.try(&.close)
       @device = nil
       @playing = false
@@ -118,6 +120,7 @@ module Garnet::Editor
       if !scene_playing? && !repeating? && @tracks.empty? && @mixer.sample_clock >= @cooldown_until && tail > @mixer.sample_rate * 0.3 && ({peak.peak_left, peak.peak_right}.max < 0.0001 || tail > @mixer.sample_rate * 8)
         # Keep the bank's sequence and no-repeat history between triggers.
         device.close
+        @mixer.finish_take
         @analyzer.try(&.finish)
         @device = nil
         @playing = false

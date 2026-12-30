@@ -87,6 +87,121 @@
       mode.mode_state["audition"]["waveform"]
     end
 
+    describe E::SoundTake do
+      it "caps a partial block and trims stereo silence with handles before normalizing both channels together" do
+        take = E::SoundTake.new(2100)
+        block = Slice(Float32).new(5000)
+        block[2000] = 0.5_f32
+        block[2001] = -0.25_f32
+        block[4200] = 1_f32
+        take.append(block)
+        take.full?.should be_true
+        take.active?.should be_false
+        take.frames.should eq(2100)
+        take.peak.should eq(0.5_f32)
+        take.toggle_trim
+        take.range.should eq({520, 1481})
+        take.toggle_normalize
+        io = IO::Memory.new
+        take.encode(io, E::JobProgress.new)
+        clip = A::Sound.decode(io.to_slice)
+        clip.frames.should eq(961)
+        clip.samples[960].should be_close(0.89125, 0.00001)
+        clip.samples[961].should be_close(-0.445625, 0.00001)
+        take.toggle_trim
+        take.range.should eq({0, 2100})
+      end
+
+      it "leaves silent recordings intact without producing nonfinite gain" do
+        take = E::SoundTake.new(64)
+        take.append(Slice(Float32).new(128))
+        take.toggle_trim
+        take.toggle_normalize
+        io = IO::Memory.new
+        take.encode(io, E::JobProgress.new)
+        A::Sound.decode(io.to_slice).samples.should eq(Slice(Float32).new(128))
+      end
+
+      it "records post-fader output from the transport, ends without stopping playback and imports a reusable clip" do
+        SoundSpec.project do |editor, session, mode|
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-record-mix")).entity).should be_true
+          monitor = mode.monitor
+          mixer = monitor.mixer
+          monitor.play_clip(A::Sound.new(Slice(Float32).new(16384, 0.5_f32)), "tone", "music")
+          mixer.gain(monitor.buses["music"], 0.5_f32)
+          mixer.gain(mixer.master, 0.5_f32)
+          samples = Slice(Float32).new(256)
+          mixer.render(samples[0, 128])
+          mixer.gain(mixer.master, 1_f32)
+          mixer.render(samples[128..])
+          samples.first.should be_close(0.125, 0.00001)
+          samples.last.should be_close(0.25, 0.00001)
+          editor.run_command("sound.end_take").should be_true
+          mixer.render(Slice(Float32).new(128))
+          mixer.voice_count.should eq(1)
+          snapshot = mode.mode_state["audition"]["recording"]
+          snapshot["frames"].should eq(128)
+          name = snapshot["name"].as_s
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Take import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          mode.clip.should eq("sound.#{name}")
+          A::Sound.load(session.database.source("sound.#{name}")).samples.should eq(samples)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "preserves a take across a rack rebuild and a cancelled export without leaving a file" do
+        SoundSpec.project do |editor, session, mode|
+          editor.run_command("sound.record_mix")
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          doc = session.document("mix").document
+          doc.apply_json([JSON.parse(%({"op":"add_effect","bus":"music","effect":{"type":"volume","params":{"gain":0.5}}}))])
+          editor.frame(1280_f32, 820_f32)
+          snapshot = mode.mode_state["audition"]["recording"]
+          snapshot["active"].should eq(false)
+          snapshot["frames"].should eq(128)
+          session.document("mix").save
+          editor.run_command("sound.save_take").should be_true
+          job = mode.mode_state["audition"]["recording"]["job"].as_i64.to_u64
+          editor.job_runner.cancel(job).should be_true
+          editor.frame(1280_f32, 820_f32)
+          mode.mode_state["audition"]["recording"].should eq(snapshot)
+          File.exists?(session.project.local_asset_path("audio/#{snapshot["name"]}.wav")).should be_false
+        end
+      end
+
+      it "disarms on Stop and keeps a finished take when the output name is already in use" do
+        SoundSpec.project do |editor, session, mode|
+          editor.run_command("sound.record_mix").should be_true
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.take.should be_nil
+          editor.run_command("sound.record_mix").should be_true
+          mode.monitor.mixer.render(Slice(Float32).new(512))
+          editor.run_command("sound.stop")
+          editor.run_command("sound.trim_take").should be_true
+          editor.run_command("sound.normalize_take").should be_true
+          snapshot = mode.mode_state["audition"]["recording"]
+          path = session.project.local_asset_path("audio/#{snapshot["name"]}.wav")
+          File.write(path, "existing")
+          editor.run_command("sound.save_take")
+          File.read(path).should eq("existing")
+          mode.mode_state["audition"]["recording"].should eq(snapshot)
+          editor.run_command("sound.discard_take").should be_true
+          mode.monitor.mixer.take.should be_nil
+        end
+      end
+    end
+
     describe E::SoundAnalyzer do
       it "measures stereo tones without summing opposite polarities or changing samples" do
         size = E::SoundAnalyzer::SIZE
@@ -915,6 +1030,7 @@
           editor.frame(1280_f32, 820_f32)
           JSON.parse(mode.attachment_sources.last.capture.text)["sound"].as_s.should eq("tap.wav")
           mode.mode_state["ids"][0].as_s.should eq("tap")
+          editor.run_command("sound.record_mix").should be_true
           mode.audition(output: false)
           deadline = Time.instant + 10.seconds
           while mode.mode_state["audition"]["music_job"].as_i64?
@@ -950,6 +1066,7 @@
           state["fade_frames"].as_i.should eq(2047)
           state["fade_remaining"].as_i.should eq(2047 - 251)
           compare.call(2100)
+          mode.mode_state["audition"]["recording"]["frames"].should eq(14351)
           mode.mode_state["audition"]["playlist"]["outgoing"].raw.should be_nil
           mode.mode_state["audition"]["playlist"]["section"].as_s.should eq("long")
           editor.run_command("sound.stop")

@@ -39,6 +39,35 @@ not measure a running game.
   to use it for subsequent auditions. With no mixer, clips go to master.
   If a bank or song names a missing bus, the transport reports the fallback.
 
+## Record a mix
+
+Choose **Record mix** during an audition or arm it before pressing **Play**.
+It captures the stereo master, including layers, fader moves and effects.
+Only the audition goes into the take. The microphone and other applications
+are never recorded.
+
+**End take** finishes the recording while playback continues. **Stop**
+finishes both, or cancels an empty recording. The take also ends when the
+device closes after the last effect tail or at 60 seconds, the maximum
+length of a decoded clip at 48 kHz. Save or discard the take before starting
+another. Unsaved takes live in memory until the editor closes.
+
+- **Trim silence** removes quiet edges below about −72 dBFS, leaving up to
+  10 ms on each side. A completely silent take keeps its duration.
+- **Normalize −1 dB** scales both channels together to preserve the stereo
+  balance. The displayed peak is the original peak. Both options start off
+  and can be toggled without changing the captured samples.
+- Save pending project edits, enter a unique name using letters, digits,
+  underscores or hyphens, and choose **Save WAV**. Workshop writes a 32-bit
+  float WAV under `audio/<name>.wav` in the asset root, imports it as
+  `sound.<name>` and pins the clip. Existing files are never replaced.
+  If saving fails, the take stays available for another attempt.
+
+The palette and MCP expose `sound.record_mix`, `sound.end_take`,
+`sound.trim_take`, `sound.normalize_take`, `sound.save_take` and
+`sound.discard_take`. The Sound mode snapshot reports the frame count,
+peak, export range and job state under `audition.recording`.
+
 ## Place a loop in a 3D scene
 
 With spatial components registered, pin a short clip in Sound and choose
