@@ -3649,6 +3649,21 @@ Select a frame for exact readings or drag across the frame strip to compare
 trends. Click a peak frame number to jump there. **Full session**
 clears the selection. The audio scope follows game frames across all threads.
 
+When the recording contains individual voice observations, open **Voices**.
+Filter by emitter, cue, mixer, voice, entity identity or latest state. A cue
+can be queued and skipped without ever receiving a mixer voice. **Inspect**
+shows the observations in recording order, including multiple events in
+one frame. Click a frame number to narrow the timeline, **Full session**
+to follow the cue across the capture, or **Voices** to return to the list.
+**Mixer** returns to the counters.
+
+A dash means the observation has no reading for that field. Linear gain
+and pan are voice controls, so zero gain alone does not imply virtualization.
+Frame numbers refer to observations on the game thread. The first and last
+observations can be clipped by the selected range or recording window.
+The emitter's world, slot and generation identify an entity in the recorded
+game. A matching slot in the open editor scene can be a different entity.
+
 Render load compares mixer elapsed time with the duration of audio produced.
 At 100% they are equal. Check underrun frames for actual gaps at the device.
 Decoder time is included in render time. PCM memory covers distinct active
@@ -3660,6 +3675,10 @@ with units, sample counts, averages, peaks and peak frames. Only counters
 that accumulate work or events have totals. `get_profile_timeline` returns
 raw frame values, including linear bus peaks (1.0 is full scale). Both omit
 missing measurements and omit `audio` entirely when no samples are available.
+Frames with voice observations also include `audio_voices` in
+`get_profile_timeline`. Link events by `cue` when present, otherwise use
+the pair `mixer` and `voice`. The optional `emitter` is the recorded name.
+64-bit identifiers are decimal strings to preserve precision.
 
 Sessions recorded on phones stay on the device. **Pull Profile Sessions
 from Device** (`profiler.pull_from_device`, also a button in the Profiler)

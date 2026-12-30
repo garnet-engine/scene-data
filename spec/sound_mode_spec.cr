@@ -1658,7 +1658,8 @@
       recorder.attach(world)
       output = world.resource(Garnet::Audio::Output)
       sound = Garnet::Audio::Sound.new(Slice(Float32).new(960, 0.5_f32))
-      output.play(sound, :dialogue)
+      dialogue = output.play(sound, :dialogue)
+      output.profile_emitter(dialogue, world.spawn(Garnet::Name.new("Harbor Master")))
       output.play(sound, :music, delay: 1.second)
       [0.005_f32, 0_f32].each do |seconds|
         start = Time.instant
@@ -1670,6 +1671,14 @@
       io.rewind
       session = Garnet::Profile::Session.read(io)
       series = Garnet::Editor::Profiler::AudioProfile.new(session, Set{0_u32, 1_u32}).series
+      traces = Garnet::Editor::Profiler::VoiceTrace.collect(session, Set{0_u32, 1_u32},
+        Garnet::Editor::Profiler::ActivityFilter.new("harbor"))
+      traces.size.should eq(1)
+      trace = traces.first
+      trace.key.cue.should eq(dialogue.id)
+      trace.title.should eq("Harbor Master")
+      trace.indices.map { |index| session.audio_voices[index].frame }.should eq([0, 1])
+      trace.last(session).state.playing?.should be_true
       series["voices"].average.should eq(2)
       series["scheduled"].average.should eq(1)
       series["render_frames"].sum.should eq(240)

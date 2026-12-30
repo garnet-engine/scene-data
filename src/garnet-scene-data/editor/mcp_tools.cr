@@ -332,7 +332,7 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(result))
       end,
       tool("get_profile_timeline", "One frame of a recorded or live profiling session laid out in time: timing breakdown " \
-                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, audio mixer counters, thread lanes with every " \
+                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, audio mixer counters and individual voice states with historical emitter IDs, thread lanes with every " \
                                    "system, Profile.measure span, caller stack, GC pauses, markers, and GPU passes. Defaults to the slowest frame.",
         {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
          "path"  => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"}}) do |args, reply|

@@ -34,6 +34,18 @@ module Garnet::Editor
       Diff
     end
 
+    getter? audio_voices = false
+    getter audio_trace : P::VoiceKey?
+    getter audio_page = 0
+
+    def show_audio_voices(visible : Bool, trace : P::VoiceKey? = nil, page : Int32 = 0) : Nil
+      @audio_voices = visible
+      @audio_trace = trace
+      @audio_page = page
+      detail_scroll_position(ViewTab::Audio).offset = 0_f32
+      bump_ui
+    end
+
     getter active_tab : ViewTab = ViewTab::BottomUp
     getter timeline_frame : UInt32? = nil
     getter selected_range : Tuple(UInt32, UInt32)? = nil
@@ -871,6 +883,9 @@ module Garnet::Editor
     end
 
     private def reset_selection_for_new_session : Nil
+      @audio_voices = false
+      @audio_trace = nil
+      @audio_page = 0
       @choosing = false
       @timeline_frame = nil
       @selected_range = nil
@@ -1718,6 +1733,19 @@ module Garnet::Editor
       [] of P::GpuPassItem
     end
 
+    private def build_audio_detail(session, scope, filter_bar, left_slot, right_slot)
+      frames = scope.map(&.index).to_set
+      if @audio_voices && !session.audio_voices.empty?
+        traces = P::VoiceTrace.collect(session, frames, activity_filter, @audio_trace)
+        unless @audio_trace
+          filter_bar << filter_bar[U::Style].with_display(true)
+          P::DevToolsPanels.populate_filter_controls(left_slot, right_slot, self,
+            show_grouping: false, match_count: traces.size)
+        end
+      end
+      P::AudioPanel.build(self, session, frames, @detail_scroll_positions[ViewTab::Audio], traces)
+    end
+
     private def rebuild_detail_tab_content(
       session : Garnet::Profile::Session,
       scope : Array(Garnet::Profile::FrameSample),
@@ -1742,7 +1770,7 @@ module Garnet::Editor
       clear_children(left_slot)
       clear_children(right_slot)
 
-      show_filter = @active_tab.bottom_up? || @active_tab.call_tree? || @active_tab.event_log?
+      show_filter = @active_tab.in?(ViewTab::BottomUp, ViewTab::CallTree, ViewTab::EventLog)
       filter_bar << filter_bar[U::Style].with_display(show_filter)
 
       base_ms = detail_base_ms(timeline, detail_lanes, detail_gpu_passes)
@@ -1750,7 +1778,7 @@ module Garnet::Editor
 
       case @active_tab
       in .audio?
-        body << P::AudioPanel.build(self, session, scope, @detail_scroll_positions[ViewTab::Audio])
+        body << build_audio_detail(session, scope, filter_bar, left_slot, right_slot)
       in .summary?
         panel = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :column, grow: 1_f32, min_height: 0_f32, gap: 8_f32),
