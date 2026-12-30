@@ -1084,6 +1084,76 @@
     end
 
     describe E::SoundMode do
+      it "moves a listener through serialized acoustic zones and compares game and studio ramps" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry"},
+             {"op":"set_gain","bus":"sfx","gain":0.25},
+             {"op":"capture_snapshot","name":"Room"},
+             {"op":"set_gain","bus":"sfx","gain":1}]
+            JSON
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 1100_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1280_f32, 1100_f32)
+          end
+          mode.monitor.place(30_f32, 0_f32, obstruction: 0.5_f32)
+          editor.run_command("sound.zones")
+          click.call("zone-start:Dry")
+          click.call("add-zone:Sphere")
+          click.call("add-zone:Box")
+          click.call("remove-zone")
+          editor.run_command("workspace.undo")
+          doc.tree["acoustics"]["zones"].as_h.size.should eq(2)
+          click.call("zone:Zone 1")
+          mode.save
+          mode.reveal_reference(["mix", "zones", "Zone 1"]).should be_true
+          mode.reveal_reference(["mix", "zones", "gone"]).should be_false
+          frame = click.call("zone-route:sfx")
+          JSON.parse(mode.attachment_sources.last.capture.text)["snapshot"].as_s.should eq("Room")
+          expect_raises(D::Error) { doc.apply_json([JSON.parse(%({"op":"remove_snapshot","name":"Room"}))]) }
+          file.dirty?.should be_false
+          config = A::MixerConfig.from_json(File.read(file.path))
+          output = A::Output.new(mixer_config: config)
+          game = A::Headless.new(output)
+          output.stream(File.join(File.dirname(file.path), "tap.wav"), A::Channel::Effects)
+          mode.audition(output: false)
+          compare = ->(x : Float64) do
+            output.listeners = {A::Listener.new(A::Position.new(x, 0, 0), A::Position.new(1, 0, 0))}
+            samples = Slice(Float32).new(512)
+            mode.monitor.mixer.render(samples)
+            samples[0].should be > 0
+            samples.should eq(game.render(256))
+          end
+          compare.call(0.0)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-zone-map")).bounds
+          router.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+          router.down
+          router.move(bounds.x + bounds.width / 2 + 100, bounds.y + bounds.height / 2)
+          router.up
+          editor.frame(1280_f32, 1100_f32)
+          mode.mode_state["audition"]["acoustics"]["weights"]["Dry"].as_f.should eq(1)
+          compare.call(10.0)
+          editor.run_command("sound.zone_center")
+          compare.call(0.0)
+          file.dirty?.should be_false
+          click.call("channels")
+          mode.mode_state["audition"]["acoustics"].raw.should be_nil
+          mode.monitor.x.should eq(30)
+          mode.monitor.obstruction.should eq(0.5)
+          mode.monitor.mixer.gain(mode.monitor.buses["sfx"]).should eq(1)
+        ensure
+          game.try(&.close)
+          router.try(&.close)
+        end
+      end
+
       it "scrubs a distance profile and matches saved game playback through live edits and undo" do
         SoundSpec.project do |editor, session, mode|
           editor.run_command("sound.new_falloff")

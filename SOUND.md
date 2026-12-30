@@ -61,6 +61,43 @@ Load the saved file with `Garnet::Audio::Falloff.from_json(File.read(path))`
 and pass the result as `falloff:` to `Output#play_at` or `SpatialMixer#play`.
 Use the same profile on subsequent direct mixer placements.
 
+## Audition acoustic zones
+
+In a mixer, capture two snapshots under **Channels**. For a cave entrance,
+save a dry outdoor mix and a second mix with more signal sent to a reverb
+return. Capture just the relevant strip if music and dialogue should stay
+independent. Open **Zones** and pick the outdoor snapshot.
+
+- Drag the green listener to the entrance. Enter a name and add a sphere
+  or box there. Pick the indoor snapshot in the inspector. Use **Move center
+  to listener** to reposition a zone. **Listen at center** moves the listener
+  without editing the zone.
+- Edit the center in world coordinates. A box uses half sizes along X, Y
+  and Z. The XY and XZ views project the shapes onto those planes. They
+  preserve the listener's third coordinate. Check the coordinate readout
+  and snapshot percentages to see which regions actually affect the mix.
+- **Fade** is the distance from the outer edge to full strength, in world
+  units. Set it to zero for a hard boundary. **Transition** smooths mix
+  changes over time, including teleports. A higher priority zone takes
+  its share before lower priorities. Equal priorities share their weight.
+- Choose the bus under **Play through**, pin a clip and loop it. Drag the
+  listener to hear the transition. The source stays centered and clear
+  while testing the room. Leaving Zones restores its previous placement
+  and occlusion. The listener position is temporary.
+
+Save the mixer to persist its `acoustics` map. A game using
+`Audio::Plugin.new(mixer_config: config)` and the audio scene plugin
+updates the mix when scene listeners move. Without the scene plugin,
+set `output.listeners` yourself. This controls the shared mix. It does
+not simulate sound propagation through scene geometry.
+
+Use `sound.zones` and `sound.zone_center` through the palette or MCP.
+`set_acoustics` accepts the map as `value` with `outside`, `transition_ms`
+and a `zones` object keyed by name. Each zone requires a snapshot, center
+and either radius or half_size. `remove_acoustics` clears the map.
+`audition.acoustics` reports the selection, listener and snapshot weights.
+The selection attachment links back to the named zone.
+
 ## Mix and route
 
 Enter an asset name and choose **+ Mixer** for a starting mix with music,
@@ -554,7 +591,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
-| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles are editable and tested against game playback. Next, place emitters and acoustic zones in the scene and follow a moving listener. |
+| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. Direct emitter placement and zone overlays in the scene viewport remain open. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). Record a game session, trace voices and virtual voices to emitters and inspect CPU, memory and streaming costs. |
 
 Standalone clip previews, mixer layers and music stems stream from disk. The waveform

@@ -16,6 +16,7 @@ module Garnet::Editor
       if editable
         mix_navigation(gui)
         case @mix_page
+        when :zones      then return zone_panel(gui, config)
         when :routing    then return routing_panel(gui, config)
         when :automation then return automation_panel(gui, config)
         end

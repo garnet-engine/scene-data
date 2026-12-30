@@ -233,6 +233,10 @@ module Garnet::Editor
 
     private def build_inspector(file)
       build(@inspector) do |gui|
+        if @mix_page == :zones && file.try(&.kind) == "mixer"
+          zone_controls(gui, @monitor.config)
+          next
+        end
         case file.try(&.kind)
         when "sfxbank"    then group_controls(gui, file.document.tree) if file
         when "music"      then music_controls(gui, file.document.tree) if file
@@ -590,3 +594,5 @@ require "./sound_transitions"
 require "./sound_playlist"
 require "./sound_patch"
 require "./sound_subpatches"
+
+require "./sound_zones"
