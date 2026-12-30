@@ -8,6 +8,7 @@ module Garnet::Editor
     @zone_draft = ""
 
     private def mix_page(page)
+      close_scene_audition
       reset_mix if page != @mix_page && (page == :zones || @mix_page == :zones)
       @zone_stage = nil if page != :zones
       restore_source if page != :zones
@@ -16,6 +17,9 @@ module Garnet::Editor
     end
 
     private def selected_sound_ids
+      if scene = @scene_audition
+        return [scene.selected].compact
+      end
       return [@zone_name].compact if @mix_page == :zones
       [@music_page == :playlist ? playlist_section.try(&.["name"].as_s) : @selected].compact
     end

@@ -63,6 +63,37 @@ The command palette and MCP expose `sound.place_loop`. Scene edits use the
 standard `garnet.audio_loop3d` fields `sound`, `range`, `gain`, `occlusion`
 and optional `falloff`. The marker component is `garnet.audio_listener3d`.
 
+### Audition scene loops
+
+Open **Sound → Scene Loops** in a project with spatial components registered.
+Choose **Play scene** to hear the enabled **Audio Loop 3D** sources in the
+open scene through the selected mixer. The gold rings show the selected
+emitter’s range. Select another emitter in the inspector or use **Next**.
+**Solo** isolates the selection. **Show in Scenes** takes you to its node
+for editing.
+
+Green markers represent the authored listeners. Click a surface to try a
+temporary listener, or click empty space to place it on the camera-facing
+plane through the selected source. Drag to move, right-drag to orbit and
+scroll to zoom. **At emitter** puts the listener at the selected source.
+The temporary listener hears world +X on the right. **Restore** returns to
+the authored positions and orientations. With no listener, start with
+**At emitter**. None of these gestures edits the scene.
+
+Playback uses each loop’s world position, distance profile, gain and authored
+occlusion. The inspector shows the level and pan before filtering and bus
+processing. Loops feed the ambience bus, falling back to master. The mixer’s
+acoustic zones follow the listeners. Leaving range releases a voice and
+returning starts it again. Playback stays armed through silence until you
+stop, leave the view or remove the last source. This previews authored loops.
+It does not run gameplay, trigger one-shot cues or infer occlusion from walls.
+
+The palette and MCP expose `sound.scene_loops`, `sound.play`, `sound.stop`,
+`sound.next`, `sound.scene_solo`, `sound.show_emitter`, `sound.scene_center` and
+`sound.scene_listeners`. Sound state under `audition.scene` reports emitters,
+selection, solo, active listeners and zone weights. An agent selection
+attachment links to the selected scene node.
+
 ### Enable spatial components
 
 Add `garnet-audio-scene` to the project. Require the adapter before the
@@ -698,7 +729,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
-| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Sound's [3D zone editor](#edit-zones-in-3d) renders the open scene. Tests exercise zone handles, undo, save and listener placement on mesh surfaces. |
+| Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Sound's [3D zone editor](#edit-zones-in-3d) renders the open scene. [Scene Loops](#audition-scene-loops) compares an authored loop against headless game output in a sample-level regression. Tests exercise zone handles, undo, save and listener placement on mesh surfaces. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. PCM clips support [priority-based virtualization](#set-an-audible-clip-limit). Streams and procedural sources stay active. |
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform

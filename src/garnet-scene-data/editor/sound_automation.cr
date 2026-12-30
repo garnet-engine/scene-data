@@ -11,6 +11,7 @@ module Garnet::Editor
     private def reset_mix
       @zone_player = nil
       @monitor.reset_mix
+      @scene_audition.try(&.reset_environment(@monitor))
       @weights.clear
       @seen = nil
     end

@@ -114,7 +114,7 @@ module Garnet::Editor
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
       commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
-      commands.register("sound.next", "Select next bus, group, state, section or node", category: "Sound", mode: "sound") { select_next }
+      commands.register("sound.next", "Select next bus, group, state, section, node or emitter", category: "Sound", mode: "sound") { select_next }
       commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
       commands.register("sound.solo", "Solo audition bus", category: "Sound", mode: "sound") { solo(@route) }
       SoundDocuments::KINDS.each do |kind|
@@ -167,6 +167,7 @@ module Garnet::Editor
 
     def deactivated : Nil
       @zone_stage.try(&.cancel)
+      close_scene_audition
       stop
       clear_wave
       @loaded.clear
@@ -208,6 +209,7 @@ module Garnet::Editor
       entry = session.database.entry?(ref) || return false
       return false unless entry.kind == "sound" || SoundDocuments::KINDS.includes?(entry.kind)
       file = session.document(entry.reference) unless entry.kind == "sound"
+      close_scene_audition
       stop(keep_profile: false)
       @document_stamp = nil
       @footprint = nil
@@ -256,6 +258,7 @@ module Garnet::Editor
     end
 
     private def select_next
+      return next_scene_loop if @scene_audition
       return next_zone if @mix_page == :zones
       if @music_page == :playlist
         list = current.try(&.document.tree["playlist"]?) || return
@@ -331,6 +334,7 @@ module Garnet::Editor
         sync_pattern(file)
         @document_stamp = revision
       end
+      sync_scene_audition if @scene_audition
       sync_zones if @mix_page == :zones
       sync_patch_selection if file.try(&.kind) == "soundpatch"
       key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route}.hash
@@ -378,6 +382,7 @@ module Garnet::Editor
         @monitor = fresh
         @route = "master" unless fresh.buses.has_key?(@route)
       end
+      @scene_audition.try(&.reset_environment(@monitor))
     end
 
     private def problem(error)
@@ -480,7 +485,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                                                                                                              max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
@@ -488,12 +493,17 @@ module Garnet::Editor
       [AttachmentSource.new(:file) { attachment(false) }, AttachmentSource.new(:selection) { attachment(true) }]
     end
 
+    private def clip_attachment
+      entry = selected_clip || raise ArgumentError.new("Select a clip first")
+      data = {kind: entry.kind, path: entry.path, asset: entry.reference}.to_json
+      ModeAttachment.new(File.basename(entry.path), data, target: ModeAttachment.link("sound", [entry.reference]))
+    end
+
     private def attachment(selection)
-      unless file = current
-        entry = selected_clip || raise ArgumentError.new("Select a clip first")
-        data = {kind: entry.kind, path: entry.path, asset: entry.reference}.to_json
-        return ModeAttachment.new(File.basename(entry.path), data, target: ModeAttachment.link("sound", [entry.reference]))
+      if selection && (audition = @scene_audition)
+        return scene_attachment(audition)
       end
+      file = current || return clip_attachment
       parts = [file.reference]
       data = file.document.tree
       if selection && @mix_page == :zones
