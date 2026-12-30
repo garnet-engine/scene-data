@@ -721,7 +721,7 @@ applies a final gain and routes the result to the selected bus.
 - **+ Node** opens search. Connect an output to an input to replace its
   fixed value. Select the receiving node to follow the connection back
   or disconnect it. **Fit** frames the graph.
-- Sources include sine, triangle, pulse, seeded noise and decoded clips.
+- Sources include sine, triangle, pulse, seeded noise and audio clips.
   Pin a library clip before adding a Clip node. Use **Use selected clip**
   to swap it. Modulate speed with an LFO or parameter. A clip can loop.
 - Use Add, Multiply and Mix for signal arithmetic, then low-pass,
@@ -736,6 +736,39 @@ applies a final gain and routes the result to the selected bus.
 - Duration is in seconds. Set it to zero for a sustained sound and use
   **Stop** to end it. Moving a node leaves playback running. Changes to
   the active signal stop the audition and clear live overrides.
+
+### Choose how patch clips load
+
+Connect a Clip to the output path to reveal **Clip loading** in the
+inspector. This also works with clips inside a connected subpatch.
+
+- **Auto** checks up to eight distinct files. It keeps clips of one second
+  or less in memory as stereo PCM and streams longer recordings and any
+  additional files. At 48 kHz the PCM cache holds at most 3,072,000 bytes.
+- **Stream all** skips the length check. Use it to compare the same patch
+  under streaming load. Every connected Clip node opens its own stream on
+  the first render, including nodes waiting for a trigger. Loops and
+  retriggers may need disk seeks. Preloading short hits avoids that cost.
+
+Press **Play** or fire a trigger. Select a Clip to see **PCM** or **Stream**
+next to its path. The file counts under **Clip loading** count each path
+once. **Profile** shows memory use per playback method. Switching methods
+stops the audition and clears the cache. This setting leaves the graph
+unchanged and returns to **Auto** when you open another asset.
+
+Use `sound.patch_auto` and `sound.patch_stream` from the palette or MCP.
+`get_mode_context` reports the policy in `audition.patch_clips.loading`
+and the prepared paths in `preloaded` and `streams` under the same key.
+
+In a game, choose which assets to stream when starting the patch. Use the
+paths from the Clip properties as keys in both maps. For a patch with a
+short bell and a long ocean bed, pass the decoded bell and the ocean file
+together.
+
+```crystal
+files = {"sea.wav" => Garnet::Audio::MusicStream.new("assets/audio/sea.wav")}
+cue = output.play_patch(patch, {"bell.wav" => bell}, streams: files)
+```
 
 ### Trigger clips and envelopes
 
@@ -761,8 +794,7 @@ it fired and the last frame, even after the patch ends naturally.
   sample become one. A single output can feed several inputs, so one
   event can start multiple layers together.
 
-Play a saved patch with `Audio::Output#play_patch`. Pass decoded sounds
-keyed by the paths in Clip nodes. For the starter patch, use
+Play a saved patch with `Audio::Output#play_patch`. For the starter patch, use
 `output.patch_parameter(cue, "pitch", 660.0, frames: 240)` on the returned
 cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
 for an immediate hit or queue one in advance with `at_frame: 24000_i64`
@@ -816,15 +848,18 @@ A 2 ms render uses 20%. The average divides total render time by total
 audio duration. **Peak** identifies the highest percentage, including short
 blocks at the end of a sound. The over-budget count covers the entire run.
 
-- Timing measures elapsed time inside the patch source. Mixer effects,
+- Timing measures elapsed time inside the patch source, including stream
+  opening, refills and seeks. Mixer effects,
   the rest of the game and the output device are outside this measurement.
 - The device underrun counter reports missing frames filled with silence
   during this audition, including effect tails. Buffering can absorb a
   slow render. An underrun can also have other causes. Offline auditions
   have no device counters.
 - PCM reports decoded stereo sample storage for the active patch. Two
-  nodes using the same sound object count once. This excludes mixer
-  buffers, other cached assets and graph overhead.
+  nodes using the same sound object count once. **Streams** reports peak
+  read-ahead storage. Two nodes streaming the same file have independent
+  playback positions and use two 32 KiB buffers. These figures exclude
+  decoder internals, mixer buffers, other cached assets and graph overhead.
 - **Reset** clears measurements without changing playback or the document.
   **Stop** keeps the report available. Replay, changing the active signal
   or opening another asset starts fresh.
@@ -832,7 +867,8 @@ blocks at the end of a sound. The over-budget count covers the entire run.
 Use `sound.patch_profile` and `sound.patch_reset_profile` in the palette
 or through MCP. In `get_mode_context`, `audition.patch_graph` includes the
 operation counts, active instance sizes and disconnected node IDs.
-`audition.patch_profile` includes elapsed milliseconds, clip bytes,
+`audition.patch_profile` includes elapsed milliseconds, `clip_count` and
+`clip_bytes` for PCM, `stream_count` and `stream_buffer_bytes` for streams,
 device counters when available, the worst block and the bounded history.
 Block `first` is a zero-based patch frame. A `load` of 1 means 100%.
 
@@ -915,8 +951,8 @@ this operation array adds a parallel reverb return to a starter mixer.
 
 Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform
 worker reduces blocks to 192 bars without retaining the whole PCM recording.
-Codec buffering and seek cost vary by format. **+ PCM**, explicitly preloaded
-accents and patch sample nodes use the runtime's
+Codec buffering and seek cost vary by format. **+ PCM** and explicitly
+preloaded accents use the runtime's
 2,880,000-frame limit per clip (60 seconds at 48 kHz). Device-specific
 output checks remain open.
 
