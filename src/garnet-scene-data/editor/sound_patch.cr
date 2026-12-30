@@ -223,6 +223,7 @@ module Garnet::Editor
       return "Source trigger" if op.subpatch?
       case pin.name
       when "start"          then "Starts on play"
+      when "finish"         then "Optional · end the voice"
       when "stop", "cancel" then "Optional"
       else                       op.trigger_merge? || op.trigger_delay? ? "Connect a trigger" : "Starts on play"
       end
@@ -251,9 +252,30 @@ module Garnet::Editor
     end
 
     private def trigger_status(id)
-      state = @monitor.patch_triggers[id]?
+      state = @monitor.patch_trigger_state(id)
       return "No hits" unless state && state[:last_frame]
       "#{state[:count]} fired  ·  Last frame #{state[:last_frame]}"
+    end
+
+    private def patch_clip_controls(gui, node)
+      clip = node.clip || return
+      gui.label(size: 12, color: MUTED, revision: -> { @monitor.revision }) do
+        if @clip_streams.has_key?(clip)
+          "Stream  ·  #{clip}"
+        elsif @loaded.has_key?(clip)
+          "PCM  ·  #{clip}"
+        else
+          clip
+        end
+      end
+      button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: node.id, name: "clip", value: clip_path}) }
+      node.op.output_ports.each do |port, type|
+        next unless type == "trigger"
+        key = "#{node.id}.#{port}"
+        gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
+          "#{port.capitalize}  ·  #{trigger_status(key)}"
+        end
+      end
     end
 
     private def patch_node(gui, data, patch, node)
@@ -269,24 +291,15 @@ module Garnet::Editor
           trigger_status(id)
         end
       end
-      if clip = node.clip
-        gui.label(size: 12, color: MUTED, revision: -> { @monitor.revision }) do
-          if @clip_streams.has_key?(clip)
-            "Stream  ·  #{clip}"
-          elsif @loaded.has_key?(clip)
-            "PCM  ·  #{clip}"
-          else
-            clip
-          end
-        end
-        button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: id, name: "clip", value: clip_path}) }
-      end
+      patch_clip_controls(gui, node) if node.op.clip?
       patch.pins(node.id).each_with_index do |pin, index|
         source = node.inputs[index]
         if source >= 0
           upstream = patch.nodes[source].id
+          port = node.source_port(index)
+          origin = port == "out" ? upstream : "#{upstream}.#{port}"
           gui.row(wrap: true, gap: 4, shrink: 0) do
-            button(gui, "#{pin.name.capitalize} ← #{upstream}", "source:#{pin.name}") { choose_item(upstream) }
+            button(gui, "#{pin.name.capitalize} ← #{origin}", "source:#{pin.name}") { choose_item(upstream) }
             button(gui, "Disconnect", "disconnect:#{pin.name}") { edit({op: "disconnect", to: [id, pin.name]}) }
           end
         else

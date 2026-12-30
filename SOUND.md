@@ -800,6 +800,32 @@ cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
 for an immediate hit or queue one in advance with `at_frame: 24000_i64`
 for half a second into a 48 kHz voice. Each playing cue has separate state.
 
+### Chain clips without a timer
+
+For an intro that runs straight into a second recording, connect the
+**Out** pins of both Clip nodes to **Add**, then send the sum to **Output**.
+Connect the intro's **Finished** pin to the second clip's **Trigger**.
+The second clip waits in silence until the first frame after the intro.
+Change the intro's speed during playback and the handoff follows it.
+
+To end the voice when the second clip ends, connect its **Finished** to
+**Finish** on Output. Set Duration to zero so a fixed duration cannot cut
+the sequence short. A positive duration still caps playback. Only the
+outer patch controls the voice lifetime.
+
+Clip nodes have three orange event outputs.
+
+- **Finished** fires once after the last sample of a non-looping clip.
+- **Looped** fires when playback wraps. Connect it to a second Clip or an
+  Envelope to add an accent on each repetition.
+- **Stopped** fires when a trigger on **Stop** interrupts a playing clip.
+  Use this to play a release sound. Stop wins over a simultaneous start.
+  A new Trigger hit restarts the clip without firing Finished.
+
+Select a Clip to see the count and last frame for each event. The
+receiving node shows the source port, such as `intro.finished`. Click
+that connection in the inspector to go back to the source.
+
 ### Reuse a sound as a subpatch
 
 Open a patch and choose **+ Use** beside another saved patch in the library.
@@ -924,7 +950,9 @@ to `limit` exclusive.
 The `audition.pattern` field includes
 the settings, counters, sample rate, start frame and latest 32 trigger
 results in chronological order. Patch playback exposes `audition.patch_frame`, `audition.patch_parameters` and `audition.patch_triggers`. The latter maps
-each active event node ID to its `count` and `last_frame`. Stop or replay
+each active event node ID and clip event (for example `intro.finished`)
+to its `count` and `last_frame`. Use the document schema's `output_ports`
+map to discover the port names and types for each node type. Stop or replay
 clears the previous run. Document kinds are `mixer`, `sfxbank`,
 `music`, `soundpatch` and `falloff`. Use `get_document_schema` for operations and pass
 the observed revision with `apply_document_operations`. For example,
