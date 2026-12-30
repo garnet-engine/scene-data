@@ -411,13 +411,15 @@ module Garnet::Editor
         button(gui, "Stop", "stop") { stop }
         clip_controls(gui, kind) unless @scene_audition
         gui.spacer
-        gui.label("Audition  ·  Master", size: 11)
+        button(gui, "Analyze", "analyzer", !!@monitor.analyzer) { toggle_analyzer }
+        gui.label("Master", size: 11)
         meter(gui, "master", 125)
         gui.label(width: 72, revision: -> { @monitor.revision }) { db_label("master") }
       end
       if !@scene_audition && (wave = @detail || @wave)
         timeline(gui, wave, kind == "mixer" || !kind ? @route : "master")
       end
+      @monitor.analyzer.try { |probe| analyzer_panel(gui, probe) }
       transport_status(gui)
     end
 

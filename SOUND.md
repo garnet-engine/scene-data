@@ -255,6 +255,40 @@ impulse construction, smoothing time, waveshaper drive, bit depth, bypass
 and discrete choices stay on the insert. For a delay throw, automate the
 send level or wet mix to preserve the repeats.
 
+### Inspect a stereo mix
+
+Click **Analyze** in the transport before or during playback. It starts on
+the selected mixer strip, or master in other views. Use the arrows beside
+the bus name to move the analyzer without rerouting playback. Each bus
+starts with a fresh display. The analyzer reads the signal after the
+authored inserts and before ducking and the fader. A muted bus can still
+show activity here. Check the strip meters for the final output level.
+
+- Green bars show the left channel and orange bars show the right. Each bar
+  shows the strongest frequency bin in its band. Click or drag across the
+  plot for the frequency range and the two levels. Click the left margin
+  to return to the strongest frequencies and overall RMS levels.
+- Correlation near +1 means the channels move together. Negative readings
+  warn that some content may cancel in mono. A dash means one or both
+  channels are silent.
+- **Freeze** holds the display while audio continues. **Resume** reads the
+  most recent audio. The small marks retain the highest measured level
+  per band. **Clear peaks** resets them and restores the summary. Stop
+  keeps the last reading. Close **Analyze** or leave Sound to remove the
+  analyzer. It adds nothing to the saved mixer.
+
+The analyzer reads the most recent 4,096 stereo frames at 48 kHz (about
+85 ms). It removes the mean from each channel for the Blackman-windowed
+FFT. The 60 bands span 20 Hz to 20 kHz and flatten to one bin in the bass.
+A full-scale sine centered on a bin reads 0 dBFS with a full window.
+Levels bottom out at −96 dBFS. Short captures are zero-padded. Peaks
+cover the windows inspected and can miss transients between updates.
+
+The palette and MCP expose `sound.analyzer`, `sound.analyzer_next`,
+`sound.analyzer_freeze` and `sound.analyzer_clear`. Read
+`audition.analyzer` for the bus, band edges in Hz, both channels’ levels,
+peak holds, dominant frequencies, RMS and correlation.
+
 ### Hear and trace a sidechain
 
 Select the bus to turn down, such as music. In **Duck when active**,

@@ -66,6 +66,7 @@ module Garnet::Editor
     def stop(*, keep_profile = false)
       @patch_profile = nil unless keep_profile
       sample_patch_device
+      @analyzer.try(&.finish)
       @device.try(&.close)
       @device = nil
       @playing = false
@@ -117,6 +118,7 @@ module Garnet::Editor
       if !scene_playing? && !repeating? && @tracks.empty? && @mixer.sample_clock >= @cooldown_until && tail > @mixer.sample_rate * 0.3 && ({peak.peak_left, peak.peak_right}.max < 0.0001 || tail > @mixer.sample_rate * 8)
         # Keep the bank's sequence and no-repeat history between triggers.
         device.close
+        @analyzer.try(&.finish)
         @device = nil
         @playing = false
         @message = ""
