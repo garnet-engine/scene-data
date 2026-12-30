@@ -426,6 +426,8 @@ module Garnet::Editor
     end
 
     def balance(config : Audio::MixerConfig)
+      @mixer.max_real_clips = config.max_real_clips if config.max_real_clips != @config.max_real_clips
+      config.buses.each { |strip| @mixer.clip_priority(@buses[strip.name], strip.clip_priority) }
       @config = config
       reset_mix
     end

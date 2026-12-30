@@ -91,6 +91,7 @@ module Garnet::Editor
       config = @monitor.config
       strip = config.buses.find { |bus| bus.name == key }
       gui.label(key, size: 15, color: PRIMARY)
+      clip_controls(gui, config.max_real_clips, strip)
       if strip
         section(gui, "Output")
         choices = ["master"] + config.buses.take_while { |item| item.name != key }.map(&.name)
@@ -112,6 +113,39 @@ module Garnet::Editor
         end
       end
       button(gui, "Remove bus", "remove-bus") { edit({op: "remove_bus", bus: key}) } if strip
+    end
+
+    private def clip_integer(raw, previous, &)
+      if value = raw.strip.to_i?
+        yield value unless value == previous
+      else
+        @notice = "Enter a whole number"
+        @seen = nil
+      end
+    end
+
+    private def clip_controls(gui, limit, strip)
+      if strip
+        input(gui, "Clip priority · higher plays first", strip.clip_priority.to_s) do |raw|
+          clip_integer(raw, strip.clip_priority) { |priority| edit({op: "set_clip_priority", bus: strip.name, value: priority}) }
+        end
+        gui.label("Set a clip limit on master to use priorities.", size: 11, color: MUTED) unless limit
+        return
+      end
+      section(gui, "Audible clips")
+      gui.row(wrap: true, gap: 4, shrink: 0) do
+        button(gui, "Off", "budget-off", limit.nil?) { edit({op: "remove_clip_budget"}) if limit }
+        [8, 16, 32, 64].each do |count|
+          button(gui, count.to_s, "budget-#{count}", limit == count) { edit({op: "set_clip_budget", value: count}) unless limit == count }
+        end
+      end
+      if limit
+        input(gui, "Custom limit", limit.to_s) do |raw|
+          clip_integer(raw, limit) { |count| edit({op: "set_clip_budget", value: count}) }
+        end
+        gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) { "#{@monitor.mixer.virtual_voice_count} virtual · still advancing" }
+      end
+      gui.label("Streams and patches play separately.", size: 11, color: MUTED)
     end
 
     private def send_panel(gui, strip)

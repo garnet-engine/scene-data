@@ -161,10 +161,15 @@ module Garnet::Editor
       problem(error)
     end
 
-    def layer(*, output = true)
+    def layer(*, output = true, pcm = false)
       raise ArgumentError.new("Open a mixer to layer clips") unless current.try(&.kind) == "mixer"
       entry = selected_clip || raise ArgumentError.new("Choose a clip first")
-      stream_clip(entry, @route, layer: true)
+      if pcm
+        raise ArgumentError.new("Clear the region before layering a full PCM clip") if @region
+        @monitor.layer(load_clip(clip_path), File.basename(entry.path), @route)
+      else
+        stream_clip(entry, @route, layer: true)
+      end
       @monitor.listen if output
       @notice = ""
     rescue error
@@ -357,7 +362,10 @@ module Garnet::Editor
         button(gui, "Listen to clip", "listen") { preview_entry(entry.reference, "master", false) }
       else
         button(gui, "Loop", "loop", @monitor.looping?) { toggle_loop }
-        button(gui, "+ Layer", "layer") { layer } if kind == "mixer"
+        if kind == "mixer"
+          button(gui, "+ Layer", "layer") { layer }
+          button(gui, "+ PCM", "layer-pcm") { layer(pcm: true) } if @monitor.config.max_real_clips && !@region
+        end
       end
       gui.label(File.basename(entry.path), color: MUTED)
       if job = @wave_job

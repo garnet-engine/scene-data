@@ -282,6 +282,34 @@ value. Pick a case and trigger the group. A game supplies the same key
 and value to its bank player. Unassign cases before removing entries to
 avoid changing the meaning of stored indices.
 
+## Set an audible clip limit
+
+In the mixer, select **master** and choose an **Audible clips** preset.
+Edit **Custom limit** for an exact positive count. **Off** restores the
+default of mixing every admitted clip. Select an individual bus and increase
+**Clip priority** to protect sounds such as dialogue. Higher numbers play
+first. At equal priority the mixer prefers the higher estimated gain, then
+the older voice. Changing the limit or priority keeps the audition running.
+
+Use **+ PCM** to layer a full short clip on the selected bus while the
+limit is enabled. Clear any region selection first. The palette and MCP
+command is `sound.layer_pcm`. With a limit of one, lower the second bus’s
+fader slightly and give it a higher priority. Layer a long sound on the
+first bus and a short one on the second to hear the interruption and return.
+**+ Layer** still streams from disk and accepts a selected region.
+
+When the limit is full, a virtual clip keeps time silently. A looping bed can
+resume in sync as soon as a short alert finishes. The master inspector shows
+the virtual count. In a recorded game, check **Profiler → Audio → Virtual
+clips** and inspect **Voices** to see which cues went virtual. This reduces
+mixing work, while storage and the hard voice limit still apply. Streams and
+procedural patches play independently.
+
+Mixer documents support `set_clip_budget` with integer `value`,
+`remove_clip_budget`, and `set_clip_priority` with `bus` and integer `value`.
+The Sound audition state exposes `max_real_clips`, `virtual_clips` and
+`virtual` on tracked voices.
+
 ## Compose adaptive music
 
 Pin a clip before creating **Adaptive music**. The first stem starts
@@ -592,11 +620,11 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
 | Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. Direct emitter placement and zone overlays in the scene viewport remain open. |
-| Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. Virtual voice playback remains open. |
+| Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. PCM clips support [priority-based virtualization](#set-an-audible-clip-limit). Streams and procedural sources stay active. |
 
-Standalone clip previews, mixer layers and music stems stream from disk. The waveform
+Standalone clip previews, **+ Layer** and music stems stream from disk. The waveform
 worker reduces blocks to 192 bars without retaining the whole PCM recording.
-Codec buffering and seek cost vary by format. Bank triggers, music accents
+Codec buffering and seek cost vary by format. **+ PCM**, bank triggers, music accents
 and patch sample nodes still preload their sounds with the runtime's
 2,880,000-frame limit per clip (60 seconds at 48 kHz). Device-specific
 output checks remain open.
