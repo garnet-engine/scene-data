@@ -1,0 +1,114 @@
+module Garnet::Editor
+  # The compiler keeps disconnected nodes after the output. A subpatch
+  # counts as one canvas node but contributes its whole program to the limit.
+  class PatchFootprint
+    getter expanded = 0
+    getter active : Int32
+    getter disconnected = [] of String
+    getter instances = {} of String => Int32
+    getter operations = {} of String => Int32
+
+    def initialize(patch : Audio::SoundPatch)
+      @active = patch.program.size
+      patch.nodes.each_with_index do |node, index|
+        size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
+        @expanded += size
+        @disconnected << node.id if index > patch.output
+        @instances[node.id] = size if node.definition && index <= patch.output
+      end
+      patch.program.each do |node|
+        kind = node.op.to_s.underscore
+        @operations[kind] = @operations.fetch(kind, 0) + 1
+      end
+    end
+
+    def snapshot
+      {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
+       instances: instances, operations: operations}
+    end
+  end
+
+  # Only scalars survive the audition. No references to the voice, clips or
+  # sample buffers are retained by the history.
+  class PatchProfile
+    HISTORY = 96
+    record Block, first : Int64, frames : Int32, elapsed_ms : Float64, load : Float64
+    getter history = Deque(Block).new(HISTORY)
+    getter blocks = 0_i64
+    getter frames = 0_i64
+    getter over_budget = 0_i64
+    getter worst : Block?
+    getter elapsed_ms = 0.0
+    getter sample_rate : Int32
+    getter clip_bytes : Int64
+    getter clip_count : Int32
+    property device : Audio::PlaybackStats?
+    @baseline = Audio::PlaybackStats.new(0_u64, 0_u64)
+
+    def initialize(@sample_rate : Int32, patch, sounds)
+      clips = patch.program.compact_map { |node| node.clip.try { |path| sounds[path] } }.uniq!(&.object_id)
+      @clip_bytes = clips.sum(0_i64) { |clip| clip.frames.to_i64 * 2 * sizeof(Float32) }
+      @clip_count = clips.size
+    end
+
+    def reset
+      @blocks = @frames = @over_budget = 0_i64
+      @elapsed_ms = 0.0
+      @worst = nil
+      @history.clear
+      @baseline = @device || Audio::PlaybackStats.new(0_u64, 0_u64)
+    end
+
+    def device_counts
+      current = device || return
+      {consumed_frames: current.consumed_frames - @baseline.consumed_frames,
+       underrun_frames: current.underrun_frames - @baseline.underrun_frames}
+    end
+
+    def record(first : Int64, count : Int32, ms : Float64)
+      return if count <= 0
+      load = ms * sample_rate / (1000.0 * count)
+      block = Block.new(first, count, ms, load)
+      @history.shift if @history.size == HISTORY
+      @history << block
+      @blocks += 1
+      @frames += count
+      @elapsed_ms += ms
+      @over_budget += 1 if load > 1
+      @worst = block if load > (@worst.try(&.load) || -1.0)
+    end
+
+    def mean_load
+      frames.zero? ? 0.0 : elapsed_ms * sample_rate / (1000.0 * frames)
+    end
+
+    private def describe_block(block)
+      {first: block.first, frames: block.frames, elapsed_ms: block.elapsed_ms, load: block.load}
+    end
+
+    def snapshot
+      {sample_rate: sample_rate, device: device_counts, clip_bytes: clip_bytes, clip_count: clip_count, blocks: blocks, frames: frames,
+       elapsed_ms: elapsed_ms, mean_load: mean_load, over_budget: over_budget,
+       worst: worst.try { |block| describe_block(block) }, history: history.map { |block| describe_block(block) }}
+    end
+  end
+
+  # Time only the real source render on Workshop's mixer owner thread.
+  # The game's PatchSource and audio device callback stay untouched.
+  class ProfiledPatchSource < Audio::PatchSource
+    getter profile : PatchProfile
+
+    def initialize(patch, sounds, rate)
+      super(patch, sounds)
+      @profile = PatchProfile.new(rate, patch, sounds)
+    end
+
+    def render(output : Slice(Float32), sample_rate : Int32) : Int32
+      start = Time.instant
+      written = super
+      elapsed = Time.instant - start
+      @profile.record(frame - written, written, elapsed.total_milliseconds)
+      written
+    end
+  end
+end

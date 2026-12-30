@@ -2,6 +2,8 @@ module Garnet::Editor
   class SoundMode
     private alias PG = Garnet::UIGraph
     getter patch_editor : PG::GraphEditor?
+    @footprint : PatchFootprint?
+    @show_patch_profile = false
     @patch_selection = 0_u64
     @patch_revision = 0_u64
     @patch_document : UInt64?
@@ -13,8 +15,10 @@ module Garnet::Editor
     # Node positions, labels, comments and disconnected branches don't
     # change the signal, so organizing the canvas can leave a voice running.
     private def reset_audition(file)
+      @footprint = nil
       stamp = if file && file.kind == "soundpatch"
                 patch = Audio::SoundPatch.from_json(file.document.tree)
+                @footprint = PatchFootprint.new(patch)
                 {file.document.object_id, context.assets.try(&.revision), patch.duration, patch.bus, patch.seed,
                  patch.program}.hash
               end
@@ -75,6 +79,7 @@ module Garnet::Editor
           gui.label(File.basename(file.path), size: 14)
           gui.label("Unsaved", color: PRIMARY) if file.dirty?
           gui.spacer
+          button(gui, "Profile", "patch-profile", @show_patch_profile) { toggle_patch_profile }
           button(gui, "+ Node", "patch-add", true) { editor.open_search }
           button(gui, "Fit", "patch-fit") { editor.frame_all }
           button(gui, "Save", "save") { save }
@@ -156,6 +161,7 @@ module Garnet::Editor
 
     private def patch_controls(gui, data)
       patch = Audio::SoundPatch.from_json(data)
+      patch_profile_panel(gui) if @show_patch_profile
       active = patch.program
       controls = active.select(&.live_parameter?)
       triggers = active.select(&.live_trigger?)
@@ -274,6 +280,92 @@ module Garnet::Editor
         end
       end
       button(gui, "Remove node", "patch-remove") { edit({op: "remove_node", id: id}) } unless node.op.output?
+    end
+
+    private def toggle_patch_profile
+      return unless current.try(&.kind) == "soundpatch"
+      @show_patch_profile = !@show_patch_profile
+      @seen = nil
+    end
+
+    private def reset_patch_profile
+      @monitor.reset_patch_profile
+      @seen = nil
+    end
+
+    private def patch_profile_panel(gui)
+      graph = @footprint || return
+      gui.column(padding: 8, gap: 5, shrink: 0, box: CARD) do
+        gui.row(align: :center, wrap: true, gap: 4, shrink: 0) do
+          gui.label("Patch profiler", size: 14)
+          gui.spacer
+          button(gui, "Reset", "patch-profile-reset") { reset_patch_profile }
+        end
+        gui.label("#{graph.active} active  ·  #{graph.expanded} / #{Audio::SoundPatch::LIMIT} expanded", size: 11, color: MUTED)
+        gui.label(size: 12, revision: -> { @monitor.revision }) { patch_load_label }
+        chart = gui.panel(height: 58, shrink: 0, box: CARD)
+        chart << U::Semantics.new(:image, "Patch render time as a share of each audio block", test_id: "sound-patch-load")
+        chart << U::ContentPaint.new { |canvas, width, height| paint_patch_load(canvas, width, height) }
+        gui.label("Block time  ·  line at 100%", size: 11, color: MUTED)
+        gui.label(size: 11, revision: -> { @monitor.revision }) { patch_worst_label }
+        gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) { patch_clip_label }
+        gui.label(size: 11, revision: -> { @monitor.revision }) do
+          if counts = @monitor.patch_profile.try(&.device_counts)
+            "Device underrun  ·  #{counts[:underrun_frames]} frames"
+          else
+            "Device counters unavailable"
+          end
+        end
+        unless graph.instances.empty?
+          section(gui, "Active instances  ·  nodes per sample")
+          graph.instances.each { |id, count| profile_node(gui, id, "#{id}  ·  #{count}") }
+        end
+        unless graph.disconnected.empty?
+          section(gui, "Outside output path")
+          gui.row(gap: 4, shrink: 0, wrap: true) do
+            graph.disconnected.each { |id| profile_node(gui, id, id) }
+          end
+        end
+      end
+    end
+
+    private def profile_node(gui, id, label)
+      button(gui, label, "patch-locate:#{id}", @selected == id) do
+        choose_item(id)
+        @patch_editor.try(&.frame_selection)
+      end
+    end
+
+    private def patch_load_label
+      profile = @monitor.patch_profile
+      return "Play to measure render time" unless profile && profile.blocks > 0
+      "#{(profile.mean_load * 100).round(1)}% avg  ·  #{profile.over_budget} / #{profile.blocks} over"
+    end
+
+    private def patch_worst_label
+      block = @monitor.patch_profile.try(&.worst)
+      return "No blocks measured" unless block
+      "Peak #{(block.load * 100).round(1)}%  ·  #{block.elapsed_ms.round(3)} ms / #{block.frames} frames"
+    end
+
+    private def patch_clip_label
+      profile = @monitor.patch_profile
+      return "Decoded clips measured on play" unless profile
+      "#{profile.clip_count} clips  ·  #{(profile.clip_bytes / 1024).round(1)} KiB PCM"
+    end
+
+    private def paint_patch_load(canvas, width, height)
+      return unless width > 0 && height >= 1
+      step = width / PatchProfile::HISTORY
+      limit = height * 0.8
+      quad(canvas, 0, height - limit, width, 1, MUTED)
+      profile = @monitor.patch_profile || return
+      x = width - step * profile.history.size
+      profile.history.each do |block|
+        bar = (block.load * limit).clamp(1.0, height.to_f64)
+        quad(canvas, x, height - bar, step, bar, block.load > 1 ? PRIMARY : SIGNAL)
+        x += step
+      end
     end
   end
 end
