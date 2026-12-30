@@ -33,9 +33,9 @@ module Garnet::Editor
       @loaded[name] ||= Audio::Sound.load(Content::FileSource.new(resolve_clip(name)))
     end
 
-    private def stop(*, keep_profile = true)
+    private def stop(*, keep_profile = true, disarm = false)
       cancel_music_scan
-      @monitor.stop(keep_profile: keep_profile)
+      @monitor.stop(keep_profile: keep_profile, disarm: disarm)
       @notice = ""
     end
 
@@ -408,7 +408,8 @@ module Garnet::Editor
         action = "Play playlist" if kind == "music" && @music_page == :playlist
         action = "Play scene" if @scene_audition
         button(gui, action, "play", true) { audition }
-        button(gui, "Stop", "stop") { stop }
+        button(gui, "Stop", "stop") { stop(disarm: true) }
+        record_button(gui)
         clip_controls(gui, kind) unless @scene_audition
         gui.spacer
         button(gui, "Analyze", "analyzer", !!@monitor.analyzer) { toggle_analyzer }
@@ -420,6 +421,7 @@ module Garnet::Editor
         timeline(gui, wave, kind == "mixer" || !kind ? @route : "master")
       end
       @monitor.analyzer.try { |probe| analyzer_panel(gui, probe) }
+      recording_status(gui)
       transport_status(gui)
     end
 

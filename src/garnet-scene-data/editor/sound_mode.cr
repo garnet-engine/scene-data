@@ -73,6 +73,7 @@ module Garnet::Editor
       end
       setup_sound_scene
       setup_analyzer
+      setup_recording
       commands = context.commands
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
       commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
@@ -113,7 +114,7 @@ module Garnet::Editor
       commands.register("sound.apply_pattern", "Apply timing to variation group", category: "Sound", mode: "sound") { apply_pattern }
       commands.register("sound.reset_pattern", "Revert audition timing", category: "Sound", mode: "sound") { revert_pattern }
       commands.register("sound.repeat", "Run variation pattern", category: "Sound", mode: "sound") { audition(pattern: true) }
-      commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop }
+      commands.register("sound.stop", "Stop audition", category: "Sound", mode: "sound") { stop(disarm: true) }
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
       commands.register("sound.next", "Select next bus, group, state, section, node or emitter", category: "Sound", mode: "sound") { select_next }
       commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
@@ -130,7 +131,7 @@ module Garnet::Editor
         scope.on_frame { |_| @monitor.advance }
         scope.on_close do
           clear_wave
-          stop
+          stop(disarm: true)
         end
         root << U::Retained.new(scope)
         panels = [U::DockPanel.new(:library, U::Label.new("Sound library", context.font, 14_f32), @library),
@@ -170,7 +171,7 @@ module Garnet::Editor
       @monitor.analyze(nil)
       @zone_stage.try(&.cancel)
       close_scene_audition
-      stop
+      stop(disarm: true)
       clear_wave
       @loaded.clear
       reset_mix
@@ -317,6 +318,7 @@ module Garnet::Editor
     end
 
     def refresh : Nil
+      check_take_import
       choose_defaults
       file = current
       mixer = mix_file
@@ -339,7 +341,7 @@ module Garnet::Editor
       sync_scene_audition if @scene_audition
       sync_zones if @mix_page == :zones
       sync_patch_selection if file.try(&.kind) == "soundpatch"
-      key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route}.hash
+      key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
       return if @seen == key
       @seen = key
       rebuild(file)
@@ -384,6 +386,7 @@ module Garnet::Editor
           fresh.analyze(fresh.buses.has_key?(probe.bus) ? probe.bus : "master")
         end
         @monitor.close
+        fresh.mixer.take = @monitor.mixer.take
         @monitor = fresh
         @route = "master" unless fresh.buses.has_key?(@route)
       end
@@ -490,7 +493,7 @@ module Garnet::Editor
                  saved: @saved_pattern.try(&.to_json_any), running: @monitor.repeating? ? @monitor.run.try(&.pattern.to_json_any) : nil, sample_rate: @monitor.mixer.sample_rate, start_frame: @monitor.history_start,
                  attempts: @monitor.attempts, skipped: @monitor.skipped, triggers: triggers}
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: @music_job.try(&.id), wave_job: @wave_job.try(&.id), waveform: wave_snapshot, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                                                                                                              max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @monitor.message}}.to_json)
     end
 
@@ -575,4 +578,5 @@ end
 
 require "./sound_panels"
 require "./sound_analyzer"
+require "./sound_recording"
 require "./sound_scene"
