@@ -638,6 +638,111 @@
         game.try(&.close)
       end
 
+      it "auditions a long patch stream with a short hit and switches loading without editing the graph" do
+        SoundSpec.project(long_clip: true, varied: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"clip","id":"bed","position":[0,500],"properties":{"clip":"long.wav","speed":4}},
+             {"op":"add_node","type":"clip","id":"hit","position":[0,700],"properties":{"clip":"tap.wav","loop":1,"speed":0.75}},
+             {"op":"add_node","type":"clip","id":"unused","position":[0,900],"properties":{"clip":"missing.wav"}},
+             {"op":"add_node","type":"add","id":"sum","position":[500,550]},
+             {"op":"connect","from":["strike","out"],"to":["hit","trigger"]},
+             {"op":"connect","from":["bed","out"],"to":["sum","a"]},
+             {"op":"connect","from":["hit","out"],"to":["sum","b"]},
+             {"op":"connect","from":["sum","out"],"to":["output","signal"]},
+             {"op":"set_duration","seconds":0}]
+            JSON
+          frame = editor.frame(1280_f32, 880_f32)
+          mode.save
+          before = file.document.revision
+          game = A::Headless.new
+          files = {"long.wav" => A::MusicStream.new(File.join(File.dirname(file.path), "long.wav")),
+                   "tap.wav" => A::MusicStream.new(File.join(File.dirname(file.path), "tap.wav"))}
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)), streams: files)
+          mode.audition(output: false)
+          mode.monitor.patch_source.should_not be_nil
+          pcm = Slice(Float32).new(8192)
+          2.times do
+            mode.monitor.mixer.render(pcm)
+            (pcm == game.render(4096)).should be_true
+          end
+          state = mode.mode_state["audition"]
+          state["patch_clips"]["loading"].should eq("auto")
+          state["patch_clips"]["preloaded"].as_a.map(&.as_s).should eq(["tap.wav"])
+          state["patch_clips"]["streams"].as_a.map(&.as_s).should eq(["long.wav"])
+          state["pattern"]["streams"].as_a.should be_empty
+          state["patch_profile"]["clip_bytes"].should eq(16384)
+          state["patch_profile"]["stream_count"].should eq(1)
+          state["patch_profile"]["stream_buffer_bytes"].should eq(32768)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          item = frame.accessibility.find!(&.test_id.==("sound-patch-stream"))
+          router.activate(item.entity).should be_true
+          mode.monitor.patch_source.should be_nil
+          game.output.stop(cue)
+          game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)), streams: files)
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          (pcm == game.render(4096)).should be_true
+          editor.run_command("sound.stop")
+          state = mode.mode_state["audition"]
+          state["patch_clips"]["loading"].should eq("stream")
+          state["patch_clips"]["preloaded"].as_a.should be_empty
+          state["patch_profile"]["clip_count"].should eq(0)
+          state["patch_profile"]["stream_count"].should eq(2)
+          state["patch_profile"]["stream_buffer_bytes"].should eq(65536)
+          editor.run_command("sound.patch_auto").should be_true
+          mode.mode_state["audition"]["patch_clips"]["loading"].should eq("auto")
+          editor.run_command("sound.patch_stream").should be_true
+          mode.open_asset("bank").should be_true
+          mode.mode_state["audition"]["patch_clips"].raw.should be_nil
+          mode.mode_state["audition"]["pattern"]["loading"].should eq("auto")
+          file.document.revision.should eq(before)
+          file.dirty?.should be_false
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "keeps per-node stream memory in the report when a patch ends inside its first block" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["amp","a"]},
+             {"op":"disconnect","to":["amp","b"]},
+             {"op":"add_node","type":"clip","id":"one","position":[0,500],"properties":{"clip":"tap.wav"}},
+             {"op":"add_node","type":"clip","id":"two","position":[0,700],"properties":{"clip":"tap.wav"}},
+             {"op":"connect","from":["one","out"],"to":["amp","a"]},
+             {"op":"connect","from":["two","out"],"to":["amp","b"]},
+             {"op":"set_duration","seconds":0.001}]
+            JSON
+          editor.frame(1280_f32, 880_f32)
+          editor.run_command("sound.patch_stream").should be_true
+          mode.audition(output: false)
+          source = mode.monitor.patch_source || fail "Expected a streamed patch"
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          mode.monitor.sweep
+          source.stream_buffer_bytes.should eq(0)
+          state = mode.mode_state["audition"]
+          state["patch_clips"]["streams"].as_a.map(&.as_s).should eq(["tap.wav"])
+          profile = state["patch_profile"]
+          profile["frames"].should eq(48)
+          profile["stream_count"].should eq(2)
+          profile["stream_buffer_bytes"].should eq(65536)
+          editor.run_command("sound.patch_auto").should be_true
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          profile = mode.mode_state["audition"]["patch_profile"]
+          profile["clip_count"].should eq(1)
+          profile["stream_count"].should eq(0)
+          profile["stream_buffer_bytes"].should eq(0)
+        end
+      end
+
       it "weights render time by frame count and counts shared clip memory once" do
         patch = A::SoundPatch.from_json(<<-JSON)
           {"format":"garnet-sound-patch-v1","version":1,"nodes":{

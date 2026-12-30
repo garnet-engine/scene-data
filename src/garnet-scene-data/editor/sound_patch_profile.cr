@@ -42,13 +42,19 @@ module Garnet::Editor
     getter sample_rate : Int32
     getter clip_bytes : Int64
     getter clip_count : Int32
+    getter stream_count : Int32
+    getter stream_buffer_bytes = 0_i64
     property device : Audio::PlaybackStats?
     @baseline = Audio::PlaybackStats.new(0_u64, 0_u64)
 
-    def initialize(@sample_rate : Int32, patch, sounds)
-      clips = patch.program.compact_map { |node| node.clip.try { |path| sounds[path] } }.uniq!(&.object_id)
+    def initialize(@sample_rate : Int32, patch, sounds, @stream_count = 0)
+      clips = patch.program.compact_map { |node| node.clip.try { |path| sounds[path]? } }.uniq!(&.object_id)
       @clip_bytes = clips.sum(0_i64) { |clip| clip.frames.to_i64 * 2 * sizeof(Float32) }
       @clip_count = clips.size
+    end
+
+    def observe_buffers(bytes : Int64)
+      @stream_buffer_bytes = bytes if bytes > @stream_buffer_bytes
     end
 
     def reset
@@ -87,7 +93,8 @@ module Garnet::Editor
     end
 
     def snapshot
-      {sample_rate: sample_rate, device: device_counts, clip_bytes: clip_bytes, clip_count: clip_count, blocks: blocks, frames: frames,
+      {sample_rate: sample_rate, device: device_counts, clip_bytes: clip_bytes, clip_count: clip_count,
+       stream_count: stream_count, stream_buffer_bytes: stream_buffer_bytes, blocks: blocks, frames: frames,
        elapsed_ms: elapsed_ms, mean_load: mean_load, over_budget: over_budget,
        worst: worst.try { |block| describe_block(block) }, history: history.map { |block| describe_block(block) }}
     end
@@ -98,15 +105,22 @@ module Garnet::Editor
   class ProfiledPatchSource < Audio::PatchSource
     getter profile : PatchProfile
 
-    def initialize(patch, sounds, rate)
-      super(patch, sounds)
-      @profile = PatchProfile.new(rate, patch, sounds)
+    def initialize(patch, sounds, rate, streams)
+      super(patch, sounds, streams: streams)
+      @profile = PatchProfile.new(rate, patch, sounds, stream_count)
+    end
+
+    # A short patch can finish and release its buffers inside the first render.
+    def close : Nil
+      @profile.observe_buffers(stream_buffer_bytes)
+      super
     end
 
     def render(output : Slice(Float32), sample_rate : Int32) : Int32
       start = Time.instant
       written = super
       elapsed = Time.instant - start
+      @profile.observe_buffers(stream_buffer_bytes) if @profile.blocks.zero?
       @profile.record(frame - written, written, elapsed.total_milliseconds)
       written
     end

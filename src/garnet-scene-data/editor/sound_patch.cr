@@ -124,8 +124,8 @@ module Garnet::Editor
 
     private def play_patch(file)
       patch = Audio::SoundPatch.from_json(file.document.tree)
-      patch.program.each { |node| node.clip.try { |name| load_clip(name) } }
-      @monitor.play_patch(patch, @loaded, @patch_values)
+      prepare_clips(patch.program.compact_map(&.clip).uniq!)
+      @monitor.play_patch(patch, @loaded, @patch_values, streams: @clip_streams)
     end
 
     def preview_patch_parameter(id : String, value : Float64)
@@ -164,6 +164,11 @@ module Garnet::Editor
       patch = Audio::SoundPatch.from_json(data)
       patch_profile_panel(gui) if @show_patch_profile
       active = patch.program
+      if active.any?(&.clip)
+        section(gui, "Clip loading")
+        loading_controls(gui, "soundpatch", "patch")
+        gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) { patch_loading_label }
+      end
       controls = active.select(&.live_parameter?)
       triggers = active.select(&.live_trigger?)
       section(gui, "Live audition") unless controls.empty? && triggers.empty?
@@ -265,7 +270,15 @@ module Garnet::Editor
         end
       end
       if clip = node.clip
-        gui.label(clip, color: MUTED)
+        gui.label(size: 12, color: MUTED, revision: -> { @monitor.revision }) do
+          if @clip_streams.has_key?(clip)
+            "Stream  ·  #{clip}"
+          elsif @loaded.has_key?(clip)
+            "PCM  ·  #{clip}"
+          else
+            clip
+          end
+        end
         button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: id, name: "clip", value: clip_path}) }
       end
       patch.pins(node.id).each_with_index do |pin, index|
@@ -310,6 +323,15 @@ module Garnet::Editor
         gui.label("Block time  ·  line at 100%", size: 11, color: MUTED)
         gui.label(size: 11, revision: -> { @monitor.revision }) { patch_worst_label }
         gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) { patch_clip_label }
+        if graph.operations.has_key?("clip")
+          gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
+            if profile = @monitor.patch_profile
+              "Streams  ·  #{profile.stream_count}  ·  #{profile.stream_buffer_bytes // 1024} KiB read-ahead"
+            else
+              "Stream buffers measured on play"
+            end
+          end
+        end
         gui.label(size: 11, revision: -> { @monitor.revision }) do
           if counts = @monitor.patch_profile.try(&.device_counts)
             "Device underrun  ·  #{counts[:underrun_frames]} frames"
@@ -349,10 +371,17 @@ module Garnet::Editor
       "Peak #{(block.load * 100).round(1)}%  ·  #{block.elapsed_ms.round(3)} ms / #{block.frames} frames"
     end
 
+    private def patch_loading_label
+      if @loaded.empty? && @clip_streams.empty?
+        return @stream_all ? "Stream each connected clip" : "Cache short hits · stream longer clips"
+      end
+      "Files  ·  #{@loaded.size} preloaded  ·  #{@clip_streams.size} streamed"
+    end
+
     private def patch_clip_label
       profile = @monitor.patch_profile
-      return "Decoded clips measured on play" unless profile
-      "#{profile.clip_count} clips  ·  #{(profile.clip_bytes / 1024).round(1)} KiB PCM"
+      return "Clip memory measured on play" unless profile
+      "PCM  ·  #{profile.clip_count} loaded  ·  #{(profile.clip_bytes / 1024).round(1)} KiB"
     end
 
     private def paint_patch_load(canvas, width, height)

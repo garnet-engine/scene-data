@@ -34,6 +34,59 @@ module Garnet::Editor
       File.join(database.root, entry.path)
     end
 
+    @stream_all = false
+    @clip_streams = {} of String => Audio::MusicStream
+
+    # Shared across plays of one document. Keep the tables stable across
+    # bank triggers so changing groups preserves sequence and cooldown.
+    private def clear_clips
+      cancel_accent_load
+      @loaded.clear
+      @clip_streams.clear
+    end
+
+    private def clip_loading(kind, stream)
+      return unless current.try(&.kind) == kind && stream != @stream_all
+      stop(keep_profile: false)
+      clear_clips
+      @stream_all = stream
+      @seen = nil
+    end
+
+    private def loading_controls(gui, kind, prefix)
+      gui.row(gap: 4, wrap: true, shrink: 0) do
+        button(gui, "Auto", "#{prefix}-auto", !@stream_all) { clip_loading(kind, false) }
+        button(gui, "Stream all", "#{prefix}-stream", @stream_all) { clip_loading(kind, true) }
+      end
+    end
+
+    # Probe at most eight distinct clips per document and one second per clip.
+    # An extra frame distinguishes a complete clip from a longer stream.
+    private def short_clip(path)
+      return if @stream_all || @loaded.size + @clip_streams.size >= 8
+      rate = @monitor.mixer.sample_rate
+      Content::FileSource.new(path).open do |io|
+        decoder = Kino::Audio::Decoder.new(io, sample_rate: rate, channels: 2)
+        samples = Slice(Float32).new((rate + 1) * 2)
+        frames = decoder.read(samples)
+        raise ArgumentError.new("Empty clip · #{File.basename(path)}") if frames == 0
+        Audio::Sound.new(samples[0, frames * 2], rate) if frames <= rate
+      end
+    end
+
+    private def prepare_clips(names)
+      names.each do |name|
+        next if @loaded.has_key?(name) || @clip_streams.has_key?(name)
+        path = resolve_clip(name)
+        if clip = short_clip(path)
+          @loaded[name] = clip
+        else
+          @clip_streams[name] = Audio::MusicStream.new(path)
+        end
+      end
+      names.select { |name| @clip_streams.has_key?(name) }
+    end
+
     private def load_clip(name : String)
       @loaded[name] ||= Audio::Sound.load(Content::FileSource.new(resolve_clip(name)))
     end

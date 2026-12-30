@@ -270,9 +270,9 @@ module Garnet::Editor
       @patch_source.try(&.trigger_state) || @last_triggers
     end
 
-    def play_patch(patch, sounds, values)
+    def play_patch(patch, sounds, values, *, streams = {} of String => Audio::MusicStream)
       stop
-      source = ProfiledPatchSource.new(patch, sounds, @mixer.sample_rate)
+      source = ProfiledPatchSource.new(patch, sounds, @mixer.sample_rate, streams)
       values.each { |id, value| source.parameter(id, value) }
       route = @buses.has_key?(patch.bus) ? patch.bus : "master"
       voice = @mixer.play_source(source, bus: @buses[route])
