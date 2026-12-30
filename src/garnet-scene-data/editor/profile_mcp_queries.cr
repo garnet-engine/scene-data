@@ -1,5 +1,6 @@
 require "json"
 require "./profiler_model"
+require "./profiler_audio"
 require "./profiler_tree"
 
 module Garnet::Editor::Profiler
@@ -194,6 +195,8 @@ module Garnet::Editor::Profiler
           "samples" => JSON::Any.new(vram_values.size.to_i64),
         })
       end
+      audio = AudioProfile.new(session, frame_set)
+      summary["audio"] = JSON::Any.new(audio.series.transform_values(&.summary)) unless audio.series.empty?
       summary["cpu_contexts"] = JSON::Any.new(summarize_cpu_contexts(session, scope, frame_set))
       summary["top_allocators"] = JSON::Any.new(summarize_top_allocators(session, scope, frame_set))
       summary["gpu_summary"] = summarize_gpu(session, scope, frame_set)
@@ -213,6 +216,8 @@ module Garnet::Editor::Profiler
       gc_ms = timeline.lanes.select(&.lane.==(-1)).sum { |lane| lane.spans.sum(&.milliseconds) }.round(4)
       unaccounted_ms = (timeline.interval_ms - {timeline.work_ms, gpu_ms}.max - gc_ms).clamp(0.0, timeline.interval_ms).round(4)
 
+      audio = AudioProfile.new(session, Set{timeline.frame})
+      json["audio"] = JSON::Any.new(audio.series.transform_values { |series| JSON::Any.new(series.values.first) }) unless audio.series.empty?
       json["timing_breakdown"] = JSON::Any.new({
         "interval_ms"    => JSON::Any.new(timeline.interval_ms.round(4)),
         "cpu_work_ms"    => JSON::Any.new(timeline.work_ms.round(4)),

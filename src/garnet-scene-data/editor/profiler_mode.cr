@@ -9,6 +9,7 @@ require "./profiler_activity"
 require "./profiler_panels"
 require "./profiler_sidebar"
 require "./profiler_devtools_panels"
+require "./profiler_audio_panel"
 
 module Garnet::Editor
   # Profiler editor mode (`order: 25`, right after `Code`).
@@ -29,6 +30,7 @@ module Garnet::Editor
       BottomUp
       CallTree
       EventLog
+      Audio
       Diff
     end
 
@@ -1074,6 +1076,9 @@ module Garnet::Editor
       context.commands.register("profiler.tab_events", "Profiler: Event Log View", category: "Profiler", mode: "profiler") do
         select_tab(ViewTab::EventLog)
       end
+      context.commands.register("profiler.tab_audio", "Profiler: Audio View", category: "Profiler", mode: "profiler") do
+        select_tab(ViewTab::Audio)
+      end
       context.commands.register("profiler.tab_diff", "Profiler: Comparison Diff View", category: "Profiler", mode: "profiler") do
         select_tab(ViewTab::Diff)
       end
@@ -1562,7 +1567,7 @@ module Garnet::Editor
 
       if tab_slot = @detail_tab_bar_slot
         clear_children(tab_slot)
-        P::DevToolsPanels.build_detail_tab_bar(tab_slot, self, comparison, selected_track_label, resource_text)
+        P::DevToolsPanels.build_detail_tab_bar(tab_slot, self, comparison, @active_tab.audio? ? nil : selected_track_label, resource_text)
       end
 
       rebuild_detail_tab_content(
@@ -1744,6 +1749,8 @@ module Garnet::Editor
       filter = activity_filter
 
       case @active_tab
+      in .audio?
+        body << P::AudioPanel.build(self, session, scope, @detail_scroll_positions[ViewTab::Audio])
       in .summary?
         panel = U::Widgets.panel(U::Style.new(
           layout: L::Style.new(direction: :column, grow: 1_f32, min_height: 0_f32, gap: 8_f32),

@@ -1648,3 +1648,38 @@
     end
   end
 {% end %}
+
+{% if flag?(:sound_editor) && flag?(:garnet_profile) %}
+  describe Garnet::Editor::Profiler::AudioProfile do
+    it "reads an actual mixer session without inventing device samples in a headless game" do
+      world = Garnet::World.new
+      world.add_plugin(Garnet::Audio::Plugin.new(device: false))
+      recorder = Garnet::Profile::Recorder.new(window: 8)
+      recorder.attach(world)
+      output = world.resource(Garnet::Audio::Output)
+      sound = Garnet::Audio::Sound.new(Slice(Float32).new(960, 0.5_f32))
+      output.play(sound, :dialogue)
+      output.play(sound, :music, delay: 1.second)
+      [0.005_f32, 0_f32].each do |seconds|
+        start = Time.instant
+        world.frame(seconds)
+        recorder.end_frame(world, start)
+      end
+      io = IO::Memory.new
+      recorder.session.write(io)
+      io.rewind
+      session = Garnet::Profile::Session.read(io)
+      series = Garnet::Editor::Profiler::AudioProfile.new(session, Set{0_u32, 1_u32}).series
+      series["voices"].average.should eq(2)
+      series["scheduled"].average.should eq(1)
+      series["render_frames"].sum.should eq(240)
+      series["clip_bytes"].peak.should eq(3840)
+      series["dialogue_peak"].values.should eq([0.5])
+      series["dialogue_peak"].metric.format(0.5).should eq("-6.0 dBFS")
+      series["music_peak"].values.should eq([0.0])
+      series.has_key?("underrun_frames").should be_false
+    ensure
+      world.try &.close
+    end
+  end
+{% end %}

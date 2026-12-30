@@ -263,7 +263,7 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(profile_summary_json))
       end,
       tool("get_profile_summary", "Statistics of a recorded or live profiling session: frame-time percentiles and histogram, hitches, " \
-                                  "CPU execution contexts, per-system and per-phase times, GPU pass/draw summary, GC pauses, heap, " \
+                                  "CPU execution contexts, per-system and per-phase times, GPU pass/draw summary, audio mixer statistics and peak frames, GC pauses, heap, " \
                                   "VRAM usage, allocation, jobs, markers, counters, stack count, and budget violations. Defaults to " \
                                   "the open session or live Preview buffer.",
         {"path"       => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"},
@@ -332,7 +332,7 @@ class Garnet::Editor::Workspace
         reply.call(MCP::Reply.json(result))
       end,
       tool("get_profile_timeline", "One frame of a recorded or live profiling session laid out in time: timing breakdown " \
-                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, thread lanes with every " \
+                                   "(interval, CPU, GPU, GC, unaccounted, bottleneck), memory/VRAM/jobs, audio mixer counters, thread lanes with every " \
                                    "system, Profile.measure span, caller stack, GC pauses, markers, and GPU passes. Defaults to the slowest frame.",
         {"frame" => {"type" => "integer", "minimum" => 0, "description" => "Frame index; defaults to the slowest frame"},
          "path"  => {"type" => "string", "description" => "Session file; defaults to the open session or live buffer"}}) do |args, reply|

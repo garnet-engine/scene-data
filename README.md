@@ -3643,6 +3643,24 @@ Profile Session** opens the newest. With a session open the Profiler shows:
   markers, and per-pass CPU/GPU statistics;
 - per-system and per-phase statistics, jobs, markers and counters.
 
+Open **Audio** in the Profiler detail pane with the tab or the
+`profiler.tab_audio` command to inspect a recorded game's mixer.
+Select a frame for exact readings or drag across the frame strip to compare
+trends. Click a peak frame number to jump there. **Full session**
+clears the selection. The audio scope follows game frames across all threads.
+
+Render load compares mixer elapsed time with the duration of audio produced.
+At 100% they are equal. Check underrun frames for actual gaps at the device.
+Decoder time is included in render time. PCM memory covers distinct active
+clip data and stream buffers. Peaks in the bus meters are shown in dBFS.
+A sample count replaces the trend when readings are missing.
+
+MCP `get_profile_summary` includes an `audio` object keyed by measurement,
+with units, sample counts, averages, peaks and peak frames. Only counters
+that accumulate work or events have totals. `get_profile_timeline` returns
+raw frame values, including linear bus peaks (1.0 is full scale). Both omit
+missing measurements and omit `audio` entirely when no samples are available.
+
 Sessions recorded on phones stay on the device. **Pull Profile Sessions
 from Device** (`profiler.pull_from_device`, also a button in the Profiler)
 copies them into `.garnet/profiles/` in a background job, as `garnet profile
