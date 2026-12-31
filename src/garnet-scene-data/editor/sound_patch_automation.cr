@@ -4,10 +4,19 @@ module Garnet::Editor
   class PatchLane
     record Key, frame : Int32, value : Float64, step : Bool = false
     private record Version, keys : Array(Key), selected : Int32?
-    getter keys = [] of Key
+    MAX_KEYS = 256
+    getter keys : Array(Key)
     getter selected : Int32?
     getter undo = [] of Version
     getter redo = [] of Version
+
+    def initialize(@keys = [] of Key)
+      @selected = @keys.first?.try(&.frame)
+    end
+
+    def snapshot
+      keys.map { |key| {frame: key.frame, value: key.value, step: key.step} }
+    end
 
     def current
       @keys.find { |key| key.frame == @selected }
@@ -16,7 +25,7 @@ module Garnet::Editor
     def update(key : Key, replace : Int32? = nil)
       raise ArgumentError.new("A key already exists at frame #{key.frame}") if key.frame != replace && @keys.any? { |k| k.frame == key.frame }
       revised = @keys.reject { |k| k.frame == replace }
-      raise ArgumentError.new("Use up to 256 keys per parameter") if revised.size >= 256
+      raise ArgumentError.new("Use up to #{MAX_KEYS} keys per parameter") if revised.size >= MAX_KEYS
       commit((revised << key).sort_by!(&.frame), key.frame)
     end
 
@@ -83,9 +92,7 @@ module Garnet::Editor
     @render_control : String?
 
     private def render_curve_snapshot
-      @render_lanes.reject { |_, lane| lane.keys.empty? }.transform_values do |lane|
-        lane.keys.map { |key| {frame: key.frame, value: key.value, step: key.step} }
-      end
+      @render_lanes.reject { |_, lane| lane.keys.empty? }.transform_values(&.snapshot)
     end
 
     private def active_render_lane

@@ -1,4 +1,5 @@
 require "./sound_patch_automation"
+require "./sound_render_library"
 
 module Garnet::Editor
   # One audition, in source frames. Retain the voice's clock and control
@@ -70,24 +71,13 @@ module Garnet::Editor
       @changes = performance.changes.dup
     end
 
-    def initialize(@patch : Audio::SoundPatch, @asset : String, @values : Hash(String, Float64),
-                   @paths : Hash(String, String), @stream_all : Bool, seconds : String, hits : Hash(String, String), lanes : Hash(String, PatchLane))
-      @frames = PatchLane.frame_count(seconds, @patch.duration)
-      lanes.each { |name, lane| lane.schedule(name, @frames, @changes) }
+    def initialize(@patch : Audio::SoundPatch, @asset : String, @paths : Hash(String, String), preset : PatchRenderPreset)
+      @frames = preset.frames
+      @events = preset.hits
+      @values = preset.parameters
+      @stream_all = preset.stream_all?
+      preset.curves.each { |name, lane| lane.schedule(name, @frames, @changes) }
       @changes.sort_by!(&.frame)
-      length = @frames / RATE
-      hits.each do |name, text|
-        next if text.blank?
-        times = text.split(',', Audio::PatchSource::MAX_HITS + 1)
-        raise ArgumentError.new("Too many hits for #{name}") if times.size > Audio::PatchSource::MAX_HITS
-        @events[name] = times.map do |time|
-          at = time.strip.to_f64?
-          unless at && at.finite? && 0 <= at < length && (at * RATE).round < @frames
-            raise ArgumentError.new("Enter #{name} times from 0 to before #{length} seconds")
-          end
-          (at * RATE).round.to_i64
-        end.sort!.uniq!
-      end
     end
 
     private def voice(progress)
@@ -150,6 +140,7 @@ module Garnet::Editor
 
     private def setup_patch_render(commands)
       setup_render_curves(commands)
+      setup_render_library(commands)
       commands.register("sound.render_last_play", "Render last patch performance to take", category: "Sound", mode: "sound",
         enabled: -> { take_available? && !!@last_play.try(&.ready?) }) { render_last_play }
       commands.register("sound.render_patch", "Render dry patch to editable take", category: "Sound", mode: "sound",
@@ -166,26 +157,25 @@ module Garnet::Editor
       # A command can follow a draft edit before the next view refresh.
       reset_audition(current)
       if performance = @last_play
-        submit_patch_render(performance: performance)
+        submit_patch_render { performance }
       end
     end
 
     def render_patch(seconds : String? = nil, hits : Hash(String, String)? = nil)
       reset_audition(current)
-      submit_patch_render(seconds, hits)
+      submit_patch_render do |patch|
+        PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || @render_hits, @render_lanes)
+      end
     end
 
-    private def submit_patch_render(seconds = nil, hits = nil, *, performance : PatchPerformance? = nil)
+    private def submit_patch_render(&)
       return unless take_available?
       file = current || return
       return unless file.kind == "soundpatch"
       patch = Audio::SoundPatch.from_json(file.document.tree)
+      settings = yield patch
       paths = patch.program.compact_map(&.clip).uniq!.to_h { |name| {name, resolve_clip(name)} }
-      plan = if performance
-               PatchRender.new(patch, file.reference, paths, performance)
-             else
-               PatchRender.new(patch, file.reference, @patch_values.dup, paths, @stream_all, seconds || render_limit(patch), hits || @render_hits, @render_lanes)
-             end
+      plan = PatchRender.new(patch, file.reference, paths, settings)
       session = context.session || return
       job = context.jobs.submit("Render patch · #{File.basename(file.path)}", category: "audio") do |progress|
         plan.render(progress)
@@ -210,9 +200,7 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def patch_render_controls(gui, patch, triggers, controls)
-      return unless take_available?
-      section(gui, "Offline render")
+    private def last_play_control(gui)
       if play = @last_play
         if error = play.problem
           gui.label(error, size: 11, color: PRIMARY)
@@ -225,6 +213,12 @@ module Garnet::Editor
           end
         end
       end
+    end
+
+    private def patch_render_controls(gui, patch, triggers, controls)
+      return unless take_available?
+      section(gui, "Offline render")
+      last_play_control(gui)
       limit = render_limit(patch)
       fields = {} of String => U::TextField
       if @render_options
@@ -238,11 +232,18 @@ module Garnet::Editor
           end
         end
       end
+      render_library_panel(gui, patch, duration, fields) if @render_library
       gui.row(gap: 4, wrap: true, shrink: 0) do
         button(gui, "Render to take", "render-patch", true) do
           render_patch(duration.try(&.buffer.text), fields.empty? ? nil : fields.transform_values(&.buffer.text))
         end
         button(gui, "Options", "render-options", @render_options) { @render_options = !@render_options; @seen = nil }
+        button(gui, "Presets", "render-presets", @render_library) do
+          @render_seconds = duration.buffer.text if duration
+          @render_hits = fields.transform_values(&.buffer.text) unless fields.empty?
+          @render_library = !@render_library
+          @seen = nil
+        end
       end
       if @render_options
         gui.label("Dry output · before mixer effects", size: 11, color: MUTED)

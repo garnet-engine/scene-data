@@ -1253,13 +1253,51 @@ trigger hits.
   keeps the keys in place. Move or remove any keys past the new end
   before rendering. A finish event can still end the patch early.
 
-Curves are temporary render settings. They leave **Play**, **Render last
-play** and the saved patch unchanged. Moving nodes keeps the curves.
+Unsaved curves are temporary render settings. They leave **Play** and
+**Render last play** unchanged. Moving nodes keeps the curves.
 Changing the signal or switching assets clears them. The palette and MCP
 offer `sound.undo_render_curve` and `sound.redo_render_curve` for the
 visible parameter. Read `audition.patch_automation` in `get_mode_context`
 for each programmed parameter's keys in frame order, with `frame`, `value`
 and `step` fields.
+
+### Save and reuse patch render presets
+
+Under **Offline render**, open **Presets**, enter a name and choose
+**Add preset**. Save the patch to keep the preset in the project. Each
+preset stores the starting values of live parameters, the render limit,
+trigger hits, automation curves and clip loading policy. Times are stored
+as exact frames at 48 kHz.
+
+Use **Previous** and **Next** to browse the presets. The summary shows
+the duration limit and the number of keys and hits. There are two ways
+to use the selected preset.
+
+- **Render** makes a dry take directly from the preset. The current
+  audition keeps playing and your working settings stay intact.
+- **Load** stops playback and replaces the working settings. Change a
+  curve or parameter, then choose **Update** to replace that preset or
+  **Add preset** with a new name to keep both variations.
+
+**Delete** removes the selected preset. Adding, updating and deleting
+presets use patch undo and redo. A patch can hold up to 64 presets.
+The game ignores them. They use the current graph and audio files, so
+changing a sample or rewiring nodes can change how a preset sounds.
+Use **Save WAV** to preserve a particular render.
+
+If a control disappears, a value falls outside its new range or the patch
+gets shorter than a preset, Workshop shows the problem and disables
+**Load** and **Render** for that preset. Restore the control or duration,
+update the preset from compatible settings, or delete it.
+
+The palette and MCP expose `sound.next_render_preset`,
+`sound.load_render_preset` and `sound.render_preset`. Read
+`audition.render_presets` for the names, current selection and any error.
+Use the document operations `add_render_preset`, `update_render_preset`
+and `remove_render_preset` with a `name`. Add and update also take a
+`value` in the patch schema's `render_presets` format. Each trigger or
+parameter uses distinct, increasing frame numbers starting at zero and
+strictly below `frames`.
 
 ### Keep a live patch performance
 
