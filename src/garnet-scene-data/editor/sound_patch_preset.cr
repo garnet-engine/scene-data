@@ -12,11 +12,15 @@ module Garnet::Editor
     def initialize(@frames, @parameters, @stream_all, @hits, @curves)
     end
 
-    def self.capture(patch, values, stream_all, seconds, triggers, lanes)
-      frames = PatchLane.frame_count(seconds, patch.duration)
-      parameters = patch.program.select(&.live_parameter?).to_h do |node|
+    private def self.starting_values(patch, values)
+      patch.program.select(&.live_parameter?).to_h do |node|
         {node.id, values.fetch(node.id, node.values.first)}
       end
+    end
+
+    def self.capture(patch, values, stream_all, seconds, triggers, lanes)
+      frames = PatchLane.frame_count(seconds, patch.duration)
+      parameters = starting_values(patch, values)
       hits = {} of String => Array(Int64)
       triggers.each do |name, text|
         next if text.blank?
@@ -31,6 +35,57 @@ module Garnet::Editor
         end.sort!.uniq!
       end
       new(frames, parameters, stream_all, hits, lanes.reject { |_, lane| lane.keys.empty? })
+    end
+
+    # Only capture gestures that have reached the patch output. On one frame
+    # the last slider write wins and repeated presses fire the trigger once.
+    def self.from_performance(patch, play : PatchPerformance)
+      raise ArgumentError.new(play.problem || "Play the patch first") unless play.ready?
+      frames = play.frames.to_i
+      parameters = starting_values(patch, play.initial)
+      hits = {} of String => Array(Int64)
+      curves = {} of String => PatchLane
+      play.changes.select { |change| change.frame < frames }.group_by(&.name).each do |name, changes|
+        if changes.first.value
+          lane = performance_lane(name, parameters[name], changes, frames)
+          curves[name] = lane unless lane.keys.empty?
+        else
+          times = changes.map(&.frame).uniq!
+          if times.size > Audio::PatchSource::MAX_HITS
+            raise ArgumentError.new("#{name} exceeds #{Audio::PatchSource::MAX_HITS} preset hits. Use Render last play.")
+          end
+          hits[name] = times
+        end
+      end
+      new(frames, parameters, play.stream_all?, hits, curves)
+    end
+
+    private def self.performance_lane(name, start, changes, frames)
+      keys = [] of PatchLane::Key
+      changes.each_with_index do |change, index|
+        first = change.frame.to_i
+        boundary = changes[index + 1]?.try(&.frame.to_i) || frames
+        next if boundary == first
+        target = change.value || raise ArgumentError.new("Expected a parameter move for #{name}")
+        next if target == start
+        # The voice advances before emitting its first sample. At frame
+        # zero write that sample directly, otherwise anchor the prior hold.
+        if first.zero?
+          keys << PatchLane::Key.new(0, start + (target - start) / change.ramp)
+        elsif keys.last?.try(&.frame) != first - 1
+          keys << PatchLane::Key.new(first - 1, start, step: true)
+        end
+        # An interruption or a stop can cut the ramp short. Keep only
+        # the part we heard and start the next ramp at that value.
+        count = {boundary - first, change.ramp}.min
+        start = count == change.ramp ? target : start + (target - start) * (count / change.ramp)
+        last = first + count - 1
+        keys << PatchLane::Key.new(last, start) unless last.zero?
+        if keys.size > PatchLane::MAX_KEYS
+          raise ArgumentError.new("#{name} exceeds #{PatchLane::MAX_KEYS} preset keys. Use Render last play.")
+        end
+      end
+      PatchLane.new(keys)
     end
 
     def snapshot

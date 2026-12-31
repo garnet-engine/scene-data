@@ -1307,8 +1307,11 @@ the duration limit and the number of keys and hits.
   curve or parameter, then choose **Update** to replace that preset or
   **Add preset** with a new name to keep both variations.
 
-**Delete** removes the selected preset. Adding, updating and deleting
-presets use patch undo and redo. A patch can hold up to 64 presets.
+To rename a compatible preset, type a new **Render preset name** and
+choose **Rename selected**. This keeps the saved values even if you have
+since moved the controls. Names must be unique. **Delete** removes the
+selected preset. All these edits use patch undo and redo. A patch can
+hold up to 64 presets.
 The game ignores them. They use the current graph and audio files, so
 changing a sample or rewiring nodes can change how a preset sounds.
 Use **Save WAV** to preserve a particular render.
@@ -1329,10 +1332,30 @@ strictly below `frames`.
 
 ### Keep a live patch performance
 
-If you like a sound you just played, choose **Render last play** under
-**Offline render**. There's no need to arm a recording. The inspector shows
-the duration and number of control changes. You can stop first, let the
-patch finish, or capture the performance so far while it keeps playing.
+Under **Offline render**, choose what to keep from your last audition.
+There's no need to arm a recording. You can stop first, let the patch
+finish, or capture the performance so far while it keeps playing.
+
+- **Replay** lets you hear the performance again.
+- **Keep as preset** turns live slider moves into editable keys and
+  trigger presses into timed hits. Workshop selects the first unused
+  name starting with **Performance 1**. Playback and your working settings
+  stay intact. Use **Rename selected** to give it a descriptive name.
+  Save the patch to keep it across sessions.
+- **Render last play** creates a dry take for waveform editing or export.
+
+To adjust the timing of a gesture, **Load** the captured preset and open
+its parameter curve. A key before a move holds the previous value. The
+next key ends the glide at the value reached before the next move or stop.
+If you moved the slider several times before the next audio frame, only
+the last value took effect. Presses of the same trigger on one frame
+produce one hit. Changes after the final generated sample are excluded.
+
+Each parameter can have up to 256 keys and each trigger can have up to
+256 hits in a preset. If a performance needs more, Workshop leaves it
+intact for replay or rendering. Use **Render last play** for the original
+ramps, as interpolation through edited or shortened segments can differ
+slightly in floating-point precision.
 
 Workshop remembers the starting controls, live parameter moves and trigger
 presses from the most recent patch audition. It replays them at their
@@ -1349,7 +1372,8 @@ it. Workshop keeps up to 30 minutes and 65,536 control changes. If either
 limit is exceeded the inspector explains why recovery is unavailable.
 Save or discard an existing take before rendering another.
 
-The palette and MCP command is `sound.render_last_play`. In
+The palette and MCP expose `sound.preview_last_play`, `sound.keep_last_play`
+and `sound.render_last_play`. In
 `get_mode_context`, `audition.last_play` reports the frame count, sample
 rate, number of changes and any limit error.
 

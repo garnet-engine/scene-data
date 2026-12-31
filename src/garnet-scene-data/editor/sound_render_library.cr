@@ -8,6 +8,8 @@ module Garnet::Editor
     @render_stamp : UInt64?
 
     private def setup_render_library(commands)
+      commands.register("sound.keep_last_play", "Keep last patch performance as editable preset", category: "Sound", mode: "sound",
+        enabled: -> { can_preview_patch? && !!@last_play.try(&.ready?) }) { keep_last_play }
       commands.register("sound.next_render_preset", "Select next patch render preset", category: "Sound", mode: "sound",
         enabled: -> { sync_render_library; can_preview_patch? && @render_names.size > 1 }) { cycle_render_preset(1) }
       commands.register("sound.load_render_preset", "Load selected patch render preset", category: "Sound", mode: "sound",
@@ -92,8 +94,45 @@ module Garnet::Editor
       hits = fields.empty? ? @render_hits : fields.transform_values(&.buffer.text)
       seconds = duration.try(&.buffer.text) || render_limit(patch)
       preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds, hits, @render_lanes)
+      write_render_preset(file, name, preset, @patch_revision, update)
+    end
+
+    private def keep_last_play
+      return unless can_preview_patch?
+      file = current || return
+      reset_audition(file)
+      play = @last_play || return
+      sync_render_library
+      index = (1..PatchRenderPreset::MAX_PRESETS).find { |i| !@render_names.includes?("Performance #{i}") }
+      raise ArgumentError.new("Delete a preset to make room for this performance") unless index && @render_names.size < PatchRenderPreset::MAX_PRESETS
+      revision = file.document.revision
+      preset = PatchRenderPreset.from_performance(Audio::SoundPatch.from_json(file.document.tree), play)
+      write_render_preset(file, "Performance #{index}", preset, revision, false)
+      @render_library = true
+    rescue error
+      problem(error)
+    end
+
+    private def write_render_preset(file, name, preset, revision, update)
       op = update ? "update_render_preset" : "add_render_preset"
-      file.document.apply_json([JSON.parse({op: op, name: name, value: preset.snapshot}.to_json)], expected_revision: @patch_revision)
+      file.document.apply_json([JSON.parse({op: op, name: name, value: preset.snapshot}.to_json)], expected_revision: revision)
+      select_stored_preset(name)
+    end
+
+    private def rename_render_preset(old, name)
+      file = current || return
+      return if old == name
+      raise ArgumentError.new("Enter a preset name") if name.empty?
+      # Reuse the stored data, even if the working controls have since moved.
+      value = file.document.tree["render_presets"][old]
+      file.document.apply_json([
+        JSON.parse({op: "remove_render_preset", name: old}.to_json),
+        JSON.parse({op: "add_render_preset", name: name, value: value}.to_json),
+      ], expected_revision: @patch_revision)
+      select_stored_preset(name)
+    end
+
+    private def select_stored_preset(name)
       @render_choice = name
       @notice = "Stored #{name} · Save the patch to keep it"
       @seen = nil
@@ -126,7 +165,12 @@ module Garnet::Editor
           end
         end
         field = input(gui, "Render preset name", "") { }
-        button(gui, "Add preset", "save-render-preset") { store_render_preset(field.buffer.text.strip, patch, duration, fields) }
+        gui.row(gap: 4, wrap: true, shrink: 0) do
+          button(gui, "Add preset", "save-render-preset") { store_render_preset(field.buffer.text.strip, patch, duration, fields) }
+          if (selected = @render_choice) && !@render_problem
+            button(gui, "Rename selected", "rename-render-preset") { rename_render_preset(selected, field.buffer.text.strip) }
+          end
+        end
       end
     end
   end
