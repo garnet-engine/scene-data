@@ -3,7 +3,7 @@ module Garnet::Editor
     # The history belongs to the temporary recording, independent of document
     # undo. Only edit settings and frame bounds are copied, never PCM.
     private record TakeHistory, edit : SoundTake::Edit, selection : Audio::StreamRegion?
-    @editing_take_frames = false
+    @take_tool : Symbol?
     @take_region : Audio::StreamRegion?
     @take_undo = [] of TakeHistory
     @take_redo = [] of TakeHistory
@@ -17,6 +17,10 @@ module Garnet::Editor
         enabled: -> { editable_take? }) { preview_take(region: @take_region, kind: :join) }
       commands.register("sound.match_loop", "Match loop end across all stems", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { match_loop }
+      commands.register("sound.crossfade_loop", "Crossfade selected loop without changing duration", category: "Sound", mode: "sound",
+        enabled: -> { !!@take_region && blend_limit >= 2 }) { blend_loop }
+      commands.register("sound.overlap_loop", "Overlap whole take ends to form a shorter loop", category: "Sound", mode: "sound",
+        enabled: -> { !@take_region && blend_limit >= 2 }) { blend_loop }
       commands.register("sound.crop_take", "Crop take to selection", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@take_region }) { crop_take }
       commands.register("sound.clear_take_selection", "Clear take selection", category: "Sound", mode: "sound",
@@ -42,7 +46,8 @@ module Garnet::Editor
       edit = track.edit
       return if edit == before.edit
       remember_take(before)
-      if edit.crop != before.edit.crop || edit.trim != before.edit.trim
+      @notice = before.edit.blend && !edit.blend ? "New boundaries removed the loop crossfade · Undo edit to restore" : ""
+      if edit.crop != before.edit.crop || edit.trim != before.edit.trim || edit.blend != before.edit.blend
         @take_region = nil
         if track.normalize?
           peak = @monitor.mixer.takes.max_of(&.range_peak)
@@ -55,7 +60,7 @@ module Garnet::Editor
     end
 
     private def remember_take(before)
-      @editing_take_frames = false
+      @take_tool = nil
       @take_undo.shift if @take_undo.size >= 100
       @take_undo << before
       @take_redo.clear
@@ -80,11 +85,14 @@ module Garnet::Editor
     end
 
     private def restore_take(from, to)
-      return unless editable_take? && (entry = from.pop?)
+      return unless editable_take? && (entry = from.last?)
       @monitor.stop if @monitor.previewing_take?
+      tracks = @monitor.mixer.takes
+      blends = tracks.map(&.blend_for(entry.edit))
+      from.pop
       to << take_history_entry
-      @monitor.mixer.takes.each(&.restore(entry.edit))
-      @editing_take_frames = false
+      tracks.each_with_index { |track, i| track.restore(entry.edit, blends[i]) }
+      @take_tool = nil
       @notice = ""
       @take_region = entry.selection
       @seen = nil
@@ -93,7 +101,7 @@ module Garnet::Editor
     private def set_take_region(span)
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
-      @editing_take_frames = false
+      @take_tool = nil
       @notice = ""
       @take_region = span
       @seen = nil
@@ -107,6 +115,42 @@ module Garnet::Editor
     private def crop_take
       return unless region = @take_region
       edit_take(&.crop(region))
+    end
+
+    private def blend_limit
+      return 0 unless editable_take?
+      @monitor.mixer.takes.first.blend_limit(@take_region)
+    end
+
+    private def default_blend
+      {Audio::SAMPLE_RATE // 100, blend_limit}.min
+    end
+
+    private def blend_loop(frames = default_blend)
+      return unless editable_take?
+      unless 2 <= frames <= blend_limit
+        @notice = "Choose a crossfade from 2 to #{blend_limit} frames"
+        return
+      end
+      @monitor.stop if @monitor.previewing_take?
+      tracks = @monitor.mixer.takes
+      # Read every window before changing any stem or its undo history.
+      blends = tracks.map(&.prepare_blend(@take_region, frames))
+      before = take_history_entry
+      tracks.each_with_index { |track, i| track.apply_blend(blends[i]) }
+      finish_take_edit(before)
+      @seen = nil
+    rescue error
+      problem(error)
+    end
+
+    private def blend_controls(gui)
+      field = frame_field(gui, "Blend", default_blend)
+      gui.label("frames · 2–#{blend_limit} · 48 per ms", size: 11, color: MUTED)
+      label = @take_region ? "Keep selection length" : "Shorten by overlap"
+      gui.label("#{label} · replaces fades", size: 11, color: MUTED)
+      button(gui, "Apply", "apply-blend", true) { blend_loop(field.buffer.text.strip.to_i? || 0) }
+      button(gui, "Cancel", "cancel-blend") { @take_tool = nil; @notice = ""; @seen = nil }
     end
 
     private def frame_field(gui, label, value)
@@ -131,7 +175,7 @@ module Garnet::Editor
           @notice = "Use whole frames from 0 to #{frames} with In before Out"
         end
       end
-      button(gui, "Cancel", "cancel-take-range") { @editing_take_frames = false; @notice = ""; @seen = nil }
+      button(gui, "Cancel", "cancel-take-range") { @take_tool = nil; @notice = ""; @seen = nil }
     end
 
     private def take_range_controls(gui)
@@ -146,7 +190,10 @@ module Garnet::Editor
       button(gui, @take_region ? "Loop range" : "Loop take", "loop-take") { preview_take(region: @take_region, kind: :loop) }
       button(gui, "Hear join", "preview-join") { preview_take(region: @take_region, kind: :join) }
       button(gui, "Match end", "match-loop") { match_loop }
-      button(gui, "Frames…", "take-frames") { @editing_take_frames = true; @seen = nil }
+      if blend_limit >= 2
+        button(gui, @take_region ? "Crossfade…" : "Overlap ends…", "blend-loop") { @take_tool = :blend; @seen = nil }
+      end
+      button(gui, "Frames…", "take-frames") { @take_tool = :frames; @seen = nil }
       gui.spacer
       button(gui, "Undo edit", "undo-take") { restore_take(@take_undo, @take_redo) } unless @take_undo.empty?
       button(gui, "Redo edit", "redo-take") { restore_take(@take_redo, @take_undo) } unless @take_redo.empty?
@@ -156,7 +203,15 @@ module Garnet::Editor
       wave = track.overview
       gui.row(align: :center, gap: 6, shrink: 0, wrap: true) do
         gui.label("Take", size: 12, color: PRIMARY)
-        @editing_take_frames ? take_frame_controls(gui, wave.frames) : take_range_controls(gui)
+        case @take_tool
+        when :frames then take_frame_controls(gui, wave.frames)
+        when :blend  then blend_controls(gui)
+        else
+          if blend = track.crossfade
+            gui.label("Crossfade · #{blend[:frames]} frames at #{blend[:edge]}", size: 11, color: SIGNAL)
+          end
+          take_range_controls(gui)
+        end
       end
       strip = gui.panel(height: 40, shrink: 0, box: CARD)
       strip << U::Semantics.new(:button, "Preview take from position or drag a selection", test_id: "sound-take-waveform")
@@ -169,9 +224,14 @@ module Garnet::Editor
         end
       end
       strip[U::Interactive].state.on(:click) { |event| event.defer { preview_take; nil } unless event.local_position }
+      blend = track.crossfade
       strip << U::ContentPaint.new do |canvas, width, height|
         x = @monitor.take_position.try { |position| (width * (position / wave.frames)).to_f32 }
         paint_wave(canvas, width, height, wave, selection.call || @take_region, nil, x)
+        if blend
+          span = {2.0, width * (blend[:frames] / wave.frames)}.max
+          quad(canvas, blend[:edge] == "end" ? width - span : 0, 0, span, 3, SIGNAL)
+        end
       end
     end
   end

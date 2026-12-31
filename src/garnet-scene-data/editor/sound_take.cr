@@ -1,4 +1,5 @@
 require "./sound_take_storage"
+require "./sound_take_blend"
 
 module Garnet::Editor
   # The master take follows final output clipping. A stem instead receives
@@ -90,13 +91,14 @@ module Garnet::Editor
     @blocks : Slice(Float32)
 
     record Edit, crop : Tuple(Int32, Int32)?, trim : Bool, linked_range : Tuple(Int32, Int32)?,
-      normalize : Bool, linked_peak : Float32?, reversed : Bool, attack : Int32, release : Int32
+      normalize : Bool, linked_peak : Float32?, reversed : Bool, attack : Int32, release : Int32, blend : TakeBlend::Plan?
 
     def edit
-      Edit.new(@crop, @trim, @linked_range, @normalize, @linked_peak, @reversed, @fade_in_ms, @fade_out_ms)
+      Edit.new(@crop, @trim, @linked_range, @normalize, @linked_peak, @reversed, @fade_in_ms, @fade_out_ms, @blend.try(&.plan))
     end
 
-    def restore(edit : Edit)
+    def restore(edit : Edit, blend = blend_for(edit))
+      @blend = blend
       @crop, @trim, @linked_range = edit.crop, edit.trim, edit.linked_range
       @normalize, @linked_peak = edit.normalize, edit.linked_peak
       @reversed, @fade_in_ms, @fade_out_ms = edit.reversed, edit.attack, edit.release
@@ -181,6 +183,8 @@ module Garnet::Editor
 
     def toggle_trim(@linked_range : Tuple(Int32, Int32)? = nil)
       @trim = !@trim
+      @blend = nil
+      @linked_peak = nil
     end
 
     @linked_peak : Float32?
@@ -229,14 +233,23 @@ module Garnet::Editor
 
     # Selections are relative to what the user hears, even after several
     # crops and changes of direction. The stored bounds always refer to PCM.
-    def crop(region : Audio::StreamRegion)
+    private def crop_bounds(region : Audio::StreamRegion)
       first, limit = range
       raise ArgumentError.new("Selection past end of take") if region.limit > limit - first
-      @crop = if @reversed
-                {limit - region.limit.to_i, limit - region.first.to_i}
-              else
-                {first + region.first.to_i, first + region.limit.to_i}
-              end
+      if @reversed
+        {limit - region.limit.to_i, limit - region.first.to_i}
+      else
+        {first + region.first.to_i, first + region.limit.to_i}
+      end
+    end
+
+    def crop(region : Audio::StreamRegion)
+      @crop = crop_bounds(region)
+      reset_edges
+    end
+
+    private def reset_edges
+      @blend = nil
       @trim = false
       @linked_range = nil
       @linked_peak = nil
@@ -250,6 +263,14 @@ module Garnet::Editor
     # The same small peak index serves waveform bins and linked normalization.
     # Read individual frames only in the partial blocks at each edge.
     private def peak_between(first, limit)
+      if (blend = @blend) && first < blend.limit && limit > blend.start
+        left, right = {first, blend.start}.max, {limit, blend.limit}.min
+        return {raw_peak(first, left), blend.peak(left, right), raw_peak(right, limit)}.max
+      end
+      raw_peak(first, limit)
+    end
+
+    private def raw_peak(first, limit)
       best = 0_f32
       while first < limit
         if first % BLOCK == 0 && first + BLOCK <= limit
@@ -302,7 +323,7 @@ module Garnet::Editor
        capacity_pages: writer.try(&.capacity) || 0, peak_pending_pages: writer.try(&.high_water) || 0,
        underrun_frames: @underrun_frames, storage_error: storage_error, bus: @bus, pre_fader: @pre_fader,
        asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
-       reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
+       crossfade: crossfade, reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}
     end
 
@@ -313,7 +334,7 @@ module Garnet::Editor
       first, limit = range
       peak = @linked_peak || range_peak
       gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
-      TakeSource.new(@storage, first, limit - first, @reversed, gain, @fade_in_ms, @fade_out_ms, region)
+      TakeSource.new(@storage, first, limit - first, @reversed, gain, @fade_in_ms, @fade_out_ms, region, @blend)
     end
 
     def encode(io, progress, index = 0, total = 1)
@@ -335,6 +356,7 @@ module Garnet::Editor
 
     # Completed jobs keep their callbacks for the Jobs list.
     def release
+      @blend = nil
       @reader.release
       @storage.close
       @blocks = Slice(Float32).empty
@@ -360,7 +382,7 @@ module Garnet::Editor
     @reader : TakeStorage::Reader
 
     def initialize(storage : TakeStorage, @first : Int32, @total : Int32, @reversed : Bool, @gain : Float64,
-                   fade_in_ms : Int32, fade_out_ms : Int32, region : Audio::StreamRegion? = nil)
+                   fade_in_ms : Int32, fade_out_ms : Int32, region : Audio::StreamRegion? = nil, @blend : TakeBlend? = nil)
       @reader = TakeStorage::Reader.new(storage)
       raise ArgumentError.new("Selection past end of take") if region && region.limit > @total
       @start = region.try(&.first.to_i) || 0
@@ -392,7 +414,12 @@ module Garnet::Editor
       count = {output.size // 2, @frames - @cursor}.min
       count.times do |index|
         frame = @start + @cursor + index
-        left, right = @reader.frame(@first + (@reversed ? @total - 1 - frame : frame))
+        index_pcm = @first + (@reversed ? @total - 1 - frame : frame)
+        left, right = if (blend = @blend) && blend.start <= index_pcm < blend.limit
+                        blend.frame(index_pcm)
+                      else
+                        @reader.frame(index_pcm)
+                      end
         scale = scale_at(frame)
         output[index * 2] = (left * scale).clamp(-1.0, 1.0).to_f32
         output[index * 2 + 1] = (right * scale).clamp(-1.0, 1.0).to_f32
