@@ -185,6 +185,31 @@ describe Garnet::Editor::ImportSettingsDocument do
 end
 
 describe Garnet::Editor::ProjectSession do
+  it "imports new assets together and rolls back the group's sidecars on rejection" do
+    AssetLibrarySpec.with_project do |session, root|
+      files = %w[c d].map { |name| {"note.#{name}", "library_note", "notes/#{name}.gnote"} }
+      paths = files.map { |item| File.join(root, "assets", item[2]) }
+      File.write(paths.first, "charlie")
+      File.write(paths.last, "broken")
+      expect_raises(ArgumentError) { session.add_assets([files.first, files.first]) }
+      existing = File.join(root, "assets/notes/a.gnote.garnet.json")
+      contents = File.read(existing)
+      expect_raises(IO::Error, /already tracked/) do
+        session.add_assets([files.first, {"alias", "library_note", "notes/a.gnote"}])
+      end
+      File.read(existing).should eq(contents)
+      session.add_assets(files)
+      expect_raises(Garnet::Editor::ImportFailure) { AssetLibrarySpec.publish(session) }
+      paths.each { |path| File.exists?(path + Garnet::Content::AssetDatabase::SIDECAR).should be_false }
+      session.database.entry?("note.c").should be_nil
+      File.write(paths.last, "delta")
+      session.add_assets(files)
+      AssetLibrarySpec.publish(session)
+      AssetLibrarySpec.artifact_text(session, "note.c").should eq("charlie")
+      AssetLibrarySpec.artifact_text(session, "note.d").should eq("delta")
+    end
+  end
+
   it "opens import settings as a document, saving the sidecar and reimporting" do
     AssetLibrarySpec.with_project do |session, root|
       reference = session.sidecar_reference("note.a")

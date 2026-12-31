@@ -76,6 +76,7 @@ module Garnet::Editor
           button(gui, name, "bus:#{name}", selected) { editable ? choose_item(name) : (@route = name) }
           gui.label(destination, color: MUTED, size: 11)
           gui.spacer
+          arm_controls(gui, name) if editable && take_available?
           button(gui, "Mute", "mute:#{name}", @monitor.muted.includes?(name)) { mute(name) }
           button(gui, "Solo", "solo:#{name}", @monitor.solo == name) { solo(name) }
           gui.label(size: 11, width: 66, revision: -> { @monitor.revision }) { db_label(name) }

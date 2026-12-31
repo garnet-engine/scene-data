@@ -1,3 +1,5 @@
+require "./sound_stems"
+
 module Garnet::Editor
   class SoundMode
     private FADE_TIMES = {0, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000}
@@ -10,6 +12,7 @@ module Garnet::Editor
 
     private def setup_recording
       commands = context.commands
+      setup_stems(commands)
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
         enabled: -> { take_available? }) { start_take }
       commands.register("sound.record_bus", "Record selected bus post-fader", category: "Sound", mode: "sound",
@@ -29,9 +32,9 @@ module Garnet::Editor
       commands.register("sound.end_take", "End mix recording", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.mixer.take.try(&.active?) }) { end_take }
       commands.register("sound.trim_take", "Toggle silence trimming", category: "Sound", mode: "sound",
-        enabled: -> { editable_take? }) { edit_take(&.toggle_trim) }
+        enabled: -> { editable_take? }) { trim_takes }
       commands.register("sound.normalize_take", "Toggle peak normalization", category: "Sound", mode: "sound",
-        enabled: -> { editable_take? }) { edit_take(&.toggle_normalize) }
+        enabled: -> { editable_take? }) { normalize_takes }
       commands.register("sound.save_take", "Save take as WAV", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { export_take }
       commands.register("sound.discard_take", "Discard take", category: "Sound", mode: "sound",
@@ -40,7 +43,7 @@ module Garnet::Editor
 
     private def recording_snapshot
       @monitor.mixer.take.try do |take|
-        take.snapshot.merge({previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+        take.snapshot.merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
       end
     end
 
@@ -91,7 +94,7 @@ module Garnet::Editor
       return unless editable_take?
       cancel_stream_scan
       @notice = ""
-      @monitor.preview_take
+      @monitor.preview_take(@stem_index)
       @monitor.listen if output
     rescue error
       problem(error)
@@ -122,42 +125,39 @@ module Garnet::Editor
 
     private def edit_take(&)
       return unless editable_take?
-      if take = @monitor.mixer.take
-        @monitor.stop if @monitor.previewing_take?
-        yield take
-        @seen = nil
-      end
+      @monitor.stop if @monitor.previewing_take?
+      @monitor.mixer.takes.each { |track| yield track }
+      @seen = nil
     end
 
     private def discard_take
-      edit_take do |take|
-        take.release
-        @monitor.take = nil
-        @notice = ""
-      end
+      return unless editable_take?
+      edit_take(&.release)
+      @stem_index = 0
+      @monitor.take = nil
+      @notice = ""
     end
 
     private def export_take
       return unless editable_take?
       session = context.session || return
-      take = @monitor.mixer.take || return
       name = @take_name.strip
       raise ArgumentError.new("Use letters, numbers, _ or - for the take name") unless name.matches?(/\A[a-zA-Z0-9_-]+\z/)
-      id = "sound.#{name}"
-      path = "audio/#{name}.wav"
-      file = take_destination(session, id, path)
-      Dir.mkdir_p(File.dirname(file))
+      files = take_files
+      paths = files.map { |file| take_destination(session, file[:id], file[:path]) }
+      dir = File.dirname(paths.first)
+      Dir.mkdir_p(dir)
       job = context.jobs.submit("Save take · #{name}", category: "audio") do |progress|
-        write_take(take, File.dirname(file), progress)
+        write_takes(files, dir, progress)
       end
       @take_job = job
       @seen = nil
-      job.on_success do |temp|
-        publish_take(session, id, path, temp) unless job.cancel_requested?
+      job.on_success do |temps|
+        publish_takes(session, files, temps) unless job.cancel_requested?
       rescue error
         problem(error)
       ensure
-        File.delete?(temp)
+        temps.each { |temp| File.delete?(temp) }
       end
       job.on_failure { |error| problem(error) }
       job.on_finish do
@@ -192,16 +192,31 @@ module Garnet::Editor
       end
     end
 
-    private def publish_take(session, id, path, temp)
-      return unless session.same?(context.session)
-      file = take_destination(session, id, path)
-      # Install a complete file without replacing a concurrent writer.
-      File.link(temp, file)
+    private def write_takes(files, dir, progress)
+      temps = [] of String
       begin
-        session.add_asset(id, "sound", path)
-        @take_import = id
+        files.each { |file| temps << write_take(file[:track], dir, progress) }
+        temps
       rescue error
-        File.delete?(file)
+        temps.each { |temp| File.delete?(temp) }
+        raise error
+      end
+    end
+
+    private def publish_takes(session, files, temps)
+      return unless session.same?(context.session)
+      # Recheck after encoding, then install without replacing concurrent writers.
+      destinations = files.map { |file| take_destination(session, file[:id], file[:path]) }
+      installed = [] of String
+      begin
+        destinations.each_with_index do |file, index|
+          File.link(temps[index], file)
+          installed << file
+        end
+        session.add_assets(files.map { |file| {file[:id], "sound", file[:path]} })
+        @take_import = files[@stem_index][:id]
+      rescue error
+        installed.each { |path| File.delete?(path) }
         raise error
       end
     end
@@ -212,14 +227,18 @@ module Garnet::Editor
       return if session.refreshing?
       @take_import = nil
       @seen = nil
-      unless (entry = session.database.entry?(id)) && entry.kind == "sound" && entry.path == "audio/#{@take_name.strip}.wav"
-        @notice = "Could not import #{id} · take retained"
-        return
+      files = take_files
+      files.each do |file|
+        entry = session.database.entry?(file[:id])
+        unless entry && entry.kind == "sound" && entry.path == file[:path]
+          @notice = "Could not import #{file[:id]} · take retained"
+          return
+        end
       end
       discard_take
       clear_wave
-      @clip = entry.reference
-      @notice = "Saved #{entry.path}"
+      @clip = id
+      @notice = files.size == 1 ? "Saved #{files.first[:path]}" : "Saved #{files.size} stems"
     end
 
     private def record_button(gui)
@@ -227,19 +246,25 @@ module Garnet::Editor
         button(gui, "Cancel extraction", "cancel-extract") { cancel_extract }
       elsif take = @monitor.mixer.take
         button(gui, "End take", "end-take", true) { end_take } if take.active?
-      else
+      elsif @armed_buses.empty?
         button(gui, "Record mix", "record-mix") { start_take }
+      else
+        button(gui, "Record armed (#{@armed_buses.size})", "record-stems", true) { record_stems }
+        button(gui, "Disarm all", "clear-arms") { clear_arms }
       end
     end
 
     private def recording_status(gui)
       take = @monitor.mixer.take || return
       if take.active?
+        tracks = @monitor.mixer.takes
+        label = multitrack? ? "#{tracks.size} stems" : take.input_label
         gui.label(size: 12, color: PRIMARY) do
-          take.frames == 0 ? "Armed · Play to record #{take.input_label}" : "Recording #{take.input_label} · #{take.duration} / 60 s · Peak #{level_text(take.peak)} dBFS"
+          peak = tracks.max_of(&.peak)
+          take.frames == 0 ? "Armed · Play to record #{label}" : "Recording #{label} · #{take.duration} / 60 s · Peak #{level_text(peak)} dBFS"
         end
       elsif @take_job || @take_import
-        gui.label("Saving #{@take_name}.wav…", size: 12, color: MUTED)
+        gui.label("Saving #{@take_name}…", size: 12, color: MUTED)
       else
         take_actions(gui, take)
       end
@@ -275,24 +300,33 @@ module Garnet::Editor
       @fade_menus << U::Widgets.dropdown_menu(context.workspace.view.entity, anchor, actions, width: 118_f32)
     end
 
-    private def take_actions(gui, take)
-      gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
-        title = take.origin ? "Clip copy" : (take.full? ? "Take · 60 s limit reached" : "Take")
+    private def take_edits(gui, take)
+      title = take.origin ? "Clip copy" : (take.full? ? "Take · 60 s limit reached" : "Take")
+      unless multitrack?
         title = "#{title} · #{take.input_label}" if take.bus
         gui.label(title, size: 12, color: PRIMARY)
-        gui.label("#{take.duration} s  ·  Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
-        button(gui, "Trim silence", "trim-take", take.trim?) { edit_take(&.toggle_trim) }
-        button(gui, "Normalize −1 dB", "normalize-take", take.normalize?) { edit_take(&.toggle_normalize) }
-        button(gui, "Reverse", "reverse-take", take.reversed?) { edit_take(&.toggle_reverse) }
-        fade_menu(gui, true, take.fade_in_ms)
-        fade_menu(gui, false, take.fade_out_ms)
-        button(gui, "Preview", "preview-take") { preview_take }
+        gui.label("Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
+      end
+      gui.label("#{take.duration} s", size: 11, color: MUTED)
+      button(gui, "Trim silence", "trim-take", take.trim?) { trim_takes }
+      button(gui, "Normalize −1 dB", "normalize-take", take.normalize?) { normalize_takes }
+      button(gui, "Reverse", "reverse-take", take.reversed?) { edit_take(&.toggle_reverse) }
+      fade_menu(gui, true, take.fade_in_ms)
+      fade_menu(gui, false, take.fade_out_ms)
+      button(gui, "Preview", "preview-take") { preview_take } unless multitrack?
+    end
+
+    private def take_actions(gui, take)
+      stem_selector(gui) if multitrack?
+      gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
+        take_edits(gui, take)
         gui.spacer
+        gui.label("File prefix", size: 11, color: MUTED) if multitrack?
         field = U::TextField.new(@take_name, context.font, 12_f32)
         item = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take name", test_id: "sound-take-name"),
           width: 165, height: 28, padding: 5, shrink: 0)
         item[U::Interactive].state.on(:blur) { |_| @take_name = field.buffer.text }
-        button(gui, "Save WAV", "save-take", true) { @take_name = field.buffer.text; export_take }
+        button(gui, multitrack? ? "Save all WAVs" : "Save WAV", "save-take", true) { @take_name = field.buffer.text; export_take }
         button(gui, "Discard", "discard-take") { discard_take }
       end
     end

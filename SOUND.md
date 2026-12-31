@@ -114,8 +114,8 @@ another strip keeps the original recording point. Check the bus name and
 recording point in the transport.
 
 Arm before playing or start during playback. **End take** keeps the mix
-playing. One take can be active at a time. The same 60-second limit, edit
-controls and **Save WAV** apply. If the peak exceeds 0 dBFS, choose
+playing. To capture more than one strip, use [Arm](#record-several-stems-together).
+The same 60-second limit, edit controls and **Save WAV** apply. If the peak exceeds 0 dBFS, choose
 **Normalize −1 dB** to avoid clipping during preview and export. A mixer
 rebuild finishes a take that already has audio. An empty armed take follows
 its bus through a rebuild, but removing the bus or switching to a different
@@ -123,7 +123,46 @@ mixer cancels it.
 
 Use `sound.record_bus` or `sound.record_bus_pre` in the palette or MCP
 with a non-master strip selected. Read `bus` and `pre_fader` under
-`audition.recording`. A null bus indicates a master recording or a clip copy.
+`audition.recording`. For single takes, a null bus indicates a master recording or a clip copy.
+
+### Record several stems together
+
+Use **Arm** on the channel strips you want to record. Each bus starts
+**Post**. Switch to **Pre** to keep that bus's fader out of the recording.
+Arm master as well if you want a reference of the final output. The master
+includes the other strips, so leave it out when summing stems back together.
+
+**Record armed** starts all armed strips on the same frame. You can start
+during playback or before playing. **End take** finishes the set and keeps
+playback running. Use the arrows to choose a stem and **Preview stem** to
+hear it in isolation. The same edits apply to every stem.
+
+- **Trim silence** keeps everything from the first audible event on any
+  strip to the last on any strip, with the usual 10 ms margins. Late
+  entrances and silent tracks stay aligned.
+- **Normalize −1 dB** uses the loudest peak across the set to preserve
+  the relative levels. Reverse and fades use the same boundaries throughout.
+
+Enter a file prefix and choose **Save all WAVs**. Each asset includes its
+number in arm order and its strip name, for example `audio/intro_2_music.wav`.
+The files import together and the selected stem becomes the pinned clip.
+If a name is taken, choose another prefix. If the project rejects an import
+after the WAVs are written, the files and in-memory take remain available.
+Use a new prefix to export again. **Discard** drops the whole take.
+The strips stay armed for the next performance. **Disarm all** restores
+**Record mix**. Switching mixers clears the arm choices.
+
+One take can include up to eight stereo tracks including master, for up
+to 60 seconds. Sound reserves about 22 MiB per armed track when recording
+starts. If a mixer rebuild removes a source before playback begins,
+recording is cancelled. Already captured audio remains available to save.
+
+Palette and MCP commands include `sound.arm_bus`, `sound.arm_bus_pre`,
+`sound.clear_arms`, `sound.record_stems` and `sound.next_stem`. Use the
+usual take commands for preview, editing and export. The mode state maps
+names to pre-fader flags in `audition.armed_buses`. For a multitrack take,
+`audition.recording.stems` lists levels, frame counts and destinations in
+arm order. `selected_stem` is a zero-based index.
 
 ## Place a loop in a 3D scene
 
