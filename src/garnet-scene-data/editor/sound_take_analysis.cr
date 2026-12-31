@@ -1,9 +1,10 @@
 require "./sound_loudness"
 
 module Garnet::Editor
-  record TakeAnalysis, reading : SoundLoudness::Reading, peak_frame : Int32?, clipped_frames : Int32 do
-    def self.measure(source : TakeSource, progress : JobProgress, index = 0, total = 1)
+  record TakeAnalysis, reading : SoundLoudness::Reading, peak_frame : Int32?, clipped_frames : Int32, wave : TakeWave? = nil do
+    def self.measure(source : TakeStream, progress : JobProgress, index = 0, total = 1)
       meter = SoundLoudness.new
+      bars = Array(Float32).new({source.frames, SoundWave::BINS}.min, 0_f32) if source.is_a?(StemSum)
       buffer = Slice(Float32).new(8192)
       peak = 0.0
       position = nil
@@ -14,6 +15,10 @@ module Garnet::Editor
         count = source.render_observed(buffer) do |frame, left, right|
           amplitude = {left.abs, right.abs}.max
           clipped += 1 if amplitude > 1
+          if bars
+            bin = (frame - source.start).to_i64 * bars.size // source.frames
+            bars[bin] = amplitude.clamp(0.0, 1.0).to_f32 if amplitude > bars[bin]
+          end
           if amplitude > peak
             peak = amplitude
             position = frame
@@ -24,7 +29,8 @@ module Garnet::Editor
         progress.report((index + done / source.frames) / total)
       end
       meter.finish
-      new(meter.reading, position, clipped)
+      wave = TakeWave.new(source.frames.to_i64, bars) if bars
+      new(meter.reading, position, clipped, wave)
     end
 
     def snapshot
@@ -35,7 +41,13 @@ module Garnet::Editor
   class SoundMode
     @analysis_job : Job?
     @take_reports : Array(TakeAnalysis)?
+    @stem_sum : TakeAnalysis?
     @target_lufs = -16.0
+
+    private def clear_take_analysis
+      @take_reports = nil
+      @stem_sum = nil
+    end
 
     private def setup_take_analysis(commands)
       commands.register("sound.measure_take", "Measure edited take and stems", category: "Sound", mode: "sound",
@@ -46,29 +58,42 @@ module Garnet::Editor
         enabled: -> { editable_take? && !!selected_report.try(&.peak_frame) }) { select_take_peak }
       commands.register("sound.select_true_peak", "Select around estimated true peak", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!selected_report.try(&.reading.true_peak_frame) }) { select_take_peak(interpolated: true) }
-      commands.register("sound.match_loudness", "Match take loudness using selected stem", category: "Sound", mode: "sound",
+      commands.register("sound.match_loudness", "Match take loudness using selected stem or sum", category: "Sound", mode: "sound",
         enabled: -> { can_match_loudness? }) { match_loudness(@target_lufs) }
       commands.register("sound.reset_take_gain", "Reset matched take gain", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@monitor.mixer.take.try(&.gain_db) }) { edit_take(&.match_gain(nil)) }
     end
 
     private def take_analysis_state
-      {analysis_job: @analysis_job.try(&.id), analysis: @take_reports.try(&.map(&.snapshot)), target_lufs: @target_lufs}
+      sum = @stem_sum.try { |report| report.reading.snapshot.merge({peak_frame: report.peak_frame, over_frames: report.clipped_frames}) }
+      {analysis_job: @analysis_job.try(&.id), analysis: @take_reports.try(&.map(&.snapshot)), target_lufs: @target_lufs,
+       stem_sum: sum, sum_indices: sum_indices}
     end
 
-    private def measure_take(message = "")
+    private def measure_take(message = "", *, sum = !!@stem_sum)
       return unless editable_take?
       sources = @monitor.mixer.takes.map(&.source)
-      job = context.jobs.submit("Measure take", category: "audio") do |progress|
-        sources.map_with_index do |source, i|
+      included = sum_indices if sum
+      cached = @take_reports if sum
+      job = context.jobs.submit(sum ? "Measure stem sum" : "Measure take", category: "audio") do |progress|
+        total = (cached ? 0 : sources.size) + (included ? 1 : 0)
+        reports = cached || sources.map_with_index do |source, i|
           progress.message = "Track #{i + 1} of #{sources.size}"
-          TakeAnalysis.measure(source, progress, i, sources.size)
+          TakeAnalysis.measure(source, progress, i, total)
         end
+        if included
+          progress.message = "Checking combined stems"
+          combined = StemSum.new(included.map { |i| sources[i] })
+          result = TakeAnalysis.measure(combined, progress, total - 1, total)
+        end
+        {reports, result}
       end
       @analysis_job = job
       @notice = message
       @seen = nil
-      job.on_success { |reports| @take_reports = reports unless job.cancel_requested? }
+      job.on_success do |result|
+        @take_reports, @stem_sum = result unless job.cancel_requested?
+      end
       job.on_failure { |error| problem(error) }
       job.on_finish do
         sources.clear
@@ -80,7 +105,7 @@ module Garnet::Editor
     end
 
     private def selected_report
-      @take_reports.try(&.[@stem_index]?)
+      @stem_sum || @take_reports.try(&.[@stem_index]?)
     end
 
     private def select_take_peak(*, interpolated = false)
@@ -103,13 +128,17 @@ module Garnet::Editor
       reports = @take_reports || return
       integrated = selected_report.try(&.reading.integrated_lufs) || return
       peak = reports.compact_map(&.reading.true_peak_dbtp).max
+      sum = @stem_sum
+      if summed_peak = sum.try(&.reading.true_peak_dbtp)
+        peak = {peak, summed_peak}.max
+      end
       @target_lufs = target
       requested = target - integrated
       ceiling = -1.0 - peak
       delta = {requested, ceiling}.min
       gain = @monitor.mixer.takes.first.output_gain_db + delta
       edit_take(&.match_gain(gain))
-      measure_take(requested > ceiling ? "Gain limited by the −1 dBTP true peak ceiling" : "")
+      measure_take(requested > ceiling ? "Gain limited by the −1 dBTP true peak ceiling" : "", sum: !!sum)
     end
 
     private def take_analysis_controls(gui, take)
@@ -136,7 +165,8 @@ module Garnet::Editor
       if can_match_loudness?
         field = frame_field(gui, "Target", @target_lufs)
         gui.label("LUFS", size: 11, color: MUTED)
-        button(gui, multitrack? ? "Match all to this stem" : "Match loudness", "match-loudness", true) do
+        label = multitrack? ? "Match all to this stem" : "Match loudness"
+        button(gui, @stem_sum ? "Match all to sum" : label, "match-loudness", true) do
           match_loudness(field.buffer.text.strip.to_f64?)
         end
       elsif (count = @take_reports.try(&.sum(&.clipped_frames))) && count > 0

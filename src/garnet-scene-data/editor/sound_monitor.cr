@@ -130,8 +130,12 @@ module Garnet::Editor
 
     # A recording has already passed through the rack. Use a dry
     # output so previewing it cannot apply the same processing twice.
-    def preview_take(index = 0, region : Audio::StreamRegion? = nil, *, kind : TakePreview::Kind = :once)
-      source = @mixer.takes[index]?.try(&.source(region)) || raise ArgumentError.new("No take to preview")
+    def preview_take(index = 0, region : Audio::StreamRegion? = nil, *, kind : TakePreview::Kind = :once, sum : Array(Int32)? = nil)
+      source = if sum
+                 StemSum.new(sum.map { |i| @mixer.takes[i].source(region) })
+               else
+                 @mixer.takes[index]?.try(&.source(region)) || raise ArgumentError.new("No take to preview")
+               end
       preview = TakePreview.new(source, kind)
       stop
       dry = Audio::Mixer.new
