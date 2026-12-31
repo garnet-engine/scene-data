@@ -2680,6 +2680,102 @@
         end
       end
 
+      it "bounds performance history and refuses incomplete replays" do
+        patch = A::SoundPatch.from_json(E::PatchGraph.starter)
+        clock = E::PatchProfile.new(A::SAMPLE_RATE, patch, {} of String => A::Sound)
+        history = E::PatchPerformance.new(clock, {} of String => Float64, false)
+        clock.record(0_i64, 10, 0.1)
+        E::PatchPerformance::MAX_CHANGES.times { history.remember("strike") }
+        history.ready?.should be_true
+        history.remember("strike")
+        history.ready?.should be_false
+        history.changes.size.should eq(E::PatchPerformance::MAX_CHANGES)
+        history.problem.to_s.should contain("changes")
+        long = E::PatchPerformance.new(clock, {} of String => Float64, false)
+        clock.record(10_i64, E::SoundTake::LIMIT - 10, 0.1)
+        long.ready?.should be_true
+        clock.record(E::SoundTake::LIMIT.to_i64, 1, 0.1)
+        long.ready?.should be_false
+        long.problem.to_s.should contain("minutes")
+      end
+
+      it "recovers a stopped patch performance with live ramps and triggers on the exact audition frames" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.render_last_play").should be_false
+          mode.preview_patch_parameter("pitch", 330.0)
+          mode.audition(output: false)
+          played = Slice(Float32).new(20_014)
+          mode.monitor.mixer.render(played[0, 1002])
+          mode.preview_patch_parameter("pitch", 880.0)
+          mode.monitor.mixer.render(played[1002, 82])
+          mode.preview_patch_parameter("pitch", 660.0)
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(played[1084, 8000])
+          editor.run_command("sound.patch_reset_profile")
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(played[9084..])
+          editor.run_command("sound.stop")
+          mode.preview_patch_parameter("pitch", 220.0)
+          file = session.document("patch")
+          file.document.apply_json([JSON.parse({op: "move_nodes", nodes: ["tone"], delta: [40, 35]}.to_json)])
+          frame = editor.frame(1280_f32, 900_f32)
+          state = mode.mode_state["audition"]["last_play"]
+          state["frames"].should eq(10_007)
+          state["changes"].should eq(4)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-render-last-play")).entity).should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected recovered performance"
+          take.frames.should eq(10_007)
+          recovered = Slice(Float32).new(played.size)
+          take.source.render(recovered, A::SAMPLE_RATE)
+          recovered.should eq(played)
+          editor.run_command("sound.render_last_play").should be_false
+          editor.run_command("sound.discard_take").should be_true
+          file.document.apply_json([JSON.parse({op: "set_property", node: "pitch", name: "value", value: 220}.to_json)])
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.render_last_play").should be_false
+          mode.mode_state["audition"]["last_play"].raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "freezes a performance in flight and remembers the end of the voice after playback drains" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.1}))])
+          editor.frame(1280_f32, 900_f32)
+          mode.audition(output: false)
+          played = Slice(Float32).new(12_000)
+          mode.monitor.mixer.render(played[0, 3000])
+          editor.run_command("sound.render_last_play").should be_true
+          mode.preview_patch_parameter("pitch", 660.0)
+          mode.monitor.mixer.render(played[3000..])
+          mode.monitor.sweep
+          mode.monitor.patch_source.should be_nil
+          editor.job_runner.wait(10.seconds).should be_true
+          first = mode.monitor.mixer.take || fail "Expected first render"
+          first.frames.should eq(1500)
+          editor.run_command("sound.discard_take").should be_true
+          editor.run_command("sound.render_last_play").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          full = mode.monitor.mixer.take || fail "Expected full render"
+          full.frames.should eq(4800)
+          recovered = Slice(Float32).new(9600)
+          full.source.render(recovered, A::SAMPLE_RATE)
+          recovered.should eq(played[0, 9600])
+          editor.run_command("sound.discard_take").should be_true
+          mode.audition(output: false)
+          mode.monitor.mixer.render(played[0, 256])
+          mode.mode_state["audition"]["last_play"]["frames"].should eq(128)
+          mode.mode_state["audition"]["last_play"]["changes"].should eq(0)
+        end
+      end
+
       it "renders the draft and live controls to a dry take while audition continues independently" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

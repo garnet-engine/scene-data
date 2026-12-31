@@ -234,6 +234,7 @@ module Garnet::Editor
       clear_wave
       @selected = nil
       @patch_values.clear
+      @last_play = nil
       @switch = ""
       restore_source
       @zone_stage = nil
@@ -367,7 +368,7 @@ module Garnet::Editor
       sync_zones if @mix_page == :zones
       sync_patch_selection if file.try(&.kind) == "soundpatch"
       @finishing_take = !!@monitor.mixer.take.try(&.finishing?)
-      key = {@finishing_take, revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
+      key = {@finishing_take, @last_play.try(&.ready?), revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
       return if @seen == key
       @seen = key
       rebuild(file)
@@ -540,7 +541,7 @@ module Garnet::Editor
       patch_clips = clip_snapshot.merge({region: patch_range_snapshot}) if kind == "soundpatch"
       pattern = pattern_snapshot(kind == "sfxbank")
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
-                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {armed_buses: @armed_buses, extract_job: @extract_job.try(&.id), patch_render_job: @patch_render_job.try(&.id), recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: file.try(&.kind) == "music" ? @stream_job.try(&.id) : nil, wave_job: @wave_job.try(&.id), waveform: wave_snapshot, section_snap: section_grid ? @section_snap : nil, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_clips: patch_clips, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, accent_cache: accent_cache, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
+                  ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {armed_buses: @armed_buses, extract_job: @extract_job.try(&.id), patch_render_job: @patch_render_job.try(&.id), last_play: @last_play.try(&.snapshot), recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: file.try(&.kind) == "music" ? @stream_job.try(&.id) : nil, wave_job: @wave_job.try(&.id), waveform: wave_snapshot, section_snap: section_grid ? @section_snap : nil, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_clips: patch_clips, patch_graph: @footprint.try(&.snapshot), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, accent_cache: accent_cache, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values,
                                                                                                                                                                              max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, meters: levels, controls: live_controls, message: @notice.presence || @monitor.message}}.to_json)
     end
 

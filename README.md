@@ -2593,6 +2593,7 @@ projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
 [offline patch rendering with timed triggers](SOUND.md#render-a-patch-to-a-take),
+[recovering the last live patch performance](SOUND.md#keep-a-live-patch-performance),
 [frame-accurate take selection, cropping and undo](SOUND.md#edit-a-take-by-ear),
 [offline loudness matching with a true peak ceiling across stems](SOUND.md#match-take-loudness),
 [combined stem previews and overload checks](SOUND.md#check-stems-together),
