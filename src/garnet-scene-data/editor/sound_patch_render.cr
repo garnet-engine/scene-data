@@ -272,6 +272,7 @@ module Garnet::Editor
         elsif play.ready?
           gui.row(gap: 5, align: :center, wrap: true, shrink: 0) do
             button(gui, "Replay", "preview-last-play") { preview_last_play }
+            button(gui, "Keep as preset", "keep-last-play") { keep_last_play }
             button(gui, "Render last play", "render-last-play") { render_last_play } if take_available?
             gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
               "#{(play.frames / Audio::SAMPLE_RATE).round(3)} s · #{play.changes.size} changes"

@@ -3180,6 +3180,161 @@
         end
       end
 
+      it "keeps a live performance as editable keys and hits without replacing playback or working controls" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.keep_last_play").should be_false
+          file = session.document("patch")
+          mode.preview_patch_parameter("pitch", 330.0)
+          mode.audition(output: false)
+          voice = mode.monitor.patch_source || fail "Missing patch"
+          samples = Slice(Float32).new(2000)
+          mode.monitor.mixer.render(samples[0, 200])
+          mode.preview_patch_parameter("pitch", 550.0)
+          mode.preview_patch_parameter("pitch", 810.0)
+          mode.monitor.mixer.render(samples[200, 80])
+          mode.preview_patch_parameter("pitch", 440.0)
+          2.times { mode.fire_patch_trigger("strike", output: false) }
+          mode.monitor.mixer.render(samples[280, 1200])
+          mode.preview_patch_parameter("pitch", 680.0)
+          mode.monitor.mixer.render(samples[1480..])
+          mode.fire_patch_trigger("strike", output: false)
+          frame = editor.frame(1280_f32, 960_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-keep-last-play")).entity).should be_true
+          editor.frame(1280_f32, 960_f32)
+          saved = file.document.tree["render_presets"]["Performance 1"]
+          saved["frames"].should eq(1000)
+          saved["parameters"]["pitch"].should eq(330)
+          saved["hits"]["strike"].should eq([140])
+          keys = saved["curves"]["pitch"].as_a
+          keys.map(&.["frame"].as_i).should eq([99, 139, 379, 739, 979])
+          keys.map(&.["value"].as_f).should eq([330.0, 410.0, 440.0, 440.0, 680.0])
+          mode.monitor.patch_source.should be(voice)
+          mode.mode_state["audition"]["patch_parameters"]["pitch"].should eq(680)
+          mode.mode_state["audition"]["patch_automation"].as_h.should be_empty
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          editor.run_command("sound.keep_last_play").should be_true
+          file.document.tree["render_presets"]["Performance 2"]["frames"].should eq(1128)
+          editor.run_command("workspace.undo").should be_true
+          file.document.tree["render_presets"].as_h.keys.should eq(["Performance 1"])
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.mode_state["audition"]["patch_automation"].should eq(saved["curves"])
+          mode.preview_patch_render(output: false)
+          replay = Slice(Float32).new(samples.size)
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(samples)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "keeps the first audible sample and the end of a partial ramp when saving a short performance" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.audition(output: false)
+          mode.preview_patch_parameter("pitch", 680.0)
+          mode.fire_patch_trigger("strike", output: false)
+          samples = Slice(Float32).new(222)
+          mode.monitor.mixer.render(samples[0, 2])
+          editor.run_command("sound.keep_last_play").should be_true
+          file = session.document("patch")
+          first = file.document.tree["render_presets"]["Performance 1"]
+          first["frames"].should eq(1)
+          first["hits"]["strike"].should eq([0])
+          first["curves"]["pitch"].as_a.map(&.["value"].as_f).should eq([441.0])
+          mode.monitor.mixer.render(samples[2..])
+          editor.run_command("sound.stop")
+          editor.run_command("sound.keep_last_play").should be_true
+          file.save
+          reopened = E::SoundDocumentType.new("soundpatch").open(D::Registry.new, File.read(file.path))
+          keys = reopened.tree["render_presets"]["Performance 2"]["curves"]["pitch"].as_a
+          keys.map(&.["frame"].as_i).should eq([0, 110])
+          keys.map(&.["value"].as_f).should eq([441.0, 551.0])
+          mode.preview_render_preset(output: false)
+          replay = Slice(Float32).new(samples.size)
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(samples)
+        end
+      end
+
+      it "refuses oversized performance lanes without dropping keys or hits" do
+        patch = A::SoundPatch.from_json(E::PatchGraph.starter)
+        profile = E::PatchProfile.new(A::SAMPLE_RATE, patch, {} of String => A::Sound)
+        hits = E::PatchPerformance.new(profile, {} of String => Float64, true)
+        moves = E::PatchPerformance.new(profile, {} of String => Float64, true)
+        256.times do |frame|
+          hits.remember("strike")
+          moves.remember("pitch", frame.even? ? 680.0 : 200.0)
+          profile.record(frame.to_i64, 1, 0.0)
+        end
+        E::PatchRenderPreset.from_performance(patch, hits).hits["strike"].size.should eq(256)
+        preset = E::PatchRenderPreset.from_performance(patch, moves)
+        preset.stream_all?.should be_true
+        preset.curves["pitch"].keys.size.should eq(256)
+        hits.remember("strike")
+        moves.remember("pitch", 680.0)
+        profile.record(256_i64, 1, 0.0)
+        expect_raises(ArgumentError, /strike exceeds 256 preset hits/) { E::PatchRenderPreset.from_performance(patch, hits) }
+        expect_raises(ArgumentError, /pitch exceeds 256 preset keys/) { E::PatchRenderPreset.from_performance(patch, moves) }
+      end
+
+      it "keeps an oversized live performance available for replay after preset conversion fails" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.audition(output: false)
+          samples = Slice(Float32).new(514)
+          257.times do |index|
+            mode.preview_patch_parameter("pitch", index.even? ? 880.0 : 220.0)
+            mode.monitor.mixer.render(samples[index * 2, 2])
+          end
+          editor.run_command("sound.keep_last_play").should be_true
+          session.document("patch").dirty?.should be_false
+          mode.mode_state["audition"]["message"].as_s.should contain("pitch exceeds 256")
+          mode.preview_last_play(output: false)
+          replay = Slice(Float32).new(samples.size)
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(samples)
+        end
+      end
+
+      it "renames a captured preset without overwriting another preset or copying current controls" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.audition(output: false)
+          2.times do
+            mode.monitor.mixer.render(Slice(Float32).new(256))
+            editor.run_command("sound.keep_last_play").should be_true
+          end
+          mode.preview_patch_parameter("pitch", 660.0)
+          doc = session.document("patch").document
+          before = doc.tree
+          router = Garnet::UI::Router.new
+          rename = ->(name : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            router.focus_entity(frame.accessibility.find!(&.test_id.==("sound-input:Render preset name")).entity).should be_true
+            router.text_command(:select_all)
+            router.text_input(name).should be_true
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-rename-render-preset")).entity).should be_true
+          end
+          rename.call("Performance 1")
+          doc.tree.should eq(before)
+          rename.call("Brass")
+          doc.tree["render_presets"]["Brass"].should eq(before["render_presets"]["Performance 2"])
+          mode.mode_state["audition"]["render_presets"]["selected"].should eq("Brass")
+          doc.undo.should be_true
+          doc.tree.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "recovers a stopped patch performance with live ramps and triggers on the exact audition frames" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
