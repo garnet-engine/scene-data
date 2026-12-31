@@ -1,3 +1,5 @@
+require "./sound_patch_automation"
+
 module Garnet::Editor
   # One audition, in source frames. Retain the voice's clock and control
   # gestures only, never the voice, its decoders or its audio buffers.
@@ -5,10 +7,10 @@ module Garnet::Editor
     MAX_CHANGES = 65_536
     RAMP_FRAMES =    240
 
-    record Change, frame : Int64, name : String, value : Float64? do
+    record Change, frame : Int64, name : String, value : Float64?, ramp : Int32 = RAMP_FRAMES do
       def apply(source)
         if target = value
-          source.parameter(name, target, RAMP_FRAMES)
+          source.parameter(name, target, ramp)
         else
           source.trigger(name)
         end
@@ -69,14 +71,11 @@ module Garnet::Editor
     end
 
     def initialize(@patch : Audio::SoundPatch, @asset : String, @values : Hash(String, Float64),
-                   @paths : Hash(String, String), @stream_all : Bool, seconds : String, hits : Hash(String, String))
-      length = seconds.strip.to_f64?
-      unless length && length.finite? && 0 < length <= SoundTake::MINUTES * 60
-        raise ArgumentError.new("Enter a render limit between one frame and #{SoundTake::MINUTES * 60} seconds")
-      end
-      length = @patch.duration if 0 < @patch.duration < length
-      @frames = (length * RATE).round.to_i
-      raise ArgumentError.new("Render at least one frame") if @frames.zero?
+                   @paths : Hash(String, String), @stream_all : Bool, seconds : String, hits : Hash(String, String), lanes : Hash(String, PatchLane))
+      @frames = PatchLane.frame_count(seconds, @patch.duration)
+      lanes.each { |name, lane| lane.schedule(name, @frames, @changes) }
+      @changes.sort_by!(&.frame)
+      length = @frames / RATE
       hits.each do |name, text|
         next if text.blank?
         times = text.split(',', Audio::PatchSource::MAX_HITS + 1)
@@ -150,6 +149,7 @@ module Garnet::Editor
     @render_options = false
 
     private def setup_patch_render(commands)
+      setup_render_curves(commands)
       commands.register("sound.render_last_play", "Render last patch performance to take", category: "Sound", mode: "sound",
         enabled: -> { take_available? && !!@last_play.try(&.ready?) }) { render_last_play }
       commands.register("sound.render_patch", "Render dry patch to editable take", category: "Sound", mode: "sound",
@@ -171,6 +171,7 @@ module Garnet::Editor
     end
 
     def render_patch(seconds : String? = nil, hits : Hash(String, String)? = nil)
+      reset_audition(current)
       submit_patch_render(seconds, hits)
     end
 
@@ -183,7 +184,7 @@ module Garnet::Editor
       plan = if performance
                PatchRender.new(patch, file.reference, paths, performance)
              else
-               PatchRender.new(patch, file.reference, @patch_values.dup, paths, @stream_all, seconds || render_limit(patch), hits || @render_hits)
+               PatchRender.new(patch, file.reference, @patch_values.dup, paths, @stream_all, seconds || render_limit(patch), hits || @render_hits, @render_lanes)
              end
       session = context.session || return
       job = context.jobs.submit("Render patch · #{File.basename(file.path)}", category: "audio") do |progress|
@@ -209,7 +210,7 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def patch_render_controls(gui, patch, triggers)
+    private def patch_render_controls(gui, patch, triggers, controls)
       return unless take_available?
       section(gui, "Offline render")
       if play = @last_play
@@ -228,6 +229,7 @@ module Garnet::Editor
       fields = {} of String => U::TextField
       if @render_options
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
+        render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
         unless triggers.empty?
           gui.label("Extra hits in seconds · separate with commas", size: 11, color: MUTED)
           triggers.each do |node|
@@ -246,6 +248,7 @@ module Garnet::Editor
         gui.label("Dry output · before mixer effects", size: 11, color: MUTED)
       else
         extra = @render_hits.values.any? { |value| !value.blank? } ? " · timed hits" : ""
+        extra += " · automation" if @render_lanes.any? { |_, lane| !lane.keys.empty? }
         gui.label("Dry output · limit #{limit} s#{extra}", size: 11, color: MUTED)
       end
     end

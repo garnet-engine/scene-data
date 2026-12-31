@@ -1231,6 +1231,36 @@ The palette and MCP expose `sound.render_patch` and
 `get_mode_context` with `get_job`. The finished take appears under
 `audition.recording`.
 
+### Automate a patch render
+
+Open **Options** under **Offline render**. Each live parameter connected
+to the output has its own curve. Choose a parameter to edit it. All curves
+play together when you choose **Render to take**, along with any timed
+trigger hits.
+
+- Click the graph to add a key. Drag it horizontally to change the frame
+  or vertically to change the value. For exact timing, enter **Key frame**
+  and **Key value**, then choose **Add key** or **Update**. Use **Remove**
+  to delete the selected key. **Previous** and **Next** let you select keys
+  even when they overlap on screen. Each parameter has its own **Undo**,
+  **Redo** and **Clear curve**.
+- **Linear** glides from the previous key and reaches the new value on
+  the selected frame. **Step** holds the previous value until that frame
+  and switches immediately. Without a key at frame zero, the starting
+  value comes from Live audition. The last value holds to the end.
+- At 48 kHz, a key at frame 24000 lands half a second into the sound.
+  Each curve accepts up to 256 distinct frames. Shortening the render
+  keeps the keys in place. Move or remove any keys past the new end
+  before rendering. A finish event can still end the patch early.
+
+Curves are temporary render settings. They leave **Play**, **Render last
+play** and the saved patch unchanged. Moving nodes keeps the curves.
+Changing the signal or switching assets clears them. The palette and MCP
+offer `sound.undo_render_curve` and `sound.redo_render_curve` for the
+visible parameter. Read `audition.patch_automation` in `get_mode_context`
+for each programmed parameter's keys in frame order, with `frame`, `value`
+and `step` fields.
+
 ### Keep a live patch performance
 
 If you like a sound you just played, choose **Render last play** under
