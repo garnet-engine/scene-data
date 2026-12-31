@@ -92,11 +92,11 @@ module Garnet::Editor
       problem(error)
     end
 
-    def preview_take(*, output = true, region : Audio::StreamRegion? = nil)
+    def preview_take(*, output = true, region : Audio::StreamRegion? = nil, kind : TakePreview::Kind = :once)
       return unless editable_take?
       cancel_stream_scan
       @notice = ""
-      @monitor.preview_take(@stem_index, region)
+      @monitor.preview_take(@stem_index, region, kind: kind)
       @monitor.listen if output
     rescue error
       problem(error)

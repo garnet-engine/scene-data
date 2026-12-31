@@ -11,6 +11,12 @@ module Garnet::Editor
     private def setup_take_editor(commands)
       commands.register("sound.preview_take_selection", "Preview selected take range", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@take_region }) { preview_take_selection }
+      commands.register("sound.loop_take", "Loop selected range or entire take", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { preview_take(region: @take_region, kind: :loop) }
+      commands.register("sound.preview_join", "Hear loop join from end to start", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { preview_take(region: @take_region, kind: :join) }
+      commands.register("sound.match_loop", "Match loop end across all stems", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? }) { match_loop }
       commands.register("sound.crop_take", "Crop take to selection", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@take_region }) { crop_take }
       commands.register("sound.clear_take_selection", "Clear take selection", category: "Sound", mode: "sound",
@@ -23,6 +29,7 @@ module Garnet::Editor
 
     private def take_editor_state
       {selection: @take_region.try { |span| {first: span.first, limit: span.limit} },
+       preview_kind: @monitor.take_preview.try(&.kind.to_s.downcase),
        position: @monitor.take_position, can_undo: !@take_undo.empty?, can_redo: !@take_redo.empty?}
     end
 
@@ -34,10 +41,7 @@ module Garnet::Editor
       track = @monitor.mixer.takes.first
       edit = track.edit
       return if edit == before.edit
-      @editing_take_frames = false
-      @take_undo.shift if @take_undo.size >= 100
-      @take_undo << before
-      @take_redo.clear
+      remember_take(before)
       if edit.crop != before.edit.crop || edit.trim != before.edit.trim
         @take_region = nil
         if track.normalize?
@@ -50,12 +54,38 @@ module Garnet::Editor
       end
     end
 
+    private def remember_take(before)
+      @editing_take_frames = false
+      @take_undo.shift if @take_undo.size >= 100
+      @take_undo << before
+      @take_redo.clear
+    end
+
+    private def match_loop
+      return unless editable_take?
+      tracks = @monitor.mixer.takes
+      first, limit = tracks.first.range
+      span = @take_region || Audio::StreamRegion.new(0, limit - first)
+      match = TakeLoop.match_end(tracks, span)
+      if match.limit == span.limit
+        @notice = "No closer match near this loop end"
+        return
+      end
+      remember_take(take_history_entry)
+      set_take_region(match)
+      delta = match.limit - span.limit
+      @notice = "Out moved #{delta.abs} frames #{delta < 0 ? "earlier" : "later"} · Hear join before cropping"
+    rescue error
+      problem(error)
+    end
+
     private def restore_take(from, to)
       return unless editable_take? && (entry = from.pop?)
       @monitor.stop if @monitor.previewing_take?
       to << take_history_entry
       @monitor.mixer.takes.each(&.restore(entry.edit))
       @editing_take_frames = false
+      @notice = ""
       @take_region = entry.selection
       @seen = nil
     end
@@ -64,6 +94,7 @@ module Garnet::Editor
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
       @editing_take_frames = false
+      @notice = ""
       @take_region = span
       @seen = nil
     end
@@ -112,6 +143,9 @@ module Garnet::Editor
       else
         gui.label("Click to listen  ·  Drag to select a range", size: 11, color: MUTED)
       end
+      button(gui, @take_region ? "Loop range" : "Loop take", "loop-take") { preview_take(region: @take_region, kind: :loop) }
+      button(gui, "Hear join", "preview-join") { preview_take(region: @take_region, kind: :join) }
+      button(gui, "Match end", "match-loop") { match_loop }
       button(gui, "Frames…", "take-frames") { @editing_take_frames = true; @seen = nil }
       gui.spacer
       button(gui, "Undo edit", "undo-take") { restore_take(@take_undo, @take_redo) } unless @take_undo.empty?

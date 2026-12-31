@@ -98,6 +98,15 @@
       mode.mode_state["audition"]["recording"]
     end
 
+    private class CountingStorage < E::TakeStorage
+      getter reads = 0
+
+      def page(index : Int32, buffer : Slice(Float32))
+        @reads += 1
+        super
+      end
+    end
+
     # Hold the first disk write open until the simulated device has
     # rendered again. A timeout bounds the test if the pump blocks.
     private class PausedStorage < E::TakeStorage
@@ -345,6 +354,126 @@
         part.finished?.should be_true
         output[0, 42].should eq(full[24, 42])
         expect_raises(ArgumentError) { take.source(A::StreamRegion.new(1, 98)) }
+      end
+
+      it "repeats exactly the edited range across arbitrary render blocks and wraps the heard position" do
+        take = E::SoundTake.new(100)
+        take.append(Slice(Float32).new(200) { |i| i / 200_f32 })
+        take.toggle_reverse
+        take.fades(1, 1)
+        full = Slice(Float32).new(200)
+        take.source.render(full, A::SAMPLE_RATE)
+        monitor = E::SoundMonitor.new
+        monitor.take = take
+        monitor.preview_take(region: A::StreamRegion.new(31, 38), kind: :loop)
+        monitor.take_position.should eq(31)
+        output = Slice(Float32).new(104)
+        monitor.output_mixer.render(output[0, 10])
+        monitor.output_mixer.render(output[10..])
+        52.times { |i| output[i * 2, 2].should eq(full[(31 + i % 7) * 2, 2]) }
+        monitor.take_position.should eq(34)
+        monitor.stop
+        monitor.take_position.should be_nil
+        take.source.frames.should eq(100)
+      ensure
+        monitor.try(&.close)
+        take.try(&.release)
+      end
+
+      it "wraps a disk-backed loop in the middle of a buffer without losing a sample" do
+        frames = E::TakeStorage::PAGE * 3
+        take = E::SoundTake.new(frames)
+        pcm = Slice(Float32).new(frames * 2) { |i| (i % 97) / 100_f32 }
+        take.append(pcm)
+        first = 89
+        length = frames - first - 211
+        preview = E::TakePreview.new(take.source(A::StreamRegion.new(first, first + length)), :loop)
+        output = Slice(Float32).new(frames * 4)
+        preview.render(output, A::SAMPLE_RATE).should eq(frames * 2)
+        2.times { |i| output[i * length * 2, length * 2].should eq(pcm[first * 2, length * 2]) }
+        output[length * 4..].should eq(pcm[first * 2, (frames - length) * 4])
+        preview.finished?.should be_false
+      ensure
+        take.try(&.release)
+      end
+
+      it "reads a short loop crossing a page boundary only once" do
+        storage = CountingStorage.new
+        edge = E::TakeStorage::PAGE
+        take = E::SoundTake.new(edge * 3, storage: storage)
+        pcm = Slice(Float32).new(edge * 6)
+        pcm[edge * 2 - 2] = 0.25_f32
+        pcm[edge * 2 + 1] = -0.5_f32
+        take.append(pcm)
+        preview = E::TakePreview.new(take.source(A::StreamRegion.new(edge - 1, edge + 1)), :loop)
+        output = Slice(Float32).new(4100)
+        2.times { |i| preview.render(output[i * 2050, 2050], A::SAMPLE_RATE).should eq(1025) }
+        storage.reads.should eq(2)
+        output[0, 4].should eq(Slice[0.25_f32, 0_f32, 0_f32, -0.5_f32])
+        output[2050, 4].should eq(Slice[0_f32, -0.5_f32, 0.25_f32, 0_f32])
+        preview.finished?.should be_false
+      ensure
+        take.try(&.release)
+      end
+
+      it "keeps an exact match and bounds the search on reversed and tiny ranges" do
+        take = E::SoundTake.new(4000)
+        take.append(Slice(Float32).new(8000) { |i| ::Math.sin((i // 2) * 2 * ::Math::PI / 1000).to_f32 })
+        take.toggle_reverse
+        span = A::StreamRegion.new(80, 3050)
+        match = E::TakeLoop.match_end([take], span)
+        match.first.should eq(80)
+        match.limit.should eq(3080)
+        E::TakeLoop.match_end([take], match).should eq(match)
+        tiny = A::StreamRegion.new(8, 9)
+        E::TakeLoop.match_end([take], tiny).should eq(tiny)
+      ensure
+        take.try(&.release)
+      end
+
+      it "auditions just the tail and head across one join without playing the middle or adding a gap" do
+        take = E::SoundTake.new(60_000)
+        take.append(Slice(Float32).new(120_000) { |i| i / 120_000_f32 })
+        preview = E::TakePreview.new(take.source(A::StreamRegion.new(100, 59_900)), :join)
+        preview.position(0_i64).should eq(35_900)
+        preview.position(23_999_i64).should eq(59_899)
+        preview.position(24_000_i64).should eq(100)
+        output = Slice(Float32).new(98_000)
+        preview.render(output, A::SAMPLE_RATE).should eq(48_000)
+        output[47_998, 4].should eq(Slice[119798 / 120_000_f32, 119799 / 120_000_f32, 200 / 120_000_f32, 201 / 120_000_f32])
+        preview.finished?.should be_true
+        preview.render(output, A::SAMPLE_RATE).should eq(0)
+        short = E::TakePreview.new(take.source(A::StreamRegion.new(10, 11)), :join)
+        short.render(output, A::SAMPLE_RATE).should eq(2)
+        output[0, 2].should eq(output[2, 2])
+      ensure
+        take.try(&.release)
+      end
+
+      it "matches a common loop end using both channels of every stem, with selection undo and crop" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = [E::SoundTake.new(4300), E::SoundTake.new(4300, bus: "music")]
+          tracks[0].append(Slice(Float32).new(8600, 0.1_f32))
+          # Only the right channel on the second stem has a discontinuity.
+          tracks[1].append(Slice(Float32).new(8600) { |i| i.even? ? 0_f32 : ::Math.sin((i // 2) * 2 * ::Math::PI / 1000).to_f32 })
+          mode.monitor.takes = tracks
+          frame = editor.frame(1280_f32, 900_f32)
+          %w[loop-take preview-join match-loop].each do |id|
+            frame.accessibility.any?(&.test_id.==("sound-#{id}")).should be_true
+          end
+          editor.run_command("sound.match_loop").should be_true
+          state = -> { mode.mode_state["audition"]["recording"] }
+          state.call["selection"]["first"].as_i.should eq(0)
+          state.call["selection"]["limit"].as_i.should eq(4000)
+          editor.run_command("sound.undo_take").should be_true
+          state.call["selection"].raw.should be_nil
+          editor.run_command("sound.redo_take").should be_true
+          mode.preview_take(output: false, kind: :loop, region: A::StreamRegion.new(0, 4000))
+          state.call["preview_kind"].as_s.should eq("loop")
+          editor.run_command("sound.crop_take").should be_true
+          tracks.map(&.range).should eq([{0, 4000}, {0, 4000}])
+          state.call["preview_kind"].raw.should be_nil
+        end
       end
 
       it "drags a take range independently of the pinned clip and undoes linked crops in playback order" do
