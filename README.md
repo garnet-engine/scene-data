@@ -2599,6 +2599,7 @@ clip auditions, waveform analysis, region looping,
 [stereo bus analysis](SOUND.md#inspect-a-stereo-mix),
 up to 30 minutes of [mix recording](SOUND.md#record-a-mix), [one bus](SOUND.md#record-a-single-bus)
 or [up to eight aligned stems](SOUND.md#record-several-stems-together) to WAV,
+[live recording and playback diagnostics](SOUND.md#monitor-a-live-recording),
 reusable distance profiles,
 [3D loop placement and listener setup](SOUND.md#place-a-loop-in-a-3d-scene),
 [scene loop audition](SOUND.md#audition-scene-loops),

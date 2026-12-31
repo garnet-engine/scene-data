@@ -98,7 +98,140 @@
       mode.mode_state["audition"]["recording"]
     end
 
+    # Hold the first disk write open until the simulated device has
+    # rendered again. A timeout bounds the test if the pump blocks.
+    private class PausedStorage < E::TakeStorage
+      getter started = Channel(Nil).new(1)
+      getter resume = Channel(Nil).new(1)
+      @paused = true
+
+      def write_page(samples : Slice(Float32))
+        if @paused
+          @paused = false
+          @started.send(nil)
+          select
+          when @resume.receive
+          when timeout(5.seconds)
+            raise IO::Error.new("The audio pump waited for disk")
+          end
+        end
+        super
+      end
+    end
+
+    def self.wait_for_write(storage)
+      select
+      when storage.started.receive
+      when timeout(5.seconds)
+        fail "Background write did not start"
+      end
+    end
+
+    def self.await_recording(editor, mode)
+      deadline = Time.instant + 5.seconds
+      while mode.mode_state["audition"]["recording"]["finishing"].as_bool
+        fail "Recording did not finish" if Time.instant > deadline
+        editor.frame(1280_f32, 820_f32)
+        sleep 1.millisecond
+      end
+      editor.frame(1280_f32, 820_f32)
+    end
+
     describe E::SoundTake do
+      it "keeps rendering during a blocked scratch write and drains all pages before editing" do
+        SoundSpec.project do |editor, _, mode|
+          storage = PausedStorage.new
+          take = E::SoundTake.new(storage: storage)
+          mode.monitor.take = take
+          mixer = mode.monitor.mixer
+          mixer.buffer_recording(pages_per_track: 4)
+          take.observe_output(A::PlaybackStats.new(100_u64, 40_u64), reset: true)
+          page = E::TakeStorage::PAGE
+          samples = Slice(Float32).new(6 * page + 8) { |i| ((i % 67) - 33) / 40_f32 }
+          mixer.play(A::Sound.new(samples))
+          mixer.render(Slice(Float32).new(2 * page + 2))
+          SoundSpec.wait_for_write(storage)
+          mixer.render(Slice(Float32).new(4 * page + 6))
+          take.frames.should eq(samples.size // 2)
+          take.observe_output(A::PlaybackStats.new(200_u64, 45_u64))
+          editor.run_command("sound.end_take").should be_true
+          state = mode.mode_state["audition"]["recording"]
+          state["finishing"].as_bool.should be_true
+          state["pending_pages"].as_i.should eq(3)
+          state["capacity_pages"].as_i.should eq(4)
+          state["underrun_frames"].as_i.should eq(5)
+          editor.run_command("sound.save_take").should be_false
+          editor.run_command("sound.reverse_take").should be_false
+          storage.resume.send(nil)
+          SoundSpec.await_recording(editor, mode)
+          take.storage_error.should be_nil
+          drained = mode.mode_state["audition"]["recording"]
+          drained["pending_pages"].as_i.should eq(0)
+          drained["peak_pending_pages"].as_i.should eq(3)
+          copy = Slice(Float32).new(samples.size)
+          take.source.render(copy, A::SAMPLE_RATE).should eq(samples.size // 2)
+          copy.should eq(samples)
+          editor.run_command("sound.discard_take").should be_true
+        ensure
+          storage.try(&.resume.close)
+        end
+      end
+
+      it "stops linked live tracks on queue saturation without overwriting the stalled page" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 820_f32)
+          storage = PausedStorage.new
+          master = E::SoundTake.new
+          stem = E::SoundTake.new(bus: "music", storage: storage)
+          mode.monitor.takes = [master, stem]
+          mixer = mode.monitor.mixer
+          mixer.buffer_recording(pages_per_track: 1)
+          page = E::TakeStorage::PAGE
+          samples = Slice(Float32).new(4 * page + 2) { |i| i < page * 2 ? 0.25_f32 : 0.75_f32 }
+          mixer.gain(mode.monitor.buses["music"], 1)
+          mixer.play(A::Sound.new(samples), mode.monitor.buses["music"])
+          mixer.render(Slice(Float32).new(page * 2 + 2))
+          SoundSpec.wait_for_write(storage)
+          mixer.render(Slice(Float32).new(page * 2))
+          master.active?.should be_false
+          storage.resume.send(nil)
+          SoundSpec.await_recording(editor, mode)
+          mixer.takes.each do |track|
+            track.frames.should eq(2 * page)
+            track.storage_error.to_s.should contain("could not keep up")
+            copy = Slice(Float32).new(page * 4)
+            track.source.render(copy, A::SAMPLE_RATE)
+            copy.should eq(samples[0, page * 4])
+          end
+        ensure
+          storage.try(&.resume.close)
+        end
+      end
+
+      it "keeps queued pages readable if the background write fails after end take" do
+        SoundSpec.project do |editor, _, mode|
+          storage = PausedStorage.new(File.tempname("unavailable"))
+          take = E::SoundTake.new(storage: storage)
+          mode.monitor.take = take
+          mixer = mode.monitor.mixer
+          mixer.buffer_recording
+          samples = Slice(Float32).new(E::TakeStorage::PAGE * 4 + 12) { |i| i.even? ? 0.25_f32 : -0.125_f32 }
+          mixer.play(A::Sound.new(samples))
+          mixer.render(Slice(Float32).new(samples.size))
+          SoundSpec.wait_for_write(storage)
+          editor.run_command("sound.end_take").should be_true
+          storage.resume.send(nil)
+          SoundSpec.await_recording(editor, mode)
+          take.storage_error.should_not be_nil
+          recovered = IO::Memory.new
+          take.encode(recovered, E::JobProgress.new)
+          A::Sound.decode(recovered.to_slice).samples.should eq(samples)
+        ensure
+          storage.try(&.resume.close)
+        end
+      end
+
       it "records beyond the PCM preload ceiling and imports a streamable WAV through the Sound editor" do
         SoundSpec.project do |editor, session, mode|
           editor.run_command("sound.record_mix").should be_true

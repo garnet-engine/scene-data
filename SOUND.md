@@ -116,10 +116,27 @@ short-clip limit.
 Workshop stores completed blocks in a private temporary file per track and
 keeps a waveform index in memory. Budget about 22 MiB per minute per stereo
 track on the temporary volume and the same again in the project for the
-exported WAV. If a scratch write fails, all tracks stop together. The
-transport reports the error and the duration you can still preview, crop
-and save. Importing successfully, discarding the take or closing the editor
-removes the temporary audio. Save takes you want to keep before closing.
+exported WAV. Importing successfully, discarding the take or closing the
+editor removes the temporary audio. Save takes you want to keep before
+closing.
+
+### Monitor a live recording
+
+A background writer handles all armed tracks together. Each track adds
+1 MiB to a shared write buffer, about 2.7 seconds at 48 kHz. **End take**
+lets playback continue while the last writes finish. Editing becomes
+available once **Finishing recording…** clears.
+
+- **Write buffer** appears at half capacity. If it keeps rising, end the
+  take or reduce other disk activity. If the writer falls too far behind
+  or a write fails, recording stops for the whole set. The editor keeps
+  the common range, including buffered samples, for preview and export.
+  Save to a volume with sufficient free space before closing.
+- **Playback underrun** counts stereo frames the output device could not
+  play during recording. This measures a gap in monitoring. Use **Preview**
+  to check the recorded samples before deciding whether to redo the take.
+
+### Edit and save a recording
 
 - **Trim silence** removes quiet edges below about −72 dBFS, leaving up to
   10 ms on each side. A completely silent take keeps its duration.
@@ -137,6 +154,10 @@ The palette and MCP expose `sound.record_mix`, `sound.end_take`,
 `sound.discard_take`. The Sound mode snapshot reports the frame count,
 peak, export range and job state under `audition.recording`. Check
 `max_frames` for the capture limit and `storage_error` for any write failure.
+For live takes, `pending_pages`, `peak_pending_pages` and `capacity_pages`
+describe the shared write buffer in 64 KiB pages. Wait for both `active`
+and `finishing` to be false before editing. `underrun_frames` is relative
+to the start of monitoring and is null without device readings.
 
 ### Record a single bus
 

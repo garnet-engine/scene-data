@@ -74,7 +74,7 @@ module Garnet::Editor
       @patch_profile = nil unless keep_profile
       sample_patch_device
       @analyzer.try(&.finish)
-      @mixer.finish_take(disarm: disarm)
+      finish_take(disarm: disarm)
       @device.try(&.close)
       @device = nil
       @take_output.try(&.close)
@@ -112,6 +112,20 @@ module Garnet::Editor
 
     def takes=(takes : Array(SoundTake))
       @mixer.attach_takes(takes, @buses)
+      @device.try { |device| buffer_take(device) }
+    end
+
+    private def buffer_take(device)
+      return unless (take = @mixer.take) && take.active?
+      @mixer.buffer_recording
+      take.observe_output(device.stats, reset: true)
+    end
+
+    def finish_take(*, disarm = false)
+      if (take = @mixer.take) && take.active? && (device = @device)
+        take.observe_output(device.stats)
+      end
+      @mixer.finish_take(disarm: disarm)
     end
 
     # A recording has already passed through the rack. Use a dry
@@ -144,6 +158,7 @@ module Garnet::Editor
       return if @device
       device = Audio::Device.new(capacity: 8192)
       @device = device
+      buffer_take(device)
       device.pump(output_mixer, target_frames: 4096)
       device.start
       sample_patch_device
@@ -155,7 +170,10 @@ module Garnet::Editor
 
     def advance
       device = @device || return
+      take = @mixer.take
+      recording = take.try(&.active?)
       device.pump(output_mixer, target_frames: 4096)
+      take.try(&.observe_output(device.stats)) if recording
       if dry = @take_output
         # Keep the device alive until the last rendered frames have drained.
         stop if dry.sample_clock.to_i64 - device.queued_frames >= @take_frames

@@ -1,9 +1,11 @@
+require "./sound_take_writer"
+
 module Garnet::Editor
-  # A stereo Float32 take keeps its last page resident. Completed pages go
-  # to a private scratch file in 64 KiB writes on the editor's pump thread.
-  # The native audio callback only consumes the device ring as usual.
+  # Live recording swaps completed 64 KiB pages with a background writer.
+  # Offline clip extraction already runs on a worker and writes directly.
   class TakeStorage
     PAGE = 8192
+    property writer : TakeWriter?
     @file : File?
     @pages = 0
     @tail = Slice(Float32).new(PAGE * 2)
@@ -14,18 +16,28 @@ module Garnet::Editor
 
     def writable_page(frame : Int32)
       if frame == (@pages + 1) * PAGE
-        file = @file ||= File.tempfile("garnet-audio-", ".pcm", dir: @directory)
-        file.write(@tail.to_unsafe_bytes)
-        file.flush
-        # Only recycle the tail after the whole page has reached the file.
+        if writer = @writer
+          @tail = writer.exchange(self, @pages, @tail)
+        else
+          write_page(@tail)
+        end
         @pages += 1
       end
       @tail
     end
 
+    def write_page(samples : Slice(Float32))
+      file = @file ||= File.tempfile("garnet-audio-", ".pcm", dir: @directory)
+      file.write(samples.to_unsafe_bytes)
+      file.flush
+    end
+
     def page(index : Int32, buffer : Slice(Float32))
       raise IO::Error.new("Take has been released") if @closed
       return @tail if index == @pages
+      if recovered = @writer.try(&.recovered_page(self, index))
+        return recovered
+      end
       file = @file || raise IO::Error.new("Missing take data")
       bytes = buffer.to_unsafe_bytes
       file.read_at(index.to_i64 * bytes.size, bytes.size) { |io| io.read_fully(bytes) }
@@ -34,6 +46,8 @@ module Garnet::Editor
 
     def close
       return if @closed
+      @writer.try(&.close)
+      @writer = nil
       @closed = true
       @tail = Slice(Float32).empty
       if file = @file

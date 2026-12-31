@@ -25,6 +25,7 @@ module Garnet::Editor
     getter clip : String?
     getter mix : String?
     @pending : String?
+    @finishing_take = false
     @seen : UInt64?
     @catalog_stamp : UInt64?
     @wave : SoundWave?
@@ -136,7 +137,7 @@ module Garnet::Editor
     def view : Entity
       @root ||= begin
         root = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :column, grow: 1_f32, min_width: 0_f32, min_height: 0_f32)))
-        scope = PlaybackScope.new(-> { @monitor.playing? })
+        scope = PlaybackScope.new(-> { @monitor.playing? || @finishing_take })
         scope.on_frame { |_| @monitor.advance }
         scope.on_close do
           clear_fade_menus
@@ -324,7 +325,7 @@ module Garnet::Editor
     # an identically named strip from another file.
     private def select_mix(reference)
       return if reference == @mix
-      @monitor.mixer.finish_take(disarm: true) if @monitor.mixer.takes.any?(&.bus)
+      @monitor.finish_take(disarm: true) if @monitor.mixer.takes.any?(&.bus)
       @armed_buses.clear
       @mix = reference
       @mix_stamp = nil
@@ -365,7 +366,8 @@ module Garnet::Editor
       sync_scene_audition if @scene_audition
       sync_zones if @mix_page == :zones
       sync_patch_selection if file.try(&.kind) == "soundpatch"
-      key = {revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
+      @finishing_take = !!@monitor.mixer.take.try(&.finishing?)
+      key = {@finishing_take, revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
       return if @seen == key
       @seen = key
       rebuild(file)
