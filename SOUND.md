@@ -231,9 +231,11 @@ including fades, reversal and loop crossfades. Selecting a range does not
 shorten the scan. **Crop** first to measure just that passage. You can cancel
 a scan without changing the audio.
 
-**Integrated** gives the gated loudness of the selected track. **Peak** is
-its sample peak in dBFS. **Select peak** marks up to 50 ms either side
-of the strongest sample in playback order. Use **Play range** to hear it.
+**Integrated** gives the gated loudness of the selected track. Click
+**Sample peak** to locate the strongest stored sample before the output
+clamp, or **True peak** to locate the estimated maximum of the exported
+waveform, including peaks between samples. Either button selects up to
+50 ms on each side of the peak. Use **Play range** to hear it.
 Silence has no peak to select. Matching requires at least one 400 ms block
 above the loudness gate. If any track would clip during export, choose
 **Normalize −1 dB** and measure again. This cannot repair distortion
@@ -242,22 +244,24 @@ already present in the recording.
 Set **Target** between −70 and 0 LUFS (default −16), then choose **Match
 loudness**. For stems, select the reference with the arrows and choose
 **Match all to this stem**. Every track receives the same gain change to
-preserve the mix. The highest sample on *any* track limits the change to
-keep peaks at or below −1 dBFS. This ceiling applies to individual sample
-values, with no intersample or summed mix protection. Check the new reading
-after the automatic rescan. The ceiling and loudness gate can both affect
-the result.
+preserve the mix. The highest estimated true peak on *any* track limits
+the change to keep each export at or below −1 dBTP. A loud sibling can
+therefore keep the reference below target. Check the automatic rescan for
+the achieved level. This ceiling applies when matching, and leaves the
+dynamics intact. **Normalize −1 dB** alone still uses sample peaks. Check
+the master separately when mixing stems together.
 
 Matching replaces peak normalization. **Reset gain** returns to unity.
 Changes to boundaries, fades, direction or normalization clear the match.
 **Undo edit** restores prior gain settings. Measure again after undo or redo.
 
 The palette and MCP expose `sound.measure_take`, `sound.cancel_measurement`,
-`sound.select_take_peak`, `sound.match_loudness` (last applied target) and
+`sound.select_take_peak`, `sound.select_true_peak`,
+`sound.match_loudness` (last applied target) and
 `sound.reset_take_gain`. Under `audition.recording`, `analysis_job` identifies
 the running scan. The `analysis` array follows stem order and includes each
-track's loudness readings, zero-based `peak_frame` before output clamping
-and `clipped_frames` counting a stereo frame once if either channel exceeded
+track's loudness readings, zero-based `peak_frame` before output clamping,
+`true_peak_frame` on the exported signal and `clipped_frames` counting a stereo frame once if either channel exceeded
 full scale. `gain_db` is null without a match. `target_lufs` records the
 current target.
 
@@ -690,22 +694,27 @@ other mix. Use the same stage for both passes.
   rolls forward over the most recent 30 minutes.
 - **Sample peak** tracks the highest absolute sample on either channel
   since reset, in dBFS. It can catch peaks between display updates.
-  It does not estimate peaks between samples.
+- **True peak** estimates the highest level in dBTP, including peaks
+  between samples. A positive value warns of possible overload during
+  reconstruction even if no sample reaches full scale. The meter keeps
+  the higher of the sample peak and the 4× oversampled estimate. At
+  **Stop**, it includes the filter tail without extending the LUFS windows.
 - A dash indicates an incomplete window, silence or a value at or below
   the display floor of −120. Integrated also needs audio above the gate.
 
 **Freeze** holds the display while measurement continues. **Stop** keeps
 the last reading until the next audition starts. **Reset loudness** clears
-the loudness windows and sample peak independently of **Clear peaks**,
+the loudness windows and both peak readings independently of **Clear peaks**,
 which affects only the spectrum.
 
 The palette and MCP expose `sound.loudness_reset`. Under `audition.analyzer`,
 `stage` is `post_inserts_pre_fader` or `post_fader`. The `loudness` object
 reports `frames` since reset, `rolling`, `momentary_lufs`, `short_term_lufs`,
-`integrated_lufs` and `sample_peak_dbfs`. Unavailable levels are null.
+`integrated_lufs`, `sample_peak_dbfs`, `true_peak_dbtp` and `true_peak_frame`
+(the nearest zero-based frame since reset). Unavailable readings are null.
 
-The stereo meter uses the 48 kHz K-weighting and gating algorithm in
-[ITU-R BS.1770-5, Annex 1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I%21%21PDF-E.pdf)
+The stereo meter uses 48 kHz K-weighting, gating and the four-phase
+interpolation filter from [ITU-R BS.1770-5, Annexes 1 and 2](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I%21%21PDF-E.pdf)
 and the measurement windows in [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf).
 
 ### Hear and trace a sidechain

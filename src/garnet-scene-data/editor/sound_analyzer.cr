@@ -82,6 +82,7 @@ module Garnet::Editor
 
     # Keep the last reading on Stop, but don't splice two auditions together.
     def finish
+      @meter.finish
       measure
       @ended = true
     end
@@ -212,7 +213,7 @@ module Garnet::Editor
         enabled: -> { !!@monitor.analyzer }) { change_analysis_bus(1) }
       commands.register("sound.analyzer_stage", "Switch analyzer between pre- and post-fader", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.analyzer }) { change_analysis_stage }
-      commands.register("sound.loudness_reset", "Reset loudness and sample peak", category: "Sound", mode: "sound",
+      commands.register("sound.loudness_reset", "Reset loudness and both peak readings", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.analyzer }) { @monitor.analyzer.try(&.reset_loudness) }
       commands.register("sound.analyzer_freeze", "Freeze or resume analyzer", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.analyzer }) { freeze_analyzer }
@@ -264,6 +265,7 @@ module Garnet::Editor
         gui.label(size: 11, width: 108, shrink: 0) { "Short-term  #{loudness_level(probe.loudness.short_term_lufs)}" }
         gui.label(size: 11, width: 184, shrink: 0) { integrated_readout(probe.loudness) }
         gui.label(size: 11, width: 160, shrink: 0) { "Sample peak  #{loudness_level(probe.loudness.sample_peak_dbfs)} dBFS" }
+        gui.label(size: 11, width: 152, shrink: 0) { "True peak  #{loudness_level(probe.loudness.true_peak_dbtp)} dBTP" }
         gui.spacer
         button(gui, "Reset loudness", "loudness-reset") { probe.reset_loudness }
       end
