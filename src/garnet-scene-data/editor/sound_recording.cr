@@ -144,7 +144,7 @@ module Garnet::Editor
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
       @monitor.mixer.takes.each(&.release)
-      @editing_take_frames = false
+      @take_tool = nil
       @take_undo.clear
       @take_redo.clear
       @take_region = nil

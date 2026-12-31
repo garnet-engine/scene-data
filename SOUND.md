@@ -129,6 +129,40 @@ The palette and MCP expose `sound.loop_take`, `sound.preview_join` and
 `loop`, `join` or null when idle. The playhead wraps in edited frame
 coordinates.
 
+### Crossfade a loop
+
+Use **Hear join** to check for a click or a sudden change of tone. A
+crossfade mixes the two sides of the join progressively. Choose the
+method according to whether the loop must stay in time.
+
+- **Crossfade…** keeps the exact length of a highlighted passage. Leave
+  some audio before or after it in the take. If there is enough audio
+  before **In**, Workshop blends that lead-in into the end of the loop.
+  Otherwise it blends the audio following **Out** into the start. Check
+  those sounds first, since a nearby transient can become part of the loop.
+  A clip copy only contains the audio you extracted.
+- **Overlap ends…** works with the selection cleared. It uses the beginning
+  of the take as the lead-in, shortening the loop by the overlap. This can
+  work well for an ambient bed without a strict tempo.
+
+Enter the blend in stereo frames at 48 kHz. For example, 480 frames is
+10 ms. The field shows the available range. The maximum is half a second,
+half the passage or the available audio on one side, whichever is shortest.
+The action appears when at least two blend frames are available.
+
+**Apply** crops and crossfades every stem together, replacing any fade-in
+and fade-out. A stripe on the waveform marks the blended edge. Check
+**Loop take** and **Hear join** before saving. The WAV contains the same
+blend as the preview. Normalization uses the peaks after blending, and
+**Reverse** moves the blend to the opposite edge. A new crop or silence
+trim removes the blend. **Undo edit** restores the previous settings and
+selection, so you can try a different length.
+
+The palette and MCP commands `sound.crossfade_loop` (selection) and
+`sound.overlap_loop` (whole take) apply 10 ms or the longest available
+shorter blend. In `audition.recording`, `crossfade` reports `frames` and
+the playback `edge` (`start` or `end`), or null when there is no blend.
+
 ## Record a mix
 
 Choose **Record mix** during an audition or arm it before pressing **Play**.

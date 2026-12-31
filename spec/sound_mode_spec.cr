@@ -476,6 +476,170 @@
         end
       end
 
+      it "crossfades a fixed length loop from preceding audio before normalization, preview and export" do
+        take = E::SoundTake.new(12)
+        pcm = Slice(Float32).new(24)
+        pcm[6] = 0.75_f32
+        pcm[7] = -0.375_f32
+        pcm[18] = 0.5_f32
+        pcm[21] = 0.25_f32
+        pcm[22] = 1_f32
+        take.append(pcm)
+        original = take.edit
+        take.fades(5, 5)
+        # Output frames 5..7 blend source frames 9..11 into 1..3.
+        span = A::StreamRegion.new(4, 12)
+        take.apply_blend(take.prepare_blend(span, 3))
+        take.range.should eq({4, 12})
+        take.range_peak.should eq(0.75_f32)
+        take.overview(8).peaks.last.should eq(0.75_f32)
+        take.fade_in_ms.should eq(0)
+        take.fade_out_ms.should eq(0)
+        clip = Slice(Float32).new(16)
+        take.source.render(clip, A::SAMPLE_RATE).should eq(8)
+        clip[10..].should eq(Slice[0.5_f32, 0_f32, 0_f32, 0.125_f32, 0.75_f32, -0.375_f32])
+        take.toggle_normalize
+        take.toggle_reverse
+        part = take.source(A::StreamRegion.new(0, 3))
+        io = IO::Memory.new
+        take.encode(io, E::JobProgress.new)
+        saved = A::Sound.decode(io.to_slice)
+        saved.frames.should eq(8)
+        saved.samples[0].should be_close(0.89125, 0.00001)
+        take.restore(original)
+        take.range.should eq({0, 12})
+        part.render(clip, A::SAMPLE_RATE).should eq(3)
+        clip[0, 6].should eq(saved.samples[0, 6])
+      ensure
+        take.try(&.release)
+      end
+
+      it "reads a half-second crossfade once from separated disk windows and exports the same join" do
+        storage = CountingStorage.new
+        take = E::SoundTake.new(144_000, storage: storage)
+        pcm = Slice(Float32).new(288_000) { |i| i.even? ? i / 288_000_f32 : -0.25_f32 }
+        take.append(pcm)
+        span = A::StreamRegion.new(24_000, 120_000)
+        take.blend_limit(span).should eq(24_000)
+        take.apply_blend(take.prepare_blend(span, 24_000))
+        storage.reads.should eq(7)
+        preview = E::TakePreview.new(take.source, :join)
+        audio = Slice(Float32).new(96_000)
+        preview.render(audio, A::SAMPLE_RATE).should eq(48_000)
+        audio[47_998, 4].should eq(pcm[47_998, 4])
+        audio[1].should eq(-0.25_f32)
+        audio[24_001].should eq(-0.25_f32)
+        io = IO::Memory.new
+        take.encode(io, E::JobProgress.new)
+        saved = A::Sound.decode(io.to_slice)
+        saved.frames.should eq(96_000)
+        saved.samples[144_000, 48_000].should eq(audio[0, 48_000])
+        saved.samples[0, 48_000].should eq(audio[48_000, 48_000])
+      ensure
+        take.try(&.release)
+      end
+
+      it "keeps reversed crossfades inside prior crop boundaries" do
+        take = E::SoundTake.new(32)
+        pcm = Slice(Float32).new(64) { |i| i / 64_f32 }
+        take.append(pcm)
+        take.crop(A::StreamRegion.new(3, 25))
+        take.toggle_reverse
+        span = A::StreamRegion.new(0, 16)
+        expect_raises(ArgumentError) { take.prepare_blend(span, 7) }
+        take.apply_blend(take.prepare_blend(span, 6))
+        take.range.should eq({9, 25})
+        output = Slice(Float32).new(32)
+        take.source.render(output, A::SAMPLE_RATE)
+        output[0, 2].should eq(pcm[16, 2])
+        output[10, 22].should eq(Slice(Float32).new(22) { |i| pcm[(19 - i // 2) * 2 + i % 2] })
+        take.toggle_reverse
+        take.source.render(output, A::SAMPLE_RATE)
+        output[0, 2].should eq(pcm[18, 2])
+        output[30, 2].should eq(pcm[16, 2])
+      ensure
+        take.try(&.release)
+      end
+
+      it "sets a frame-exact crossfade in the editor, borrowing audio after the selection" do
+        SoundSpec.project do |editor, _, mode|
+          take = E::SoundTake.new(1200)
+          pcm = Slice(Float32).new(2400) { |i| i / 2400_f32 }
+          take.append(pcm)
+          mode.monitor.take = take
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1024_f32, 768_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          change = ->(field : String, value : String) do
+            router.focus_entity(find.call(field)).should be_true
+            router.text_command(:select_all)
+            router.text_input(value).should be_true
+          end
+          router.activate(find.call("take-frames")).should be_true
+          change.call("take-out", "1000")
+          router.activate(find.call("set-take-range")).should be_true
+          editor.run_command("sound.overlap_loop").should be_false
+          router.activate(find.call("blend-loop")).should be_true
+          change.call("take-blend", "201")
+          router.activate(find.call("apply-blend")).should be_true
+          take.crossfade.should be_nil
+          change.call("take-blend", "96")
+          router.activate(find.call("apply-blend")).should be_true
+          take.crossfade.should eq({frames: 96, edge: "start"})
+          take.range.should eq({0, 1000})
+          pair = Slice(Float32).new(2)
+          take.source.render(pair, A::SAMPLE_RATE)
+          pair.should eq(pcm[2000, 2])
+          editor.run_command("sound.undo_take").should be_true
+          mode.mode_state["audition"]["recording"]["selection"]["limit"].as_i.should eq(1000)
+          editor.run_command("sound.crossfade_loop").should be_true
+          take.crossfade.should eq({frames: 200, edge: "start"})
+          editor.run_command("sound.trim_take").should be_true
+          take.crossfade.should be_nil
+          editor.run_command("sound.undo_take").should be_true
+          take.crossfade.should eq({frames: 200, edge: "start"})
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "overlaps whole stems together with a single undo and keeps edits bounded" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = [E::SoundTake.new(4000), E::SoundTake.new(4000, bus: "music")]
+          tracks.each_with_index do |track, index|
+            pcm = Slice(Float32).new(8000, 0.2_f32)
+            pcm[958] = 0.75_f32 / (index + 1)
+            pcm[7998] = 1_f32
+            track.append(pcm)
+          end
+          mode.monitor.takes = tracks
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.normalize_take").should be_true
+          editor.run_command("sound.crossfade_loop").should be_false
+          editor.run_command("sound.overlap_loop").should be_true
+          state = -> { mode.mode_state["audition"]["recording"] }
+          state.call["crossfade"]["frames"].as_i.should eq(480)
+          state.call["crossfade"]["edge"].as_s.should eq("end")
+          tracks.each_with_index do |track, index|
+            track.range.should eq({480, 4000})
+            pair = Slice(Float32).new(2)
+            track.source(A::StreamRegion.new(3519, 3520)).render(pair, A::SAMPLE_RATE)
+            pair[0].should be_close(0.89125 / (index + 1), 0.00001)
+          end
+          editor.run_command("sound.overlap_loop").should be_false
+          editor.run_command("sound.undo_take").should be_true
+          tracks.map(&.range).should eq([{0, 4000}, {0, 4000}])
+          state.call["crossfade"].raw.should be_nil
+          editor.run_command("sound.redo_take").should be_true
+          tracks.map(&.range_peak).should eq([0.75_f32, 0.375_f32])
+          editor.run_command("sound.reverse_take").should be_true
+          state.call["crossfade"]["edge"].as_s.should eq("start")
+        end
+      end
+
       it "drags a take range independently of the pinned clip and undoes linked crops in playback order" do
         SoundSpec.project do |editor, _, mode|
           mode.open_asset("mix")
