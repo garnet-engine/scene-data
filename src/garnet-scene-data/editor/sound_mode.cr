@@ -409,7 +409,7 @@ module Garnet::Editor
         end
         cancel_stream_scan
         if probe = @monitor.analyzer
-          fresh.analyze(fresh.buses.has_key?(probe.bus) ? probe.bus : "master")
+          fresh.analyze(fresh.buses.has_key?(probe.bus) ? probe.bus : "master", post_fader: probe.post_fader?)
         end
         @monitor.close
         fresh.takes = @monitor.mixer.takes

@@ -1256,7 +1256,138 @@
       end
     end
 
+    def self.stereo_tone(seconds, hz, left, right)
+      Slice(Float32).new(A::SAMPLE_RATE * 2 * seconds) do |i|
+        amplitude = i.even? ? left : right
+        (amplitude * ::Math.sin(2 * ::Math::PI * hz * (i // 2) / A::SAMPLE_RATE)).to_f32
+      end
+    end
+
+    describe E::SoundLoudness do
+      it "measures stereo power continuously, regardless of render and display boundaries" do
+        tone = SoundSpec.stereo_tone(4, 997, 0.1, -0.1)
+        meter = E::SoundLoudness.new
+        meter.process(tone[0, 38_398])
+        meter.reading.momentary_lufs.should be_nil
+        meter.reading.integrated_lufs.should be_nil
+        meter.process(tone[38_398, 2])
+        meter.reading.momentary_lufs.not_nil!.should be_close(-20, 0.05)
+        meter.reading.short_term_lufs.should be_nil
+        index = 38_400
+        while index < tone.size
+          size = {514, tone.size - index}.min
+          meter.process(tone[index, size])
+          index += size
+        end
+        report = meter.reading
+        report.frames.should eq(192_000)
+        report.short_term_lufs.not_nil!.should be_close(-20, 0.05)
+        report.integrated_lufs.not_nil!.should be_close(-20, 0.05)
+        report.sample_peak_dbfs.not_nil!.should be_close(-20, 0.001)
+        whole = E::SoundLoudness.new
+        whole.process(tone)
+        whole.reading.should eq(report)
+      end
+
+      it "matches FFmpeg ebur128 on a gated program, with quiet and bass-heavy sections" do
+        meter = E::SoundLoudness.new
+        meter.process(SoundSpec.stereo_tone(2, 997, 0.1, 0.1))
+        meter.process(SoundSpec.stereo_tone(5, 997, 0.001, 0.001))
+        meter.process(SoundSpec.stereo_tone(3, 100, 0.02, 0.01))
+        report = meter.reading
+        report.integrated_lufs.not_nil!.should be_close(-20.3, 0.06)
+        report.short_term_lufs.not_nil!.should be_close(-37.8, 0.06)
+        report.momentary_lufs.not_nil!.should be_close(-37.8, 0.06)
+        meter.reset
+        meter.process(SoundSpec.stereo_tone(4, 8000, 0.03, 0.04))
+        meter.reading.integrated_lufs.not_nil!.should be_close(-25.7, 0.06)
+      end
+
+      it "keeps silence and the absolute loudness gate distinct and drops stale history" do
+        meter = E::SoundLoudness.new(max_blocks: 5)
+        meter.process(Slice(Float32).new(300_000))
+        meter.reading.momentary_lufs.should be_nil
+        meter.reading.sample_peak_dbfs.should be_nil
+        meter.process(SoundSpec.stereo_tone(1, 997, 0.00001, 0.00001))
+        meter.reading.momentary_lufs.not_nil!.should be_close(-100, 0.05)
+        meter.reading.integrated_lufs.should be_nil
+        meter.process(SoundSpec.stereo_tone(1, 997, 0.1, 0.1))
+        meter.reading.integrated_lufs.not_nil!.should be_close(-20, 0.05)
+        meter.process(SoundSpec.stereo_tone(1, 997, 0.01, 0.01))
+        meter.reading.integrated_lufs.not_nil!.should be_close(-40, 0.05)
+        meter.reading.rolling.should be_true
+        meter.reset
+        meter.reading.frames.should eq(0)
+        meter.reading.rolling.should be_false
+        meter.reading.integrated_lufs.should be_nil
+      end
+    end
+
     describe E::SoundAnalyzer do
+      it "holds the displayed loudness during freeze, starts clean on replay and resets independently of the FFT" do
+        probe = E::SoundAnalyzer.new("master")
+        signal = SoundSpec.stereo_tone(1, 997, 0.1, 0.1)
+        probe.process(signal, A::SAMPLE_RATE)
+        probe.toggle_freeze
+        held = probe.loudness
+        probe.process(signal, A::SAMPLE_RATE)
+        probe.loudness.should eq(held)
+        probe.finish
+        probe.toggle_freeze
+        probe.loudness.frames.should eq(96_000)
+        probe.process(signal[0, 4800], A::SAMPLE_RATE)
+        probe.loudness.frames.should eq(2400)
+        probe.loudness.integrated_lufs.should be_nil
+        probe.measure
+        probe.reset_loudness
+        probe.loudness.frames.should eq(0)
+        probe.frames.should eq(2400)
+      end
+
+      it "switches to the actual post-fader bus, follows resets and detaches cleanly" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          mode.choose_item("music")
+          editor.frame(1280_f32, 820_f32)
+          editor.run_command("sound.analyzer").should be_true
+          monitor = mode.monitor
+          mixer = monitor.mixer
+          bus = monitor.buses["music"]
+          mixer.gain(bus, 0.5_f32)
+          tone = A::Sound.new(SoundSpec.stereo_tone(1, 997, 0.1, 0.1))
+          output = Slice(Float32).new(96_000)
+          mixer.play(tone, bus)
+          mixer.render(output)
+          pre = mode.mode_state["audition"]["analyzer"]
+          pre["loudness"]["integrated_lufs"].as_f.should be_close(-20, 0.05)
+          pre["loudness"]["short_term_lufs"].raw.should be_nil
+          before = output.dup
+          editor.run_command("sound.analyzer_stage").should be_true
+          mixer.effects(bus).should be_empty
+          probe = monitor.analyzer.not_nil!
+          probe.loudness.frames.should eq(0)
+          mixer.play(tone, bus)
+          mixer.render(output)
+          output.should eq(before)
+          state = mode.mode_state["audition"]["analyzer"]
+          state["stage"].should eq("post_fader")
+          state["loudness"]["integrated_lufs"].as_f.should be_close(-26.02, 0.05)
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.any?(&.test_id.==("sound-loudness-reset")).should be_true
+          editor.run_command("sound.loudness_reset").should be_true
+          probe.loudness.frames.should eq(0)
+          editor.run_command("sound.analyzer_next").should be_true
+          monitor.analyzer.not_nil!.post_fader?.should be_true
+          mixer.render(output)
+          probe.loudness.frames.should eq(0)
+          session.document("mix").document.apply_json([JSON.parse(%({"op":"remove_bus","bus":"music"}))])
+          editor.frame(1280_f32, 820_f32)
+          mode.monitor.analyzer.not_nil!.post_fader?.should be_true
+          editor.run_command("sound.analyzer").should be_true
+          mode.monitor.analyzer.should be_nil
+        end
+      end
+
       it "measures stereo tones without summing opposite polarities or changing samples" do
         size = E::SoundAnalyzer::SIZE
         probe = E::SoundAnalyzer.new("master")

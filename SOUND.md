@@ -603,9 +603,15 @@ send level or wet mix to preserve the repeats.
 Click **Analyze** in the transport before or during playback. It starts on
 the selected mixer strip, or master in other views. Use the arrows beside
 the bus name to move the analyzer without rerouting playback. Each bus
-starts with a fresh display. The analyzer reads the signal after the
-authored inserts and before ducking and the fader. A muted bus can still
-show activity here. Check the strip meters for the final output level.
+starts with a fresh display. Click **Pre-fader** to switch to **Post-fader**
+and click again to switch back. The stage applies to the spectrum, RMS,
+correlation and loudness. Changing stages starts a new measurement.
+
+- **Pre-fader** reads the signal after the authored inserts and before
+  ducking and the fader. A muted bus can still show activity here.
+- **Post-fader** includes ducking, mute and gain before the bus feeds its
+  parent. On master this is before final output clipping. Dry take previews
+  bypass the audition mixer and do not feed this analyzer.
 
 - Green bars show the left channel and orange bars show the right. Each bar
   shows the strongest frequency bin in its band. Click or drag across the
@@ -628,9 +634,41 @@ Levels bottom out at −96 dBFS. Short captures are zero-padded. Peaks
 cover the windows inspected and can miss transients between updates.
 
 The palette and MCP expose `sound.analyzer`, `sound.analyzer_next`,
-`sound.analyzer_freeze` and `sound.analyzer_clear`. Read
+`sound.analyzer_stage`, `sound.analyzer_freeze` and `sound.analyzer_clear`. Read
 `audition.analyzer` for the bus, band edges in Hz, both channels’ levels,
 peak holds, dominant frequencies, RMS and correlation.
+
+### Compare loudness
+
+Use **Analyze** on master in **Post-fader** mode to compare two mixes.
+Choose **Reset loudness** just before the passage you want to measure.
+Read **Integrated** at the end, then replay the same passage with the
+other mix. Use the same stage for both passes.
+
+- **Momentary** covers the last 400 ms. **Short-term** covers three
+  seconds. Both report loudness in LUFS and update every 100 ms.
+- **Integrated** uses overlapping 400 ms blocks and excludes very quiet
+  material with an absolute and a relative gate. After 30 minutes, it
+  rolls forward over the most recent 30 minutes.
+- **Sample peak** tracks the highest absolute sample on either channel
+  since reset, in dBFS. It can catch peaks between display updates.
+  It does not estimate peaks between samples.
+- A dash indicates an incomplete window, silence or a value at or below
+  the display floor of −120. Integrated also needs audio above the gate.
+
+**Freeze** holds the display while measurement continues. **Stop** keeps
+the last reading until the next audition starts. **Reset loudness** clears
+the loudness windows and sample peak independently of **Clear peaks**,
+which affects only the spectrum.
+
+The palette and MCP expose `sound.loudness_reset`. Under `audition.analyzer`,
+`stage` is `post_inserts_pre_fader` or `post_fader`. The `loudness` object
+reports `frames` since reset, `rolling`, `momentary_lufs`, `short_term_lufs`,
+`integrated_lufs` and `sample_peak_dbfs`. Unavailable levels are null.
+
+The stereo meter uses the 48 kHz K-weighting and gating algorithm in
+[ITU-R BS.1770-5, Annex 1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I%21%21PDF-E.pdf)
+and the measurement windows in [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf).
 
 ### Hear and trace a sidechain
 
