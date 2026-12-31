@@ -357,20 +357,7 @@ module Garnet::Editor
     end
 
     def encode(io, progress, index = 0, total = 1)
-      progress.check!
-      stream = source
-      encoder = Kino::WAV::Encoder.new(io, sample_rate: Audio::SAMPLE_RATE, channels: 2,
-        format: Kino::WAV::SampleFormat::Float32, total_frames: stream.frames.to_i64)
-      progress.message = "Writing stereo WAV #{index + 1} of #{total}"
-      buffer = Slice(Float32).new(8192)
-      until stream.finished?
-        progress.check!
-        count = stream.render(buffer, Audio::SAMPLE_RATE)
-        encoder.write_interleaved(buffer[0, count * 2])
-        progress.report((index + encoder.frames_written / stream.frames) / total)
-      end
-      encoder.finish
-      progress.check!
+      source.encode(io, progress, index, total)
     end
 
     # Completed jobs keep their callbacks for the Jobs list.
@@ -394,6 +381,27 @@ module Garnet::Editor
     abstract def frames : Int32
     abstract def start : Int32
     abstract def seek(frame : Int64) : Bool
+
+    protected def render_export(buffer)
+      render(buffer, Audio::SAMPLE_RATE)
+    end
+
+    def encode(io, progress, index = 0, total = 1)
+      progress.check!
+      seek(0_i64)
+      encoder = Kino::WAV::Encoder.new(io, sample_rate: Audio::SAMPLE_RATE, channels: 2,
+        format: Kino::WAV::SampleFormat::Float32, total_frames: frames.to_i64)
+      progress.message = "Writing stereo WAV #{index + 1} of #{total}"
+      buffer = Slice(Float32).new(8192)
+      until finished?
+        progress.check!
+        count = render_export(buffer)
+        encoder.write_interleaved(buffer[0, count * 2])
+        progress.report((index + encoder.frames_written / frames) / total)
+      end
+      encoder.finish
+      progress.check!
+    end
   end
 
   # Read in output order so reversing a take preserves the stereo image and

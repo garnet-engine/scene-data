@@ -155,13 +155,13 @@ module Garnet::Editor
           slug = (track.bus || "master").gsub(/[^a-zA-Z0-9_-]/, "_")
           name = "#{name}_#{index + 1}_#{slug}"
         end
-        {id: "sound.#{name}", path: "audio/#{name}.wav", track: track}
+        take_file(name)
       end
     end
 
     private def stem_snapshots
-      take_files.map do |file|
-        track = file[:track]
+      take_files.map_with_index do |file, index|
+        track = @monitor.mixer.takes[index]
         {id: file[:id], path: file[:path], bus: track.bus || "master", pre_fader: track.pre_fader?,
          frames: track.frames, peak: track.peak}
       end

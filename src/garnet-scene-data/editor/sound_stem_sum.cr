@@ -38,6 +38,16 @@ module Garnet::Editor
       count
     end
 
+    # A selected excerpt may be clean even if the full sum overloads.
+    # Reject a clipped copy before publishing any part of it.
+    protected def render_export(buffer)
+      render_observed(buffer) do |_, left, right|
+        if left.abs > 1 || right.abs > 1
+          raise ArgumentError.new("The selected sum clips · Fit peaks before saving")
+        end
+      end
+    end
+
     def render_observed(output : Slice(Float32), &) : Int32
       count = {output.size // 2, @frames - @cursor}.min
       done = 0

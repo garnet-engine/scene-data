@@ -60,6 +60,8 @@ module Garnet::Editor
         enabled: -> { editable_take? && !!selected_report.try(&.reading.true_peak_frame) }) { select_take_peak(interpolated: true) }
       commands.register("sound.match_loudness", "Match take loudness using selected stem or sum", category: "Sound", mode: "sound",
         enabled: -> { can_match_loudness? }) { match_loudness(@target_lufs) }
+      commands.register("sound.fit_sum_peaks", "Reduce stem gain to fit the sum below −1 dBTP", category: "Sound", mode: "sound",
+        enabled: -> { can_fit_sum? }) { fit_sum_peaks }
       commands.register("sound.reset_take_gain", "Reset matched take gain", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@monitor.mixer.take.try(&.gain_db) }) { edit_take(&.match_gain(nil)) }
     end
@@ -125,20 +127,38 @@ module Garnet::Editor
         @notice = "Enter a target between −70 and 0 LUFS"
         return
       end
-      reports = @take_reports || return
       integrated = selected_report.try(&.reading.integrated_lufs) || return
-      peak = reports.compact_map(&.reading.true_peak_dbtp).max
-      sum = @stem_sum
-      if summed_peak = sum.try(&.reading.true_peak_dbtp)
-        peak = {peak, summed_peak}.max
-      end
       @target_lufs = target
       requested = target - integrated
-      ceiling = -1.0 - peak
-      delta = {requested, ceiling}.min
+      ceiling = gain_headroom || return
+      message = requested > ceiling ? "Gain limited by the −1 dBTP true peak ceiling" : ""
+      apply_take_gain({requested, ceiling}.min, message)
+    end
+
+    private def gain_headroom
+      reports = @take_reports || return
+      peaks = reports.compact_map(&.reading.true_peak_dbtp)
+      if summed_peak = @stem_sum.try(&.reading.true_peak_dbtp)
+        peaks << summed_peak
+      end
+      peaks.max?.try { |peak| -1.0 - peak }
+    end
+
+    private def can_fit_sum?
+      editable_take? && !!@stem_sum && !!@take_reports.try(&.all?(&.clipped_frames.zero?)) && !!gain_headroom.try { |db| db < -0.0001 }
+    end
+
+    private def fit_sum_peaks
+      return unless can_fit_sum?
+      delta = gain_headroom || return
+      apply_take_gain(delta, "Reduced all stems by #{delta.abs.round(2)} dB")
+    end
+
+    private def apply_take_gain(delta, message)
+      summed = !!@stem_sum
       gain = @monitor.mixer.takes.first.output_gain_db + delta
       edit_take(&.match_gain(gain))
-      measure_take(requested > ceiling ? "Gain limited by the −1 dBTP true peak ceiling" : "", sum: !!sum)
+      measure_take(message, sum: summed)
     end
 
     private def take_analysis_controls(gui, take)
@@ -162,6 +182,7 @@ module Garnet::Editor
     end
 
     private def take_match_controls(gui)
+      button(gui, "Fit peaks · −1 dBTP", "fit-sum-peaks", true) { fit_sum_peaks } if can_fit_sum?
       if can_match_loudness?
         field = frame_field(gui, "Target", @target_lufs)
         gui.label("LUFS", size: 11, color: MUTED)

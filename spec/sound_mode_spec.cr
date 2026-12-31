@@ -155,6 +155,18 @@
       end
     end
 
+    def self.await_copy(editor, session, mode)
+      deadline = Time.instant + 10.seconds
+      loop do
+        state = mode.mode_state["audition"]["recording"]
+        break unless state["job"].raw || state["importing"].raw
+        fail "Take copy import timed out" if Time.instant > deadline
+        session.poll if session.refreshing?
+        editor.frame(1280_f32, 900_f32)
+        sleep 5.milliseconds
+      end
+    end
+
     describe E::SoundTake do
       it "measures the exported samples after fades and reversal and locates overflows in output order" do
         take = E::SoundTake.new(48_000)
@@ -329,6 +341,130 @@
             take
           end
           state.call["sum_indices"].as_a.map(&.as_i).should eq([0, 1])
+        end
+      end
+
+      it "saves a measured sum and a selected stem excerpt without consuming the edit" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[master music sfx].each do |name|
+            mode.choose_item(name)
+            editor.run_command("sound.arm_bus").should be_true
+          end
+          editor.run_command("sound.record_stems").should be_true
+          mixer = mode.monitor.mixer
+          mixer.gain(mixer.master, 0_f32)
+          %w[music sfx].each do |name|
+            bus = mode.monitor.buses[name]
+            mixer.gain(bus, 1)
+            mixer.play(A::Sound.new(Slice(Float32).new(20_000) { |i| i == 9001 ? 0.35_f32 : (i % 97) / 1000_f32 }), bus)
+          end
+          mixer.render(Slice(Float32).new(20_000))
+          editor.run_command("sound.end_take").should be_true
+          editor.run_command("sound.reverse_take").should be_true
+          editor.run_command("sound.fade_in").should be_true
+          editor.run_command("sound.next_stem").should be_true
+          editor.run_command("sound.save_sum").should be_false
+          editor.run_command("sound.save_take_range").should be_false
+          editor.run_command("sound.stem_sum").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.select_take_peak").should be_true
+          state = -> { mode.mode_state["audition"]["recording"] }
+          before = state.call
+          name = before["name"].as_s
+          mode.preview_take(output: false)
+          output = Slice(Float32).new(20_000)
+          mode.monitor.output_mixer.render(output)
+          frame = editor.frame(1280_f32, 900_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-save-sum")).entity).should be_true
+          editor.run_command("sound.discard_take").should be_false
+          SoundSpec.await_copy(editor, session, mode)
+          mode.clip.should eq("sound.#{name}_sum")
+          A::Sound.load(session.database.source(mode.clip.not_nil!)).samples.should eq(output)
+          state.call["stem_sum"].should eq(before["stem_sum"])
+          state.call["selection"].should eq(before["selection"])
+          first = before["selection"]["first"].as_i
+          limit = before["selection"]["limit"].as_i
+          editor.run_command("sound.save_take_range").should be_true
+          SoundSpec.await_copy(editor, session, mode)
+          mode.clip.should eq("sound.#{name}_sum_#{first}-#{limit}")
+          A::Sound.load(session.database.source(mode.clip.not_nil!)).samples.should eq(output[2 * first, 2 * (limit - first)])
+          editor.run_command("sound.stem_sum").should be_true
+          mode.preview_take_selection(output: false)
+          excerpt = Slice(Float32).new(2 * (limit - first))
+          mode.monitor.output_mixer.render(excerpt)
+          editor.run_command("sound.save_take_range").should be_true
+          SoundSpec.await_copy(editor, session, mode)
+          mode.clip.should eq("sound.#{name}_2_music_#{first}-#{limit}")
+          A::Sound.load(session.database.source(mode.clip.not_nil!)).samples.should eq(excerpt)
+          state.call["stems"].should eq(before["stems"])
+          editor.run_command("sound.undo_take").should be_true
+          state.call["fade_in_ms"].as_i.should eq(0)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "can copy a clean passage even when a later block of the sum would clip" do
+        tracks = %w[a b].map do |name|
+          take = E::SoundTake.new(5000, bus: name)
+          samples = Slice(Float32).new(10_000, 0.25_f32)
+          samples[9999] = 0.75_f32
+          take.append(samples)
+          take
+        end
+        sum = E::StemSum.new(tracks.map(&.source))
+        expect_raises(ArgumentError, /clips/) { sum.encode(IO::Memory.new, E::JobProgress.new) }
+        selection = A::StreamRegion.new(42, 4999)
+        clean = E::StemSum.new(tracks.map(&.source(selection)))
+        io = IO::Memory.new
+        clean.encode(io, E::JobProgress.new)
+        A::Sound.decode(io.to_slice).samples.should eq(Slice(Float32).new(9914, 0.5_f32))
+      ensure
+        tracks.try(&.each(&.release))
+      end
+
+      it "fits a short overloaded sum before export and retains it on cancellation or collision" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[music sfx].each do |name|
+            mode.choose_item(name)
+            editor.run_command("sound.arm_bus").should be_true
+          end
+          editor.run_command("sound.record_stems").should be_true
+          mixer = mode.monitor.mixer
+          %w[music sfx].each do |name|
+            bus = mode.monitor.buses[name]
+            mixer.gain(bus, 1)
+            mixer.play(A::Sound.new(Slice(Float32).new(256, 0.8_f32)), bus)
+          end
+          mixer.render(Slice(Float32).new(256))
+          editor.run_command("sound.end_take").should be_true
+          editor.run_command("sound.stem_sum").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.save_sum").should be_false
+          editor.run_command("sound.match_loudness").should be_false
+          editor.run_command("sound.fit_sum_peaks").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state = -> { mode.mode_state["audition"]["recording"] }
+          before = state.call
+          before["stem_sum"]["true_peak_dbtp"].as_f.should be_close(-1, 0.0001)
+          path = session.project.local_asset_path("audio/#{before["name"]}_sum.wav")
+          editor.run_command("sound.save_sum").should be_true
+          editor.job_runner.cancel(state.call["job"].as_i64.to_u64).should be_true
+          editor.job_runner.wait(5.seconds).should be_true
+          File.exists?(path).should be_false
+          editor.run_command("sound.save_sum").should be_true
+          File.write(path, "other audio")
+          editor.job_runner.wait(5.seconds).should be_true
+          File.read(path).should eq("other audio")
+          state.call.should eq(before)
+          editor.run_command("sound.undo_take").should be_true
+          mixer.takes.all?(&.gain_db.nil?).should be_true
         end
       end
 
