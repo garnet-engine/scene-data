@@ -1,3 +1,4 @@
+require "./sound_patch_render"
 require "./sound_take_analysis"
 require "./sound_stems"
 require "./sound_take_editor"
@@ -15,6 +16,7 @@ module Garnet::Editor
 
     private def setup_recording
       commands = context.commands
+      setup_patch_render(commands)
       setup_stems(commands)
       setup_take_editor(commands)
       setup_take_analysis(commands)
@@ -57,7 +59,7 @@ module Garnet::Editor
     end
 
     private def take_available?
-      !@monitor.mixer.take && !@extract_job
+      !@monitor.mixer.take && !@extract_job && !@patch_render_job
     end
 
     private def cancel_extract
@@ -299,7 +301,9 @@ module Garnet::Editor
     end
 
     private def record_button(gui)
-      if @extract_job
+      if job = @patch_render_job
+        button(gui, "Cancel render", "cancel-patch-render") { job.cancel }
+      elsif @extract_job
         button(gui, "Cancel extraction", "cancel-extract") { cancel_extract }
       elsif take = @monitor.mixer.take
         button(gui, "End take", "end-take", true) { end_take } if take.active?
@@ -327,6 +331,10 @@ module Garnet::Editor
     end
 
     private def recording_status(gui)
+      if rendering = @patch_render_job
+        gui.label(size: 12, color: MUTED) { "Rendering patch · #{(rendering.fraction * 100).to_i}%" }
+        return
+      end
       take = @monitor.mixer.take || return
       if take.active?
         gui.label(size: 12, color: PRIMARY) { capture_label(take) }
@@ -387,7 +395,15 @@ module Garnet::Editor
     end
 
     private def take_edits(gui, take)
-      title = take.origin ? "Clip copy" : (take.full? ? "Take · #{SoundTake::MINUTES} min limit reached" : "Take")
+      title = if take.origin
+                "Clip copy"
+              elsif take.asset
+                "Rendered patch"
+              elsif take.full?
+                "Take · #{SoundTake::MINUTES} min limit reached"
+              else
+                "Take"
+              end
       unless multitrack?
         title = "#{title} · #{take.input_label}" if take.bus
         gui.label(title, size: 12, color: PRIMARY)
@@ -410,6 +426,9 @@ module Garnet::Editor
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         take_edits(gui, take)
         gui.spacer
+        if take.asset && !take.origin && !context.session.try(&.saved?)
+          gui.label("Save project edits before importing WAV", size: 11, color: MUTED)
+        end
         gui.label("File prefix", size: 11, color: MUTED) if multitrack?
         field = U::TextField.new(@take_name, context.font, 12_f32)
         item = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take name", test_id: "sound-take-name"),

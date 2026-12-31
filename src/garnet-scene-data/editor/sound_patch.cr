@@ -30,6 +30,8 @@ module Garnet::Editor
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
       @patch_values.clear
+      @render_seconds = nil
+      @render_hits.clear
       return if file.try(&.kind.in?("mixer", "falloff"))
       cancel_stream_scan
       @monitor.stop
@@ -199,6 +201,7 @@ module Garnet::Editor
           @seen = nil
         end
       end
+      patch_render_controls(gui, patch, triggers)
       unused_subpatches(gui, patch)
       section(gui, "Playback")
       input(gui, "Duration in seconds · 0 sustains", patch.duration.to_s) do |v|

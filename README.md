@@ -2592,6 +2592,7 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
+[offline patch rendering with timed triggers](SOUND.md#render-a-patch-to-a-take),
 [frame-accurate take selection, cropping and undo](SOUND.md#edit-a-take-by-ear),
 [offline loudness matching with a true peak ceiling across stems](SOUND.md#match-take-loudness),
 [combined stem previews and overload checks](SOUND.md#check-stems-together),
