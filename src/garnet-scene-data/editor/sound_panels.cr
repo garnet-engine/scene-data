@@ -472,16 +472,25 @@ module Garnet::Editor
       transport_status(gui)
     end
 
+    private def dry_preview_status
+      if preview = @monitor.patch_preview
+        position = @monitor.patch_preview_position || 0
+        "#{preview.label} · #{(position / Audio::SAMPLE_RATE).round(3)} / #{(preview.source.duration / Audio::SAMPLE_RATE).round(3)} s"
+      elsif take = @monitor.take_preview
+        case take.kind
+        when TakePreview::Kind::Loop then "Looping take · Stop to end preview"
+        when TakePreview::Kind::Join then "Previewing loop join · end to start"
+        else                              "Previewing take · bypassing the mixer rack"
+        end
+      end
+    end
+
     private def transport_status(gui)
       gui.label(size: 11, color: @notice.empty? ? MUTED : PRIMARY, shrink: 0) do
         if !@notice.empty?
           @notice
-        elsif @monitor.previewing_take?
-          case @monitor.take_preview.try(&.kind)
-          when TakePreview::Kind::Loop then "Looping take · Stop to end preview"
-          when TakePreview::Kind::Join then "Previewing loop join · end to start"
-          else                              "Previewing take · bypassing the mixer rack"
-          end
+        elsif status = dry_preview_status
+          status
         elsif @stream_job
           current.try(&.kind) == "sfxbank" ? "Measuring variations…" : "Measuring music clips…"
         elsif !@monitor.message.empty?

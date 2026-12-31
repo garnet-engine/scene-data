@@ -21,7 +21,7 @@ module Garnet::Editor
       setup_take_editor(commands)
       setup_take_analysis(commands)
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
-        enabled: -> { take_available? }) { start_take }
+        enabled: -> { can_record_mix? }) { start_take }
       commands.register("sound.record_bus", "Record selected bus post-fader", category: "Sound", mode: "sound",
         enabled: -> { can_record_bus? }) { start_take(@route) }
       commands.register("sound.record_bus_pre", "Record selected bus pre-fader", category: "Sound", mode: "sound",
@@ -111,12 +111,16 @@ module Garnet::Editor
       problem(error)
     end
 
+    private def can_record_mix?
+      take_available? && !@monitor.patch_preview
+    end
+
     private def can_record_bus?
-      take_available? && current.try(&.kind) == "mixer" && @route != "master" && @monitor.buses.has_key?(@route)
+      can_record_mix? && current.try(&.kind) == "mixer" && @route != "master" && @monitor.buses.has_key?(@route)
     end
 
     private def start_take(bus : String? = nil, *, pre_fader = false)
-      return unless take_available?
+      return unless can_record_mix?
       return if bus && !can_record_bus?
       prefix = bus ? "stem_#{bus.gsub(/[^a-zA-Z0-9_-]/, "_")}" : "mix"
       @take_name = "#{prefix}_#{Time.utc.to_unix_ms}"
@@ -308,6 +312,8 @@ module Garnet::Editor
         button(gui, "Cancel extraction", "cancel-extract") { cancel_extract }
       elsif take = @monitor.mixer.take
         button(gui, "End take", "end-take", true) { end_take } if take.active?
+      elsif @monitor.patch_preview
+        gui.label("Dry preview", size: 11, color: SIGNAL)
       elsif @armed_buses.empty?
         button(gui, "Record mix", "record-mix") { start_take }
       else

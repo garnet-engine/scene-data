@@ -13,7 +13,7 @@ module Garnet::Editor
       commands.register("sound.clear_arms", "Disarm all strips", category: "Sound", mode: "sound",
         enabled: -> { take_available? && !@armed_buses.empty? }) { clear_arms }
       commands.register("sound.record_stems", "Record armed strips together", category: "Sound", mode: "sound",
-        enabled: -> { take_available? && !@armed_buses.empty? }) { record_stems }
+        enabled: -> { can_record_mix? && !@armed_buses.empty? }) { record_stems }
       commands.register("sound.stem_sum", "Check combined stems or return to individual playback", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && sum_indices.size >= 2 }) { toggle_stem_sum }
       commands.register("sound.toggle_sum_stem", "Include or exclude selected bus from the stem sum", category: "Sound", mode: "sound",
@@ -52,7 +52,7 @@ module Garnet::Editor
     end
 
     private def record_stems
-      return if !take_available? || @armed_buses.empty?
+      return if !can_record_mix? || @armed_buses.empty?
       @stem_index = 0
       @take_name = "stems_#{Time.utc.to_unix_ms}"
       @monitor.takes = @armed_buses.map do |name, pre|

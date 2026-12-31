@@ -1199,6 +1199,34 @@ applies a final gain and routes the result to the selected bus.
   **Stop** to end it. Moving a node leaves playback running. Changes to
   the active signal stop the audition and clear live overrides.
 
+### Preview a patch before rendering
+
+Choose **Preview** under **Offline render** to hear the current starting
+values, timed hits and parameter curves immediately. The transport shows
+elapsed time and the duration limit. A playhead follows the audio across
+the open automation graph. An Output finish event can end playback early.
+
+- Use **Preview** inside **Presets** to compare a saved variation without
+  loading its controls. **Replay** repeats the most recent live performance,
+  including its original control moves. Neither replaces that performance.
+- Each preview starts at frame zero and replaces current playback. The
+  preview uses the settings from when you pressed the button. After editing
+  a curve or moving a slider, press **Preview** again to hear the change.
+- A preview sends the dry patch directly to the output. It bypasses the
+  mixer rack, creates no take and starts no background render. Switch
+  between it and an edited take's **Preview** to compare them. Your edits,
+  selection and undo history stay intact.
+- Choose **Stop** to end a preview. Use **Play** for live controls through
+  the mixer. Mix and stem recording are unavailable during dry playback,
+  and an armed recording blocks patch previews.
+
+The command palette and MCP expose `sound.preview_render`,
+`sound.preview_preset`, `sound.preview_last_play` and `sound.stop`.
+During playback, `audition.patch_preview` reports the `kind` (`options`,
+`preset` or `last_play`), optional preset name, sample rate, playback
+position and duration in frames. Position excludes audio still queued
+on the device.
+
 ### Render a patch to a take
 
 Use **Render to take** in the patch inspector to turn the current draft
@@ -1270,9 +1298,9 @@ trigger hits, automation curves and clip loading policy. Times are stored
 as exact frames at 48 kHz.
 
 Use **Previous** and **Next** to browse the presets. The summary shows
-the duration limit and the number of keys and hits. There are two ways
-to use the selected preset.
+the duration limit and the number of keys and hits.
 
+- **Preview** plays the preset immediately and replaces current playback.
 - **Render** makes a dry take directly from the preset. The current
   audition keeps playing and your working settings stay intact.
 - **Load** stops playback and replaces the working settings. Change a
@@ -1287,7 +1315,7 @@ Use **Save WAV** to preserve a particular render.
 
 If a control disappears, a value falls outside its new range or the patch
 gets shorter than a preset, Workshop shows the problem and disables
-**Load** and **Render** for that preset. Restore the control or duration,
+**Load**, **Preview** and **Render** for that preset. Restore the control or duration,
 update the preset from compatible settings, or delete it.
 
 The palette and MCP expose `sound.next_render_preset`,

@@ -2800,6 +2800,147 @@
         long.problem.to_s.should contain("minutes")
       end
 
+      it "previews an automated patch preset immediately and matches a dry render across buffer sizes" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          preset = JSON.parse(<<-JSON)
+            {"frames":6107,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[2190]},
+             "curves":{"pitch":[{"frame":0,"value":440,"step":true},{"frame":37,"value":220,"step":false},
+             {"frame":2057,"value":660,"step":true},{"frame":4000,"value":880,"step":false}]}}
+            JSON
+          file.document.apply_json([JSON.parse({op: "add_render_preset", name: "Jump", value: preset}.to_json)])
+          frame = editor.frame(1280_f32, 960_f32)
+          frame.accessibility.find!(&.test_id.==("sound-preview-render"))
+          revision = file.document.revision
+          mode.preview_patch_parameter("pitch", 110.0)
+          mode.monitor.mixer.gain(mode.monitor.mixer.master, 0_f32)
+          mode.preview_render_preset(output: false)
+          state = -> { mode.mode_state["audition"] }
+          state.call["patch_preview"]["preset"].should eq("Jump")
+          state.call["patch_preview"]["position"].should eq(0)
+          state.call["patch_parameters"]["pitch"].should eq(110)
+          state.call["patch_render_job"].raw.should be_nil
+          state.call["recording"].raw.should be_nil
+          mode.monitor.previewing_take?.should be_false
+          editor.run_command("sound.record_mix").should be_false
+          output = Slice(Float32).new(13_000)
+          dry = mode.monitor.output_mixer
+          dry.render(output[0, 74])
+          state.call["patch_preview"]["position"].should eq(37)
+          mode.preview_patch_parameter("pitch", 220.0)
+          dry.render(output[74, 4040])
+          dry.render(output[4114..])
+          state.call["patch_preview"]["position"].should eq(6107)
+          output[12214..].all?(&.zero?).should be_true
+          output.max.should be > 0
+          mode.preview_render_preset(output: false)
+          replay = Slice(Float32).new(2048)
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(output[0, 2048])
+          editor.run_command("sound.stop")
+          state.call["patch_preview"].raw.should be_nil
+          mode.monitor.output_mixer.should be(mode.monitor.mixer)
+          editor.run_command("sound.render_preset").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected rendered take"
+          pcm = Slice(Float32).new(12214)
+          take.source.render(pcm, A::SAMPLE_RATE).should eq(6107)
+          pcm.should eq(output[0, 12214])
+          editor.run_command("sound.reverse_take").should be_true
+          mode.preview_take(output: false)
+          mode.monitor.previewing_take?.should be_true
+          mode.preview_render_preset(output: false)
+          mode.monitor.previewing_take?.should be_false
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(output[0, 2048])
+          mode.monitor.mixer.take.should be(take)
+          take.reversed?.should be_true
+          editor.run_command("sound.render_preset").should be_false
+          editor.run_command("sound.undo_take").should be_true
+          take.reversed?.should be_false
+          mode.preview_take(output: false)
+          state.call["patch_preview"].raw.should be_nil
+          mode.monitor.output_mixer.render(replay)
+          replay.should eq(output[0, 2048])
+          file.document.revision.should eq(revision)
+        end
+      end
+
+      it "previews timed streaming patch clips and protects armed recordings" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"clip","id":"hit","position":[0,500],"properties":{"clip":"tap.wav"}},
+             {"op":"connect","from":["strike","out"],"to":["hit","trigger"]},
+             {"op":"connect","from":["hit","out"],"to":["output","signal"]}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_stream").should be_true
+          mode.preview_patch_render("0.125", {"strike" => "0.03, 0.09"}, output: false)
+          dry = mode.monitor.output_mixer
+          mode.preview_patch_render("0.01", {"strike" => "1"}, output: false)
+          mode.monitor.output_mixer.should be(dry)
+          pcm = Slice(Float32).new(12000)
+          dry.render(pcm[0, 3612])
+          dry.render(pcm[3612..])
+          game = A::Headless.new
+          path = File.join(File.dirname(file.path), "tap.wav")
+          cue = game.output.play_patch(A::SoundPatch.from_json(file.document.tree), streams: {"tap.wav" => A::MusicStream.new(path)})
+          game.output.patch_trigger(cue, "strike", at_frame: 1440_i64)
+          game.output.patch_trigger(cue, "strike", at_frame: 4320_i64)
+          pcm.should eq(game.render(6000))
+          editor.run_command("sound.stop")
+          editor.run_command("sound.record_mix").should be_true
+          editor.run_command("sound.preview_render").should be_false
+          mode.preview_patch_render(output: false)
+          mode.monitor.patch_preview.should be_nil
+          mode.monitor.mixer.take.try(&.active?).should be_true
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "previews patch options through an early finish and leaves the recovered performance intact" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_adsr").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},
+             {"op":"set_property","node":"shape","name":"release","value":0.02},
+             {"op":"connect","from":["shape","finished"],"to":["output","finish"]}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          mode.audition(output: false)
+          live = Slice(Float32).new(5000)
+          mode.monitor.mixer.render(live[0, 862])
+          mode.preview_patch_parameter("pitch", 880.0)
+          mode.monitor.mixer.render(live[862..])
+          state = -> { mode.mode_state["audition"] }
+          performance = state.call["last_play"]
+          mode.preview_patch_render("5", {"note_off" => "0.25"}, output: false)
+          state.call["patch_preview"]["kind"].should eq("options")
+          state.call["patch_preview"]["frames"].should eq(240_000)
+          out_pcm = Slice(Float32).new(30_000)
+          mode.monitor.output_mixer.render(out_pcm)
+          state.call["patch_preview"]["frames"].should eq(12_960)
+          out_pcm[25_920..].all?(&.zero?).should be_true
+          mode.preview_last_play(output: false)
+          state.call["patch_preview"]["kind"].should eq("last_play")
+          mode.monitor.output_mixer.render(out_pcm)
+          out_pcm[0, 5000].should eq(live)
+          out_pcm[5000..].all?(&.zero?).should be_true
+          state.call["last_play"].should eq(performance)
+          mode.open_asset("mix").should be_true
+          state.call["patch_preview"].raw.should be_nil
+          state.call["recording"].raw.should be_nil
+        end
+      end
+
       it "recalls Sound render presets across assets and renders a saved variation without touching a live voice" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

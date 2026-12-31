@@ -96,7 +96,7 @@ module Garnet::Editor
     end
 
     private def active_render_lane
-      @render_control.try { |id| @render_lanes[id]? } if @render_options && take_available?
+      @render_control.try { |id| @render_lanes[id]? } if @render_options && can_preview_patch?
     end
 
     private def setup_render_curves(commands)
@@ -207,6 +207,7 @@ module Garnet::Editor
       end
       graph << U::ContentPaint.new do |canvas, width, height|
         paint_render_curve(canvas, width, height, lane, start.call, extent.call, low, high, original, drag)
+        paint_render_playhead(canvas, width, height, extent.call)
       end
       gui.label(size: 11, color: MUTED) do
         if key = drag
@@ -219,6 +220,13 @@ module Garnet::Editor
           "0 – #{extent.call} frames · #{low} – #{high}"
         end
       end
+    end
+
+    private def paint_render_playhead(canvas, width, height, last)
+      return unless @monitor.patch_preview.try(&.kind) == "options"
+      return unless (position = @monitor.patch_preview_position) && position <= last
+      x = 6 + (width - 12) * (position / {last, 1}.max)
+      quad(canvas, x, 3, 1, height - 6, PRIMARY)
     end
 
     private def render_axis(limit)

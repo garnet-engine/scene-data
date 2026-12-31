@@ -36,8 +36,19 @@ module Garnet::Editor
     getter music_from : String?
     getter revision = 0_u64
     @device : Audio::Device?
-    @take_output : Audio::Mixer?
+    @dry_output : Audio::Mixer?
     getter take_preview : TakePreview?
+    record PatchPreview, source : PatchSequence, kind : String, preset : String? do
+      def label
+        case kind
+        when "last_play" then "Last performance"
+        when "preset"    then "Preset · #{preset}"
+        else                  "Render settings"
+        end
+      end
+    end
+
+    getter patch_preview : PatchPreview?
     @bank : Audio::SfxBankPlayer?
     getter playlist : Audio::PlaylistSource?
     @playlist_streams : Hash(String, Audio::MusicStream)?
@@ -76,9 +87,10 @@ module Garnet::Editor
       finish_take(disarm: disarm)
       @device.try(&.close)
       @device = nil
-      @take_output.try(&.close)
-      @take_output = nil
+      @dry_output.try(&.close)
+      @dry_output = nil
       @take_preview = nil
+      @patch_preview = nil
       @playing = false
       @scene_playing = false
       @scene_voices.clear
@@ -141,25 +153,48 @@ module Garnet::Editor
     def preview_take(index = 0, region : Audio::StreamRegion? = nil, *, kind : TakePreview::Kind = :once, sum : Array(Int32)? = nil)
       source = take_source(index, region, sum)
       preview = TakePreview.new(source, kind)
+      play_dry(preview)
+      @take_preview = preview
+    end
+
+    def preview_patch(source : PatchSequence, kind : String, preset : String?)
+      play_dry(source)
+      @patch_preview = PatchPreview.new(source, kind, preset)
+    end
+
+    private def play_dry(source)
       stop
       dry = Audio::Mixer.new
-      @take_output = dry
-      @take_preview = preview
-      dry.play_source(preview)
+      @dry_output = dry
+      dry.play_source(source)
+    rescue error
+      source.close
+      stop
+      raise error
+    end
+
+    def patch_preview_snapshot
+      return unless preview = @patch_preview
+      {kind: preview.kind, preset: preview.preset, position: patch_preview_position, frames: preview.source.duration, sample_rate: Audio::SAMPLE_RATE}
+    end
+
+    def patch_preview_position
+      return unless (dry = @dry_output) && (preview = @patch_preview)
+      (dry.sample_clock.to_i64 - (@device.try(&.queued_frames) || 0)).clamp(0_i64, preview.source.duration)
     end
 
     def output_mixer : Audio::Mixer
-      @take_output || @mixer
+      @dry_output || @mixer
     end
 
     def take_position
-      return unless dry = @take_output
+      return unless dry = @dry_output
       heard = dry.sample_clock.to_i64 - (@device.try(&.queued_frames) || 0)
       @take_preview.try(&.position(heard))
     end
 
     def previewing_take?
-      !!@take_output
+      !!@take_preview
     end
 
     def listen
@@ -182,12 +217,13 @@ module Garnet::Editor
       recording = take.try(&.active?)
       device.pump(output_mixer, target_frames: 4096)
       take.try(&.observe_output(device.stats)) if recording
-      if dry = @take_output
+      if dry = @dry_output
         # Keep the device alive until the last rendered frames have drained.
         if error = dry.drain_events.find(&.error).try(&.error)
+          label = @patch_preview ? "Patch" : "Take"
           stop
-          @message = "Take preview failed · #{error}"
-        elsif duration = @take_preview.try(&.duration)
+          @message = "#{label} preview failed · #{error}"
+        elsif duration = @patch_preview.try(&.source.duration) || @take_preview.try(&.duration)
           stop if dry.sample_clock.to_i64 - device.queued_frames >= duration
         end
         @revision &+= 1
@@ -247,7 +283,7 @@ module Garnet::Editor
     end
 
     def meter(name)
-      if dry = @take_output
+      if dry = @dry_output
         return name == "master" ? dry.meter(dry.master) : Audio::BusMeter.new
       end
       return Audio::BusMeter.new if !playing? && @tracks.empty?
@@ -287,7 +323,7 @@ module Garnet::Editor
 
     def play_stream(path : String, name : String, bus : String, region : Audio::StreamRegion? = nil,
                     *, layer = false, start : Int64? = nil)
-      layer && !@take_output ? sweep : stop
+      layer && !@dry_output ? sweep : stop
       voice = @mixer.play_stream(path, @buses[bus], loop: !layer && @looping, region: region)
       @tracks << Track.new(voice, name, bus, 1_f32, 1_f32)
       unless layer
@@ -385,7 +421,7 @@ module Garnet::Editor
     end
 
     def layer(sound : Audio::Sound, name : String, route : String)
-      stop if @take_output
+      stop if @dry_output
       sweep
       voice = @mixer.play(sound, @buses[route])
       @tracks << Track.new(voice, name, route, 1_f32, 1_f32)
@@ -395,7 +431,7 @@ module Garnet::Editor
 
     def trigger(bank, sounds, group, parameters = {} of String => String, *,
                 streams = {} of String => Audio::MusicStream)
-      stop if @clip || @stream_path || @take_output || @run.try(&.error) || @stream_error
+      stop if @clip || @stream_path || @dry_output || @run.try(&.error) || @stream_error
       sweep
       player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses, streams: streams)
       result = player.trigger(group, parameters: parameters)
