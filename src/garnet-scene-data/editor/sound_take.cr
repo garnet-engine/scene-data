@@ -388,9 +388,17 @@ module Garnet::Editor
     end
   end
 
+  # Dry previews can seek within either a single edit or a sum of
+  # synchronized edits. Positions are relative to the same take timeline.
+  abstract class TakeStream < Audio::SoundSource
+    abstract def frames : Int32
+    abstract def start : Int32
+    abstract def seek(frame : Int64) : Bool
+  end
+
   # Read in output order so reversing a take preserves the stereo image and
   # the fade-in always belongs to the beginning of the resulting clip.
-  class TakeSource < Audio::SoundSource
+  class TakeSource < TakeStream
     @cursor = 0
     @attack : Int32
     @release : Int32

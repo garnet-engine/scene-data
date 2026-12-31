@@ -1,4 +1,4 @@
-require "./sound_take"
+require "./sound_stem_sum"
 
 module Garnet::Editor
   # Only the dry preview wraps. The encoder always reads a finite TakeSource.
@@ -15,7 +15,7 @@ module Garnet::Editor
     @cycle : Slice(Float32)?
     @cycle_index = 0
 
-    def initialize(@source : TakeSource, @kind : Kind)
+    def initialize(@source : TakeStream, @kind : Kind)
       @offset = 0
       case @kind
       when .once?

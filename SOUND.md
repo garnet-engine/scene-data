@@ -248,8 +248,8 @@ preserve the mix. The highest estimated true peak on *any* track limits
 the change to keep each export at or below −1 dBTP. A loud sibling can
 therefore keep the reference below target. Check the automatic rescan for
 the achieved level. This ceiling applies when matching, and leaves the
-dynamics intact. **Normalize −1 dB** alone still uses sample peaks. Check
-the master separately when mixing stems together.
+dynamics intact. **Normalize −1 dB** alone still uses sample peaks. Use [Check sum](#check-stems-together)
+to protect a specific combination too.
 
 Matching replaces peak normalization. **Reset gain** returns to unity.
 Changes to boundaries, fades, direction or normalization clear the match.
@@ -331,6 +331,41 @@ usual take commands for preview, editing and export. The mode state maps
 names to pre-fader flags in `audition.armed_buses`. For a multitrack take,
 `audition.recording.stems` lists levels, frame counts and destinations in
 arm order. `selected_stem` is a zero-based index.
+
+### Check stems together
+
+Choose **Check sum** to find out how the exported WAVs sound when played
+together at unity gain. The number on the button counts the included
+buses. You need at least two buses besides master. The recorded master
+stays out of the sum because it already contains the routed mix.
+
+- Use **Exclude from sum** on a parent bus if you have also recorded
+  its children and want to avoid counting them twice. **Include in sum**
+  adds it back. Leave at least two contributors. These choices affect
+  monitoring only. **Save all WAVs** still writes every armed track.
+- **Preview sum** plays the edited stems together, bypassing the mixer.
+  The waveform, peak buttons, range playback and loop previews follow the
+  sum. A pre-fader recording contributes its pre-fader level. Master effects,
+  sends and routing are not reapplied.
+- Measurement adds the WAV samples before the preview clamps the result.
+  A warning counts stereo frames above full scale. Even without that
+  warning, check **True peak** for overload between samples.
+- **Match all to sum** uses the combined loudness as the target reference.
+  The same gain applies to every file, including the master and excluded
+  tracks. Both the chosen sum and every individual file constrain the
+  gain to the −1 dBTP ceiling. The editor measures the result again.
+
+**Back to stem** returns to individual listening. Editing the recording,
+undoing or redoing invalidates the combined waveform. Run **Check sum**
+again after those changes. The sum is a listening reference and does
+not create an extra file.
+
+Use `sound.toggle_sum_stem` for the selected bus and `sound.stem_sum`
+to enter or leave the combined view through the palette or MCP. Under
+`audition.recording`, `sum_indices` lists zero-based contributors and
+`stem_sum` contains the active combined readings, including `over_frames`.
+Wait for `analysis_job` to clear before using `sound.preview_take` or
+`sound.match_loudness`.
 
 ## Place a loop in a 3D scene
 

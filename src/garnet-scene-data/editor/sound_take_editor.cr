@@ -45,7 +45,7 @@ module Garnet::Editor
       track = @monitor.mixer.takes.first
       edit = track.edit
       return if edit == before.edit
-      @take_reports = nil
+      clear_take_analysis
       remember_take(before)
       @notice = before.edit.blend && !edit.blend ? "New boundaries removed the loop crossfade · Undo edit to restore" : ""
       if edit.crop != before.edit.crop || edit.trim != before.edit.trim || edit.blend != before.edit.blend
@@ -92,7 +92,7 @@ module Garnet::Editor
       blends = tracks.map(&.blend_for(entry.edit))
       from.pop
       to << take_history_entry
-      @take_reports = nil
+      clear_take_analysis
       tracks.each_with_index { |track, i| track.restore(entry.edit, blends[i]) }
       @take_tool = nil
       @notice = ""
@@ -201,10 +201,9 @@ module Garnet::Editor
       button(gui, "Redo edit", "redo-take") { restore_take(@take_redo, @take_undo) } unless @take_redo.empty?
     end
 
-    private def take_timeline(gui, track)
-      wave = track.overview
+    private def take_timeline_controls(gui, track, wave, summed)
       gui.row(align: :center, gap: 6, shrink: 0, wrap: true) do
-        gui.label("Take", size: 12, color: PRIMARY)
+        gui.label(summed ? "Stem sum" : "Take", size: 12, color: PRIMARY)
         case @take_tool
         when :frames then take_frame_controls(gui, wave.frames)
         when :blend  then blend_controls(gui)
@@ -215,12 +214,18 @@ module Garnet::Editor
           take_range_controls(gui)
         end
       end
+    end
+
+    private def take_timeline(gui, track)
+      summed = @stem_sum.try(&.wave)
+      wave = summed || track.overview
+      take_timeline_controls(gui, track, wave, summed)
       strip = gui.panel(height: 40, shrink: 0, box: CARD)
       strip << U::Semantics.new(:button, "Preview take from position or drag a selection", test_id: "sound-take-waveform")
       strip << U::Interactive.new
       edit = track.edit
       selection = wave_input(strip, wave, nil) do |region, frame|
-        if editable_take? && track.same?(@monitor.mixer.takes[@stem_index]) && track.edit == edit
+        if editable_take? && summed == @stem_sum.try(&.wave) && track.same?(@monitor.mixer.takes[@stem_index]) && track.edit == edit
           set_take_region(region)
           preview_take(region: Audio::StreamRegion.new(frame, wave.frames)) unless region
         end

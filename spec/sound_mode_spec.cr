@@ -247,6 +247,91 @@
         end
       end
 
+      it "measures and matches the unclamped sum of exported stems, leaving out the recorded master" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = [E::SoundTake.new(48_000), E::SoundTake.new(48_000, bus: "music"), E::SoundTake.new(48_000, bus: "sfx")]
+          tracks.first.append(Slice(Float32).new(96_000, 0.25_f32))
+          pcm = SoundSpec.stereo_tone(1, 997, 0.02, 0.02)
+          pcm[8191] = pcm[8193] = 0.6_f32
+          tracks[1].append(pcm)
+          tracks[2].append(pcm)
+          mode.monitor.takes = tracks
+          frame = editor.frame(1280_f32, 900_f32)
+          frame.accessibility.any?(&.test_id.==("sound-stem-sum")).should be_true
+          state = -> { mode.mode_state["audition"]["recording"] }
+          editor.run_command("sound.toggle_sum_stem").should be_false
+          editor.run_command("sound.stem_sum").should be_true
+          editor.run_command("sound.discard_take").should be_false
+          SoundSpec.await_measurement(editor, mode)
+          state.call["sum_indices"].as_a.map(&.as_i).should eq([1, 2])
+          sum = state.call["stem_sum"]
+          sum["sample_peak_dbfs"].as_f.should be_close(1.5836, 0.001)
+          sum["over_frames"].as_i.should eq(2)
+          sum["true_peak_dbtp"].as_f.should be > 3
+          editor.run_command("sound.select_take_peak").should be_true
+          state.call["selection"]["first"].as_i.should eq(1695)
+          mode.preview_take(output: false)
+          preview = Slice(Float32).new(9000)
+          mode.monitor.output_mixer.render(preview)
+          preview[10].should eq(2 * pcm[10])
+          preview[8191].should eq(1_f32)
+          editor.run_command("sound.match_loudness").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["stem_sum"]["true_peak_dbtp"].as_f.should be_close(-1, 0.0001)
+          state.call["stem_sum"]["over_frames"].as_i.should eq(0)
+          files = tracks[1..].map do |track|
+            io = IO::Memory.new
+            track.encode(io, E::JobProgress.new)
+            A::Sound.decode(io.to_slice).samples
+          end
+          meter = E::SoundLoudness.new
+          meter.process(Slice(Float32).new(96_000) { |i| files[0][i] + files[1][i] })
+          meter.finish
+          meter.reading.true_peak_dbtp.not_nil!.should be_close(-1, 0.0001)
+          editor.run_command("sound.undo_take").should be_true
+          state.call["stem_sum"].raw.should be_nil
+          tracks.all?(&.gain_db.nil?).should be_true
+        end
+      end
+
+      it "chooses contributors, sums opposite polarity in sync and leaves individual playback intact" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = %w[return music sfx].map { |bus| E::SoundTake.new(4900, bus: bus) }
+          tracks[0].append(Slice(Float32).new(9800, 0.5_f32))
+          tracks[1].append(Slice(Float32).new(9800, 0.3_f32))
+          tracks[2].append(Slice(Float32).new(9800, -0.3_f32))
+          mode.monitor.takes = tracks
+          editor.frame(1024_f32, 768_f32)
+          state = -> { mode.mode_state["audition"]["recording"] }
+          editor.run_command("sound.toggle_sum_stem").should be_true
+          editor.run_command("sound.stem_sum").should be_true
+          editor.run_command("sound.cancel_measurement").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["stem_sum"].raw.should be_nil
+          editor.run_command("sound.stem_sum").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["stem_sum"]["true_peak_dbtp"].raw.should be_nil
+          editor.run_command("sound.select_take_peak").should be_false
+          editor.run_command("sound.match_loudness").should be_false
+          mode.preview_take(output: false, region: A::StreamRegion.new(4090, 4100), kind: :loop)
+          output = Slice(Float32).new(126, 1_f32)
+          mode.monitor.output_mixer.render(output)
+          output.all?(&.zero?).should be_true
+          editor.run_command("sound.stem_sum").should be_true
+          mode.monitor.previewing_take?.should be_false
+          mode.preview_take(output: false)
+          mode.monitor.output_mixer.render(output)
+          output.first.should eq(0.5_f32)
+          editor.run_command("sound.discard_take").should be_true
+          mode.monitor.takes = %w[a b].map do |bus|
+            take = E::SoundTake.new(1, bus: bus)
+            take.append(Slice[0_f32, 0_f32])
+            take
+          end
+          state.call["sum_indices"].as_a.map(&.as_i).should eq([0, 1])
+        end
+      end
+
       it "requires headroom on clipped audio and accepts a custom target after normalization" do
         SoundSpec.project do |editor, _, mode|
           take = E::SoundTake.new(48_000)

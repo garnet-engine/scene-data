@@ -3,6 +3,7 @@ module Garnet::Editor
     private MAX_STEMS = 8
     @armed_buses = {} of String => Bool
     @stem_index = 0
+    @sum_excluded = Set(Int32).new
 
     private def setup_stems(commands)
       commands.register("sound.arm_bus", "Arm selected strip post-fader or disarm", category: "Sound", mode: "sound",
@@ -13,6 +14,10 @@ module Garnet::Editor
         enabled: -> { take_available? && !@armed_buses.empty? }) { clear_arms }
       commands.register("sound.record_stems", "Record armed strips together", category: "Sound", mode: "sound",
         enabled: -> { take_available? && !@armed_buses.empty? }) { record_stems }
+      commands.register("sound.stem_sum", "Check combined stems or return to individual playback", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? && sum_indices.size >= 2 }) { toggle_stem_sum }
+      commands.register("sound.toggle_sum_stem", "Include or exclude selected bus from the stem sum", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? && can_change_sum? }) { toggle_sum_stem }
       commands.register("sound.next_stem", "Select next recorded stem", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && multitrack? }) { step_stem(1) }
     end
@@ -64,6 +69,7 @@ module Garnet::Editor
     private def step_stem(direction)
       return unless editable_take? && multitrack?
       @monitor.stop if @monitor.previewing_take?
+      @stem_sum = nil
       @stem_index = (@stem_index + direction) % @monitor.mixer.takes.size
       @seen = nil
     end
@@ -81,17 +87,65 @@ module Garnet::Editor
       edit_take(&.toggle_normalize(peak))
     end
 
+    # The master already includes routed buses. Keep it as a reference
+    # and allow parent buses or returns to be omitted from the dry sum.
+    private def sum_indices
+      tracks = @monitor.mixer.takes
+      tracks.size.times.select { |i| tracks[i].bus && !@sum_excluded.includes?(i) }.to_a
+    end
+
+    private def can_change_sum?
+      !@stem_sum && !!@monitor.mixer.takes[@stem_index]?.try(&.bus) && (@sum_excluded.includes?(@stem_index) || sum_indices.size > 2)
+    end
+
+    private def toggle_sum_stem
+      return unless editable_take? && can_change_sum?
+      @sum_excluded.add(@stem_index) unless @sum_excluded.delete(@stem_index)
+      @seen = nil
+    end
+
+    private def toggle_stem_sum
+      return unless editable_take? && sum_indices.size >= 2
+      @monitor.stop if @monitor.previewing_take?
+      @take_tool = nil
+      if @stem_sum
+        @stem_sum = nil
+        @notice = ""
+        @seen = nil
+      else
+        measure_take(sum: true)
+      end
+    end
+
     private def stem_selector(gui)
       takes = @monitor.mixer.takes
       track = takes[@stem_index]
       gui.row(align: :center, gap: 6, shrink: 0, wrap: true) do
-        button(gui, "‹", "prev-stem") { step_stem(-1) }
-        gui.label("#{@stem_index + 1} / #{takes.size} · #{track.input_label}", size: 12, color: PRIMARY)
-        button(gui, "›", "next-stem") { step_stem(1) }
-        gui.label("Original peak #{level_text(track.peak)} dBFS", size: 11, color: track.peak > 1 ? PRIMARY : MUTED)
-        button(gui, "Preview stem", "preview-take") { preview_take }
+        if report = @stem_sum
+          button(gui, "Back to stem", "stem-sum", true) { toggle_stem_sum }
+          button(gui, "Preview sum", "preview-take") { preview_take }
+          sum_indices.each { |i| gui.label(takes[i].input_label, size: 11, color: MUTED) }
+          if report.clipped_frames > 0
+            gui.label("Preview clips · #{report.clipped_frames} frames over full scale", size: 11, color: PRIMARY)
+          end
+        else
+          button(gui, "‹", "prev-stem") { step_stem(-1) }
+          gui.label("#{@stem_index + 1} / #{takes.size} · #{track.input_label}", size: 12, color: PRIMARY)
+          button(gui, "›", "next-stem") { step_stem(1) }
+          gui.label("Original peak #{level_text(track.peak)} dBFS", size: 11, color: track.peak > 1 ? PRIMARY : MUTED)
+          button(gui, "Preview stem", "preview-take") { preview_take }
+          sum_controls(gui) if sum_indices.size >= 2
+        end
         gui.label("Edits apply to all stems", size: 11, color: MUTED)
       end
+    end
+
+    private def sum_controls(gui)
+      if can_change_sum?
+        included = !@sum_excluded.includes?(@stem_index)
+        button(gui, included ? "Exclude from sum" : "Include in sum", "toggle-sum-stem") { toggle_sum_stem }
+      end
+      button(gui, "Check sum · #{sum_indices.size}", "stem-sum") { toggle_stem_sum }
     end
 
     private def take_files

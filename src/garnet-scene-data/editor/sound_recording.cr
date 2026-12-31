@@ -98,7 +98,7 @@ module Garnet::Editor
       return unless editable_take?
       cancel_stream_scan
       @notice = ""
-      @monitor.preview_take(@stem_index, region, kind: kind)
+      @monitor.preview_take(@stem_index, region, kind: kind, sum: @stem_sum ? sum_indices : nil)
       @monitor.listen if output
     rescue error
       problem(error)
@@ -146,7 +146,8 @@ module Garnet::Editor
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
       @monitor.mixer.takes.each(&.release)
-      @take_reports = nil
+      clear_take_analysis
+      @sum_excluded.clear
       @take_tool = nil
       @take_undo.clear
       @take_redo.clear
