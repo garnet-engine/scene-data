@@ -9,7 +9,8 @@ module Garnet::Editor
     @fade_menus = [] of Entity
     @extract_job : Job?
     @take_job : Job?
-    @take_import : String?
+    private record TakeImport, files : Array(NamedTuple(id: String, path: String)), pin : String, keep : Bool
+    @take_import : TakeImport?
     @take_name = ""
 
     private def setup_recording
@@ -41,13 +42,17 @@ module Garnet::Editor
         enabled: -> { editable_take? }) { normalize_takes }
       commands.register("sound.save_take", "Save take as WAV", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { export_take }
+      commands.register("sound.save_sum", "Save combined stems as a WAV copy", category: "Sound", mode: "sound",
+        enabled: -> { can_save_sum? }) { export_take(copy: true) }
+      commands.register("sound.save_take_range", "Save selected take range as a WAV copy", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? && !!@take_region }) { export_take(copy: true, region: @take_region) }
       commands.register("sound.discard_take", "Discard take", category: "Sound", mode: "sound",
         enabled: -> { editable_take? }) { discard_take }
     end
 
     private def recording_snapshot
       @monitor.mixer.take.try do |take|
-        take.snapshot.merge(take_editor_state).merge(take_analysis_state).merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+        take.snapshot.merge(take_editor_state).merge(take_analysis_state).merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import.try(&.pin)})
       end
     end
 
@@ -158,22 +163,54 @@ module Garnet::Editor
       @notice = ""
     end
 
-    private def export_take
+    private def can_save_sum?
+      editable_take? && !!@stem_sum.try(&.clipped_frames.zero?)
+    end
+
+    private def take_file(name)
+      {id: "sound.#{name}", path: "audio/#{name}.wav"}
+    end
+
+    private def copy_file(region)
+      name = if @stem_sum
+               "#{@take_name.strip}_sum"
+             else
+               File.basename(take_files[@stem_index][:path], ".wav")
+             end
+      name += "_#{region.first}-#{region.limit}" if region
+      take_file(name)
+    end
+
+    private def export_take(*, copy = false, region : Audio::StreamRegion? = nil)
       return unless editable_take?
+      return if copy && !region && !can_save_sum?
       session = context.session || return
       name = @take_name.strip
       raise ArgumentError.new("Use letters, numbers, _ or - for the take name") unless name.matches?(/\A[a-zA-Z0-9_-]+\z/)
-      files = take_files
+      files = copy ? [copy_file(region)] : take_files
+      plan = TakeImport.new(files, files[copy ? 0 : @stem_index][:id], copy)
+      streams = if copy
+                  [@monitor.take_source(@stem_index, region, @stem_sum ? sum_indices : nil)]
+                else
+                  @monitor.mixer.takes.map(&.source)
+                end
+      save_streams(session, plan, streams)
+    rescue error
+      problem(error)
+    end
+
+    private def save_streams(session, plan, streams)
+      files = plan.files
       paths = files.map { |file| take_destination(session, file[:id], file[:path]) }
       dir = File.dirname(paths.first)
       Dir.mkdir_p(dir)
-      job = context.jobs.submit("Save take · #{name}", category: "audio") do |progress|
-        write_takes(files, dir, progress)
+      job = context.jobs.submit("Save take · #{plan.pin}", category: "audio") do |progress|
+        write_takes(streams, dir, progress)
       end
       @take_job = job
       @seen = nil
       job.on_success do |temps|
-        publish_takes(session, files, temps) unless job.cancel_requested?
+        publish_takes(session, plan, temps) unless job.cancel_requested?
       rescue error
         problem(error)
       ensure
@@ -181,11 +218,10 @@ module Garnet::Editor
       end
       job.on_failure { |error| problem(error) }
       job.on_finish do
+        streams.clear
         @take_job = nil
         @seen = nil
       end
-    rescue error
-      problem(error)
     end
 
     private def take_destination(session, id, path)
@@ -212,10 +248,10 @@ module Garnet::Editor
       end
     end
 
-    private def write_takes(files, dir, progress)
+    private def write_takes(streams, dir, progress)
       temps = [] of String
       begin
-        files.each_with_index { |file, index| temps << write_take(file[:track], dir, progress, index, files.size) }
+        streams.each_with_index { |stream, index| temps << write_take(stream, dir, progress, index, streams.size) }
         temps
       rescue error
         temps.each { |temp| File.delete?(temp) }
@@ -223,8 +259,9 @@ module Garnet::Editor
       end
     end
 
-    private def publish_takes(session, files, temps)
+    private def publish_takes(session, plan, temps)
       return unless session.same?(context.session)
+      files = plan.files
       # Recheck after encoding, then install without replacing concurrent writers.
       destinations = files.map { |file| take_destination(session, file[:id], file[:path]) }
       installed = [] of String
@@ -234,7 +271,7 @@ module Garnet::Editor
           installed << file
         end
         session.add_assets(files.map { |file| {file[:id], "sound", file[:path]} })
-        @take_import = files[@stem_index][:id]
+        @take_import = plan
       rescue error
         installed.each { |path| File.delete?(path) }
         raise error
@@ -242,12 +279,12 @@ module Garnet::Editor
     end
 
     private def check_take_import
-      id = @take_import || return
+      plan = @take_import || return
       session = context.session || return
       return if session.refreshing?
       @take_import = nil
       @seen = nil
-      files = take_files
+      files = plan.files
       files.each do |file|
         entry = session.database.entry?(file[:id])
         unless entry && entry.kind == "sound" && entry.path == file[:path]
@@ -255,9 +292,9 @@ module Garnet::Editor
           return
         end
       end
-      discard_take
+      discard_take unless plan.keep
       clear_wave
-      @clip = id
+      @clip = plan.pin
       @notice = files.size == 1 ? "Saved #{files.first[:path]}" : "Saved #{files.size} stems"
     end
 
@@ -378,7 +415,13 @@ module Garnet::Editor
         item = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take name", test_id: "sound-take-name"),
           width: 165, height: 28, padding: 5, shrink: 0)
         item[U::Interactive].state.on(:blur) { |_| @take_name = field.buffer.text }
-        button(gui, multitrack? ? "Save all WAVs" : "Save WAV", "save-take", true) { @take_name = field.buffer.text; export_take }
+        if can_save_sum?
+          button(gui, "Save sum WAV", "save-sum", true) { @take_name = field.buffer.text; export_take(copy: true) }
+        end
+        if region = @take_region
+          button(gui, "Save range WAV", "save-take-range") { @take_name = field.buffer.text; export_take(copy: true, region: region) }
+        end
+        button(gui, multitrack? ? "Save all WAVs" : "Save WAV", "save-take", !@stem_sum) { @take_name = field.buffer.text; export_take }
         button(gui, "Discard", "discard-take") { discard_take }
       end
     end

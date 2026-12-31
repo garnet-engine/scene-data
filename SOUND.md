@@ -357,8 +357,8 @@ stays out of the sum because it already contains the routed mix.
 
 **Back to stem** returns to individual listening. Editing the recording,
 undoing or redoing invalidates the combined waveform. Run **Check sum**
-again after those changes. The sum is a listening reference and does
-not create an extra file.
+again after those changes. Checking the sum creates no files. Choose
+[Save sum WAV](#save-a-sum-or-range-as-a-copy) to keep a copy.
 
 Use `sound.toggle_sum_stem` for the selected bus and `sound.stem_sum`
 to enter or leave the combined view through the palette or MCP. Under
@@ -366,6 +366,39 @@ to enter or leave the combined view through the palette or MCP. Under
 `stem_sum` contains the active combined readings, including `over_frames`.
 Wait for `analysis_job` to clear before using `sound.preview_take` or
 `sound.match_loudness`.
+
+### Save a sum or range as a copy
+
+Use **Save sum WAV** in **Check sum** to turn the included buses into one
+stereo clip. This writes the entire edited sum, even with a selection.
+For example, the prefix `harbor` produces `audio/harbor_sum.wav`. The
+recorded master and excluded buses stay out of the copy.
+
+**Save range WAV** writes just the highlighted passage from the waveform
+you are listening to. Use it on a single take, a selected stem or a sum.
+It preserves the existing fades, gain, loop crossfade and playback direction
+at those frames. The file name includes the first frame and the exclusive
+end frame in the current edit. For example, `harbor_2_music_2400-7200.wav`
+contains 4,800 frames from the second recorded strip. The same range in
+the combined view gives `harbor_sum_2400-7200.wav`.
+
+- When a sum would clip, **Fit peaks · −1 dBTP** reduces gain on all
+  tracks together, then measures again. This works even on a short impact
+  with no integrated LUFS reading. If an individual track clips, choose
+  **Normalize −1 dB** first, then **Check sum**. Undo restores the previous
+  gain. The full sum save button appears when the samples fit.
+- A clean range can still be saved if another part of the sum clips.
+  An overloaded range fails without publishing a file. Check the true peak
+  separately when cutting a passage, since the new edges can change it.
+- Save project edits first. Each copy becomes a pinned project sound while
+  the take, selection and undo history remain available. Change the file
+  prefix to keep multiple versions. Existing files are never replaced.
+  **Save all WAVs** still exports the individual tracks and closes the take.
+
+The palette and MCP commands are `sound.save_sum`, `sound.save_take_range`
+and `sound.fit_sum_peaks`. During export, `audition.recording.job` identifies
+the cancellable write and `importing` gives the pending asset ID. Both
+fields clear when the import finishes.
 
 ## Place a loop in a 3D scene
 
