@@ -78,6 +78,7 @@ module Garnet::Editor
     getter peak = 0_f32
     getter? trim = false
     getter? normalize = false
+    getter gain_db : Float64?
     getter? reversed = false
     getter fade_in_ms = 0
     getter fade_out_ms = 0
@@ -91,16 +92,16 @@ module Garnet::Editor
     @blocks : Slice(Float32)
 
     record Edit, crop : Tuple(Int32, Int32)?, trim : Bool, linked_range : Tuple(Int32, Int32)?,
-      normalize : Bool, linked_peak : Float32?, reversed : Bool, attack : Int32, release : Int32, blend : TakeBlend::Plan?
+      normalize : Bool, linked_peak : Float32?, gain_db : Float64?, reversed : Bool, attack : Int32, release : Int32, blend : TakeBlend::Plan?
 
     def edit
-      Edit.new(@crop, @trim, @linked_range, @normalize, @linked_peak, @reversed, @fade_in_ms, @fade_out_ms, @blend.try(&.plan))
+      Edit.new(@crop, @trim, @linked_range, @normalize, @linked_peak, @gain_db, @reversed, @fade_in_ms, @fade_out_ms, @blend.try(&.plan))
     end
 
     def restore(edit : Edit, blend = blend_for(edit))
       @blend = blend
       @crop, @trim, @linked_range = edit.crop, edit.trim, edit.linked_range
-      @normalize, @linked_peak = edit.normalize, edit.linked_peak
+      @normalize, @linked_peak, @gain_db = edit.normalize, edit.linked_peak, edit.gain_db
       @reversed, @fade_in_ms, @fade_out_ms = edit.reversed, edit.attack, edit.release
     end
 
@@ -182,6 +183,7 @@ module Garnet::Editor
     @linked_range : Tuple(Int32, Int32)?
 
     def toggle_trim(@linked_range : Tuple(Int32, Int32)? = nil)
+      @gain_db = nil
       @trim = !@trim
       @blend = nil
       @linked_peak = nil
@@ -190,10 +192,17 @@ module Garnet::Editor
     @linked_peak : Float32?
 
     def toggle_normalize(@linked_peak : Float32? = nil)
+      @gain_db = nil
       @normalize = !@normalize
     end
 
+    def match_gain(@gain_db : Float64?)
+      @normalize = false
+      @linked_peak = nil
+    end
+
     def toggle_reverse
+      @gain_db = nil
       @reversed = !@reversed
     end
 
@@ -201,6 +210,7 @@ module Garnet::Editor
       unless (0..60_000).includes?(fade_in_ms) && (0..60_000).includes?(fade_out_ms)
         raise ArgumentError.new("Fade length must be between 0 and 60000 ms")
       end
+      @gain_db = nil if @fade_in_ms != fade_in_ms || @fade_out_ms != fade_out_ms
       @fade_in_ms, @fade_out_ms = fade_in_ms, fade_out_ms
     end
 
@@ -249,6 +259,7 @@ module Garnet::Editor
     end
 
     private def reset_edges
+      @gain_db = nil
       @blend = nil
       @trim = false
       @linked_range = nil
@@ -324,7 +335,16 @@ module Garnet::Editor
        underrun_frames: @underrun_frames, storage_error: storage_error, bus: @bus, pre_fader: @pre_fader,
        asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
        crossfade: crossfade, reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
-       sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}
+       sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, gain_db: @gain_db, first: first, limit: limit}
+    end
+
+    def output_gain_db
+      if gain = @gain_db
+        return gain
+      end
+      return 0.0 unless @normalize
+      peak = @linked_peak || range_peak
+      peak > 0 ? -1.0 - 20.0 * ::Math.log10(peak.to_f64) : 0.0
     end
 
     # Each playback and export has its own cursor and frozen edit settings.
@@ -332,8 +352,7 @@ module Garnet::Editor
     def source(region : Audio::StreamRegion? = nil)
       raise ArgumentError.new("Finish recording first") if active? || finishing? || @frames == 0 || @storage.closed?
       first, limit = range
-      peak = @linked_peak || range_peak
-      gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
+      gain = 10.0 ** (output_gain_db / 20)
       TakeSource.new(@storage, first, limit - first, @reversed, gain, @fade_in_ms, @fade_out_ms, region, @blend)
     end
 
@@ -411,6 +430,12 @@ module Garnet::Editor
 
     def render(output : Slice(Float32), sample_rate : Int32) : Int32
       raise ArgumentError.new("Unexpected take sample rate") unless sample_rate == Audio::SAMPLE_RATE
+      render_observed(output) { }
+    end
+
+    # Observe both channels before the final WAV/preview clamp. The block
+    # is inlined away for ordinary playback and encoding.
+    def render_observed(output : Slice(Float32), &) : Int32
       count = {output.size // 2, @frames - @cursor}.min
       count.times do |index|
         frame = @start + @cursor + index
@@ -421,8 +446,10 @@ module Garnet::Editor
                         @reader.frame(index_pcm)
                       end
         scale = scale_at(frame)
-        output[index * 2] = (left * scale).clamp(-1.0, 1.0).to_f32
-        output[index * 2 + 1] = (right * scale).clamp(-1.0, 1.0).to_f32
+        l, r = left * scale, right * scale
+        yield frame, l, r
+        output[index * 2] = l.clamp(-1.0, 1.0).to_f32
+        output[index * 2 + 1] = r.clamp(-1.0, 1.0).to_f32
       end
       @cursor += count
       count

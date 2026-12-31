@@ -45,6 +45,7 @@ module Garnet::Editor
       track = @monitor.mixer.takes.first
       edit = track.edit
       return if edit == before.edit
+      @take_reports = nil
       remember_take(before)
       @notice = before.edit.blend && !edit.blend ? "New boundaries removed the loop crossfade · Undo edit to restore" : ""
       if edit.crop != before.edit.crop || edit.trim != before.edit.trim || edit.blend != before.edit.blend
@@ -91,6 +92,7 @@ module Garnet::Editor
       blends = tracks.map(&.blend_for(entry.edit))
       from.pop
       to << take_history_entry
+      @take_reports = nil
       tracks.each_with_index { |track, i| track.restore(entry.edit, blends[i]) }
       @take_tool = nil
       @notice = ""

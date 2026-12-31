@@ -2593,6 +2593,7 @@ projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
 [frame-accurate take selection, cropping and undo](SOUND.md#edit-a-take-by-ear),
+[offline loudness matching and peak selection across stems](SOUND.md#match-take-loudness),
 [loop previews and end matching across stems](SOUND.md#check-a-loop-before-exporting),
 [fixed-length loop crossfades and overlaps](SOUND.md#crossfade-a-loop),
 [reusable insert chains](SOUND.md#reuse-an-insert-chain),

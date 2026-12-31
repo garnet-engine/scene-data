@@ -1,3 +1,4 @@
+require "./sound_take_analysis"
 require "./sound_stems"
 require "./sound_take_editor"
 
@@ -15,6 +16,7 @@ module Garnet::Editor
       commands = context.commands
       setup_stems(commands)
       setup_take_editor(commands)
+      setup_take_analysis(commands)
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
         enabled: -> { take_available? }) { start_take }
       commands.register("sound.record_bus", "Record selected bus post-fader", category: "Sound", mode: "sound",
@@ -45,7 +47,7 @@ module Garnet::Editor
 
     private def recording_snapshot
       @monitor.mixer.take.try do |take|
-        take.snapshot.merge(take_editor_state).merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+        take.snapshot.merge(take_editor_state).merge(take_analysis_state).merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
       end
     end
 
@@ -122,7 +124,7 @@ module Garnet::Editor
     end
 
     private def editable_take?
-      !!(@monitor.mixer.take.try { |take| !take.active? && !take.finishing? } && !@take_job && !@take_import)
+      !!(@monitor.mixer.take.try { |take| !take.active? && !take.finishing? } && !@analysis_job && !@take_job && !@take_import)
     end
 
     private def edit_take(&)
@@ -144,6 +146,7 @@ module Garnet::Editor
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
       @monitor.mixer.takes.each(&.release)
+      @take_reports = nil
       @take_tool = nil
       @take_undo.clear
       @take_redo.clear
@@ -291,18 +294,27 @@ module Garnet::Editor
         gui.label(size: 12, color: PRIMARY) { capture_label(take) }
       elsif take.finishing?
         gui.label("Finishing recording…", size: 12, color: MUTED)
+      elsif job = @analysis_job
+        gui.row(align: :center, gap: 7, shrink: 0) do
+          gui.label(size: 12, color: MUTED) { "Measuring take · #{(job.fraction * 100).to_i}%" }
+          button(gui, "Cancel", "cancel-measurement") { job.cancel }
+        end
       elsif @take_job || @take_import
         gui.label("Saving #{@take_name}…", size: 12, color: MUTED)
       else
-        if error = take.storage_error
-          gui.label("Recording stopped · Kept #{take.duration} s on all tracks · #{error}", size: 12, color: PRIMARY)
-        elsif take.full? && !take.origin && multitrack?
-          gui.label("Recording stopped at #{SoundTake::MINUTES} minutes", size: 12, color: PRIMARY)
-        end
-        if (missed = take.underrun_frames) && missed > 0
-          gui.label("Playback underrun · #{missed} frames · Check the take with Preview", size: 12, color: PRIMARY)
-        end
+        recording_warnings(gui, take)
         take_actions(gui, take)
+      end
+    end
+
+    private def recording_warnings(gui, take)
+      if error = take.storage_error
+        gui.label("Recording stopped · Kept #{take.duration} s on all tracks · #{error}", size: 12, color: PRIMARY)
+      elsif take.full? && !take.origin && multitrack?
+        gui.label("Recording stopped at #{SoundTake::MINUTES} minutes", size: 12, color: PRIMARY)
+      end
+      if (missed = take.underrun_frames) && missed > 0
+        gui.label("Playback underrun · #{missed} frames · Check the take with Preview", size: 12, color: PRIMARY)
       end
     end
 
@@ -344,6 +356,7 @@ module Garnet::Editor
         gui.label("Original peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
       end
       gui.label("#{take.duration} s", size: 11, color: MUTED)
+      button(gui, "Measure", "measure-take") { measure_take } unless @take_reports
       button(gui, "Trim silence", "trim-take", take.trim?) { trim_takes }
       button(gui, "Normalize −1 dB", "normalize-take", take.normalize?) { normalize_takes }
       button(gui, "Reverse", "reverse-take", take.reversed?) { edit_take(&.toggle_reverse) }
@@ -355,6 +368,7 @@ module Garnet::Editor
     private def take_actions(gui, take)
       stem_selector(gui) if multitrack?
       take_timeline(gui, @monitor.mixer.takes[@stem_index])
+      take_analysis_controls(gui, take)
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         take_edits(gui, take)
         gui.spacer
