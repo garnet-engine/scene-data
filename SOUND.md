@@ -223,6 +223,44 @@ describe the shared write buffer in 64 KiB pages. Wait for both `active`
 and `finishing` to be false before editing. `underrun_frames` is relative
 to the start of monitoring and is null without device readings.
 
+### Match take loudness
+
+Choose **Measure** on a finished take or clip copy to check what **Save WAV**
+will write. The background job scans the full edited output of every track,
+including fades, reversal and loop crossfades. Selecting a range does not
+shorten the scan. **Crop** first to measure just that passage. You can cancel
+a scan without changing the audio.
+
+**Integrated** gives the gated loudness of the selected track. **Peak** is
+its sample peak in dBFS. **Select peak** marks up to 50 ms either side
+of the strongest sample in playback order. Use **Play range** to hear it.
+Silence has no peak to select. Matching requires at least one 400 ms block
+above the loudness gate. If any track would clip during export, choose
+**Normalize −1 dB** and measure again. This cannot repair distortion
+already present in the recording.
+
+Set **Target** between −70 and 0 LUFS (default −16), then choose **Match
+loudness**. For stems, select the reference with the arrows and choose
+**Match all to this stem**. Every track receives the same gain change to
+preserve the mix. The highest sample on *any* track limits the change to
+keep peaks at or below −1 dBFS. This ceiling applies to individual sample
+values, with no intersample or summed mix protection. Check the new reading
+after the automatic rescan. The ceiling and loudness gate can both affect
+the result.
+
+Matching replaces peak normalization. **Reset gain** returns to unity.
+Changes to boundaries, fades, direction or normalization clear the match.
+**Undo edit** restores prior gain settings. Measure again after undo or redo.
+
+The palette and MCP expose `sound.measure_take`, `sound.cancel_measurement`,
+`sound.select_take_peak`, `sound.match_loudness` (last applied target) and
+`sound.reset_take_gain`. Under `audition.recording`, `analysis_job` identifies
+the running scan. The `analysis` array follows stem order and includes each
+track's loudness readings, zero-based `peak_frame` before output clamping
+and `clipped_frames` counting a stereo frame once if either channel exceeded
+full scale. `gain_db` is null without a match. `target_lufs` records the
+current target.
+
 ### Record a single bus
 
 To save a stereo stem while listening to the whole mix, select a bus other

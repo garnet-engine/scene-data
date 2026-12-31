@@ -146,7 +146,142 @@
       editor.frame(1280_f32, 820_f32)
     end
 
+    def self.await_measurement(editor, mode)
+      deadline = Time.instant + 10.seconds
+      while mode.mode_state["audition"]["recording"]["analysis_job"].raw
+        fail "Timed out measuring take" if Time.instant > deadline
+        editor.frame(1280_f32, 900_f32)
+        sleep 5.milliseconds
+      end
+    end
+
     describe E::SoundTake do
+      it "measures the exported samples after fades and reversal and locates overflows in output order" do
+        take = E::SoundTake.new(48_000)
+        pcm = SoundSpec.stereo_tone(1, 997, 0.2, 0.1)
+        pcm[0] = 3_f32
+        pcm[8000] = 1.1_f32
+        pcm[8001] = -1.4_f32
+        take.append(pcm)
+        take.toggle_reverse
+        take.fades(70, 20)
+        report = E::TakeAnalysis.measure(take.source, E::JobProgress.new)
+        report.peak_frame.should eq(43_999)
+        report.clipped_frames.should eq(1)
+        io = IO::Memory.new
+        take.encode(io, E::JobProgress.new)
+        meter = E::SoundLoudness.new
+        meter.process(A::Sound.decode(io.to_slice).samples)
+        report.reading.should eq(meter.reading)
+      ensure
+        take.try(&.release)
+      end
+
+      it "matches the selected stem, caps the loudest sibling and restores linked gain with history" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = [E::SoundTake.new(48_000), E::SoundTake.new(48_000, bus: "music")]
+          pcm = SoundSpec.stereo_tone(1, 997, 0.2, 0.2)
+          pcm[12001] = 0.8_f32
+          tracks.first.append(pcm)
+          tracks.last.append(SoundSpec.stereo_tone(1, 997, 0.1, 0.1))
+          mode.monitor.takes = tracks
+          frame = editor.frame(1280_f32, 900_f32)
+          frame.accessibility.any?(&.test_id.==("sound-measure-take")).should be_true
+          state = -> { mode.mode_state["audition"]["recording"] }
+          editor.run_command("sound.measure_take").should be_true
+          editor.run_command("sound.discard_take").should be_false
+          editor.run_command("sound.cancel_measurement").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["analysis"].raw.should be_nil
+          editor.run_command("sound.measure_take").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["analysis"][1]["integrated_lufs"].as_f.should be_close(-20, 0.05)
+          editor.run_command("sound.select_take_peak").should be_true
+          state.call["selection"]["first"].as_i.should eq(3600)
+          editor.run_command("sound.next_stem").should be_true
+          editor.run_command("sound.match_loudness").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          reports = state.call["analysis"]
+          reports[0]["sample_peak_dbfs"].as_f.should be_close(-1, 0.001)
+          reports[1]["sample_peak_dbfs"].as_f.should be_close(-19.062, 0.001)
+          tracks.first.gain_db.should eq(tracks.last.gain_db)
+          editor.run_command("sound.undo_take").should be_true
+          state.call["analysis"].raw.should be_nil
+          tracks.first.gain_db.should be_nil
+          editor.run_command("sound.redo_take").should be_true
+          tracks.last.gain_db.not_nil!.should be_close(0.9382, 0.001)
+          editor.run_command("sound.crop_take").should be_true
+          tracks.last.gain_db.should be_nil
+        end
+      end
+
+      it "requires headroom on clipped audio and accepts a custom target after normalization" do
+        SoundSpec.project do |editor, _, mode|
+          take = E::SoundTake.new(48_000)
+          take.append(SoundSpec.stereo_tone(1, 997, 1.2, 1.2))
+          mode.monitor.take = take
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1024_f32, 768_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          router.activate(find.call("measure-take")).should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.match_loudness").should be_false
+          editor.run_command("sound.normalize_take").should be_true
+          router.activate(find.call("measure-take")).should be_true
+          SoundSpec.await_measurement(editor, mode)
+          ["1", "-23.5"].each do |value|
+            router.focus_entity(find.call("take-target")).should be_true
+            router.text_command(:select_all)
+            router.text_input(value).should be_true
+            router.activate(find.call("match-loudness")).should be_true
+            take.gain_db.should be_nil if value == "1"
+          end
+          SoundSpec.await_measurement(editor, mode)
+          take.normalize?.should be_false
+          state = mode.mode_state["audition"]["recording"]
+          state["analysis"][0]["integrated_lufs"].as_f.should be_close(-23.5, 0.001)
+          editor.run_command("sound.reset_take_gain").should be_true
+          take.output_gain_db.should eq(0)
+          editor.run_command("sound.undo_take").should be_true
+          editor.run_command("sound.undo_take").should be_true
+          take.normalize?.should be_true
+        end
+      end
+
+      it "matches a full take to target, then refuses short ranges and silence" do
+        SoundSpec.project do |editor, _, mode|
+          take = E::SoundTake.new(48_000)
+          take.append(SoundSpec.stereo_tone(1, 997, 0.1, 0.1))
+          mode.monitor.takes = [take]
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.measure_take").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.match_loudness").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          io = IO::Memory.new
+          take.encode(io, E::JobProgress.new)
+          meter = E::SoundLoudness.new
+          meter.process(A::Sound.decode(io.to_slice).samples)
+          meter.reading.integrated_lufs.not_nil!.should be_close(-16, 0.001)
+          editor.run_command("sound.select_take_peak").should be_true
+          editor.run_command("sound.crop_take").should be_true
+          editor.run_command("sound.measure_take").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.match_loudness").should be_false
+          editor.run_command("sound.discard_take").should be_true
+          silent = E::SoundTake.new(48_000)
+          silent.append(Slice(Float32).new(96_000))
+          mode.monitor.takes = [silent]
+          editor.run_command("sound.measure_take").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          editor.run_command("sound.select_take_peak").should be_false
+          editor.run_command("sound.match_loudness").should be_false
+        end
+      end
+
       it "keeps rendering during a blocked scratch write and drains all pages before editing" do
         SoundSpec.project do |editor, _, mode|
           storage = PausedStorage.new
