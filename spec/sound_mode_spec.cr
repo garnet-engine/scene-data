@@ -172,6 +172,7 @@
         take.encode(io, E::JobProgress.new)
         meter = E::SoundLoudness.new
         meter.process(A::Sound.decode(io.to_slice).samples)
+        meter.finish
         report.reading.should eq(meter.reading)
       ensure
         take.try(&.release)
@@ -212,6 +213,37 @@
           tracks.last.gain_db.not_nil!.should be_close(0.9382, 0.001)
           editor.run_command("sound.crop_take").should be_true
           tracks.last.gain_db.should be_nil
+        end
+      end
+
+      it "protects linked exports when only the sibling's reconstructed peak exceeds full scale" do
+        SoundSpec.project do |editor, _, mode|
+          reference = E::SoundTake.new(48_000)
+          reference.append(SoundSpec.stereo_tone(1, 997, 0.1, 0.1))
+          stem = E::SoundTake.new(48_000, bus: "music")
+          pcm = Slice(Float32).new(96_000)
+          pcm[8191] = pcm[8193] = 0.875_f32
+          stem.append(pcm)
+          mode.monitor.takes = [reference, stem]
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.measure_take").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state = -> { mode.mode_state["audition"]["recording"] }
+          before = state.call["analysis"][1]
+          before["clipped_frames"].as_i.should eq(0)
+          before["sample_peak_dbfs"].as_f.should be < -1
+          before["true_peak_dbtp"].as_f.should be > 0
+          editor.run_command("sound.match_loudness").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["analysis"][1]["true_peak_dbtp"].as_f.should be_close(-1, 0.0001)
+          reference.gain_db.not_nil!.should be < 0
+          editor.run_command("sound.next_stem").should be_true
+          editor.run_command("sound.select_true_peak").should be_true
+          state.call["selection"]["first"].as_i.should eq(1695)
+          io = IO::Memory.new
+          stem.encode(io, E::JobProgress.new)
+          samples = A::Sound.decode(io.to_slice).samples
+          (samples[8191] * 0.77978515625 + samples[8193] * 0.465087890625).should be_close(10.0 ** -0.05, 0.000001)
         end
       end
 
@@ -1399,6 +1431,51 @@
     end
 
     describe E::SoundLoudness do
+      it "flushes intersample peaks at stop without padding the measured programme" do
+        probe = E::SoundAnalyzer.new("master")
+        probe.process(Slice[0_f32, -0.875_f32], A::SAMPLE_RATE)
+        probe.process(Slice[0_f32, -0.875_f32], A::SAMPLE_RATE)
+        probe.finish
+        report = probe.loudness
+        # Central pair of the second Annex 2 phase, with zero extension.
+        expected = 0.875 * (0.465087890625 + 0.77978515625)
+        report.true_peak_dbtp.not_nil!.should be_close(20 * ::Math.log10(expected), 1e-8)
+        report.true_peak_frame.should eq(0)
+        report.frames.should eq(2)
+        report.integrated_lufs.should be_nil
+        probe.finish
+        probe.loudness.should eq(report)
+        probe.process(Slice[0_f32, 0_f32], A::SAMPLE_RATE)
+        probe.finish
+        probe.loudness.true_peak_dbtp.should be_nil
+        probe.loudness.true_peak_frame.should be_nil
+      end
+
+      it "matches FFmpeg ebur128 true peak for a phase-shifted 12 kHz tone" do
+        meter = E::SoundLoudness.new
+        pcm = Slice(Float32).new(96_000) do |i|
+          frame = i // 2
+          envelope = {frame, 47_999 - frame, 1200}.min / 1200
+          i.even? ? 0_f32 : (1.12 * envelope * ::Math.sin(::Math::PI * (frame + 0.5) / 2)).to_f32
+        end
+        meter.process(pcm)
+        meter.finish
+        meter.reading.sample_peak_dbfs.not_nil!.should be_close(-2.026, 0.001)
+        meter.reading.true_peak_dbtp.not_nil!.should be_close(1.0, 0.05)
+      end
+
+      it "keeps stereo interpolation independent and retains isolated sample peaks" do
+        meter = E::SoundLoudness.new
+        meter.process(Slice[0.75_f32, 0_f32, 0_f32, -0.75_f32])
+        meter.finish
+        meter.reading.true_peak_dbtp.should eq(meter.reading.sample_peak_dbfs)
+        meter.reading.true_peak_frame.should eq(0)
+        meter.reset
+        meter.process(Slice[Float32::INFINITY, Float32::NAN])
+        meter.finish
+        meter.reading.true_peak_dbtp.should be_nil
+      end
+
       it "measures stereo power continuously, regardless of render and display boundaries" do
         tone = SoundSpec.stereo_tone(4, 997, 0.1, -0.1)
         meter = E::SoundLoudness.new
@@ -1496,6 +1573,7 @@
           pre = mode.mode_state["audition"]["analyzer"]
           pre["loudness"]["integrated_lufs"].as_f.should be_close(-20, 0.05)
           pre["loudness"]["short_term_lufs"].raw.should be_nil
+          pre["loudness"]["true_peak_dbtp"].as_f.should be_close(-20, 0.3)
           before = output.dup
           editor.run_command("sound.analyzer_stage").should be_true
           mixer.effects(bus).should be_empty

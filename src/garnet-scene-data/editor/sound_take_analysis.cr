@@ -23,6 +23,7 @@ module Garnet::Editor
         done += count
         progress.report((index + done / source.frames) / total)
       end
+      meter.finish
       new(meter.reading, position, clipped)
     end
 
@@ -43,6 +44,8 @@ module Garnet::Editor
         enabled: -> { !!@analysis_job }) { @analysis_job.try(&.cancel) }
       commands.register("sound.select_take_peak", "Select around take peak", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!selected_report.try(&.peak_frame) }) { select_take_peak }
+      commands.register("sound.select_true_peak", "Select around estimated true peak", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? && !!selected_report.try(&.reading.true_peak_frame) }) { select_take_peak(interpolated: true) }
       commands.register("sound.match_loudness", "Match take loudness using selected stem", category: "Sound", mode: "sound",
         enabled: -> { can_match_loudness? }) { match_loudness(@target_lufs) }
       commands.register("sound.reset_take_gain", "Reset matched take gain", category: "Sound", mode: "sound",
@@ -80,9 +83,9 @@ module Garnet::Editor
       @take_reports.try(&.[@stem_index]?)
     end
 
-    private def select_take_peak
+    private def select_take_peak(*, interpolated = false)
       report = selected_report || return
-      frame = report.peak_frame || return
+      frame = (interpolated ? report.reading.true_peak_frame : report.peak_frame) || return
       radius = Audio::SAMPLE_RATE // 20
       set_take_region(Audio::StreamRegion.new({0, frame - radius}.max, {report.reading.frames, frame + radius}.min))
     end
@@ -99,14 +102,14 @@ module Garnet::Editor
       end
       reports = @take_reports || return
       integrated = selected_report.try(&.reading.integrated_lufs) || return
-      peak = reports.compact_map(&.reading.sample_peak_dbfs).max
+      peak = reports.compact_map(&.reading.true_peak_dbtp).max
       @target_lufs = target
       requested = target - integrated
       ceiling = -1.0 - peak
       delta = {requested, ceiling}.min
       gain = @monitor.mixer.takes.first.output_gain_db + delta
       edit_take(&.match_gain(gain))
-      measure_take(requested > ceiling ? "Gain limited by the −1 dBFS sample peak ceiling" : "")
+      measure_take(requested > ceiling ? "Gain limited by the −1 dBTP true peak ceiling" : "")
     end
 
     private def take_analysis_controls(gui, take)
@@ -119,8 +122,11 @@ module Garnet::Editor
         if report
           reading = report.reading
           gui.label("Integrated #{loudness_level(reading.integrated_lufs)} LUFS", size: 12, color: SIGNAL)
-          gui.label("Peak #{loudness_level(reading.sample_peak_dbfs)} dBFS", size: 12, color: MUTED)
-          button(gui, "Select peak", "select-take-peak") { select_take_peak } if report.peak_frame
+          if report.peak_frame
+            button(gui, "Sample peak · #{loudness_level(reading.sample_peak_dbfs)} dBFS", "select-take-peak") { select_take_peak }
+            button(gui, "True peak · #{loudness_level(reading.true_peak_dbtp)} dBTP", "select-true-peak",
+              (reading.true_peak_dbtp || -1.0) > 0) { select_take_peak(interpolated: true) }
+          end
           take_match_controls(gui)
         end
       end

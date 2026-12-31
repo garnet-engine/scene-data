@@ -1,3 +1,5 @@
+require "./sound_true_peak"
+
 module Garnet::Editor
   # ITU-R BS.1770-5 Annex 1, stereo at the monitor's fixed 48 kHz rate.
   # Accumulate power continuously, including render segments that never
@@ -11,10 +13,10 @@ module Garnet::Editor
     private ABSOLUTE   = 10.0 ** ((-70.0 - OFFSET) / 10)
 
     record Reading, frames : Int64, momentary_lufs : Float64?, short_term_lufs : Float64?,
-      integrated_lufs : Float64?, sample_peak_dbfs : Float64?, rolling : Bool do
+      integrated_lufs : Float64?, sample_peak_dbfs : Float64?, true_peak_dbtp : Float64?, true_peak_frame : Int64?, rolling : Bool do
       def snapshot
         {frames: frames, momentary_lufs: momentary_lufs, short_term_lufs: short_term_lufs,
-         integrated_lufs: integrated_lufs, sample_peak_dbfs: sample_peak_dbfs, rolling: rolling}
+         integrated_lufs: integrated_lufs, sample_peak_dbfs: sample_peak_dbfs, true_peak_dbtp: true_peak_dbtp, true_peak_frame: true_peak_frame, rolling: rolling}
       end
     end
 
@@ -40,6 +42,7 @@ module Garnet::Editor
       end
     end
 
+    @true_peak = SoundTruePeak.new
     @left = Weighting.new
     @right = Weighting.new
     @recent = Slice(Float64).new(SHORT_TERM)
@@ -57,6 +60,7 @@ module Garnet::Editor
     end
 
     def reset
+      @true_peak.reset
       @left.reset
       @right.reset
       @hops = 0_i64
@@ -73,12 +77,18 @@ module Garnet::Editor
         l = 0.0 unless l.finite?
         r = 0.0 unless r.finite?
         @peak = {@peak, l.abs, r.abs}.max
+        @true_peak.process(l, r)
         a = @left.apply(l)
         b = @right.apply(r)
         @power += a * a + b * b
         @partial += 1
         finish_hop if @partial == HOP
       end
+    end
+
+    # Drain the interpolator only. Padding must never enter LUFS windows.
+    def finish
+      @true_peak.finish
     end
 
     private def finish_hop
@@ -123,7 +133,7 @@ module Garnet::Editor
       momentary = lufs(mean(MOMENTARY)) if @hops >= MOMENTARY
       short = lufs(mean(SHORT_TERM)) if @hops >= SHORT_TERM
       peak = 20.0 * ::Math.log10(@peak) if @peak > 0
-      Reading.new(@hops * HOP + @partial, momentary, short, @integrated, peak, @hops - MOMENTARY + 1 > @blocks.size)
+      Reading.new(@hops * HOP + @partial, momentary, short, @integrated, peak, @true_peak.dbtp, @true_peak.frame, @hops - MOMENTARY + 1 > @blocks.size)
     end
   end
 end
