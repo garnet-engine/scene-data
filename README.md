@@ -2599,6 +2599,7 @@ clip auditions, waveform analysis, region looping,
 [interactive EQ and filter responses](SOUND.md#shape-a-filter-by-ear),
 [compressor and limiter meters](SOUND.md#monitor-compression-and-limiting),
 [stereo bus analysis](SOUND.md#inspect-a-stereo-mix),
+[pre- and post-fader loudness metering](SOUND.md#compare-loudness),
 up to 30 minutes of [mix recording](SOUND.md#record-a-mix), [one bus](SOUND.md#record-a-single-bus)
 or [up to eight aligned stems](SOUND.md#record-several-stems-together) to WAV,
 [live recording and playback diagnostics](SOUND.md#monitor-a-live-recording),

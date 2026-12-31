@@ -1,6 +1,8 @@
+require "./sound_loudness"
+
 module Garnet::Editor
-  # Temporary last insert. Only copy into a bounded stereo ring in the render
-  # path. The editor reads the latest window on the same thread as Device#pump.
+  # A temporary last insert or a read-only post-fader tap. The editor reads
+  # the latest window on the same thread as Device#pump.
   class SoundAnalyzer < Audio::Effect
     SIZE  =     4096
     BANDS =       60
@@ -61,18 +63,37 @@ module Garnet::Editor
     @dirty = false
     @captured = 0
 
-    def initialize(@bus)
+    getter? post_fader : Bool
+    @meter = SoundLoudness.new
+    @held : SoundLoudness::Reading?
+    @ended = false
+
+    def initialize(@bus, *, @post_fader = false)
+    end
+
+    def loudness
+      @held || @meter.reading
+    end
+
+    def reset_loudness
+      @meter.reset
+      @held = @meter.reading if @frozen
     end
 
     # Keep the last reading on Stop, but don't splice two auditions together.
     def finish
       measure
-      @write = @captured = 0
-      @dirty = false
+      @ended = true
     end
 
     def process(buffer : Slice(Float32), sample_rate : Int32) : Nil
       return if buffer.empty?
+      if @ended
+        @write = @captured = 0
+        @meter.reset
+        @ended = false
+      end
+      @meter.process(buffer)
       count = {buffer.size, @ring.size}.min
       offset = buffer.size - count
       first = {count, @ring.size - @write}.min
@@ -102,6 +123,7 @@ module Garnet::Editor
     def toggle_freeze
       measure
       @frozen = !@frozen
+      @held = @frozen ? @meter.reading : nil
     end
 
     def clear_peaks
@@ -149,7 +171,7 @@ module Garnet::Editor
 
     def snapshot
       measure
-      {bus: @bus, stage: "post_inserts_pre_fader", sample_rate: Audio::SAMPLE_RATE, fft_size: SIZE, frames: @frames,
+      {bus: @bus, stage: @post_fader ? "post_fader" : "post_inserts_pre_fader", loudness: loudness.snapshot, sample_rate: Audio::SAMPLE_RATE, fft_size: SIZE, frames: @frames,
        frozen: @frozen, correlation: @correlation, band_edges_hz: EDGES,
        cursor: @cursor, left: @left.snapshot, right: @right.snapshot}
     end
@@ -158,18 +180,25 @@ module Garnet::Editor
   class SoundMonitor
     getter analyzer : SoundAnalyzer?
 
-    # Append after all authored inserts. Their indices must remain stable for
-    # snapshots, automation and the strip inspector. Never modify MixerConfig.
-    def analyze(name : String?)
-      if previous = @analyzer
+    @analysis_tap : Audio::BusTap?
+
+    # Keep authored insert indices stable for snapshots and automation.
+    def analyze(name : String?, *, post_fader = false)
+      if tap = @analysis_tap
+        @mixer.remove_tap(tap)
+        @analysis_tap = nil
+      elsif previous = @analyzer
         @mixer.effects(@buses[previous.bus]).delete(previous)
-        @analyzer = nil
       end
-      if name
-        probe = SoundAnalyzer.new(name)
+      @analyzer = nil
+      return unless name
+      probe = SoundAnalyzer.new(name, post_fader: post_fader)
+      if post_fader
+        @analysis_tap = @mixer.tap_bus(@buses[name]) { |samples| probe.process(samples, Audio::SAMPLE_RATE) }
+      else
         @mixer.add_effect(@buses[name], probe)
-        @analyzer = probe
       end
+      @analyzer = probe
     end
   end
 
@@ -181,6 +210,10 @@ module Garnet::Editor
       commands.register("sound.analyzer", "Toggle stereo analyzer", category: "Sound", mode: "sound") { toggle_analyzer }
       commands.register("sound.analyzer_next", "Analyze next bus", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.analyzer }) { change_analysis_bus(1) }
+      commands.register("sound.analyzer_stage", "Switch analyzer between pre- and post-fader", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.analyzer }) { change_analysis_stage }
+      commands.register("sound.loudness_reset", "Reset loudness and sample peak", category: "Sound", mode: "sound",
+        enabled: -> { !!@monitor.analyzer }) { @monitor.analyzer.try(&.reset_loudness) }
       commands.register("sound.analyzer_freeze", "Freeze or resume analyzer", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.analyzer }) { freeze_analyzer }
       commands.register("sound.analyzer_clear", "Clear spectrum peaks", category: "Sound", mode: "sound",
@@ -197,7 +230,13 @@ module Garnet::Editor
       probe = @monitor.analyzer || return
       names = @monitor.buses.keys
       index = names.index(probe.bus) || return
-      @monitor.analyze(names[(index + direction) % names.size])
+      @monitor.analyze(names[(index + direction) % names.size], post_fader: probe.post_fader?)
+      @seen = nil
+    end
+
+    private def change_analysis_stage
+      probe = @monitor.analyzer || return
+      @monitor.analyze(probe.bus, post_fader: !probe.post_fader?)
       @seen = nil
     end
 
@@ -211,13 +250,22 @@ module Garnet::Editor
         button(gui, "‹", "analyzer-prev") { change_analysis_bus(-1) }
         gui.label(probe.bus, size: 12)
         button(gui, "›", "analyzer-next") { change_analysis_bus(1) }
-        gui.label("Pre-fader", size: 11, color: MUTED)
+        button(gui, probe.post_fader? ? "Post-fader" : "Pre-fader", "analyzer-stage", probe.post_fader?) { change_analysis_stage }
         gui.label("L", size: 12, color: SIGNAL)
         gui.label("R", size: 12, color: PRIMARY)
         gui.label(size: 11) { analyzer_readout(probe) }
         gui.spacer
         button(gui, probe.frozen? ? "Resume" : "Freeze", "analyzer-freeze", probe.frozen?) { freeze_analyzer }
         button(gui, "Clear peaks", "analyzer-clear") { probe.clear_peaks }
+      end
+      gui.row(align: :center, gap: 8, shrink: 0, wrap: true) do
+        gui.label("LUFS", size: 11, color: SIGNAL)
+        gui.label(size: 11, width: 108, shrink: 0) { "Momentary  #{loudness_level(probe.loudness.momentary_lufs)}" }
+        gui.label(size: 11, width: 108, shrink: 0) { "Short-term  #{loudness_level(probe.loudness.short_term_lufs)}" }
+        gui.label(size: 11, width: 184, shrink: 0) { integrated_readout(probe.loudness) }
+        gui.label(size: 11, width: 160, shrink: 0) { "Sample peak  #{loudness_level(probe.loudness.sample_peak_dbfs)} dBFS" }
+        gui.spacer
+        button(gui, "Reset loudness", "loudness-reset") { probe.reset_loudness }
       end
       plot = gui.panel(height: 112, shrink: 0, box: CARD)
       plot << U::Semantics.new(:slider, "Inspect frequency band", test_id: "sound-spectrum")
@@ -234,6 +282,15 @@ module Garnet::Editor
           probe.inspect_band((point[0] - 32) / (event.target_width - 48))
         end
       end
+    end
+
+    private def loudness_level(value)
+      value && value > -120 ? value.round(1).to_s : "—"
+    end
+
+    private def integrated_readout(report)
+      span = report.rolling ? "last 30 min" : "#{(report.frames / Audio::SAMPLE_RATE).round(1)} s"
+      "Integrated  #{loudness_level(report.integrated_lufs)} (#{span})"
     end
 
     private def analyzer_readout(probe)
