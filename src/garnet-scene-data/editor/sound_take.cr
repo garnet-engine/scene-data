@@ -2,42 +2,50 @@ module Garnet::Editor
   # The master take follows final output clipping. A stem instead receives
   # every segment of its bus before downstream routing and master processing.
   class AuditionMixer < Audio::Mixer
-    getter take : SoundTake?
-    @recording_tap : Audio::BusTap?
+    getter takes = [] of SoundTake
+    @recording_taps = [] of Audio::BusTap
 
-    def attach_take(take : SoundTake?, buses : Hash(String, Audio::Bus))
-      detach_tap
-      @take = take
-      return unless take && take.active? && (name = take.bus)
-      unless bus = buses[name]?
-        @take = nil
-        return
-      end
-      @recording_tap = tap_bus(bus, pre_fader: take.pre_fader?) { |samples| take.append(samples) }
+    def take
+      @takes.first?
     end
 
-    private def detach_tap
-      @recording_tap.try { |tap| remove_tap(tap) }
-      @recording_tap = nil
+    def attach_takes(takes : Array(SoundTake), buses : Hash(String, Audio::Bus))
+      detach_taps
+      @takes = takes
+      return unless take.try(&.active?)
+      # An armed set must survive a rebuild together or disarm together.
+      if takes.any? { |track| track.bus.try { |name| !buses.has_key?(name) } }
+        @takes = [] of SoundTake
+        return
+      end
+      takes.each do |track|
+        next unless name = track.bus
+        @recording_taps << tap_bus(buses[name], pre_fader: track.pre_fader?) { |samples| track.append(samples) }
+      end
+    end
+
+    private def detach_taps
+      @recording_taps.each { |tap| remove_tap(tap) }
+      @recording_taps.clear
     end
 
     def render(output : Slice(Float32)) : Nil
       super
-      return unless take = @take
-      take.append(output) unless take.bus
-      detach_tap if @recording_tap && !take.active?
+      return if @takes.empty?
+      @takes.each { |track| track.append(output) unless track.bus }
+      detach_taps if !@recording_taps.empty? && !take.try(&.active?)
     end
 
     def finish_take(*, disarm = false)
-      return unless take = @take
-      if take.frames > 0
-        take.finish
+      return unless first = take
+      if first.frames > 0
+        @takes.each(&.finish)
       elsif disarm
-        @take = nil
+        @takes = [] of SoundTake
       else
         return
       end
-      detach_tap
+      detach_taps
     end
   end
 
@@ -96,11 +104,15 @@ module Garnet::Editor
       @active = false
     end
 
-    def toggle_trim
+    @linked_range : Tuple(Int32, Int32)?
+
+    def toggle_trim(@linked_range : Tuple(Int32, Int32)? = nil)
       @trim = !@trim
     end
 
-    def toggle_normalize
+    @linked_peak : Float32?
+
+    def toggle_normalize(@linked_peak : Float32? = nil)
       @normalize = !@normalize
     end
 
@@ -115,13 +127,16 @@ module Garnet::Editor
       @fade_in_ms, @fade_out_ms = fade_in_ms, fade_out_ms
     end
 
-    def range
-      if @trim && (first = @first)
+    def audible_range
+      if first = @first
         margin = Audio::SAMPLE_RATE // 100
         { {0, first - margin}.max, {@frames, @last + margin}.min }
-      else
-        {0, @frames}
       end
+    end
+
+    def range
+      span = @linked_range || audible_range
+      @trim && span ? span : {0, @frames}
     end
 
     def input_label
@@ -147,7 +162,8 @@ module Garnet::Editor
     def source
       raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @samples.empty?
       first, limit = range
-      gain = @normalize && @peak > 0 ? 10.0 ** (-1.0 / 20) / @peak : 1.0
+      peak = @linked_peak || @peak
+      gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
       TakeSource.new(@samples[first * 2, (limit - first) * 2], @reversed, gain, @fade_in_ms, @fade_out_ms)
     end
 

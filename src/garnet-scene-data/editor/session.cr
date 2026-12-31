@@ -45,7 +45,7 @@ module Garnet::Editor
     private record ImportResult, candidate : Candidate, artifacts : Artifacts
     @result : ImportResult | Exception | Nil
     @lock = Thread::Mutex.new
-    @added : String?
+    @added = [] of String
     # Multi-document transactions over the open documents (see `#transact`).
     getter transactions : TransactionHistory = TransactionHistory.new { nil }
 
@@ -450,10 +450,26 @@ module Garnet::Editor
     # then imports in the background. The sidecar is removed again if the
     # import or any open scene rejects the result.
     def add_asset(id : String, kind : String, path : String) : Nil
+      add_assets([{id, kind, path}])
+    end
+
+    # Import a group of new files in a single project refresh. This keeps
+    # linked assets such as the stems of one recording visible together.
+    def add_assets(files : Array(Tuple(String, String, String))) : Nil
       raise IO::Error.new("Project assets are already being imported") if refreshing?
       require_saved
-      raise ArgumentError.new("Enter an asset ID, kind and path") if id.empty? || kind.empty? || path.empty?
-      import(candidate(@project), {id, kind, path})
+      raise ArgumentError.new("Enter an asset ID, kind and path") if files.empty? || files.any? { |id, kind, path| id.empty? || kind.empty? || path.empty? }
+      raise ArgumentError.new("Duplicate asset ID or path") unless files.uniq(&.[0]).size == files.size && files.uniq(&.[2]).size == files.size
+      # A group only owns new sidecars. In particular, never remove an
+      # existing importer's settings if a later member fails.
+      if files.size > 1
+        files.each do |id, _, path|
+          sidecar = @project.local_asset_path(path) + Content::AssetDatabase::SIDECAR
+          raise IO::Error.new("Asset #{id} already exists") if @database.entry?(id)
+          raise IO::Error.new("#{path} is already tracked") if File.exists?(sidecar) || File.symlink?(sidecar)
+        end
+      end
+      import(candidate(@project), files.dup)
     end
 
     # Moves an asset and its sidecar to asset path *path*, keeping its GUID and
@@ -514,11 +530,11 @@ module Garnet::Editor
           {id, candidate.project.open_document(id, @documents, candidate.registry, candidate.database, artifacts)}
         end.to_h
       rescue error
-        @added.try { |sidecar| File.delete?(sidecar) }
+        @added.each { |sidecar| File.delete?(sidecar) }
         @import_error = error
         raise error
       ensure
-        @added = nil
+        @added.clear
       end
       @project, @registry, @database, @artifacts, @scenes = candidate.project, candidate.registry, candidate.database, artifacts, scenes
       @closed_revisions.clear
@@ -604,27 +620,30 @@ module Garnet::Editor
       @scenes.each_value(&.checkpoint)
     end
 
-    private def import(candidate : Candidate, add : Tuple(String, String, String)? = nil) : Nil
+    private def track_added(database, files)
+      database.scan
+      files.each do |id, kind, path|
+        # An importer that claims the extension may have tracked it,
+        # without an ID, when the scan found it. Give it this one.
+        existing = database.entry?(path)
+        entry = if existing && existing.id.nil? && existing.kind == kind
+                  database.update(path, id: id)
+                  database.entry(path)
+                else
+                  database.track(path, kind, id: id)
+                end
+        @added << File.join(database.root, entry.path) + Content::AssetDatabase::SIDECAR
+      end
+    end
+
+    private def import(candidate : Candidate, add : Array(Tuple(String, String, String))? = nil) : Nil
       @worker = Garnet::Editor.owner_thread("garnet-editor-import") do
         result = begin
-          if add
-            id, kind, path = add
-            candidate.database.scan
-            # An importer that claims the extension may have tracked it,
-            # without an ID, when the scan found it; give it this one.
-            existing = candidate.database.entry?(path)
-            entry = if existing && existing.id.nil? && existing.kind == kind
-                      candidate.database.update(path, id: id)
-                      candidate.database.entry(path)
-                    else
-                      candidate.database.track(path, kind, id: id)
-                    end
-            @added = File.join(candidate.database.root, entry.path) + Content::AssetDatabase::SIDECAR
-          end
+          track_added(candidate.database, add) if add
           ImportResult.new(candidate, candidate.project.prepare(candidate.database, candidate.registry))
         rescue error
-          @added.try { |sidecar| File.delete?(sidecar) }
-          @added = nil
+          @added.each { |sidecar| File.delete?(sidecar) }
+          @added.clear
           error
         end
         @lock.synchronize { @result = result }

@@ -106,13 +106,17 @@ module Garnet::Editor
     end
 
     def take=(take : SoundTake?)
-      @mixer.attach_take(take, @buses)
+      self.takes = take ? [take] : [] of SoundTake
+    end
+
+    def takes=(takes : Array(SoundTake))
+      @mixer.attach_takes(takes, @buses)
     end
 
     # A recording has already passed through the rack. Use a dry
     # output so previewing it cannot apply the same processing twice.
-    def preview_take
-      source = @mixer.take.try(&.source) || raise ArgumentError.new("No take to preview")
+    def preview_take(index = 0)
+      source = @mixer.takes[index]?.try(&.source) || raise ArgumentError.new("No take to preview")
       stop
       dry = Audio::Mixer.new
       @take_output = dry

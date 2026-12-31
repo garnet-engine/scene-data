@@ -254,6 +254,160 @@
         A::Sound.decode(io.to_slice).samples.should eq(Slice(Float32).new(128))
       end
 
+      it "captures master, pre and post stems from one performance and imports aligned WAVs together" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1400_f32, 960_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          click.call("arm:master")
+          click.call("arm:music")
+          mode.choose_item("sfx")
+          editor.run_command("sound.arm_bus_pre").should be_true
+          mode.mode_state["audition"]["armed_buses"].as_h.keys.should eq(%w[master music sfx])
+          click.call("record-stems")
+          monitor = mode.monitor
+          mixer = monitor.mixer
+          mixer.gain(monitor.buses["music"], 0.5)
+          mixer.gain(monitor.buses["sfx"], 0)
+          mixer.gain(mixer.master, 0.5)
+          mixer.play(A::Sound.new(Slice(Float32).new(128, 0.5_f32)), monitor.buses["music"])
+          mixer.play(A::Sound.new(Slice(Float32).new(64, -0.25_f32)), monitor.buses["sfx"], at: mixer.sample_clock + 64)
+          output = Slice(Float32).new(256)
+          mixer.render(output[0, 80])
+          mixer.render(output[80..])
+          editor.run_command("sound.end_take").should be_true
+          stems = mode.mode_state["audition"]["recording"]["stems"].as_a
+          stems.map(&.["frames"].as_i).should eq([128, 128, 128])
+          stems.last["pre_fader"].should eq(true)
+          output.first.should eq(0.125_f32)
+          output.last.should eq(0)
+          editor.run_command("sound.next_stem").should be_true
+          mode.preview_take(output: false)
+          preview = Slice(Float32).new(256)
+          monitor.output_mixer.render(preview)
+          preview.first.should eq(0.25_f32)
+          preview.last.should eq(0)
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Stem import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1400_f32, 960_f32)
+            sleep 5.milliseconds
+          end
+          saved = stems.map { |stem| A::Sound.load(session.database.source(stem["id"].as_s)).samples }
+          saved[0].should eq(output)
+          saved[1].should eq(preview)
+          saved[2].should eq(Slice(Float32).new(256) { |i| 128 <= i < 192 ? -0.25_f32 : 0_f32 })
+          mode.clip.should eq(stems[1]["id"].as_s)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "trims to the union of active frames and normalizes, reverses and fades stems together" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[music sfx].each do |bus|
+            mode.choose_item(bus)
+            editor.run_command("sound.arm_bus")
+          end
+          editor.run_command("sound.record_stems").should be_true
+          mixer = mode.monitor.mixer
+          %w[music sfx].each_with_index do |bus, index|
+            route = mode.monitor.buses[bus]
+            mixer.gain(route, 1)
+            mixer.play(A::Sound.new(Slice(Float32).new(2, 0.5_f32 / (index + 1))), route, at: 1000_u64 + index * 1000)
+          end
+          mixer.render(Slice(Float32).new(6000))
+          editor.run_command("sound.end_take")
+          %w[trim_take normalize_take reverse_take fade_in].each { |action| editor.run_command("sound.#{action}").should be_true }
+          tracks = mixer.takes
+          tracks.map(&.range).should eq([{520, 2481}, {520, 2481}])
+          tracks.map(&.fade_in_ms).should eq([5, 5])
+          levels = tracks.map do |track|
+            buffer = Slice(Float32).new(3922)
+            track.source.render(buffer, A::SAMPLE_RATE).should eq(1961)
+            buffer
+          end
+          levels[0][1480 * 2].should be_close(0.89125, 0.0001)
+          levels[1][480 * 2].should be_close(0.445625, 0.0001)
+        end
+      end
+
+      it "retains every stem on cancellation or a late name conflict and never overwrites files" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[music sfx].each do |bus|
+            mode.choose_item(bus)
+            editor.run_command("sound.arm_bus").should be_true
+          end
+          editor.run_command("sound.record_stems").should be_true
+          mode.monitor.mixer.render(Slice(Float32).new(80))
+          editor.run_command("sound.end_take")
+          state = mode.mode_state["audition"]["recording"]
+          paths = state["stems"].as_a.map { |stem| session.project.local_asset_path(stem["path"].as_s) }
+          editor.run_command("sound.save_take").should be_true
+          job = mode.mode_state["audition"]["recording"]["job"].as_i64.to_u64
+          editor.job_runner.cancel(job)
+          editor.job_runner.wait(5.seconds).should be_true
+          paths.none? { |path| File.exists?(path) }.should be_true
+          editor.run_command("sound.save_take").should be_true
+          File.write(paths.last, "existing")
+          editor.job_runner.wait(5.seconds).should be_true
+          File.read(paths.last).should eq("existing")
+          File.exists?(paths.first).should be_false
+          mode.mode_state["audition"]["recording"].should eq(state)
+          editor.run_command("sound.discard_take").should be_true
+          editor.run_command("sound.record_mix").should be_true
+        end
+      end
+
+      it "limits armed tracks, allows position changes at capacity and clears them across mixers" do
+        SoundSpec.project(second_mixer: true) do |editor, session, mode|
+          mode.open_asset("mix")
+          names = Array.new(9) { |index| "bus#{index}" }
+          session.document("mix").document.apply_json(names.map { |name| JSON.parse({op: "add_bus", name: name}.to_json) })
+          editor.frame(1280_f32, 900_f32)
+          names.each do |name|
+            mode.choose_item(name)
+            editor.run_command("sound.arm_bus")
+          end
+          armed = mode.mode_state["audition"]["armed_buses"].as_h
+          armed.keys.should eq(names.first(8))
+          mode.choose_item(names.first)
+          editor.run_command("sound.arm_bus_pre").should be_true
+          mode.mode_state["audition"]["armed_buses"][names.first].should eq(true)
+          mode.open_asset("second")
+          editor.frame(1280_f32, 900_f32)
+          mode.mode_state["audition"]["armed_buses"].as_h.should be_empty
+        end
+      end
+
+      it "disarms the whole set if a source disappears before recording begins" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[master sfx].each do |bus|
+            mode.choose_item(bus)
+            editor.run_command("sound.arm_bus").should be_true
+          end
+          editor.run_command("sound.record_stems").should be_true
+          session.document("mix").document.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"sfx"}])).as_a)
+          editor.frame(1280_f32, 900_f32)
+          mode.monitor.mixer.take.should be_nil
+          mode.mode_state["audition"]["armed_buses"].as_h.keys.should eq(["master"])
+          editor.run_command("sound.clear_arms").should be_true
+          mode.mode_state["audition"]["armed_buses"].as_h.should be_empty
+        end
+      end
+
       it "records a bus from the inspector while monitoring the full mix and saves just that stem" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("mix")
