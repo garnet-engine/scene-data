@@ -2095,6 +2095,78 @@
     end
 
     describe E::SoundMode do
+      it "auditions EQ handle drags, cancels on blur and commits both axes as one edit" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json([JSON.parse({op: "add_effect", bus: "master", effect: {type: "eq", params: {mid_q: 2.5}}}.to_json)])
+          mode.open_asset("mix")
+          mode.choose_item("master")
+          router = Garnet::UI::Router.new
+          original = doc.to_json
+          drag = -> do
+            frame = editor.frame(1280_f32, 1040_f32)
+            router.present(frame)
+            bounds = frame.accessibility.find!(&.test_id.==("sound-eq:0")).bounds
+            x = bounds.x + 32 + (bounds.width - 44) * (Math.log10(50) / 3).to_f32
+            y = bounds.y + 10 + (bounds.height - 32) / 2
+            router.move(x, y)
+            router.down
+            router.move(x + 8, y - 6)
+            router.move(x + 20, y - (bounds.height - 32) / 4)
+          end
+          drag.call
+          filter = mode.monitor.mixer.effects(mode.monitor.buses["master"]).first.as(A::EQFilter)
+          filter.mid_gain_db.should be_close(12, 0.1)
+          filter.mid_freq_hz.should be > 1000
+          doc.to_json.should eq(original)
+          router.blur
+          filter.mid_gain_db.should eq(0)
+          filter.mid_freq_hz.should eq(1000)
+          doc.to_json.should eq(original)
+          drag.call
+          router.up
+          params = doc.tree["master_effects"][0]["params"]
+          params["mid_freq_hz"].as_f.should be > 1000
+          params["mid_gain_db"].as_f.should be_close(12, 0.1)
+          params["mid_q"].as_f.should eq(2.5)
+          editor.run_command("workspace.undo")
+          doc.to_json.should eq(original)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "keeps notch edits horizontal, ignores clicks and clamps the cutoff" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          settings = {mode: "notch", q: 11.5, gain_db: 6.0}
+          doc.apply_json([JSON.parse({op: "add_effect", bus: "master", effect: {type: "biquad", params: settings}}.to_json)])
+          mode.open_asset("mix")
+          mode.choose_item("master")
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 1040_f32)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-eq:0")).bounds
+          x = bounds.x + 32 + (bounds.width - 44) * (Math.log10(50) / 3).to_f32
+          y = bounds.y + 10 + (bounds.height - 32) / 2
+          revision = doc.revision
+          router.move(x, y)
+          router.down
+          router.up
+          router.down
+          router.move(x, y - 30)
+          router.up
+          doc.revision.should eq(revision)
+          router.move(x, y)
+          router.down
+          router.move(bounds.x, y + 20)
+          router.up
+          doc.tree["master_effects"][0]["params"].should eq(JSON.parse(settings.merge({cutoff_hz: 30.0}).to_json))
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "edits a mixer from its channel strips and auditions clips, group limits and bar transitions" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new

@@ -274,6 +274,28 @@ meter, peak readout, gain, mute and solo. Mute and solo are temporary.
 Drag a fader, send level or continuous insert control to hear the
 change while the clip plays. Releasing the slider commits one edit.
 
+### Shape a filter by ear
+
+Select a bus and add **EQ** or **Biquad** in its insert chain. The green
+line shows the gain of that insert across 20 Hz to 20 kHz, from −24 to
++24 dB. Equal horizontal distances represent equal frequency ratios.
+This is the filter response, so you can edit in silence. Use the spectrum
+analyzer to see which frequencies are present in the playing signal.
+
+Drag an EQ dot horizontally to tune a band and vertically to boost or
+cut it. The dots show individual settings. The line includes all three
+bands, so overlapping bands and shelves can move it away from a dot.
+Use the Q sliders for bandwidth or resonance. For a single Biquad,
+peaking and shelf modes have both axes. Pass and notch filters use a
+horizontal cutoff handle on the zero line. **Bypass** flattens the
+response and keeps your settings.
+
+While a clip plays, drag to audition the change. Release to commit both
+axes together, or move focus out of the window to cancel. Undo restores
+the previous settings. The graph also follows live snapshot previews.
+
+### Save and compare mixes
+
 Use the name field below the strips to create a bus or snapshot.
 **Capture mix** stores the whole mix. Choose a strip and use its capture
 button (for example, **Capture music**) to control that strip independently
