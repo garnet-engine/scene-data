@@ -2603,6 +2603,7 @@ whole-mix and per-strip snapshots, editable fader, send and insert curves,
 [streamed adaptive music stems and transition pickups](SOUND.md#design-the-change-between-states),
 [playlists with waveform trimming, section splits and musical jumps](SOUND.md#arrange-a-playlist),
 procedural patches with [streamed clips](SOUND.md#choose-how-patch-clips-load),
+[non-destructive trims and releasable loops](SOUND.md#trim-a-clip-and-loop-its-middle),
 reusable subgraphs, [held notes and release curves](SOUND.md#hold-and-release-a-note),
 [sample-timed clip sequencing](SOUND.md#chain-clips-without-a-timer)
 and a live audition profiler,

@@ -1,4 +1,5 @@
 require "./sound_adsr"
+require "./sound_patch_regions"
 
 module Garnet::Editor
   class SoundMode
@@ -18,9 +19,11 @@ module Garnet::Editor
     # change the signal, so organizing the canvas can leave a voice running.
     private def reset_audition(file)
       @footprint = nil
+      @patch_clips.clear
       stamp = if file && file.kind == "soundpatch"
                 patch = Audio::SoundPatch.from_json(file.document.tree)
                 @footprint = PatchFootprint.new(patch)
+                patch.nodes.each { |node| @patch_clips[node.id] = node if node.op.clip? }
                 {file.document.object_id, context.assets.try(&.revision), patch.duration, patch.bus, patch.seed,
                  patch.program}.hash
               end
@@ -225,6 +228,7 @@ module Garnet::Editor
       return "Source trigger" if op.subpatch?
       case pin.name
       when "start"          then "Starts on play"
+      when "release"        then "Exit loop and play tail"
       when "note_off"       then "Holds until stopped"
       when "finish"         then "Optional · end the voice"
       when "stop", "cancel" then "Optional"
@@ -248,7 +252,7 @@ module Garnet::Editor
         end
       elsif pin.max > 100 || node.op.subpatch? || node.op.parameter? || node.op.event?
         value = node.values[index]
-        label = node.op.event? ? "#{pin.name.capitalize} in seconds" : pin.name.capitalize
+        label = patch_value_label(node.op, pin.name)
         input(gui, label, value.to_s) do |v|
           patch_number(v, value) { |number| edit({op: "set_property", node: id, name: pin.name, value: number}) }
         end
@@ -257,6 +261,13 @@ module Garnet::Editor
           edit({op: "set_property", node: id, name: pin.name, value: v.to_f64.clamp(pin.min, pin.max)})
         end
       end
+    end
+
+    private def patch_value_label(op, name)
+      return "#{name.capitalize} in seconds" if op.event?
+      return name.capitalize unless op.clip?
+      default = name.starts_with?("loop") ? "trim" : (name == "start_time" ? "start" : "end")
+      "#{name.tr("_", " ").capitalize} (s) · 0 uses #{default}"
     end
 
     private def trigger_status(id)
@@ -277,6 +288,7 @@ module Garnet::Editor
         end
       end
       button(gui, "Use selected clip", "patch-clip") { edit({op: "set_property", node: node.id, name: "clip", value: clip_path}) }
+      patch_range_controls(gui, node)
     end
 
     private def patch_node_controls(gui, patch, node)

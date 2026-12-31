@@ -638,6 +638,107 @@
         game.try(&.close)
       end
 
+      it "trims a patch clip on its waveform and matches the streamed game through loop release" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          file = session.document("patch")
+          path = File.join(File.dirname(file.path), "tap.wav")
+          before = File.read(path)
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"clip","id":"key","position":[0,420],"properties":{"clip":"tap.wav"}},
+             {"op":"add_node","type":"trigger","id":"lift","position":[0,620]},
+             {"op":"connect","from":["lift","out"],"to":["key","release"]},
+             {"op":"connect","from":["key","out"],"to":["output","signal"]},
+             {"op":"connect","from":["key","finished"],"to":["output","finish"]},
+             {"op":"set_duration","seconds":0}]
+            JSON
+          mode.reveal_reference(%w[patch key]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_waveform").should be_true
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(128, 1920)
+          frame = editor.frame(1280_f32, 900_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-trim")).entity).should be_true
+          trimmed = file.document.tree
+          trimmed["nodes"]["key"]["properties"]["start_time"].as_f.should eq(128 / 48000)
+          editor.frame(1280_f32, 900_f32)
+          mode.select_region(0, 256)
+          editor.run_command("sound.patch_loop_region").should be_false
+          mode.select_region(384, 896)
+          editor.run_command("sound.patch_loop_region").should be_true
+          looped = file.document.tree
+          looped["nodes"]["key"]["properties"]["loop"].should eq(1)
+          editor.run_command("workspace.undo")
+          file.document.tree.should eq(trimmed)
+          editor.run_command("workspace.redo")
+          file.document.tree.should eq(looped)
+          editor.frame(1280_f32, 900_f32)
+          ranges = mode.mode_state["audition"]["patch_clips"]["region"]
+          ranges["first"].should eq(128)
+          ranges["limit"].should eq(1920)
+          ranges["loop_first"].should eq(384)
+          ranges["loop_limit"].should eq(896)
+          editor.run_command("sound.patch_reset_region").should be_true
+          file.document.tree["nodes"]["key"]["properties"]["loop_end"].should eq(0)
+          editor.run_command("workspace.undo")
+          file.document.tree.should eq(looped)
+          editor.frame(1280_f32, 900_f32)
+          mode.save
+          File.read(path).should eq(before)
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)), streams: {"tap.wav" => A::MusicStream.new(path)})
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(pcm)
+          pcm.should eq(game.render(1024))
+          mode.fire_patch_trigger("lift", output: false)
+          game.output.patch_trigger(cue, "lift")
+          2.times do
+            mode.monitor.mixer.render(pcm)
+            pcm.should eq(game.render(1024))
+          end
+          mode.monitor.sweep
+          events = mode.mode_state["audition"]["patch_triggers"]
+          events["key.looped"]["last_frame"].should eq(768)
+          events["key.finished"]["last_frame"].should eq(2304)
+          game.events.first.as(A::CueFinished).kind.finished?.should be_true
+          file.dirty?.should be_false
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "only applies regions from the selected node's source and resets excluded loop points" do
+        SoundSpec.project(long_clip: true) do |editor, session, mode|
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","type":"clip","id":"sample","position":[0,420],"properties":{"clip":"tap.wav","loop":1,"loop_start":0.01,"loop_end":0.03}},
+             {"op":"add_node","type":"clip","id":"other","position":[250,420],"properties":{"clip":"long.wav"}}]
+            JSON
+          mode.reveal_reference(%w[patch sample]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_waveform").should be_true
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(64, 400)
+          mode.choose_item("other")
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_trim").should be_false
+          editor.run_command("sound.patch_loop_region").should be_false
+          mode.choose_item("sample")
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_trim").should be_true
+          props = file.document.tree["nodes"]["sample"]["properties"]
+          props["loop_start"].should eq(0)
+          props["loop_end"].should eq(0)
+          props["loop"].should eq(1)
+          editor.run_command("workspace.undo")
+          file.document.tree["nodes"]["sample"]["properties"]["loop_end"].should eq(0.03)
+        end
+      end
+
       it "converts a chime into a held note, previews its stages and releases it on the same sample as the game" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch shape]).should be_true
