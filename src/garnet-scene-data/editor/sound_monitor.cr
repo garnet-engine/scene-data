@@ -1,5 +1,5 @@
 require "./sound_document"
-require "./sound_take"
+require "./sound_take_loop"
 require "./sound_pattern"
 require "./sound_patch_profile"
 
@@ -37,8 +37,7 @@ module Garnet::Editor
     getter revision = 0_u64
     @device : Audio::Device?
     @take_output : Audio::Mixer?
-    @take_frames = 0
-    @take_start = 0_i64
+    getter take_preview : TakePreview?
     @bank : Audio::SfxBankPlayer?
     getter playlist : Audio::PlaylistSource?
     @playlist_streams : Hash(String, Audio::MusicStream)?
@@ -79,6 +78,7 @@ module Garnet::Editor
       @device = nil
       @take_output.try(&.close)
       @take_output = nil
+      @take_preview = nil
       @playing = false
       @scene_playing = false
       @scene_voices.clear
@@ -130,14 +130,14 @@ module Garnet::Editor
 
     # A recording has already passed through the rack. Use a dry
     # output so previewing it cannot apply the same processing twice.
-    def preview_take(index = 0, region : Audio::StreamRegion? = nil)
+    def preview_take(index = 0, region : Audio::StreamRegion? = nil, *, kind : TakePreview::Kind = :once)
       source = @mixer.takes[index]?.try(&.source(region)) || raise ArgumentError.new("No take to preview")
+      preview = TakePreview.new(source, kind)
       stop
       dry = Audio::Mixer.new
       @take_output = dry
-      @take_frames = source.frames
-      @take_start = region.try(&.first) || 0_i64
-      dry.play_source(source)
+      @take_preview = preview
+      dry.play_source(preview)
     end
 
     def output_mixer : Audio::Mixer
@@ -147,7 +147,7 @@ module Garnet::Editor
     def take_position
       return unless dry = @take_output
       heard = dry.sample_clock.to_i64 - (@device.try(&.queued_frames) || 0)
-      @take_start + heard.clamp(0_i64, @take_frames.to_i64)
+      @take_preview.try(&.position(heard))
     end
 
     def previewing_take?
@@ -176,7 +176,12 @@ module Garnet::Editor
       take.try(&.observe_output(device.stats)) if recording
       if dry = @take_output
         # Keep the device alive until the last rendered frames have drained.
-        stop if dry.sample_clock.to_i64 - device.queued_frames >= @take_frames
+        if error = dry.drain_events.find(&.error).try(&.error)
+          stop
+          @message = "Take preview failed · #{error}"
+        elsif duration = @take_preview.try(&.duration)
+          stop if dry.sample_clock.to_i64 - device.queued_frames >= duration
+        end
         @revision &+= 1
         return
       end

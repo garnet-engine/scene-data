@@ -478,7 +478,11 @@ module Garnet::Editor
         if !@notice.empty?
           @notice
         elsif @monitor.previewing_take?
-          "Previewing take · bypassing the mixer rack"
+          case @monitor.take_preview.try(&.kind)
+          when TakePreview::Kind::Loop then "Looping take · Stop to end preview"
+          when TakePreview::Kind::Join then "Previewing loop join · end to start"
+          else                              "Previewing take · bypassing the mixer rack"
+          end
         elsif @stream_job
           current.try(&.kind) == "sfxbank" ? "Measuring variations…" : "Measuring music clips…"
         elsif !@monitor.message.empty?

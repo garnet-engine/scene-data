@@ -99,6 +99,36 @@ relative to the current edit. The recording's `first` and `limit` describe
 the retained interval in the original take, before reversal. `can_undo`
 and `can_redo` report available history.
 
+### Check a loop before exporting
+
+Drag a range on the **Take** waveform or leave it clear to use the entire
+edit. These previews play the selected stem dry and leave the pinned clip's
+**Loop** setting alone.
+
+- **Loop range** or **Loop take** repeats until you press **Stop** or change
+  the edit, selection or stem. Listen for a click, a missing beat or a
+  change of tone at the wrap point.
+- **Hear join** skips straight to the last half second, plays through the
+  wrap and stops after the first half second. Shorter ranges play twice.
+  There is no extra fade or silence at the join.
+- **Match end** keeps **In** fixed and looks up to 10 ms either side of
+  **Out**, capped at a quarter of the range and bounded by the take. It
+  compares the change between adjacent samples through the join on both
+  channels of every stem. It favors the closest boundary on ties. The
+  proposed selection can extend beyond the original highlight. Use
+  **Undo edit** to restore your previous selection.
+
+Matching can improve a click but can also change the beat length. For an
+exact bar use **Frames…** and check the join by ear. **Crop** commits the
+selection to the edit. Listen again after cropping because the fades and
+normalization follow the new bounds. **Save WAV** exports one pass through
+the edit. Enable looping on the sound that plays it in the game.
+
+The palette and MCP expose `sound.loop_take`, `sound.preview_join` and
+`sound.match_loop`. Under `audition.recording`, `preview_kind` is `once`,
+`loop`, `join` or null when idle. The playhead wraps in edited frame
+coordinates.
+
 ## Record a mix
 
 Choose **Record mix** during an audition or arm it before pressing **Play**.

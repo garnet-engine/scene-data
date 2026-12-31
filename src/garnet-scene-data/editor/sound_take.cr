@@ -354,7 +354,7 @@ module Garnet::Editor
     @attack : Int32
     @release : Int32
     getter frames : Int32
-    @start : Int32
+    getter start : Int32
     @total : Int32
 
     @reader : TakeStorage::Reader
@@ -375,6 +375,12 @@ module Garnet::Editor
       scale *= frame / @attack if frame < @attack
       scale *= remaining / @release if remaining < @release
       scale
+    end
+
+    def seek(frame : Int64) : Bool
+      return false unless 0 <= frame <= @frames
+      @cursor = frame.to_i
+      true
     end
 
     def finished? : Bool
