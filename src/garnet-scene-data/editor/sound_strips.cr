@@ -1,3 +1,4 @@
+require "./sound_dynamics"
 require "./sound_equalizer"
 
 module Garnet::Editor
@@ -187,6 +188,9 @@ module Garnet::Editor
         end
         effect_options(gui, key, effect, index)
         filter_plot(gui, key, effect, index) if effect.type.in?("eq", "biquad")
+        if processor = @monitor.mixer.effects(@monitor.buses[key])[index].as?(Audio::DynamicsEffect)
+          dynamics_panel(gui, key, effect, index, processor)
+        end
         INSERTS[effect.type]?.try &.each do |name, default, low, high|
           raw = effect.params[name]?
           value = raw.try(&.as_f?) || raw.try(&.as_i64?.try(&.to_f64)) || default
@@ -210,6 +214,11 @@ module Garnet::Editor
           end
         end
       end
+    end
+
+    private def limit_insert_control(type, name, value)
+      _, _, low, high = INSERTS[type].find! { |row| row[0] == name }
+      value.clamp(low, high)
     end
 
     private def set_param(key, effect, index, name, value)

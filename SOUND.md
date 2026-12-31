@@ -294,6 +294,37 @@ While a clip plays, drag to audition the change. Release to commit both
 axes together, or move focus out of the window to cancel. Undo restores
 the previous settings. The graph also follows live snapshot previews.
 
+### Monitor compression and limiting
+
+Choose a bus and add a **Compressor** or **Limiter**. Both also have
+lookahead variants. The graph reads input level from left to right and
+output level from bottom to top, in dBFS. The gray diagonal shows equal
+input and output. The green curve predicts the settled output, including
+makeup gain. A flatter slope above the threshold means stronger compression.
+Increasing the knee on a lookahead insert rounds the bend.
+
+Drag across the graph to move the compressor threshold or limiter ceiling.
+The vertical line follows the value you hear. Release to commit one edit.
+The regular slider and snapshot previews drive the same graph.
+
+Play a clip and compare the three meters below the curve.
+
+- **In** and **Out** show the loudest sample on either channel before and
+  after this insert. Red marks a peak above 0 dBFS.
+- **Cut** shows the greatest gain reduction before makeup. The bar fills
+  from the right up to 24 dB. The numeric value continues beyond that.
+
+Each reading covers the latest rendered block. Its peaks can occur at
+different times, especially with lookahead. Attack and release affect
+transients. A finite-ratio limiter can exceed its nominal ceiling. Check
+**Out** and the final bus meters when setting headroom.
+
+In MCP, read `audition.meters.<bus>.dynamics` in the Sound mode state.
+Each entry identifies its zero-based rack `index`, `type` and `bypassed`
+state. The fields `input_peak` and `output_peak` are linear amplitudes,
+and `reduction_db` is positive attenuation. Readings clear on stop and
+during dry recording playback.
+
 ### Save and compare mixes
 
 Use the name field below the strips to create a bus or snapshot.

@@ -510,7 +510,10 @@ module Garnet::Editor
       file = current
       levels = @monitor.buses.keys.to_h do |name|
         meter = @monitor.meter(name)
-        {name, {gain: @monitor.mixer.gain(@monitor.buses[name]), duck_gain: @monitor.mixer.duck_gain(@monitor.buses[name]), peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right]}}
+        bus = @monitor.buses[name]
+        {name, {gain: @monitor.mixer.gain(bus), duck_gain: @monitor.mixer.duck_gain(bus),
+                peak: [meter.peak_left, meter.peak_right], rms: [meter.rms_left, meter.rms_right],
+                dynamics: dynamics_snapshot(bus)}}
       end
       voices = @monitor.tracks.map do |track|
         virtual = @monitor.mixer.active?(track.voice) && @monitor.mixer.virtual?(track.voice)

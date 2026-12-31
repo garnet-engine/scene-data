@@ -127,20 +127,15 @@ module Garnet::Editor
       if !cancel && (point = event.local_position) && event.target_width > 96
         dx, dy = point[0] - start.x, point[1] - start.y
         unless dx.zero?
-          frequency = limit_band(type, band.frequency, (frequency * 10.0 ** (3.0 * dx / (event.target_width - 44))).round)
+          frequency = limit_insert_control(type, band.frequency, (frequency * 10.0 ** (3.0 * dx / (event.target_width - 44))).round)
         end
         if gain && (name = band.gain) && !dy.zero?
-          gain = limit_band(type, name, (gain - dy * 48.0 / PLOT_RANGE).round(2))
+          gain = limit_insert_control(type, name, (gain - dy * 48.0 / PLOT_RANGE).round(2))
         end
       end
       values = {band.frequency => frequency}
       values[name] = gain if gain && (name = band.gain)
       values
-    end
-
-    private def limit_band(type, name, value)
-      _, _, low, high = INSERTS[type].find! { |row| row[0] == name }
-      value.clamp(low, high)
     end
 
     private def preview_band(key, index, type, values)

@@ -2095,6 +2095,77 @@
     end
 
     describe E::SoundMode do
+      it "shows compressor and limiter readings from the audition rack and clears them on stop" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          effects = %w[compressor lookahead_compressor limiter lookahead_limiter]
+          doc.apply_json(effects.map do |kind|
+            params = kind.ends_with?("limiter") ? {ceiling_db: -20.0} : {threshold_db: -30.0}
+            JSON.parse({op: "add_effect", bus: "master", effect: {type: kind, params: params}}.to_json)
+          end)
+          mode.open_asset("mix")
+          mode.choose_item("master")
+          # The accessibility tree only exposes visible widgets. Fit the whole rack.
+          frame = editor.frame(1280_f32, 3200_f32)
+          readings = -> { mode.mode_state["audition"]["meters"]["master"]["dynamics"].as_a }
+          effects.each_index do |index|
+            frame.accessibility.compact_map(&.test_id).should contain("sound-dynamics:#{index}")
+          end
+          readings.call.map(&.["type"].as_s).should eq(effects)
+          mode.layer(output: false, pcm: true)
+          mode.monitor.mixer.render(Slice(Float32).new(3072))
+          meters = readings.call
+          meters.first["reduction_db"].as_f.should be > 8
+          meters.first["input_peak"].as_f.should be_close(0.2, 0.001)
+          meters.each_with_index do |meter, index|
+            meter["index"].as_i.should eq(index)
+            actual = mode.monitor.mixer.effects(mode.monitor.mixer.master)[index].as(A::DynamicsEffect).dynamics_meter
+            meter["output_peak"].as_f.should be_close(actual.output_peak, 1e-6)
+          end
+          editor.run_command("sound.stop")
+          readings.call.each do |meter|
+            meter["reduction_db"].as_f.should eq(0)
+            meter["input_peak"].as_f.should eq(0)
+            meter["output_peak"].as_f.should eq(0)
+          end
+        end
+      end
+
+      it "auditions the limiter ceiling from the transfer graph and commits on release" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json([JSON.parse({op: "add_effect", bus: "master", effect: {type: "lookahead_limiter", params: {knee_db: 4}}}.to_json)])
+          mode.open_asset("mix")
+          mode.choose_item("master")
+          router = Garnet::UI::Router.new
+          before = doc.to_json
+          drag = -> do
+            frame = editor.frame(1280_f32, 1040_f32)
+            router.present(frame)
+            bounds = frame.accessibility.find!(&.test_id.==("sound-dynamics:0")).bounds
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width - 20, y)
+            router.down
+            router.move(bounds.x + 36, y)
+          end
+          drag.call
+          limiter = mode.monitor.mixer.effects(mode.monitor.mixer.master).first.as(A::LookaheadCompressor)
+          limiter.threshold_db.should eq(-24)
+          doc.to_json.should eq(before)
+          router.blur
+          limiter.threshold_db.should eq(-1)
+          drag.call
+          router.up
+          params = doc.tree["master_effects"][0]["params"]
+          params["ceiling_db"].as_f.should eq(-24)
+          params["knee_db"].as_i.should eq(4)
+          editor.run_command("workspace.undo")
+          doc.to_json.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "auditions EQ handle drags, cancels on blur and commits both axes as one edit" do
         SoundSpec.project do |editor, session, mode|
           doc = session.document("mix").document
