@@ -117,12 +117,12 @@ module Garnet::Editor
     end
 
     private def end_take
-      @monitor.mixer.finish_take(disarm: true)
+      @monitor.finish_take(disarm: true)
       @seen = nil
     end
 
     private def editable_take?
-      !!(@monitor.mixer.take.try { |take| !take.active? } && !@take_job && !@take_import)
+      !!(@monitor.mixer.take.try { |take| !take.active? && !take.finishing? } && !@take_job && !@take_import)
     end
 
     private def edit_take(&)
@@ -270,15 +270,27 @@ module Garnet::Editor
       end
     end
 
+    private def capture_label(take)
+      tracks = @monitor.mixer.takes
+      label = multitrack? ? "#{tracks.size} stems" : take.input_label
+      return "Armed · Play to record #{label}" if take.frames == 0
+      String.build do |text|
+        text << "Recording #{label} · #{take.duration} / #{SoundTake::MINUTES} min · Peak #{level_text(tracks.max_of(&.peak))} dBFS"
+        if (writer = take.writer) && (pending = writer.pending) * 2 >= writer.capacity
+          text << " · Write buffer #{pending * 100 // writer.capacity}% full"
+        end
+        if (missed = take.underrun_frames) && missed > 0
+          text << " · Playback underrun #{missed} frames"
+        end
+      end
+    end
+
     private def recording_status(gui)
       take = @monitor.mixer.take || return
       if take.active?
-        tracks = @monitor.mixer.takes
-        label = multitrack? ? "#{tracks.size} stems" : take.input_label
-        gui.label(size: 12, color: PRIMARY) do
-          peak = tracks.max_of(&.peak)
-          take.frames == 0 ? "Armed · Play to record #{label}" : "Recording #{label} · #{take.duration} / #{SoundTake::MINUTES} min · Peak #{level_text(peak)} dBFS"
-        end
+        gui.label(size: 12, color: PRIMARY) { capture_label(take) }
+      elsif take.finishing?
+        gui.label("Finishing recording…", size: 12, color: MUTED)
       elsif @take_job || @take_import
         gui.label("Saving #{@take_name}…", size: 12, color: MUTED)
       else
@@ -286,6 +298,9 @@ module Garnet::Editor
           gui.label("Recording stopped · Kept #{take.duration} s on all tracks · #{error}", size: 12, color: PRIMARY)
         elsif take.full? && !take.origin && multitrack?
           gui.label("Recording stopped at #{SoundTake::MINUTES} minutes", size: 12, color: PRIMARY)
+        end
+        if (missed = take.underrun_frames) && missed > 0
+          gui.label("Playback underrun · #{missed} frames · Check the take with Preview", size: 12, color: PRIMARY)
         end
         take_actions(gui, take)
       end

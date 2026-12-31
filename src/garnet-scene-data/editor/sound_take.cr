@@ -17,6 +17,7 @@ module Garnet::Editor
       return unless take.try(&.active?)
       # An armed set must survive a rebuild together or disarm together.
       if takes.any? { |track| track.bus.try { |name| !buses.has_key?(name) } }
+        @takes.each(&.release)
         @takes = [] of SoundTake
         return
       end
@@ -24,6 +25,13 @@ module Garnet::Editor
         next unless name = track.bus
         @recording_taps << tap_bus(buses[name], pre_fader: track.pre_fader?) { |samples| track.append(samples) }
       end
+    end
+
+    def buffer_recording(*, pages_per_track = TakeWriter::PAGES_PER_TRACK)
+      return unless first = take
+      return if !first.active? || first.writer
+      writer = TakeWriter.new(pages_per_track * @takes.size)
+      @takes.each(&.writer=(writer))
     end
 
     private def detach_taps
@@ -41,14 +49,16 @@ module Garnet::Editor
         frames = @takes.min_of(&.frames)
         @takes.each(&.finish_at(frames, error))
       end
-      detach_taps unless take.try(&.active?)
+      finish_take unless take.try(&.active?)
     end
 
     def finish_take(*, disarm = false)
       return unless first = take
       if first.frames > 0
         @takes.each(&.finish)
+        first.writer.try(&.finish)
       elsif disarm
+        @takes.each(&.release)
         @takes = [] of SoundTake
       else
         return
@@ -60,7 +70,7 @@ module Garnet::Editor
   class SoundTake
     MINUTES = 30
     LIMIT   = Audio::SAMPLE_RATE * 60 * MINUTES
-    getter storage_error : String?
+    @storage_error : String?
     @reader : TakeStorage::Reader
     getter frames = 0
     getter? active = true
@@ -99,6 +109,27 @@ module Garnet::Editor
       @blocks = Slice(Float32).new((@limit + BLOCK - 1) // BLOCK)
     end
 
+    delegate :writer, :writer=, to: @storage
+
+    # Device counters belong to the whole audition. Only the leading
+    # track records the change since this take began monitoring.
+    @baseline : UInt64?
+    getter underrun_frames : UInt64?
+
+    def observe_output(stats : Audio::PlaybackStats, *, reset = false)
+      @baseline = nil if reset
+      baseline = @baseline ||= stats.underrun_frames
+      @underrun_frames = stats.underrun_frames - baseline
+    end
+
+    def storage_error
+      @storage_error || writer.try(&.error)
+    end
+
+    def finishing?
+      !active? && !!writer.try { |worker| !worker.done? }
+    end
+
     def append(output : Slice(Float32))
       return unless @active
       count = {output.size // 2, @limit - @frames}.min
@@ -128,6 +159,7 @@ module Garnet::Editor
     end
 
     def finish_at(frames : Int32, @storage_error : String)
+      return finish if @frames == frames
       @frames = frames
       @peak = peak_between(0, frames)
       finish
@@ -266,7 +298,9 @@ module Garnet::Editor
     def snapshot
       first, limit = range
       {active: @active, full: full?, frames: @frames, max_frames: @limit, peak: @peak,
-       storage_error: @storage_error, bus: @bus, pre_fader: @pre_fader,
+       finishing: finishing?, pending_pages: writer.try(&.pending) || 0,
+       capacity_pages: writer.try(&.capacity) || 0, peak_pending_pages: writer.try(&.high_water) || 0,
+       underrun_frames: @underrun_frames, storage_error: storage_error, bus: @bus, pre_fader: @pre_fader,
        asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
        reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}
@@ -275,7 +309,7 @@ module Garnet::Editor
     # Each playback and export has its own cursor and frozen edit settings.
     # The shared PCM stays read-only once the take is finished.
     def source(region : Audio::StreamRegion? = nil)
-      raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @storage.closed?
+      raise ArgumentError.new("Finish recording first") if active? || finishing? || @frames == 0 || @storage.closed?
       first, limit = range
       peak = @linked_peak || range_peak
       gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
