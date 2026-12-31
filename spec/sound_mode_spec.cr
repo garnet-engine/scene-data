@@ -168,6 +168,107 @@
     end
 
     describe E::SoundTake do
+      it "zooms a take in playback order across disk pages without restarting the fades" do
+        page = E::TakeStorage::PAGE
+        storage = CountingStorage.new
+        take = E::SoundTake.new(page * 12, storage: storage)
+        take.append(Slice(Float32).new(page * 24) { |i| ((i % 101) - 50).to_f32 / 60_f32 })
+        take.crop(A::StreamRegion.new(55, page * 11 + 20))
+        take.toggle_reverse
+        take.fades(300, 100)
+        region = A::StreamRegion.new(page - 8, page + 40)
+        wave = take.overview(region: region)
+        wave.first.should eq(region.first)
+        wave.limit.should eq(region.limit)
+        pcm = Slice(Float32).new(96)
+        take.source(region).render(pcm, A::SAMPLE_RATE).should eq(48)
+        wave.peaks.should eq(Array(Float32).new(48) { |i| {pcm[2 * i].abs, pcm[2 * i + 1].abs}.max.to_f32 })
+        before = storage.reads
+        take.overview(region: A::StreamRegion.new(10, page * 10 + 5)).peaks.size.should eq(E::SoundWave::BINS)
+        (storage.reads - before).should be <= 2
+      ensure
+        take.try(&.release)
+      end
+
+      it "keeps the zoomed sum faithful to phase cancellation and excludes peaks outside the view" do
+        tracks = %w[music sfx].map { |bus| E::SoundTake.new(60_000, bus: bus) }
+        tracks[0].append(Slice(Float32).new(120_000, 0.5_f32))
+        pcm = Slice(Float32).new(120_000, -0.5_f32)
+        pcm[200] = 0.5_f32
+        pcm[8001] = -0.125_f32
+        pcm[110_000] = 0.5_f32
+        tracks[1].append(pcm)
+        sum = E::StemSum.new(tracks.map(&.source))
+        report = E::TakeAnalysis.measure(sum, E::JobProgress.new)
+        index = report.sum_peaks || fail "Expected combined peaks"
+        wide = index.overview(A::StreamRegion.new(101, 55_000)) { sum }
+        wide.peaks.max.should eq(0.375_f32)
+        detail = index.overview(A::StreamRegion.new(3998, 4002)) { sum }
+        detail.peaks.should eq([0_f32, 0_f32, 0.375_f32, 0_f32])
+      ensure
+        tracks.try(&.each(&.release))
+      end
+
+      it "zooms and pans linked takes without moving the selection or changing playback coordinates" do
+        SoundSpec.project do |editor, _, mode|
+          tracks = %w[music sfx].map { |bus| E::SoundTake.new(16_000, bus: bus) }
+          tracks.each { |track| track.append(Slice(Float32).new(32_000) { |i| (i // 2).to_f32 / 32_000_f32 }) }
+          mode.monitor.takes = tracks
+          state = -> { mode.mode_state["audition"]["recording"] }
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 900_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          drag = ->(start : Float32, stop : Float32) do
+            bounds = find.call("take-waveform").bounds
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width * start, y)
+            router.down
+            router.move(bounds.x + bounds.width * stop, y)
+            router.up
+            editor.frame(1280_f32, 900_f32)
+          end
+          editor.run_command("sound.zoom_take").should be_false
+          drag.call(0.25_f32, 0.5_f32)
+          first = state.call["selection"]
+          router.activate(find.call("zoom-take").entity).should be_true
+          state.call["view"].should eq(first)
+          editor.run_command("sound.next_stem").should be_true
+          editor.run_command("sound.stem_sum").should be_true
+          SoundSpec.await_measurement(editor, mode)
+          state.call["view"].should eq(first)
+          editor.run_command("sound.pan_take_right").should be_true
+          state.call["view"]["first"].as_i.should be_close(6000, 2)
+          state.call["selection"].should eq(first)
+          drag.call(0.75_f32, 0.25_f32)
+          region = state.call["selection"]
+          region["first"].as_i.should be_close(7000, 3)
+          region["limit"].as_i.should be_close(9001, 3)
+          mode.preview_take_selection(output: false)
+          output = Slice(Float32).new(10)
+          mode.monitor.output_mixer.render(output)
+          output.first.should eq(region["first"].as_i.to_f32 / 16_000_f32)
+          editor.run_command("sound.zoom_take").should be_true
+          editor.run_command("sound.reverse_take").should be_true
+          state.call["view"]["first"].should eq(16_000 - region["limit"].as_i)
+          editor.run_command("sound.crop_take").should be_true
+          state.call["view"].raw.should be_nil
+          editor.run_command("sound.undo_take").should be_true
+          state.call["view"].should eq(state.call["selection"])
+          editor.run_command("sound.undo_take").should be_true
+          state.call["view"].should eq(region)
+          editor.run_command("sound.pan_take_left").should be_true
+          editor.run_command("sound.fit_take").should be_true
+          state.call["view"].raw.should be_nil
+          state.call["selection"].should eq(region)
+          editor.run_command("sound.redo_take").should be_true
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "measures the exported samples after fades and reversal and locates overflows in output order" do
         take = E::SoundTake.new(48_000)
         pcm = SoundSpec.stereo_tone(1, 997, 0.2, 0.1)

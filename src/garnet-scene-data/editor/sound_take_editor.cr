@@ -2,13 +2,22 @@ module Garnet::Editor
   class SoundMode
     # The history belongs to the temporary recording, independent of document
     # undo. Only edit settings and frame bounds are copied, never PCM.
-    private record TakeHistory, edit : SoundTake::Edit, selection : Audio::StreamRegion?
+    private record TakeHistory, edit : SoundTake::Edit, selection : Audio::StreamRegion?, view : Audio::StreamRegion?
     @take_tool : Symbol?
     @take_region : Audio::StreamRegion?
+    @take_view : Audio::StreamRegion?
     @take_undo = [] of TakeHistory
     @take_redo = [] of TakeHistory
 
     private def setup_take_editor(commands)
+      commands.register("sound.zoom_take", "Zoom to selected take range", category: "Sound", mode: "sound",
+        enabled: -> { can_zoom_take? }) { set_take_view(@take_region) }
+      commands.register("sound.fit_take", "Show entire edited take", category: "Sound", mode: "sound",
+        enabled: -> { editable_take? && !!@take_view }) { set_take_view(nil) }
+      commands.register("sound.pan_take_left", "Show earlier take frames", category: "Sound", mode: "sound",
+        enabled: -> { can_pan_take?(-1) }) { pan_take(-1) }
+      commands.register("sound.pan_take_right", "Show later take frames", category: "Sound", mode: "sound",
+        enabled: -> { can_pan_take?(1) }) { pan_take(1) }
       commands.register("sound.preview_take_selection", "Preview selected take range", category: "Sound", mode: "sound",
         enabled: -> { editable_take? && !!@take_region }) { preview_take_selection }
       commands.register("sound.loop_take", "Loop selected range or entire take", category: "Sound", mode: "sound",
@@ -33,12 +42,13 @@ module Garnet::Editor
 
     private def take_editor_state
       {selection: @take_region.try { |span| {first: span.first, limit: span.limit} },
+       view: @take_view.try { |span| {first: span.first, limit: span.limit} },
        preview_kind: @monitor.take_preview.try(&.kind.to_s.downcase),
        position: @monitor.take_position, can_undo: !@take_undo.empty?, can_redo: !@take_redo.empty?}
     end
 
     private def take_history_entry
-      TakeHistory.new(@monitor.mixer.takes.first.edit, @take_region)
+      TakeHistory.new(@monitor.mixer.takes.first.edit, @take_region, @take_view)
     end
 
     private def finish_take_edit(before)
@@ -50,14 +60,20 @@ module Garnet::Editor
       @notice = before.edit.blend && !edit.blend ? "New boundaries removed the loop crossfade · Undo edit to restore" : ""
       if edit.crop != before.edit.crop || edit.trim != before.edit.trim || edit.blend != before.edit.blend
         @take_region = nil
+        @take_view = nil
         if track.normalize?
           peak = @monitor.mixer.takes.max_of(&.range_peak)
           @monitor.mixer.takes.each(&.link_peak(peak))
         end
-      elsif edit.reversed != before.edit.reversed && (region = @take_region)
+      elsif edit.reversed != before.edit.reversed
         first, limit = track.range
-        @take_region = Audio::StreamRegion.new(limit - first - region.limit, limit - first - region.first)
+        @take_region = mirror_region(@take_region, limit - first)
+        @take_view = mirror_region(@take_view, limit - first)
       end
+    end
+
+    private def mirror_region(region, frames)
+      region.try { |span| Audio::StreamRegion.new(frames - span.limit, frames - span.first) }
     end
 
     private def remember_take(before)
@@ -97,6 +113,7 @@ module Garnet::Editor
       @take_tool = nil
       @notice = ""
       @take_region = entry.selection
+      @take_view = entry.view
       @seen = nil
     end
 
@@ -105,8 +122,49 @@ module Garnet::Editor
       @monitor.stop if @monitor.previewing_take?
       @take_tool = nil
       @notice = ""
+      if span && (view = @take_view) && (span.first < view.first || span.limit > view.limit)
+        @take_view = nil
+      end
       @take_region = span
       @seen = nil
+    end
+
+    private def take_frames
+      first, limit = @monitor.mixer.takes.first.range
+      limit - first
+    end
+
+    private def can_zoom_take?
+      return false unless editable_take? && (region = @take_region)
+      region != @take_view && region.limit - region.first < take_frames
+    end
+
+    private def set_take_view(view)
+      return unless editable_take?
+      @take_view = view
+      @seen = nil
+    end
+
+    private def can_pan_take?(direction)
+      return false unless editable_take? && (view = @take_view)
+      direction < 0 ? view.first > 0 : view.limit < take_frames
+    end
+
+    private def pan_take(direction)
+      view = @take_view || return
+      size = view.limit - view.first
+      step = {size // 2, 1_i64}.max
+      left = (view.first + step * direction).clamp(0_i64, take_frames - size)
+      set_take_view(Audio::StreamRegion.new(left, left + size))
+    end
+
+    private def take_view_controls(gui)
+      button(gui, "Zoom range", "zoom-take") { set_take_view(@take_region) } if can_zoom_take?
+      return unless view = @take_view
+      button(gui, "Earlier", "pan-take-left") { pan_take(-1) } if can_pan_take?(-1)
+      gui.label("View · #{wave_range(view)}", size: 11, color: SIGNAL)
+      button(gui, "Later", "pan-take-right") { pan_take(1) } if can_pan_take?(1)
+      button(gui, "Fit", "fit-take") { set_take_view(nil) }
     end
 
     def preview_take_selection(*, output = true)
@@ -189,6 +247,7 @@ module Garnet::Editor
       else
         gui.label("Click to listen  ·  Drag to select a range", size: 11, color: MUTED)
       end
+      take_view_controls(gui)
       button(gui, @take_region ? "Loop range" : "Loop take", "loop-take") { preview_take(region: @take_region, kind: :loop) }
       button(gui, "Hear join", "preview-join") { preview_take(region: @take_region, kind: :join) }
       button(gui, "Match end", "match-loop") { match_loop }
@@ -201,11 +260,11 @@ module Garnet::Editor
       button(gui, "Redo edit", "redo-take") { restore_take(@take_redo, @take_undo) } unless @take_redo.empty?
     end
 
-    private def take_timeline_controls(gui, track, wave, summed)
+    private def take_timeline_controls(gui, track, frames, summed)
       gui.row(align: :center, gap: 6, shrink: 0, wrap: true) do
         gui.label(summed ? "Stem sum" : "Take", size: 12, color: PRIMARY)
         case @take_tool
-        when :frames then take_frame_controls(gui, wave.frames)
+        when :frames then take_frame_controls(gui, frames)
         when :blend  then blend_controls(gui)
         else
           if blend = track.crossfade
@@ -217,29 +276,46 @@ module Garnet::Editor
     end
 
     private def take_timeline(gui, track)
-      summed = @stem_sum.try(&.wave)
-      wave = summed || track.overview
-      take_timeline_controls(gui, track, wave, summed)
+      summed = @stem_sum.try(&.sum_peaks)
+      view = @take_view
+      frames = take_frames
+      wave = if summed
+               summed.overview(view) { @monitor.take_source(@stem_index, nil, sum_indices) }
+             else
+               track.overview(region: view)
+             end
+      take_timeline_controls(gui, track, frames, summed)
       strip = gui.panel(height: 40, shrink: 0, box: CARD)
       strip << U::Semantics.new(:button, "Preview take from position or drag a selection", test_id: "sound-take-waveform")
       strip << U::Interactive.new
       edit = track.edit
       selection = wave_input(strip, wave, nil) do |region, frame|
-        if editable_take? && summed == @stem_sum.try(&.wave) && track.same?(@monitor.mixer.takes[@stem_index]) && track.edit == edit
+        if editable_take? && view == @take_view && summed == @stem_sum.try(&.sum_peaks) && track.same?(@monitor.mixer.takes[@stem_index]) && track.edit == edit
           set_take_region(region)
-          preview_take(region: Audio::StreamRegion.new(frame, wave.frames)) unless region
+          preview_take(region: Audio::StreamRegion.new(frame, frames)) unless region
         end
       end
       strip[U::Interactive].state.on(:click) { |event| event.defer { preview_take; nil } unless event.local_position }
       blend = track.crossfade
       strip << U::ContentPaint.new do |canvas, width, height|
-        x = @monitor.take_position.try { |position| (width * (position / wave.frames)).to_f32 }
-        paint_wave(canvas, width, height, wave, selection.call || @take_region, nil, x)
-        if blend
-          span = {2.0, width * (blend[:frames] / wave.frames)}.max
-          quad(canvas, blend[:edge] == "end" ? width - span : 0, 0, span, 3, SIGNAL)
-        end
+        paint_wave(canvas, width, height, wave, selection.call || @take_region, nil, take_playhead(wave, width))
+        paint_take_blend(canvas, width, wave, frames, blend) if blend
       end
+    end
+
+    private def take_playhead(wave, width)
+      if (position = @monitor.take_position) && wave.first <= position < wave.limit
+        (width * ((position - wave.first) / wave.frames)).to_f32
+      end
+    end
+
+    private def paint_take_blend(canvas, width, wave, frames, blend)
+      start = blend[:edge] == "end" ? frames - blend[:frames] : 0
+      left = {start, wave.first}.max
+      right = {start + blend[:frames], wave.limit}.min
+      return if right <= left
+      span = {2.0, width * ((right - left) / wave.frames)}.max
+      quad(canvas, {width - span, width * ((left - wave.first) / wave.frames)}.min, 0, span, 3, SIGNAL)
     end
   end
 end

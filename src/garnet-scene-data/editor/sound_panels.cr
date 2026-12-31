@@ -605,12 +605,12 @@ module Garnet::Editor
     end
 
     private def paint_wave(canvas, width, height, wave, region, grid, x)
-      if region
-        left = width * ((region.first - wave.first) / wave.frames)
-        right = width * ((region.limit - wave.first) / wave.frames)
+      if region && region.limit > wave.first && region.first < wave.limit
+        left = width * (({region.first, wave.first}.max - wave.first) / wave.frames)
+        right = width * (({region.limit, wave.limit}.min - wave.first) / wave.frames)
         quad(canvas, left, 0, right - left, height, Garnet::Color.new(0.22_f32, 0.30_f32, 0.36_f32))
-        quad(canvas, left, 0, 1, height, PRIMARY)
-        quad(canvas, right - 1, 0, 1, height, PRIMARY)
+        quad(canvas, left, 0, 1, height, PRIMARY) if region.first >= wave.first
+        quad(canvas, right - 1, 0, 1, height, PRIMARY) if region.limit <= wave.limit
       end
       top = grid ? 17_f32 : 0_f32
       section_ticks(canvas, width, wave, grid) if grid

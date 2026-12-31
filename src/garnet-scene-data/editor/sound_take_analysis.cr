@@ -1,10 +1,63 @@
 require "./sound_loudness"
 
 module Garnet::Editor
-  record TakeAnalysis, reading : SoundLoudness::Reading, peak_frame : Int32?, clipped_frames : Int32, wave : TakeWave? = nil do
+  # Index the actual sum while measuring it. Adding individual peak bars
+  # would miss phase cancellation. A 30-minute index uses about 2.6 MiB.
+  class SumPeaks
+    private BLOCK = 128
+    @blocks : Slice(Float32)
+    @full : TakeWave?
+
+    def initialize(@frames : Int32)
+      @blocks = Slice(Float32).new((@frames + BLOCK - 1) // BLOCK)
+    end
+
+    def observe(frame, amplitude)
+      i = frame // BLOCK
+      @blocks[i] = amplitude.clamp(0.0, 1.0).to_f32 if amplitude > @blocks[i]
+    end
+
+    def overview(region : Audio::StreamRegion?, &)
+      if !region && (cached = @full)
+        return cached
+      end
+      left = region.try(&.first.to_i) || 0
+      right = region.try(&.limit.to_i) || @frames
+      raise ArgumentError.new("Selection past end of sum") if right > @frames
+      source = nil.as(TakeStream?)
+      buffer = Slice(Float32).new(2 * BLOCK)
+      wave = TakeWave.build(left, right, left, SoundWave::BINS, BLOCK) do |a, b|
+        peak = 0_f32
+        while a < b
+          if a % BLOCK == 0 && a + BLOCK <= b
+            peak = {peak, @blocks[a // BLOCK]}.max
+            a += BLOCK
+          else
+            stream = source ||= yield
+            size = {b - a, BLOCK - a % BLOCK}.min
+            peak = {peak, partial_peak(stream, a, size, buffer)}.max
+            a += size
+          end
+        end
+        peak
+      end
+      @full = wave unless region
+      wave
+    end
+
+    private def partial_peak(stream, first, size, buffer)
+      samples = buffer[0, 2 * size]
+      unless stream.seek(first.to_i64) && stream.render(samples, Audio::SAMPLE_RATE) == size
+        raise IO::Error.new("Incomplete stem sum")
+      end
+      samples.max_of(&.abs).to_f32
+    end
+  end
+
+  record TakeAnalysis, reading : SoundLoudness::Reading, peak_frame : Int32?, clipped_frames : Int32, sum_peaks : SumPeaks? = nil do
     def self.measure(source : TakeStream, progress : JobProgress, index = 0, total = 1)
       meter = SoundLoudness.new
-      bars = Array(Float32).new({source.frames, SoundWave::BINS}.min, 0_f32) if source.is_a?(StemSum)
+      peaks = SumPeaks.new(source.frames) if source.is_a?(StemSum)
       buffer = Slice(Float32).new(8192)
       peak = 0.0
       position = nil
@@ -15,10 +68,7 @@ module Garnet::Editor
         count = source.render_observed(buffer) do |frame, left, right|
           amplitude = {left.abs, right.abs}.max
           clipped += 1 if amplitude > 1
-          if bars
-            bin = (frame - source.start).to_i64 * bars.size // source.frames
-            bars[bin] = amplitude.clamp(0.0, 1.0).to_f32 if amplitude > bars[bin]
-          end
+          peaks.try(&.observe(frame - source.start, amplitude))
           if amplitude > peak
             peak = amplitude
             position = frame
@@ -29,8 +79,7 @@ module Garnet::Editor
         progress.report((index + done / source.frames) / total)
       end
       meter.finish
-      wave = TakeWave.new(source.frames.to_i64, bars) if bars
-      new(meter.reading, position, clipped, wave)
+      new(meter.reading, position, clipped, peaks)
     end
 
     def snapshot

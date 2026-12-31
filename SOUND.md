@@ -89,8 +89,9 @@ always describes the complete unedited recording.
   again to trim within the crop.
 - **Undo edit** and **Redo edit** step through up to 100 take edits without
   affecting document history. The history ends on discard or successful
-  import. **Save WAV** and **Save all WAVs** save the entire edit. To save
-  just a selection, crop it first.
+  import. **Save WAV** and **Save all WAVs** save the entire edit.
+  [Save range WAV](#save-a-sum-or-range-as-a-copy) copies just the selection
+  and leaves the edit intact.
 
 The palette and MCP expose `sound.preview_take_selection`, `sound.crop_take`,
 `sound.clear_take_selection`, `sound.undo_take` and `sound.redo_take`.
@@ -98,6 +99,29 @@ Under `audition.recording`, `selection` and the preview `position` use frames
 relative to the current edit. The recording's `first` and `limit` describe
 the retained interval in the original take, before reversal. `can_undo`
 and `can_redo` report available history.
+
+### Zoom a take
+
+Drag across the waveform and choose **Zoom range** to fill the strip with
+that passage. Drag again inside it to refine the selection. You can repeat
+this down to individual frames. Switch stems or check their sum to compare
+the same passage at the same scale.
+
+**Earlier** and **Later** move the view by half its width, stopping at the
+ends of the edit. The selection stays where you left it, even if you pan
+past it. **Fit** shows the entire edit again. **Clear** removes the selection
+and keeps the current zoom.
+
+Zoom and pan leave playback, export bounds and undo history alone. Clicking
+still plays from the clicked frame to the end of the edit. Use **Play range**
+to stop at the selection's end. Reversing the take mirrors the view and
+selection together. Cropping fits the new edit. Undo restores the previous
+view and selection.
+
+The palette and MCP expose `sound.zoom_take`, `sound.pan_take_left`,
+`sound.pan_take_right` and `sound.fit_take`. The `audition.recording.view`
+field is null at full width. Otherwise its `first` and exclusive `limit`
+use the same edited frame coordinates as `selection`.
 
 ### Check a loop before exporting
 
