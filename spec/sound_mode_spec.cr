@@ -19,7 +19,7 @@
       File.write(path + ".garnet.json", {version: 1, guid: UUID.random.to_s, kind: kind, id: id}.to_json)
     end
 
-    def self.project(long_clip = false, *, subpatch = false, spatial = false, varied = false, &)
+    def self.project(long_clip = false, *, subpatch = false, spatial = false, varied = false, second_mixer = false, &)
       dir = File.tempname("sound-project")
       Dir.mkdir_p(File.join(dir, "assets/audio"))
       File.write(File.join(dir, "garnet.project.json"), {
@@ -29,6 +29,7 @@
       asset(dir, "main.scene.json", "scene", "main", %({"version":1,"root":{"id":"world"}}))
       doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
       asset(dir, "audio/main.mixer.json", "mixer", "mix", doc.to_json)
+      asset(dir, "audio/second.mixer.json", "mixer", "second", doc.to_json) if second_mixer
       wav = A::Recording.new(48000, 2)
       wav.append(Slice(Float32).new(4096) { |i| varied ? (i % 101 - 50) / 100_f32 : 0.2_f32 })
       wav.write_wav(File.join(dir, "assets/audio/tap.wav"))
@@ -2095,6 +2096,50 @@
     end
 
     describe E::SoundMode do
+      it "saves a rack preset in the inspector and pastes a detached copy across mixer documents" do
+        SoundSpec.project(second_mixer: true) do |editor, session, mode|
+          mode.open_asset("mix")
+          mode.choose_item("master")
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1280_f32, 1200_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            entry = present.call.accessibility.find!(&.test_id.==("sound-#{id}"))
+            router.activate(entry.entity).should be_true
+          end
+          click.call("insert:delay")
+          click.call("bypass:0")
+          click.call("rack-presets")
+          field = present.call.accessibility.find!(&.test_id.==("sound-input:Preset name"))
+          router.focus_entity(field.entity).should be_true
+          router.text_input("Echo").should be_true
+          click.call("save-rack")
+          present.call
+          doc = session.document("mix").document
+          doc.tree["rack_presets"]["Echo"][0]["bypassed"].as_bool.should be_true
+          editor.run_command("sound.copy_chain").should be_true
+          click.call("bypass:0")
+          click.call("apply-rack:Echo")
+          doc.tree["master_effects"].as_a.map(&.["bypassed"].as_bool).should eq([false, true])
+          mode.save.should be_true
+          JSON.parse(File.read(session.document("mix").path))["rack_presets"].should eq(doc.tree["rack_presets"])
+          mode.open_asset("second")
+          mode.choose_item("sfx")
+          present.call
+          destination = session.document("second").document
+          before = destination.to_json
+          editor.run_command("sound.paste_chain").should be_true
+          destination.tree["buses"][1]["effects"].should eq(doc.tree["rack_presets"]["Echo"])
+          editor.run_command("workspace.undo")
+          destination.to_json.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "shows compressor and limiter readings from the audition rack and clears them on stop" do
         SoundSpec.project do |editor, session, mode|
           doc = session.document("mix").document
@@ -2841,6 +2886,73 @@
     end
 
     describe E::SoundDocument do
+      it "inserts a rack preset between identical effects without retargeting automation" do
+        kind = E::SoundDocumentType.new("mixer")
+        registry = D::Registry.new
+        kind.document_schema(registry)["properties"]["rack_presets"]["type"].as_s.should eq("object")
+        kind.operations_schema(registry).to_json.should contain("apply_rack_preset")
+        doc = kind.create_blank(registry)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"master","effect":{"type":"reverb","params":{"mix":0.2},"note":"short"}},
+           {"op":"add_effect","bus":"master","effect":{"type":"delay","bypassed":true}},
+           {"op":"capture_rack_preset","name":"Hall","bus":"master"},
+           {"op":"remove_effect","bus":"master","index":0},
+           {"op":"add_effect","bus":"music","effect":{"type":"reverb"}},
+           {"op":"add_effect","bus":"music","effect":{"type":"reverb","params":{"mix":0.8}}},
+           {"op":"capture_snapshot","name":"Night","scope":"music"},
+           {"op":"set_snapshot_curve","name":"Night","control":{"kind":"insert","bus":"music","index":1,"type":"reverb","param":"mix"},"curve":{"early":0,"late":1}}]
+          JSON
+        before = doc.to_json
+        doc.apply_json(JSON.parse(%([{"op":"apply_rack_preset","name":"Hall","bus":"music","index":1}])).as_a)
+        effects = doc.tree["buses"][0]["effects"].as_a
+        effects.map(&.["type"].as_s).should eq(%w[reverb reverb delay reverb])
+        effects[1]["note"].as_s.should eq("short")
+        effects[2]["bypassed"].as_bool.should be_true
+        config = A::MixerConfig.from_json(doc.tree)
+        snapshot = config.snapshots["Night"]
+        target = A::InsertTarget.new("music", 3, "reverb", "mix")
+        snapshot.inserts[target].should eq(0.8)
+        snapshot.curves.has_key?(target).should be_true
+        snapshot.inserts.keys.map(&.index).uniq.sort.should eq([0, 3])
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.redo.should be_true
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"update_rack_preset","name":"Hall","bus":"master"},
+           {"op":"apply_rack_preset","name":"Hall","bus":"sfx"},
+           {"op":"remove_rack_preset","name":"Hall"}]
+          JSON
+        doc.tree["buses"][1]["effects"].as_a.size.should eq(1)
+        doc.tree["buses"][0]["effects"].as_a.should eq(effects)
+        doc.tree["rack_presets"]?.should be_nil
+      end
+
+      it "rejects invalid rack presets and rolls back a whole batch on conflicts" do
+        kind = E::SoundDocumentType.new("mixer")
+        registry = D::Registry.new
+        doc = kind.create_blank(registry)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"music","effect":{"type":"volume"}},
+           {"op":"capture_rack_preset","name":"Quiet","bus":"music"}]
+          JSON
+        before = doc.to_json
+        [
+          {op: "capture_rack_preset", bus: "music", name: "Quiet"},
+          {op: "capture_rack_preset", bus: "master", name: "Empty"},
+          {op: "apply_rack_preset", bus: "sfx", name: "Quiet", index: -1},
+          {op: "apply_rack_preset", bus: "sfx", name: "Gone"},
+          {op: "insert_effects", bus: "music", effects: [{type: "bogus"}]},
+        ].each do |invalid|
+          expect_raises(D::Error) do
+            doc.apply_json([JSON.parse(%({"op":"set_gain","bus":"master","gain":0.5})), JSON.parse(invalid.to_json)])
+          end
+          doc.to_json.should eq(before)
+        end
+        expect_raises(D::Error) do
+          kind.open(registry, %({"version":1,"rack_presets":{"Bad":[{"type":"missing"}]}}))
+        end
+      end
+
       it "retains curves across recapture and rack moves and removes them with their targets" do
         kind = E::SoundDocumentType.new("mixer")
         schema = kind.operations_schema(D::Registry.new)

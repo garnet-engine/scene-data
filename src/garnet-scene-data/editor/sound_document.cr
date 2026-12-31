@@ -55,7 +55,7 @@ module Garnet::Editor
         }}.to_json)
       when "soundpatch" then PatchGraph.schema
       when "mixer"
-        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, max_real_clips: clip_budget_schema, buses: {type: "array", items: {type: "object", properties: {clip_priority: clip_priority_schema}}}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, snapshots: {type: "object"}, parameters: {type: "object"}, acoustics: acoustic_schema}}.to_json)
+        JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, max_real_clips: clip_budget_schema, buses: {type: "array", items: {type: "object", properties: {clip_priority: clip_priority_schema}}}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, rack_presets: {type: "object", additionalProperties: chain_schema}, snapshots: {type: "object"}, parameters: {type: "object"}, acoustics: acoustic_schema}}.to_json)
       when "sfxbank"
         JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema}}}}}.to_json)
       else
@@ -135,6 +135,8 @@ module Garnet::Editor
          "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
          "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
          "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
+         "capture_rack_preset" => %w[bus name], "update_rack_preset" => %w[bus name], "remove_rack_preset" => %w[name],
+         "apply_rack_preset" => %w[bus name], "insert_effects" => %w[bus effects],
          "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
       when "sfxbank"
         {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
@@ -152,10 +154,27 @@ module Garnet::Editor
       {type: "integer", minimum: Int32::MIN, maximum: Int32::MAX, description: "Higher priorities claim audible slots first. Defaults to zero."}
     end
 
+    private def chain_schema
+      {type: "array", minItems: 1, items: {type: "object", required: ["type"], properties: {
+        type: {type: "string"}, params: {type: "object"}, bypassed: {type: "boolean"},
+      }}}
+    end
+
+    private def rack_operation_schema(props, action)
+      props.as_h["name"] = JSON.parse(%({"type":"string","minLength":1})) unless action == "insert_effects"
+      return if action == "remove_rack_preset"
+      props.as_h["bus"] = JSON.parse(%({"type":"string","minLength":1}))
+      return unless action.in?("apply_rack_preset", "insert_effects")
+      props.as_h["index"] = JSON.parse({type: "integer", minimum: 0, description: "Insert before this zero-based slot. Omit to append."}.to_json)
+      props.as_h["effects"] = JSON.parse(chain_schema.to_json) if action == "insert_effects"
+    end
+
     private def mixer_operations(schema)
       schema["items"]["oneOf"].as_a.each do |variant|
         props = variant["properties"]
-        case props["op"]["const"].as_s
+        case action = props["op"]["const"].as_s
+        when "capture_rack_preset", "update_rack_preset", "remove_rack_preset", "apply_rack_preset", "insert_effects"
+          rack_operation_schema(props, action)
         when "set_clip_budget"   then props.as_h["value"] = JSON.parse(clip_budget_schema.to_json)
         when "set_clip_priority" then props.as_h["value"] = JSON.parse(clip_priority_schema.to_json)
         when "set_acoustics"     then props.as_h["value"] = JSON.parse(acoustic_schema.to_json)
@@ -221,14 +240,16 @@ module Garnet::Editor
       check(@data)
     end
 
-    private def check(draft)
+    private def check(draft, previous : JSON::Any? = nil)
       case kind
       when "falloff"    then Audio::Falloff.from_json(draft)
       when "soundpatch" then PatchGraph.check(draft)
-      when "mixer"      then check_mixer(Audio::MixerConfig.from_json(draft))
-      when "sfxbank"    then check_bank(draft)
-      when "music"      then Audio::AdaptiveMusic.from_json(draft)
-      else                   raise ArgumentError.new("Unknown sound document #{kind}")
+      when "mixer"
+        check_mixer(Audio::MixerConfig.from_json(draft))
+        check_presets(draft, previous)
+      when "sfxbank" then check_bank(draft)
+      when "music"   then Audio::AdaptiveMusic.from_json(draft)
+      else                raise ArgumentError.new("Unknown sound document #{kind}")
       end
     rescue ex : ArgumentError | Audio::Error | KeyError | TypeCastError | OverflowError
       raise SceneData::Error.new(ex.message || "Invalid #{kind}", code: "invalid_value")
@@ -247,6 +268,18 @@ module Garnet::Editor
           raise ArgumentError.new("Weight and pitch must be positive") unless entry.weight > 0 && entry.pitch > 0
           raise ArgumentError.new("Clip gain must be in 0..1") unless (0..1).includes?(entry.gain)
         end
+      end
+    end
+
+    # Presets are author metadata. Validate new chains with the same insert
+    # constructors as the player without rebuilding dormant DSP on fader edits.
+    private def check_presets(draft, previous)
+      stored = previous.try(&.["rack_presets"]?)
+      draft["rack_presets"]?.try &.as_h.each do |key, chain|
+        next if stored.try(&.[key]?) == chain
+        raise ArgumentError.new("Invalid rack preset name") if key.empty? || key != key.strip
+        raise ArgumentError.new("Empty rack preset #{key}") if chain.as_a.empty?
+        chain.as_a.each { |item| Audio::EffectConfig.from_json_any(item).instantiate }
       end
     end
 
@@ -277,7 +310,7 @@ module Garnet::Editor
         end
       end
       return [] of JSON::Any if draft == @data
-      check(draft)
+      check(draft, @data)
       inverse = JSON.parse({op: "replace_document", value: @data}.to_json)
       record(@data)
       @data = draft
@@ -409,6 +442,8 @@ module Garnet::Editor
     private def edit_mixer(draft, op)
       action = op["op"].as_s
       case action
+      when "capture_rack_preset", "update_rack_preset", "remove_rack_preset", "apply_rack_preset", "insert_effects"
+        edit_rack_preset(draft, op, action)
       when "add_bus"
         parent = op["parent"]?.try(&.as_s) || "master"
         list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
@@ -472,6 +507,44 @@ module Garnet::Editor
 
     private def rack(draft, key)
       key == "master" ? list(draft, "master_effects") : list(bus(draft, key), "effects")
+    end
+
+    private def edit_rack_preset(draft, op, action)
+      if action == "insert_effects"
+        return insert_chain(draft, op, op["effects"].as_a)
+      end
+      presets = (draft.as_h["rack_presets"] ||= JSON.parse("{}")).as_h
+      key = name(op)
+      if action == "capture_rack_preset"
+        raise ArgumentError.new("Use Update to overwrite #{key}") if presets.has_key?(key)
+      elsif !presets.has_key?(key)
+        raise ArgumentError.new("Unknown rack preset #{key}")
+      end
+      case action
+      when "remove_rack_preset"
+        presets.delete(key)
+        draft.as_h.delete("rack_presets") if presets.empty?
+      when "apply_rack_preset"
+        insert_chain(draft, op, presets[key].as_a)
+      else
+        presets[key] = JSON::Any.new(rack(draft, op["bus"].as_s)).clone
+      end
+    end
+
+    private def insert_chain(draft, op, chain)
+      raise ArgumentError.new("Choose at least one insert") if chain.empty?
+      key = op["bus"].as_s
+      effects = rack(draft, key)
+      index = op["index"]?.try(&.as_i) || effects.size
+      raise ArgumentError.new("Invalid insert position") unless (0..effects.size).includes?(index)
+      # Shift only the existing targets. Never copy a source bus's automation.
+      draft["snapshots"]?.try &.as_h.each_value do |snap|
+        snap["inserts"]?.try &.as_a.each do |entry|
+          next unless entry["bus"].as_s == key && entry["index"].as_i >= index
+          entry.as_h["index"] = JSON::Any.new(entry["index"].as_i64 + chain.size)
+        end
+      end
+      effects.insert_all(index, chain.map(&.clone))
     end
 
     private def edit_send(draft, op, key)

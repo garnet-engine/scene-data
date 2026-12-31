@@ -73,6 +73,7 @@ module Garnet::Editor
       end
       setup_sound_scene
       setup_analyzer
+      setup_racks
       setup_recording
       setup_accents
       setup_section_wave
@@ -236,6 +237,7 @@ module Garnet::Editor
       restore_source
       @zone_stage = nil
       @mix_page = :channels
+      @show_presets = false
       @zone_name = nil
       @zone_point = Audio::Position.new(0, 0, 0)
       @show_patch_profile = false
