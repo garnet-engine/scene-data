@@ -543,14 +543,23 @@ module Garnet::Editor
     end
 
     private def bind_wave(strip, wave, bus, grid)
-      state = strip[U::Interactive].state
       clip = wave_patch_clip
-      anchor = nil.as(Float32?)
-      drag = nil.as(Audio::StreamRegion?)
+      selection = wave_input(strip, wave, grid) do |region, frame|
+        if (@detail || @wave) == wave
+          region ? select_region(region.first, region.limit) : seek(wave, bus, frame)
+        end
+      end
       strip << U::ContentPaint.new do |canvas, width, height|
-        draw_wave(canvas, width, height, wave, drag || @region, grid)
+        draw_wave(canvas, width, height, wave, selection.call || @region, grid)
         paint_patch_range(canvas, width, height, wave, clip)
       end
+      strip[U::Interactive].state.on(:click) { |event| event.defer { seek(wave, bus, @region.try(&.first) || 0_i64); nil } unless event.local_position }
+    end
+
+    private def wave_input(strip, wave, grid, &commit : Audio::StreamRegion?, Int64 ->)
+      state = strip[U::Interactive].state
+      anchor = nil.as(Float32?)
+      drag = nil.as(Audio::StreamRegion?)
       state.on(:pointer_down) { |event| anchor = event.local_position.try(&.[0]) }
       state.on(:pointer_move) do |event|
         if (start = anchor) && (point = event.local_position)
@@ -566,13 +575,11 @@ module Garnet::Editor
         region = dragged_region(wave, start, point[0], event.target_width, grid)
         frame = frame_at(wave, point[0], event.target_width)
         event.defer do
-          if (@detail || @wave) == wave
-            region ? select_region(region.first, region.limit) : seek(wave, bus, frame)
-          end
+          commit.call(region, frame)
           nil
         end
       end
-      state.on(:click) { |event| event.defer { seek(wave, bus, @region.try(&.first) || 0_i64); nil } unless event.local_position }
+      -> { drag }
     end
 
     private def frame_at(wave, x, width)
@@ -591,6 +598,10 @@ module Garnet::Editor
       if (frame = @monitor.stream_position(wave.path, full.frames)) && wave.first <= frame < wave.limit
         x = ((frame - wave.first) / wave.frames * width).to_f32
       end
+      paint_wave(canvas, width, height, wave, region, grid, x)
+    end
+
+    private def paint_wave(canvas, width, height, wave, region, grid, x)
       if region
         left = width * ((region.first - wave.first) / wave.frames)
         right = width * ((region.limit - wave.first) / wave.frames)

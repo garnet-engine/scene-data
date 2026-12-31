@@ -2592,6 +2592,7 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
+[frame-accurate take selection, cropping and undo](SOUND.md#edit-a-take-by-ear),
 [reusable insert chains](SOUND.md#reuse-an-insert-chain),
 [interactive EQ and filter responses](SOUND.md#shape-a-filter-by-ear),
 [compressor and limiter meters](SOUND.md#monitor-compression-and-limiting),

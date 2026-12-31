@@ -1,4 +1,5 @@
 require "./sound_stems"
+require "./sound_take_editor"
 
 module Garnet::Editor
   class SoundMode
@@ -13,6 +14,7 @@ module Garnet::Editor
     private def setup_recording
       commands = context.commands
       setup_stems(commands)
+      setup_take_editor(commands)
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
         enabled: -> { take_available? }) { start_take }
       commands.register("sound.record_bus", "Record selected bus post-fader", category: "Sound", mode: "sound",
@@ -43,7 +45,7 @@ module Garnet::Editor
 
     private def recording_snapshot
       @monitor.mixer.take.try do |take|
-        take.snapshot.merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
+        take.snapshot.merge(take_editor_state).merge({stems: multitrack? ? stem_snapshots : nil, selected_stem: @stem_index, previewing: @monitor.previewing_take?, name: @take_name, job: @take_job.try(&.id), importing: @take_import})
       end
     end
 
@@ -90,11 +92,11 @@ module Garnet::Editor
       problem(error)
     end
 
-    def preview_take(*, output = true)
+    def preview_take(*, output = true, region : Audio::StreamRegion? = nil)
       return unless editable_take?
       cancel_stream_scan
       @notice = ""
-      @monitor.preview_take(@stem_index)
+      @monitor.preview_take(@stem_index, region)
       @monitor.listen if output
     rescue error
       problem(error)
@@ -126,13 +128,21 @@ module Garnet::Editor
     private def edit_take(&)
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
+      before = take_history_entry
       @monitor.mixer.takes.each { |track| yield track }
+      finish_take_edit(before)
       @seen = nil
     end
 
     private def discard_take
       return unless editable_take?
-      edit_take(&.release)
+      @monitor.stop if @monitor.previewing_take?
+      @monitor.mixer.takes.each(&.release)
+      @editing_take_frames = false
+      @take_undo.clear
+      @take_redo.clear
+      @take_region = nil
+      @seen = nil
       @stem_index = 0
       @monitor.take = nil
       @notice = ""
@@ -305,7 +315,7 @@ module Garnet::Editor
       unless multitrack?
         title = "#{title} · #{take.input_label}" if take.bus
         gui.label(title, size: 12, color: PRIMARY)
-        gui.label("Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
+        gui.label("Original peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
       end
       gui.label("#{take.duration} s", size: 11, color: MUTED)
       button(gui, "Trim silence", "trim-take", take.trim?) { trim_takes }
@@ -318,6 +328,7 @@ module Garnet::Editor
 
     private def take_actions(gui, take)
       stem_selector(gui) if multitrack?
+      take_timeline(gui, @monitor.mixer.takes[@stem_index])
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         take_edits(gui, take)
         gui.spacer

@@ -78,7 +78,7 @@ module Garnet::Editor
     end
 
     private def normalize_takes
-      peak = @monitor.mixer.takes.max_of?(&.peak)
+      peak = @monitor.mixer.takes.max_of?(&.range_peak)
       edit_take(&.toggle_normalize(peak))
     end
 
@@ -89,7 +89,7 @@ module Garnet::Editor
         button(gui, "‹", "prev-stem") { step_stem(-1) }
         gui.label("#{@stem_index + 1} / #{takes.size} · #{track.input_label}", size: 12, color: PRIMARY)
         button(gui, "›", "next-stem") { step_stem(1) }
-        gui.label("Peak #{level_text(track.peak)} dBFS", size: 11, color: track.peak > 1 ? PRIMARY : MUTED)
+        gui.label("Original peak #{level_text(track.peak)} dBFS", size: 11, color: track.peak > 1 ? PRIMARY : MUTED)
         button(gui, "Preview stem", "preview-take") { preview_take }
         gui.label("Edits apply to all stems", size: 11, color: MUTED)
       end

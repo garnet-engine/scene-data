@@ -38,6 +38,7 @@ module Garnet::Editor
     @device : Audio::Device?
     @take_output : Audio::Mixer?
     @take_frames = 0
+    @take_start = 0_i64
     @bank : Audio::SfxBankPlayer?
     getter playlist : Audio::PlaylistSource?
     @playlist_streams : Hash(String, Audio::MusicStream)?
@@ -115,17 +116,24 @@ module Garnet::Editor
 
     # A recording has already passed through the rack. Use a dry
     # output so previewing it cannot apply the same processing twice.
-    def preview_take(index = 0)
-      source = @mixer.takes[index]?.try(&.source) || raise ArgumentError.new("No take to preview")
+    def preview_take(index = 0, region : Audio::StreamRegion? = nil)
+      source = @mixer.takes[index]?.try(&.source(region)) || raise ArgumentError.new("No take to preview")
       stop
       dry = Audio::Mixer.new
       @take_output = dry
       @take_frames = source.frames
+      @take_start = region.try(&.first) || 0_i64
       dry.play_source(source)
     end
 
     def output_mixer : Audio::Mixer
       @take_output || @mixer
+    end
+
+    def take_position
+      return unless dry = @take_output
+      heard = dry.sample_clock.to_i64 - (@device.try(&.queued_frames) || 0)
+      @take_start + heard.clamp(0_i64, @take_frames.to_i64)
     end
 
     def previewing_take?

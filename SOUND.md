@@ -68,6 +68,37 @@ cycle through the same durations as the menus. Look under `audition.extract_job`
 for pending work and `audition.recording` for the source asset, original frame
 range and edit settings.
 
+## Edit a take by ear
+
+A **Take** waveform appears when a recording ends or a clip copy is ready.
+The pinned clip keeps its own waveform and selection. The take shows the
+selected stem in playback order, with a playhead during dry preview. The
+bars summarize peaks and approximate the fade shape. **Original peak**
+always describes the complete unedited recording.
+
+- Click the take to listen from that point. Drag either way and choose
+  **Play range** to hear just that part, including the fades as they sound
+  in the whole edit. Switch stems to compare the same passage.
+- Use **Frames…** for exact boundaries. Frame zero is the start of the
+  current edit at 48 kHz. **In** is included and **Out** is excluded.
+  For example, 0 to 4800 selects the first 100 ms. Choose **Set range**.
+- **Clear** removes the selection. **Crop** keeps the selection across
+  all stems and fits the waveform to it. Fades now start and end at the
+  new edges. Normalization uses the loudest remaining peak in the set.
+  A crop includes any current silence trim. Turn **Trim silence** on
+  again to trim within the crop.
+- **Undo edit** and **Redo edit** step through up to 100 take edits without
+  affecting document history. The history ends on discard or successful
+  import. **Save WAV** and **Save all WAVs** save the entire edit. To save
+  just a selection, crop it first.
+
+The palette and MCP expose `sound.preview_take_selection`, `sound.crop_take`,
+`sound.clear_take_selection`, `sound.undo_take` and `sound.redo_take`.
+Under `audition.recording`, `selection` and the preview `position` use frames
+relative to the current edit. The recording's `first` and `limit` describe
+the retained interval in the original take, before reversal. `can_undo`
+and `can_redo` report available history.
+
 ## Record a mix
 
 Choose **Record mix** during an audition or arm it before pressing **Play**.
