@@ -274,6 +274,45 @@ meter, peak readout, gain, mute and solo. Mute and solo are temporary.
 Drag a fader, send level or continuous insert control to hear the
 change while the clip plays. Releasing the slider commits one edit.
 
+### Reuse an insert chain
+
+Choose a bus, then open **Presets** next to **Insert chain**. Enter a
+name and choose **Save chain**. A preset keeps the ordered effects,
+their authored parameters and bypass switches. Parentheses mark
+bypassed inserts. Faders, sends, live snapshot previews and automation
+stay with the bus.
+
+Select a destination bus. **Append** adds a preset after its current
+effects. **Prepend** adds it before them. Both preserve existing snapshot
+targets and curves. Each insertion is a single undoable edit. **Update**
+replaces the named preset with the selected bus's current chain. Updating
+or deleting a preset leaves previously inserted copies alone. Save the
+mixer to keep its preset library with the project.
+
+To transfer settings between mixer files, choose **Copy** on one insert
+or **Copy all** on the bus. Open another mixer, select a bus and choose
+**Paste** or **Paste first**. This clipboard belongs to the Sound session.
+**Clear copy** discards it. Adding effects can stop playback when the
+mixer rebuilds.
+
+The command palette and MCP expose `sound.rack_presets`,
+`sound.copy_chain` and `sound.paste_chain`. The paste command appends.
+For automation, read `rack_presets` from the mixer document and submit
+document operations. For example, to save the music chain and put it
+before the effects on ambience, use
+
+```json
+[
+  {"op":"capture_rack_preset","bus":"music","name":"Underwater"},
+  {"op":"apply_rack_preset","name":"Underwater","bus":"ambience","index":0}
+]
+```
+
+Omit `index` to append. `insert_effects` takes an `effects` array instead
+of a preset name and supports the same destination and index. Use
+`update_rack_preset` with `bus` and `name` to overwrite a preset or
+`remove_rack_preset` with `name` to delete it.
+
 ### Shape a filter by ear
 
 Select a bus and add **EQ** or **Biquad** in its insert chain. The green

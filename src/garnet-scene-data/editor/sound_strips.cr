@@ -1,3 +1,4 @@
+require "./sound_racks"
 require "./sound_dynamics"
 require "./sound_equalizer"
 
@@ -106,8 +107,9 @@ module Garnet::Editor
         send_panel(gui, strip)
         duck_controls(gui, strip)
       end
-      section(gui, "Insert chain")
-      (strip ? strip.effects : config.master_effects).each_with_index do |effect, index|
+      rack = strip ? strip.effects : config.master_effects
+      rack_toolbar(gui, key, rack)
+      rack.each_with_index do |effect, index|
         effect_controls(gui, key, effect, index)
       end
       gui.row(wrap: true, gap: 4, shrink: 0) do
@@ -184,6 +186,7 @@ module Garnet::Editor
           if index > 0
             button(gui, "Up", "up:#{index}") { edit({op: "move_effect", bus: key, index: index, to: index - 1}) }
           end
+          button(gui, "Copy", "copy-effect:#{index}") { copy_chain(index) }
           button(gui, "Remove", "remove-effect:#{index}") { edit({op: "remove_effect", bus: key, index: index}) }
         end
         effect_options(gui, key, effect, index)
