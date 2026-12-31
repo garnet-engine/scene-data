@@ -298,24 +298,17 @@ module Garnet::Editor
     def link_peak(@linked_peak : Float32)
     end
 
-    def overview(bins = SoundWave::BINS)
-      stream = source
+    def overview(bins = SoundWave::BINS, *, region : Audio::StreamRegion? = nil)
+      stream = source(region)
       first, limit = range
-      count = {bins, stream.frames}.min
-      # Align internal bin edges to indexed peaks on long takes. Only
-      # the two outer crop boundaries can require a disk read.
-      left = first
-      bars = Array(Float32).new(count) do |i|
-        right = first + ((i + 1).to_i64 * stream.frames // count).to_i
-        right -= right % BLOCK if stream.frames // count >= BLOCK && right < limit
-        center = (left + right - 1) // 2
+      left, right = region ? crop_bounds(region) : {first, limit}
+      wave = TakeWave.build(left, right, stream.start, bins, BLOCK) do |a, b|
+        center = (a + b - 1) // 2
         scale = stream.scale_at(@reversed ? limit - 1 - center : center - first)
-        peak = peak_between(left, right)
-        left = right
-        (peak * scale).clamp(0.0, 1.0).to_f32
+        (peak_between(a, b) * scale).clamp(0.0, 1.0).to_f32
       end
-      bars.reverse! if @reversed
-      TakeWave.new(stream.frames.to_i64, bars)
+      wave.peaks.reverse! if @reversed
+      wave
     end
 
     def input_label
@@ -369,9 +362,26 @@ module Garnet::Editor
     end
   end
 
-  record TakeWave, frames : Int64, peaks : Array(Float32) do
-    def first
-      0_i64
+  record TakeWave, frames : Int64, peaks : Array(Float32), first : Int64 do
+    def limit
+      first + frames
+    end
+
+    # Storage coordinates can run backwards relative to the edited timeline.
+    # On wide views align interior edges to the index, leaving at most two
+    # partial blocks to resolve from the underlying audio.
+    def self.build(left, right, start, bins, block, &)
+      length = right - left
+      count = {bins, length}.min
+      a = left
+      bars = Array(Float32).new(count) do |i|
+        b = left + ((i + 1).to_i64 * length // count).to_i
+        b -= b % block if length // count >= block && b < right
+        peak = yield a, b
+        a = b
+        peak
+      end
+      new(length.to_i64, bars, start.to_i64)
     end
   end
 

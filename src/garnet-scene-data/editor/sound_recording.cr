@@ -159,6 +159,7 @@ module Garnet::Editor
       @take_undo.clear
       @take_redo.clear
       @take_region = nil
+      @take_view = nil
       @seen = nil
       @stem_index = 0
       @monitor.take = nil
