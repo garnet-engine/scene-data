@@ -1,3 +1,5 @@
+require "./sound_equalizer"
+
 module Garnet::Editor
   class SoundMode
     private INSERTS = Audio::EffectConfig::CONTROLS
@@ -184,6 +186,7 @@ module Garnet::Editor
           button(gui, "Remove", "remove-effect:#{index}") { edit({op: "remove_effect", bus: key, index: index}) }
         end
         effect_options(gui, key, effect, index)
+        filter_plot(gui, key, effect, index) if effect.type.in?("eq", "biquad")
         INSERTS[effect.type]?.try &.each do |name, default, low, high|
           raw = effect.params[name]?
           value = raw.try(&.as_f?) || raw.try(&.as_i64?.try(&.to_f64)) || default
