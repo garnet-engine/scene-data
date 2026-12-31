@@ -95,6 +95,12 @@ module Garnet::Editor
       config = @monitor.config
       strip = config.buses.find { |bus| bus.name == key }
       gui.label(key, size: 15, color: PRIMARY)
+      if strip && take_available?
+        gui.row(wrap: true, gap: 4, shrink: 0) do
+          button(gui, "Record post-fader", "record-bus") { start_take(key) }
+          button(gui, "Record pre-fader", "record-bus-pre") { start_take(key, pre_fader: true) }
+        end
+      end
       clip_controls(gui, config.max_real_clips, strip)
       if strip
         section(gui, "Output")

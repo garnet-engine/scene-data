@@ -254,6 +254,101 @@
         A::Sound.decode(io.to_slice).samples.should eq(Slice(Float32).new(128))
       end
 
+      it "records a bus from the inspector while monitoring the full mix and saves just that stem" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          mode.choose_item("music")
+          frame = editor.frame(1280_f32, 900_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-record-bus")).entity).should be_true
+          mode.choose_item("sfx")
+          editor.frame(1280_f32, 900_f32)
+          monitor = mode.monitor
+          mixer = monitor.mixer
+          music = monitor.buses["music"]
+          mixer.play(A::Sound.new(Slice(Float32).new(256) { |i| i.even? ? 0.5_f32 : -0.25_f32 }), music)
+          mixer.play(A::Sound.new(Slice(Float32).new(256, 0.25_f32)), monitor.buses["sfx"])
+          mixer.gain(monitor.buses["sfx"], 1)
+          mixer.gain(mixer.master, 0.5)
+          mixer.gain(music, 0.5)
+          output = Slice(Float32).new(256)
+          mixer.render(output[0, 128])
+          mixer.gain(music, 0)
+          mixer.render(output[128..])
+          output.first.should eq(0.25_f32)
+          output.last.should eq(0.125_f32)
+          editor.run_command("sound.end_take").should be_true
+          mixer.render(output)
+          state = mode.mode_state["audition"]["recording"]
+          state["bus"].should eq("music")
+          state["pre_fader"].should eq(false)
+          state["frames"].should eq(128)
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Stem import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1280_f32, 900_f32)
+            sleep 5.milliseconds
+          end
+          saved = A::Sound.load(session.database.source("sound.#{state["name"]}"))
+          saved.samples[0, 128].should eq(Slice(Float32).new(128) { |i| i.even? ? 0.25_f32 : -0.125_f32 })
+          saved.samples[128..].should eq(Slice(Float32).new(128))
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "disarms on a mixer switch even if the destination has the same bus name" do
+        SoundSpec.project(second_mixer: true) do |editor, _, mode|
+          mode.open_asset("mix")
+          mode.choose_item("music")
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.record_bus").should be_true
+          mode.open_asset("second")
+          editor.frame(1280_f32, 900_f32)
+          mode.monitor.mixer.take.should be_nil
+          mode.choose_item("music")
+          editor.run_command("sound.record_bus").should be_true
+          mode.monitor.mixer.render(Slice(Float32).new(80))
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          state = mode.mode_state["audition"]["recording"]
+          state["active"].should eq(false)
+          state["frames"].should eq(40)
+          state["bus"].should eq("music")
+        end
+      end
+
+      it "reconnects an armed pre-fader bus after a rebuild and disarms when it disappears" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix")
+          mode.choose_item("music")
+          editor.frame(1280_f32, 900_f32)
+          doc = session.document("mix").document
+          editor.run_command("sound.record_bus_pre").should be_true
+          doc.apply_json(JSON.parse(%([{"op":"add_bus","name":"fx"}])).as_a)
+          editor.frame(1280_f32, 900_f32)
+          monitor = mode.monitor
+          monitor.play_clip(A::Sound.new(Slice(Float32).new(256, 0.5_f32)), "song", "music")
+          monitor.mixer.gain(monitor.buses["music"], 0)
+          output = Slice(Float32).new(256)
+          monitor.mixer.render(output)
+          output.max.should eq(0)
+          editor.run_command("sound.end_take").should be_true
+          state = mode.mode_state["audition"]["recording"]
+          state["pre_fader"].should eq(true)
+          state["peak"].as_f.should be_close(0.5, 1e-6)
+          editor.run_command("sound.discard_take").should be_true
+          editor.run_command("sound.record_bus").should be_true
+          doc.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"music"}])).as_a)
+          editor.frame(1280_f32, 900_f32)
+          mode.monitor.mixer.take.should be_nil
+          editor.run_command("sound.record_mix").should be_true
+        end
+      end
+
       it "records post-fader output from the transport, ends without stopping playback and imports a reusable clip" do
         SoundSpec.project do |editor, session, mode|
           frame = editor.frame(1280_f32, 820_f32)

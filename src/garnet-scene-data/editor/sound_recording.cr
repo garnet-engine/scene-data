@@ -12,6 +12,10 @@ module Garnet::Editor
       commands = context.commands
       commands.register("sound.record_mix", "Record audition master", category: "Sound", mode: "sound",
         enabled: -> { take_available? }) { start_take }
+      commands.register("sound.record_bus", "Record selected bus post-fader", category: "Sound", mode: "sound",
+        enabled: -> { can_record_bus? }) { start_take(@route) }
+      commands.register("sound.record_bus_pre", "Record selected bus pre-fader", category: "Sound", mode: "sound",
+        enabled: -> { can_record_bus? }) { start_take(@route, pre_fader: true) }
       commands.register("sound.edit_clip", "Edit clip or selection as a copy", category: "Sound", mode: "sound",
         enabled: -> { take_available? && !!@wave && !@scene_audition }) { extract_take }
       commands.register("sound.preview_take", "Preview edited take", category: "Sound", mode: "sound",
@@ -67,7 +71,7 @@ module Garnet::Editor
       job.on_success do |take|
         if @extract_job == job && !job.cancel_requested? && @clip == asset
           @take_name = "edit_#{Time.utc.to_unix_ms}"
-          @monitor.mixer.take = take
+          @monitor.take = take
         else
           take.release
         end
@@ -93,10 +97,16 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def start_take
+    private def can_record_bus?
+      take_available? && current.try(&.kind) == "mixer" && @route != "master" && @monitor.buses.has_key?(@route)
+    end
+
+    private def start_take(bus : String? = nil, *, pre_fader = false)
       return unless take_available?
-      @take_name = "mix_#{Time.utc.to_unix_ms}"
-      @monitor.mixer.take = SoundTake.new
+      return if bus && !can_record_bus?
+      prefix = bus ? "stem_#{bus.gsub(/[^a-zA-Z0-9_-]/, "_")}" : "mix"
+      @take_name = "#{prefix}_#{Time.utc.to_unix_ms}"
+      @monitor.take = SoundTake.new(bus: bus, pre_fader: pre_fader)
       @notice = ""
       @seen = nil
     end
@@ -122,7 +132,7 @@ module Garnet::Editor
     private def discard_take
       edit_take do |take|
         take.release
-        @monitor.mixer.take = nil
+        @monitor.take = nil
         @notice = ""
       end
     end
@@ -226,7 +236,7 @@ module Garnet::Editor
       take = @monitor.mixer.take || return
       if take.active?
         gui.label(size: 12, color: PRIMARY) do
-          take.frames == 0 ? "Armed · Play to record the master" : "Recording master · #{take.duration} / 60 s · Peak #{level_text(take.peak)} dBFS"
+          take.frames == 0 ? "Armed · Play to record #{take.input_label}" : "Recording #{take.input_label} · #{take.duration} / 60 s · Peak #{level_text(take.peak)} dBFS"
         end
       elsif @take_job || @take_import
         gui.label("Saving #{@take_name}.wav…", size: 12, color: MUTED)
@@ -268,6 +278,7 @@ module Garnet::Editor
     private def take_actions(gui, take)
       gui.row(align: :center, gap: 7, shrink: 0, wrap: true) do
         title = take.origin ? "Clip copy" : (take.full? ? "Take · 60 s limit reached" : "Take")
+        title = "#{title} · #{take.input_label}" if take.bus
         gui.label(title, size: 12, color: PRIMARY)
         gui.label("#{take.duration} s  ·  Peak #{level_text(take.peak)} dBFS", size: 11, color: take.peak > 1 ? PRIMARY : MUTED)
         button(gui, "Trim silence", "trim-take", take.trim?) { edit_take(&.toggle_trim) }
