@@ -1,6 +1,5 @@
 module Garnet::Editor
   class SoundMode
-    # 60 seconds of preallocated stereo Float32 per track, about 176 MiB total.
     private MAX_STEMS = 8
     @armed_buses = {} of String => Bool
     @stem_index = 0

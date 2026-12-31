@@ -44,7 +44,7 @@ not measure a running game.
 Choose **Waveform** on a pinned clip. **Edit copy** takes the whole clip,
 or drag a range and choose **Edit selection** to take just that passage.
 Zooming in helps isolate a transient. The selection may start anywhere in
-a long recording but must fit in 60 seconds. Workshop decodes the copy on a
+a long recording but must fit in 30 minutes. Workshop decodes the copy on a
 worker at 48 kHz. Changing the selection while it loads cancels the old job.
 
 Clip copies and [recorded mixes](#record-a-mix) share one temporary take.
@@ -108,9 +108,18 @@ are never recorded.
 
 **End take** finishes the recording while playback continues. **Stop**
 finishes both, or cancels an empty recording. The take also ends when the
-device closes after the last effect tail or at 60 seconds, the maximum
-length of a decoded clip at 48 kHz. Save or discard the take before starting
-another. Unsaved takes live in memory until the editor closes.
+device closes after the last effect tail or at 30 minutes. Save or discard
+the take before starting another. To play back a saved take longer than
+60 seconds, use streaming playback. **+ PCM** still has the runtime's
+short-clip limit.
+
+Workshop stores completed blocks in a private temporary file per track and
+keeps a waveform index in memory. Budget about 22 MiB per minute per stereo
+track on the temporary volume and the same again in the project for the
+exported WAV. If a scratch write fails, all tracks stop together. The
+transport reports the error and the duration you can still preview, crop
+and save. Importing successfully, discarding the take or closing the editor
+removes the temporary audio. Save takes you want to keep before closing.
 
 - **Trim silence** removes quiet edges below about −72 dBFS, leaving up to
   10 ms on each side. A completely silent take keeps its duration.
@@ -126,7 +135,8 @@ another. Unsaved takes live in memory until the editor closes.
 The palette and MCP expose `sound.record_mix`, `sound.end_take`,
 `sound.trim_take`, `sound.normalize_take`, `sound.save_take` and
 `sound.discard_take`. The Sound mode snapshot reports the frame count,
-peak, export range and job state under `audition.recording`.
+peak, export range and job state under `audition.recording`. Check
+`max_frames` for the capture limit and `storage_error` for any write failure.
 
 ### Record a single bus
 
@@ -146,7 +156,7 @@ recording point in the transport.
 
 Arm before playing or start during playback. **End take** keeps the mix
 playing. To capture more than one strip, use [Arm](#record-several-stems-together).
-The same 60-second limit, edit controls and **Save WAV** apply. If the peak exceeds 0 dBFS, choose
+The same 30-minute limit, edit controls and **Save WAV** apply. If the peak exceeds 0 dBFS, choose
 **Normalize −1 dB** to avoid clipping during preview and export. A mixer
 rebuild finishes a take that already has audio. An empty armed take follows
 its bus through a rebuild, but removing the bus or switching to a different
@@ -178,14 +188,14 @@ Enter a file prefix and choose **Save all WAVs**. Each asset includes its
 number in arm order and its strip name, for example `audio/intro_2_music.wav`.
 The files import together and the selected stem becomes the pinned clip.
 If a name is taken, choose another prefix. If the project rejects an import
-after the WAVs are written, the files and in-memory take remain available.
+after the WAVs are written, the files and temporary take remain available.
 Use a new prefix to export again. **Discard** drops the whole take.
 The strips stay armed for the next performance. **Disarm all** restores
 **Record mix**. Switching mixers clears the arm choices.
 
 One take can include up to eight stereo tracks including master, for up
-to 60 seconds. Sound reserves about 22 MiB per armed track when recording
-starts. If a mixer rebuild removes a source before playback begins,
+to 30 minutes. A full-length eight-track recording needs about 5.15 GiB
+of temporary space. If a mixer rebuild removes a source before playback begins,
 recording is cancelled. Already captured audio remains available to save.
 
 Palette and MCP commands include `sound.arm_bus`, `sound.arm_bus_pre`,

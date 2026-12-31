@@ -1036,6 +1036,10 @@ class Garnet::Editor::Workspace
     cancel_player_profile
     @mode_context.try(&.releases?).try(&.close)
     @job_runner.try &.close
+    {% if Garnet.has_constant?(:Audio) %}
+      # All extract and export workers are done, even for a hidden Sound tab.
+      @plugins.mode?("sound").try(&.mode.as?(E::SoundMode)).try(&.close_takes)
+    {% end %}
     close_sandboxes
     detach_debugger
     stop_language_server
