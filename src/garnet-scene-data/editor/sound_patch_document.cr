@@ -1,4 +1,5 @@
 require "garnet-ui-graph"
+require "./sound_patch_preset"
 
 module Garnet::Editor
   # Store the normal graph directly in the asset. The game only needs
@@ -54,8 +55,17 @@ module Garnet::Editor
       G::Graph.parse(registry(tree), tree)
     end
 
-    def check(tree)
-      Audio::SoundPatch.from_json(tree)
+    def check(tree, previous = nil)
+      patch = Audio::SoundPatch.from_json(tree)
+      if presets = tree["render_presets"]?.try(&.as_h)
+        raise ArgumentError.new("Too many render presets") if presets.size > PatchRenderPreset::MAX_PRESETS
+        presets.each do |name, data|
+          next if previous.try(&.["render_presets"]?).try(&.[name]?) == data
+          raise ArgumentError.new("Invalid render preset name") if name.empty? || name.strip != name || name.size > 64
+          preset = PatchRenderPreset.parse(data)
+          preset.check(patch) if previous
+        end
+      end
       graph(tree).validate!
     rescue error : G::Error
       raise ArgumentError.new(error.message)
@@ -63,15 +73,10 @@ module Garnet::Editor
 
     def apply(tree, op)
       case op["op"].as_s
+      when "add_render_preset", "update_render_preset", "remove_render_preset"
+        edit_preset(tree, op)
       when "convert_to_adsr"
-        node = tree["nodes"][op["node"].as_s]
-        raise ArgumentError.new("Select a one-shot Envelope") unless node["type"].as_s == "envelope"
-        # A bare Envelope has a longer default decay than a new ADSR.
-        props = node.as_h["properties"] ||= JSON.parse("{}")
-        Audio::PatchOp::Envelope.pins.each do |pin|
-          props.as_h[pin.name] ||= JSON::Any.new(pin.default) unless pin.trigger
-        end
-        node.as_h["type"] = JSON::Any.new("adsr")
+        convert_to_adsr(tree, op)
       when "reset_subpatch_input"
         node = tree["nodes"][op["node"].as_s]
         raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
@@ -92,6 +97,33 @@ module Garnet::Editor
       raise ArgumentError.new(error.message)
     end
 
+    private def convert_to_adsr(tree, op)
+      node = tree["nodes"][op["node"].as_s]
+      raise ArgumentError.new("Select a one-shot Envelope") unless node["type"].as_s == "envelope"
+      # A bare Envelope has a longer default decay than a new ADSR.
+      props = node.as_h["properties"] ||= JSON.parse("{}")
+      Audio::PatchOp::Envelope.pins.each do |pin|
+        props.as_h[pin.name] ||= JSON::Any.new(pin.default) unless pin.trigger
+      end
+      node.as_h["type"] = JSON::Any.new("adsr")
+    end
+
+    private def edit_preset(tree, op)
+      name = op["name"].as_s
+      presets = (tree.as_h["render_presets"] ||= JSON.parse("{}")).as_h
+      case op["op"].as_s
+      when "add_render_preset"
+        raise ArgumentError.new("Preset already exists") if presets.has_key?(name)
+        presets[name] = op["value"]
+      when "update_render_preset"
+        raise ArgumentError.new("Unknown render preset") unless presets.has_key?(name)
+        presets[name] = op["value"]
+      when "remove_render_preset"
+        presets.delete(name) || raise ArgumentError.new("Unknown render preset")
+        tree.as_h.delete("render_presets") if presets.empty?
+      end
+    end
+
     def schema
       ops = Audio::PatchOp.values.reject(&.subpatch?)
       types = ops.map(&.to_s.underscore)
@@ -103,6 +135,7 @@ module Garnet::Editor
       JSON.parse({type: "object", required: %w[format version nodes edges], properties: {
         format: {const: Audio::SoundPatch::FORMAT}, version: {const: 1}, duration: {type: "number", minimum: 0, maximum: 600},
         bus: {type: "string"}, nodes: {type: "object", additionalProperties: {type: "object", required: ["type"], properties: {type: {oneOf: [{enum: types}, {pattern: "^patch:[a-zA-Z0-9_:-]{1,96}$"}]}}}},
+        render_presets: {type: "object", maxProperties: PatchRenderPreset::MAX_PRESETS, additionalProperties: PatchRenderPreset.schema},
         subpatches: {type: "object", description: "patch:NAME instances share a local definition. Active top-level parameter and trigger IDs are input ports. The output is a signal.", additionalProperties: {type: "object", required: ["patch"], properties: {source: {type: "string"}, patch: {type: "object"}}}},
         edges: {type: "array", description: "Each edge links [source, port] to [destination, input] of the same type. See output_ports for each node type. Trigger pins accept wires only."},
       }, pins: pins, outputs: outputs, output_ports: output_ports}.to_json)
@@ -110,6 +143,7 @@ module Garnet::Editor
 
     def operations
       {"convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
+       "add_render_preset" => %w[name value], "update_render_preset" => %w[name value], "remove_render_preset" => %w[name],
        "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
        "connect" => %w[from to], "disconnect" => %w[to], "set_property" => %w[node name value],
        "set_title" => %w[node title], "set_duration" => %w[seconds], "set_bus" => %w[bus],

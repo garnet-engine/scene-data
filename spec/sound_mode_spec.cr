@@ -2800,6 +2800,138 @@
         long.problem.to_s.should contain("minutes")
       end
 
+      it "recalls Sound render presets across assets and renders a saved variation without touching a live voice" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          click = ->(id : String) { router.activate(find.call(id)).should be_true }
+          type = ->(label : String, text : String) do
+            router.focus_entity(find.call("input:#{label}")).should be_true
+            router.text_command(:select_all)
+            router.text_input(text).should be_true
+          end
+          click.call("render-options")
+          mode.preview_patch_parameter("pitch", 330.0)
+          type.call("Maximum seconds", "0.125")
+          type.call("Key frame", "2481")
+          type.call("Key value", "660")
+          click.call("add-render-key")
+          type.call("Fire strike at", "0.03125, 0.0625")
+          click.call("render-presets")
+          type.call("Render preset name", "Rise")
+          click.call("save-render-preset")
+          stored = file.document.tree["render_presets"]["Rise"]
+          stored["frames"].should eq(6000)
+          stored["hits"]["strike"].should eq([1500, 3000])
+          stored["curves"]["pitch"][0]["frame"].should eq(2481)
+          stored["parameters"]["pitch"].should eq(330.0)
+          file.save
+          reopened = E::SoundDocumentType.new("soundpatch").open(D::Registry.new, File.read(file.path))
+          reopened.tree["render_presets"]["Rise"].should eq(stored)
+          mode.open_asset("mix").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.preview_patch_parameter("pitch", 110.0)
+          mode.audition(output: false)
+          live = mode.monitor.patch_source || fail "Expected active patch"
+          editor.run_command("sound.render_preset").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          mode.monitor.patch_source.should be(live)
+          mode.mode_state["audition"]["patch_parameters"]["pitch"].should eq(110.0)
+          reference = Slice(Float32).new(12_000)
+          mode.monitor.mixer.take.not_nil!.source.render(reference, A::SAMPLE_RATE).should eq(6000)
+          editor.run_command("sound.discard_take")
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.mode_state["audition"]["patch_parameters"]["pitch"].should eq(330.0)
+          mode.mode_state["audition"]["patch_automation"].should eq(stored["curves"])
+          file.dirty?.should be_false
+          editor.run_command("sound.render_patch").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          output = Slice(Float32).new(12_000)
+          mode.monitor.mixer.take.not_nil!.source.render(output, A::SAMPLE_RATE).should eq(6000)
+          output.should eq(reference)
+          editor.run_command("sound.discard_take")
+          click.call("delete-render-preset")
+          editor.run_command("sound.render_preset").should be_false
+          editor.run_command("workspace.undo").should be_true
+          file.document.tree["render_presets"]["Rise"].should eq(stored)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "cycles and updates render presets independently with undo and schema discovery" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          type = E::SoundDocumentType.new("soundpatch")
+          registry = D::Registry.new
+          schema = type.operations_schema(registry)["items"]["oneOf"].as_a
+          ops = schema.map(&.["properties"])
+          add = ops.find! { |item| item["op"]["const"] == "add_render_preset" }
+          add["value"].should eq(type.document_schema(registry)["properties"]["render_presets"]["additionalProperties"])
+          %w[Rise Fall].each do |name|
+            preset = {frames: 9000, parameters: {"pitch" => 330}, stream_all: true, hits: {"strike" => [1200]}, curves: JSON.parse("{}")}
+            doc.apply_json([JSON.parse({op: "add_render_preset", name: name, value: preset}.to_json)])
+          end
+          editor.frame(1280_f32, 900_f32)
+          mode.mode_state["audition"]["render_presets"]["selected"].should eq("Fall")
+          editor.run_command("sound.next_render_preset").should be_true
+          mode.mode_state["audition"]["render_presets"]["selected"].should eq("Rise")
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.mode_state["audition"]["patch_clips"]["loading"].should eq("stream")
+          mode.preview_patch_parameter("pitch", 550.0)
+          frame = editor.frame(1280_f32, 900_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-update-render-preset")).entity).should be_true
+          doc.tree["render_presets"]["Rise"]["parameters"]["pitch"].should eq(550)
+          doc.tree["render_presets"]["Fall"]["parameters"]["pitch"].should eq(330)
+          doc.undo.should be_true
+          doc.tree["render_presets"]["Rise"]["parameters"]["pitch"].should eq(330)
+          doc.redo.should be_true
+          doc.tree["render_presets"]["Rise"]["parameters"]["pitch"].should eq(550)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "rejects invalid render presets atomically and leaves stale presets repairable after graph changes" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 900_f32)
+          file = session.document("patch")
+          doc = file.document
+          preset = JSON.parse(%({"frames":2400,"parameters":{"pitch":880},"stream_all":false,"hits":{"strike":[11]},"curves":{"pitch":[{"frame":128,"value":440,"step":true}]}}))
+          add = JSON.parse({op: "add_render_preset", name: "Hit", value: preset}.to_json)
+          doc.apply_json([add])
+          saved = doc.tree
+          expect_raises(D::Error) { doc.apply_json([add]) }
+          [%({"pitch":[{"frame":2400,"value":440,"step":true}]}), %({"pitch":[{"frame":0,"value":20,"step":false}]}),
+           %({"tone":[{"frame":0,"value":440,"step":false}]}), %({"pitch":[{"frame":1,"value":440,"step":true},{"frame":1,"value":440,"step":false}]})].each do |bad|
+            update = add.clone
+            update.as_h["op"] = JSON::Any.new("update_render_preset")
+            update["value"].as_h["curves"] = JSON.parse(bad)
+            expect_raises(D::Error) { doc.apply_json([update]) }
+            doc.tree.should eq(saved)
+          end
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["tone","frequency"]}))])
+          editor.frame(1280_f32, 900_f32)
+          mode.mode_state["audition"]["render_presets"]["error"].as_s.should contain("pitch")
+          editor.run_command("sound.load_render_preset").should be_false
+          editor.run_command("sound.render_preset").should be_false
+          doc.apply_json([JSON.parse(%({"op":"remove_render_preset","name":"Hit"}))])
+          doc.tree["render_presets"]?.should be_nil
+        end
+      end
+
       it "automates patch renders with exact ramps, steps and hits independently of live controls" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

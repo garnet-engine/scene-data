@@ -204,6 +204,15 @@ module Garnet::Editor
           end
         end
       end
+      if kind == "soundpatch"
+        schema["items"]["oneOf"].as_a.each do |variant|
+          props = variant["properties"]
+          action = props["op"]["const"].as_s
+          next unless action.ends_with?("_render_preset")
+          props.as_h["name"] = JSON.parse({type: "string", minLength: 1, maxLength: 64}.to_json)
+          props.as_h["value"] = JSON.parse(PatchRenderPreset.schema.to_json) unless action == "remove_render_preset"
+        end
+      end
       mixer_operations(schema) if kind == "mixer"
       if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|
@@ -243,7 +252,7 @@ module Garnet::Editor
     private def check(draft, previous : JSON::Any? = nil)
       case kind
       when "falloff"    then Audio::Falloff.from_json(draft)
-      when "soundpatch" then PatchGraph.check(draft)
+      when "soundpatch" then PatchGraph.check(draft, previous)
       when "mixer"
         check_mixer(Audio::MixerConfig.from_json(draft))
         check_presets(draft, previous)
