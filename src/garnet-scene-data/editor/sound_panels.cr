@@ -62,9 +62,8 @@ module Garnet::Editor
 
     # Probe at most eight distinct clips per document and one second per clip.
     # An extra frame distinguishes a complete clip from a longer stream.
-    private def short_clip(path)
-      return if @stream_all || @loaded.size + @clip_streams.size >= 8
-      rate = @monitor.mixer.sample_rate
+    def self.short_clip(path, rate, stream_all, count)
+      return if stream_all || count >= 8
       Content::FileSource.new(path).open do |io|
         decoder = Kino::Audio::Decoder.new(io, sample_rate: rate, channels: 2)
         samples = Slice(Float32).new((rate + 1) * 2)
@@ -78,7 +77,7 @@ module Garnet::Editor
       names.each do |name|
         next if @loaded.has_key?(name) || @clip_streams.has_key?(name)
         path = resolve_clip(name)
-        if clip = short_clip(path)
+        if clip = SoundMode.short_clip(path, @monitor.mixer.sample_rate, @stream_all, @loaded.size + @clip_streams.size)
           @loaded[name] = clip
         else
           @clip_streams[name] = Audio::MusicStream.new(path)

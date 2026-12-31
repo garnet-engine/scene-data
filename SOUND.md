@@ -1175,6 +1175,38 @@ applies a final gain and routes the result to the selected bus.
   **Stop** to end it. Moving a node leaves playback running. Changes to
   the active signal stop the audition and clear live overrides.
 
+### Render a patch to a take
+
+Use **Render to take** in the patch inspector to turn the current draft
+into a reusable sound. It starts a new voice at frame zero with the patch
+seed, live parameter values and selected clip loading policy. You can leave
+an audition playing or switch assets while it runs. The render has its own
+clock and reads referenced clips from the project. Later slider movements
+and live **Fire** presses only affect the audition.
+
+- **Options** sets a maximum length in seconds. The default is the patch
+  duration, or five seconds for a sustained patch. The limit is 30 minutes.
+  A shorter duration or an Output finish event ends the take early.
+- Each live trigger accepts extra times in seconds. For example, type
+  `0.25, 0.5` under **Fire strike at** for two more hits. Leave a field
+  empty for the patch's usual behavior. Times round to the nearest frame
+  at 48 kHz and must fall before the end. Coincident hits on one trigger
+  fire once. You can enter up to 256 times per trigger.
+- Rendering captures the stereo patch output before the mixer. For bus
+  effects, snapshot changes or a live performance, use **Record mix** or
+  record a stem instead.
+
+Save or discard an existing take first. **Cancel render** drops the
+unfinished take. On completion, preview, trim, match loudness or crossfade
+the result in the [take editor](#edit-a-take-by-ear). Rendering leaves the
+draft untouched. Save project edits before using **Save WAV** to import a
+new sound. The take stays available while you save.
+
+The palette and MCP expose `sound.render_patch` and
+`sound.cancel_patch_render`. Follow `audition.patch_render_job` in
+`get_mode_context` with `get_job`. The finished take appears under
+`audition.recording`.
+
 ### Choose how patch clips load
 
 Connect a Clip to the output path to reveal **Clip loading** in the

@@ -2680,6 +2680,136 @@
         end
       end
 
+      it "renders the draft and live controls to a dry take while audition continues independently" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.123}))])
+          frame = editor.frame(1280_f32, 900_f32)
+          frame.accessibility.find!(&.test_id.==("sound-render-patch"))
+          revision = file.document.revision
+          mode.preview_patch_parameter("pitch", 880.0)
+          mode.audition(output: false)
+          live = mode.monitor.patch_source || fail "Expected audition"
+          game = A::Headless.new
+          game.output.play_patch(A::SoundPatch.from_json(file.document.tree), parameters: {"pitch" => 880.0})
+          editor.run_command("sound.render_patch")
+          mode.mode_state["audition"]["patch_render_job"].as_i64.should be > 0
+          mode.preview_patch_parameter("pitch", 440.0)
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected a rendered patch"
+          take.active?.should be_false
+          take.frames.should eq(5904)
+          pcm = Slice(Float32).new(5904 * 2)
+          take.source.render(pcm, A::SAMPLE_RATE).should eq(5904)
+          pcm.should eq(game.render(5904))
+          live.frame.should eq(0)
+          mode.monitor.patch_source.should be(live)
+          file.document.revision.should eq(revision)
+          editor.run_command("sound.reverse_take")
+          take.reversed?.should be_true
+          editor.run_command("sound.discard_take")
+          mode.monitor.mixer.take.should be_nil
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "renders sustained patch streams with timed hits and drops cancelled renders" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},{"op":"disconnect","to":["output","signal"]},
+             {"op":"add_node","type":"clip","id":"hit","position":[0,500],"properties":{"clip":"tap.wav"}},
+             {"op":"connect","from":["strike","out"],"to":["hit","trigger"]},
+             {"op":"connect","from":["hit","out"],"to":["output","signal"]}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_stream")
+          mode.render_patch("0.1", {"strike" => "0.1"})
+          mode.mode_state["audition"]["patch_render_job"].raw.should be_nil
+          editor.run_command("sound.render_patch")
+          editor.run_command("sound.record_mix").should be_false
+          editor.run_command("sound.cancel_patch_render").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          mode.monitor.mixer.take.should be_nil
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1024_f32, 768_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          router.activate(find.call("render-options")).should be_true
+          {"Maximum seconds" => "0.125", "Fire strike at" => "0.03, 0.09"}.each do |label, value|
+            router.focus_entity(find.call("input:#{label}")).should be_true
+            router.text_command(:select_all)
+            router.text_input(value).should be_true
+          end
+          router.activate(find.call("render-patch")).should be_true
+          mode.open_asset("mix").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected rendered stream"
+          game = A::Headless.new
+          path = File.join(File.dirname(file.path), "tap.wav")
+          cue = game.output.play_patch(A::SoundPatch.from_json(file.document.tree), streams: {"tap.wav" => A::MusicStream.new(path)})
+          game.output.patch_trigger(cue, "strike", at_frame: 1440_i64)
+          game.output.patch_trigger(cue, "strike", at_frame: 4320_i64)
+          pcm = Slice(Float32).new(12_000)
+          take.frames.should eq(6000)
+          take.source.render(pcm, A::SAMPLE_RATE).should eq(6000)
+          pcm.max.should be > 0
+          pcm.should eq(game.render(6000))
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "keeps the rendered draft through save and ends its WAV on the exact release frame" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          file = session.document("patch")
+          original = File.read(file.path)
+          editor.run_command("sound.patch_adsr").should be_true
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},
+             {"op":"set_property","node":"shape","name":"release","value":0.02},
+             {"op":"connect","from":["shape","finished"],"to":["output","finish"]}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          mode.render_patch("5", {"note_off" => "0.25"})
+          editor.job_runner.wait(10.seconds).should be_true
+          state = mode.mode_state["audition"]["recording"]
+          state["frames"].should eq(12_960)
+          editor.run_command("sound.render_patch").should be_false
+          File.read(file.path).should eq(original)
+          file.dirty?.should be_true
+          editor.run_command("sound.save_take").should be_true
+          mode.mode_state["audition"]["recording"]["job"].raw.should be_nil
+          mode.save
+          session.saved?.should be_true
+          editor.frame(1280_f32, 900_f32)
+          mode.mode_state["audition"]["recording"]["frames"].should eq(12_960)
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Rendered WAV import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1280_f32, 900_f32)
+            sleep 5.milliseconds
+          end
+          saved = A::Sound.load(session.database.source("sound.#{state["name"]}"))
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(file.document.tree))
+          game.output.patch_trigger(cue, "note_off", at_frame: 12_000_i64)
+          saved.samples.should eq(game.render(12_960))
+        ensure
+          game.try(&.close)
+        end
+      end
+
       it "fires the starter trigger from the inspector and palette without restarting or editing the patch" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch strike]).should be_true
