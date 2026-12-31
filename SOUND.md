@@ -770,6 +770,40 @@ files = {"sea.wav" => Garnet::Audio::MusicStream.new("assets/audio/sea.wav")}
 cue = output.play_patch(patch, {"bell.wav" => bell}, streams: files)
 ```
 
+### Trim a clip and loop its middle
+
+Select a **Clip** node and choose **Show waveform** to pin its recording.
+Drag across the waveform and use **Play region** to check the selection.
+Use **Zoom to region** to refine a short selection in a long recording.
+
+- **Trim to selection** sets the playable range for just this node. An
+  orange line across the top of the waveform marks that range. Trimming
+  past an existing loop point resets both loop points to the trim.
+- **Loop selection** enables looping over a selection inside the trim.
+  The green line below the waveform shows what repeats. The sound starts
+  at the trim start, plays the attack once, then repeats the middle.
+- **Reset ranges** restores the full recording and default loop points.
+  It preserves the Loop setting. Each edit is undoable and leaves the
+  source recording and other nodes using it unchanged.
+
+Wire a Trigger to **Release** on the Clip to hear the end of a held sound.
+Release lets playback continue past the loop end through the tail and fire
+**Finished**. **Stop** cuts playback immediately and fires **Stopped**.
+Triggering the clip again plays the attack and enables its loop again.
+
+For precise changes, enter absolute times in seconds in **Start time**,
+**End time**, **Loop start** and **Loop end**. Zero trim times use the
+file boundaries. Zero loop times inherit the trim boundaries. Playback
+includes the start frame and excludes the end frame.
+
+The palette and MCP commands are `sound.patch_waveform`, `sound.patch_trim`,
+`sound.patch_loop_region` and `sound.patch_reset_region`. Trim and loop
+commands require a selection on the same recording. In `get_mode_context`,
+`audition.patch_clips.region` reports the selected node and frame ranges.
+An open end is null until the matching waveform has been analyzed. For
+document edits, set `start_time`, `end_time`, `loop_start`, `loop_end`
+and `loop` together in one batch of `set_property` operations.
+
 ### Trigger clips and envelopes
 
 Press **Fire Strike** in **Live audition** to strike the chime again while

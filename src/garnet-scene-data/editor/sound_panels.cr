@@ -544,10 +544,12 @@ module Garnet::Editor
 
     private def bind_wave(strip, wave, bus, grid)
       state = strip[U::Interactive].state
+      clip = wave_patch_clip
       anchor = nil.as(Float32?)
       drag = nil.as(Audio::StreamRegion?)
       strip << U::ContentPaint.new do |canvas, width, height|
         draw_wave(canvas, width, height, wave, drag || @region, grid)
+        paint_patch_range(canvas, width, height, wave, clip)
       end
       state.on(:pointer_down) { |event| anchor = event.local_position.try(&.[0]) }
       state.on(:pointer_move) do |event|
