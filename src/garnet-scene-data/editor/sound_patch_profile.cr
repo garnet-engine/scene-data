@@ -36,6 +36,8 @@ module Garnet::Editor
     getter history = Deque(Block).new(HISTORY)
     getter blocks = 0_i64
     getter frames = 0_i64
+    # Lifetime position remains valid across a reset of the measurement window.
+    getter played_frames = 0_i64
     getter over_budget = 0_i64
     getter worst : Block?
     getter elapsed_ms = 0.0
@@ -79,6 +81,7 @@ module Garnet::Editor
       @history << block
       @blocks += 1
       @frames += count
+      @played_frames = first + count
       @elapsed_ms += ms
       @over_budget += 1 if load > 1
       @worst = block if load > (@worst.try(&.load) || -1.0)

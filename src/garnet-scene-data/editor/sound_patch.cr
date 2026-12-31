@@ -29,6 +29,7 @@ module Garnet::Editor
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
+      @last_play = nil
       @patch_values.clear
       @render_seconds = nil
       @render_hits.clear
@@ -133,11 +134,14 @@ module Garnet::Editor
       patch = Audio::SoundPatch.from_json(file.document.tree)
       prepare_clips(patch.program.compact_map(&.clip).uniq!)
       @monitor.play_patch(patch, @loaded, @patch_values, streams: @clip_streams)
+      @last_play = @monitor.patch_profile.try { |profile| PatchPerformance.new(profile, @patch_values.dup, @stream_all) }
+      @seen = nil
     end
 
     def preview_patch_parameter(id : String, value : Float64)
       if source = @monitor.patch_source
-        source.parameter(id, value, 240)
+        source.parameter(id, value, PatchPerformance::RAMP_FRAMES)
+        @last_play.try(&.remember(id, value))
       else
         file = current || return
         return unless file.kind == "soundpatch"
@@ -160,7 +164,10 @@ module Garnet::Editor
       reset_audition(file)
       starting = @monitor.patch_source.nil?
       play_patch(file) if starting
-      @monitor.patch_source.try(&.trigger(id))
+      if source = @monitor.patch_source
+        source.trigger(id)
+        @last_play.try(&.remember(id))
+      end
       @monitor.listen if starting && output
       @notice = ""
     rescue error
