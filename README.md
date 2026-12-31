@@ -2592,6 +2592,7 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
+[dry previews of patch automation and performances](SOUND.md#preview-a-patch-before-rendering),
 [offline patch rendering with timed triggers](SOUND.md#render-a-patch-to-a-take),
 [frame-accurate parameter curves](SOUND.md#automate-a-patch-render),
 [named patch render presets](SOUND.md#save-and-reuse-patch-render-presets),

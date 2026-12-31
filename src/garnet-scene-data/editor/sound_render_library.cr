@@ -9,16 +9,18 @@ module Garnet::Editor
 
     private def setup_render_library(commands)
       commands.register("sound.next_render_preset", "Select next patch render preset", category: "Sound", mode: "sound",
-        enabled: -> { sync_render_library; take_available? && @render_names.size > 1 }) { cycle_render_preset(1) }
+        enabled: -> { sync_render_library; can_preview_patch? && @render_names.size > 1 }) { cycle_render_preset(1) }
       commands.register("sound.load_render_preset", "Load selected patch render preset", category: "Sound", mode: "sound",
         enabled: -> { usable_render_preset? }) { use_render_preset }
+      commands.register("sound.preview_preset", "Preview selected patch render preset", category: "Sound", mode: "sound",
+        enabled: -> { usable_render_preset? }) { preview_render_preset }
       commands.register("sound.render_preset", "Render selected patch preset to take", category: "Sound", mode: "sound",
-        enabled: -> { usable_render_preset? }) { use_render_preset(render: true) }
+        enabled: -> { take_available? && usable_render_preset? }) { use_render_preset(render: true) }
     end
 
     private def usable_render_preset?
       sync_render_library
-      take_available? && !!@render_choice && !@render_problem
+      can_preview_patch? && !!@render_choice && !@render_problem
     end
 
     private def render_library_snapshot
@@ -57,14 +59,18 @@ module Garnet::Editor
       @seen = nil
     end
 
-    private def use_render_preset(*, render = false)
+    def preview_render_preset(*, output = true)
+      use_render_preset(render: true, preview: "preset", output: output)
+    end
+
+    private def use_render_preset(*, render = false, preview = nil, output = true)
       return unless usable_render_preset?
       file = current || return
       name = @render_choice || return
       reset_audition(file)
       tree = file.document.tree
       preset = PatchRenderPreset.parse(tree["render_presets"][name])
-      return submit_patch_render { |patch| preset.check(patch) } if render
+      return submit_patch_render(preview, output: output, preset_name: name) { |patch| preset.check(patch) } if render
       preset.check(Audio::SoundPatch.from_json(tree))
       stop
       clip_loading("soundpatch", preset.stream_all?)
@@ -111,7 +117,8 @@ module Garnet::Editor
           end
           gui.row(gap: 4, wrap: true, shrink: 0) do
             unless @render_problem
-              button(gui, "Render", "render-preset", true) { use_render_preset(render: true) }
+              button(gui, "Preview", "preview-preset") { preview_render_preset }
+              button(gui, "Render", "render-preset", true) { use_render_preset(render: true) } if take_available?
               button(gui, "Load", "load-render-preset") { use_render_preset }
             end
             button(gui, "Update", "update-render-preset") { store_render_preset(name, patch, duration, fields, update: true) }
