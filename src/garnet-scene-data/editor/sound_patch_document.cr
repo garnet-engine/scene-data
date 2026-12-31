@@ -31,12 +31,13 @@ module Garnet::Editor
       Audio::PatchOp.each do |op|
         next if op.subpatch?
         name = op.to_s.underscore
-        ports = op.pins.select(&.connect).map { |pin| G::PortSpec.input(pin.name, pin.port_type, label: pin.name.capitalize) }
+        ports = op.pins.select(&.connect).map { |pin| G::PortSpec.input(pin.name, pin.port_type, label: pin.name.tr("_", " ").capitalize) }
         op.output_ports.each do |port, type|
           label = op.event? ? "Trigger" : port.capitalize
           ports << G::PortSpec.output(port, type, label: label)
         end
-        registry.register(G::NodeType.new(name, name.tr("_", " ").capitalize, ports, width: 184.0, category: op.category))
+        title = op.adsr? ? "ADSR" : name.tr("_", " ").capitalize
+        registry.register(G::NodeType.new(name, title, ports, width: op.adsr? ? 208.0 : 184.0, category: op.category))
       end
       if definitions = tree["subpatches"]?
         definitions.as_h.each do |name, definition|
@@ -62,6 +63,15 @@ module Garnet::Editor
 
     def apply(tree, op)
       case op["op"].as_s
+      when "convert_to_adsr"
+        node = tree["nodes"][op["node"].as_s]
+        raise ArgumentError.new("Select a one-shot Envelope") unless node["type"].as_s == "envelope"
+        # A bare Envelope has a longer default decay than a new ADSR.
+        props = node.as_h["properties"] ||= JSON.parse("{}")
+        Audio::PatchOp::Envelope.pins.each do |pin|
+          props.as_h[pin.name] ||= JSON::Any.new(pin.default) unless pin.trigger
+        end
+        node.as_h["type"] = JSON::Any.new("adsr")
       when "reset_subpatch_input"
         node = tree["nodes"][op["node"].as_s]
         raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
@@ -99,7 +109,7 @@ module Garnet::Editor
     end
 
     def operations
-      {"reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
+      {"convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
        "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
        "connect" => %w[from to], "disconnect" => %w[to], "set_property" => %w[node name value],
        "set_title" => %w[node title], "set_duration" => %w[seconds], "set_bus" => %w[bus],

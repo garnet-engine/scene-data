@@ -800,6 +800,45 @@ cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
 for an immediate hit or queue one in advance with `at_frame: 24000_i64`
 for half a second into a 48 kHz voice. Each playing cue has separate state.
 
+### Hold and release a note
+
+Select the starter chime's **Envelope** and choose **Convert to ADSR**.
+The editor keeps the node, its attack and decay settings and its existing
+wires. It adds a Trigger wired to **Note off**. One undo restores the
+original envelope and removes that trigger. The patch duration stays
+unchanged. Set **Duration** to zero to hold a note indefinitely.
+
+Press **Fire Strike**, then **Fire Note off** in Live audition. The
+inspector draws the three slopes in proportion to their times. The
+highlighted stretch represents the hold, which lasts until note off.
+When a control is wired, the diagram shows the base settings. The event
+counters below the diagram report actual playback frames.
+
+- **Attack** rises to full level. **Decay** falls to **Sustain**, the
+  level held while the key is down. **Release** fades from the current
+  level, even if you lift the key during attack or decay. Striking again
+  during release starts the next attack at the current level.
+- Enter times in milliseconds. Patch data and control wires use seconds.
+  Curve values of 1 give linear ramps. Raise a curve to keep the level
+  near its starting value longer or lower it to move faster at first.
+  Each stage reads its time and curve at entry. Decay reads Sustain too.
+- Wire **Peak**, **Sustained** or **Finished** to trigger other sounds
+  on entry to decay, sustain or silence. To retire a single-note voice
+  after the release, wire Finished to **Finish** on Output. Leave Finish
+  open to play another note on the same voice.
+
+You can also add **ADSR** from **+ Node** and connect its Out to one
+input of Multiply with an oscillator on the other. An unwired Trigger
+starts on play. Use **Add note off trigger** or connect a timing event
+to Note off. If both inputs fire together, note off wins.
+
+The palette command `sound.patch_adsr` performs the same conversion
+and wiring as the inspector. The document operation `convert_to_adsr`
+takes a `node` ID and changes only its type, so an agent can wire an
+existing trigger instead. In the game, use `output.patch_trigger(cue,
+"note_off")` with the generated trigger's ID. If the ID was already
+taken, check the graph for a suffix such as `note_off_2`.
+
 ### Chain clips without a timer
 
 For an intro that runs straight into a second recording, connect the
