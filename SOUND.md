@@ -97,6 +97,34 @@ The palette and MCP expose `sound.record_mix`, `sound.end_take`,
 `sound.discard_take`. The Sound mode snapshot reports the frame count,
 peak, export range and job state under `audition.recording`.
 
+### Record a single bus
+
+To save a stereo stem while listening to the whole mix, select a bus other
+than master in **Channels**. Choose a recording point in the inspector.
+
+- **Record post-fader** follows the strip's level, including automation
+  and muting. Use this to capture a performance of the fader.
+- **Record pre-fader** ignores that strip's fader, even when it's muted.
+  Use this to keep the processing and decide the level later.
+
+Both include incoming audio, inserts and sidechain ducking on that strip.
+A return routed elsewhere and effects on the parent or master stay out of
+the stem. Recording leaves monitoring and routing unchanged. Selecting
+another strip keeps the original recording point. Check the bus name and
+recording point in the transport.
+
+Arm before playing or start during playback. **End take** keeps the mix
+playing. One take can be active at a time. The same 60-second limit, edit
+controls and **Save WAV** apply. If the peak exceeds 0 dBFS, choose
+**Normalize −1 dB** to avoid clipping during preview and export. A mixer
+rebuild finishes a take that already has audio. An empty armed take follows
+its bus through a rebuild, but removing the bus or switching to a different
+mixer cancels it.
+
+Use `sound.record_bus` or `sound.record_bus_pre` in the palette or MCP
+with a non-master strip selected. Read `bus` and `pre_fader` under
+`audition.recording`. A null bus indicates a master recording or a clip copy.
+
 ## Place a loop in a 3D scene
 
 With spatial components registered, pin a short clip in Sound and choose

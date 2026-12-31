@@ -1,12 +1,31 @@
 module Garnet::Editor
-  # The device pumps this same mixer. Copy the final interleaved output once,
-  # after all automation, ducking, effects, sends and the master fader.
+  # The master take follows final output clipping. A stem instead receives
+  # every segment of its bus before downstream routing and master processing.
   class AuditionMixer < Audio::Mixer
-    property take : SoundTake?
+    getter take : SoundTake?
+    @recording_tap : Audio::BusTap?
+
+    def attach_take(take : SoundTake?, buses : Hash(String, Audio::Bus))
+      detach_tap
+      @take = take
+      return unless take && take.active? && (name = take.bus)
+      unless bus = buses[name]?
+        @take = nil
+        return
+      end
+      @recording_tap = tap_bus(bus, pre_fader: take.pre_fader?) { |samples| take.append(samples) }
+    end
+
+    private def detach_tap
+      @recording_tap.try { |tap| remove_tap(tap) }
+      @recording_tap = nil
+    end
 
     def render(output : Slice(Float32)) : Nil
       super
-      @take.try(&.append(output))
+      return unless take = @take
+      take.append(output) unless take.bus
+      detach_tap if @recording_tap && !take.active?
     end
 
     def finish_take(*, disarm = false)
@@ -15,7 +34,10 @@ module Garnet::Editor
         take.finish
       elsif disarm
         @take = nil
+      else
+        return
       end
+      detach_tap
     end
   end
 
@@ -31,10 +53,13 @@ module Garnet::Editor
     getter fade_out_ms = 0
     getter origin : Audio::StreamRegion?
     getter asset : String?
+    getter bus : String?
+    getter? pre_fader : Bool
     @first : Int32?
     @last = 0
 
-    def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil)
+    def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil,
+                   @bus : String? = nil, @pre_fader : Bool = false)
       raise ArgumentError.new("Invalid recording length") unless (1..LIMIT).includes?(@limit)
       @samples = Slice(Float32).new(@limit * 2)
     end
@@ -99,6 +124,10 @@ module Garnet::Editor
       end
     end
 
+    def input_label
+      @bus ? "#{@bus} · #{@pre_fader ? "pre-fader" : "post-fader"}" : "master"
+    end
+
     def duration
       first, limit = range
       ((limit - first) / Audio::SAMPLE_RATE).round(3)
@@ -107,6 +136,7 @@ module Garnet::Editor
     def snapshot
       first, limit = range
       {active: @active, full: full?, frames: @frames, max_frames: @limit, peak: @peak,
+       bus: @bus, pre_fader: @pre_fader,
        asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
        reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}

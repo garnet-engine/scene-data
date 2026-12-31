@@ -251,7 +251,7 @@ module Garnet::Editor
       @reference = entry.reference
       @stream_all = false
       sync_distance(file)
-      @mix = entry.reference if entry.kind == "mixer"
+      select_mix(entry.reference) if entry.kind == "mixer"
       @clip = entry.reference if entry.kind == "sound"
       @selected = file && file.kind == "music" ? Audio::AdaptiveMusic.from_json(file.document.tree).initial_state : choices(file).first?
       sync_pattern(file)
@@ -320,13 +320,21 @@ module Garnet::Editor
       open_asset(first.reference) if first
     end
 
+    # A bus name belongs to its mixer. Never start an armed recording on
+    # an identically named strip from another file.
+    private def select_mix(reference)
+      return if reference == @mix
+      @monitor.mixer.finish_take(disarm: true) if @monitor.mixer.take.try(&.bus)
+      @mix = reference
+      @mix_stamp = nil
+    end
+
     private def choose_mix(session)
       if @mix && !session.database.entry?(@mix.to_s)
-        @mix = nil
-        @mix_stamp = nil
+        select_mix(nil)
       end
       if !@mix && (first_mix = entries("mixer").first?)
-        @mix = session.document(first_mix.reference).reference
+        select_mix(session.document(first_mix.reference).reference)
       end
     rescue ex
       problem(ex)
@@ -401,7 +409,10 @@ module Garnet::Editor
           fresh.analyze(fresh.buses.has_key?(probe.bus) ? probe.bus : "master")
         end
         @monitor.close
-        fresh.mixer.take = @monitor.mixer.take
+        fresh.take = @monitor.mixer.take
+        if @monitor.mixer.take && !fresh.mixer.take
+          @notice = "Recording cancelled · bus removed"
+        end
         @monitor = fresh
         @route = "master" unless fresh.buses.has_key?(@route)
       end
