@@ -2800,6 +2800,113 @@
         long.problem.to_s.should contain("minutes")
       end
 
+      it "automates patch renders with exact ramps, steps and hits independently of live controls" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 900_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          key = ->(at : String, value : String) do
+            {"Key frame" => at, "Key value" => value}.each do |label, text|
+              router.focus_entity(find.call("input:#{label}")).should be_true
+              router.text_command(:select_all)
+              router.text_input(text).should be_true
+            end
+            router.activate(find.call("add-render-key")).should be_true
+          end
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","type":"parameter","id":"level","position":[0,500],"properties":{"minimum":0,"maximum":1,"value":0.1}},
+             {"op":"connect","from":["level","out"],"to":["output","gain"]}]
+            JSON
+          router.activate(find.call("render-options")).should be_true
+          router.activate(find.call("render-lane:level")).should be_true
+          key.call("0", "0.5")
+          key.call("2311", "0.125")
+          router.activate(find.call("render-lane:pitch")).should be_true
+          mode.preview_patch_parameter("pitch", 330.0)
+          revision = file.document.revision
+          key.call("2311", "880")
+          key.call("2311", "440")
+          key.call("222", "1201")
+          key.call("2312", "220")
+          router.activate(find.call("previous-render-key")).should be_true
+          router.activate(find.call("next-render-key")).should be_true
+          router.activate(find.call("step-render-key")).should be_true
+          key.call("3589", "660")
+          editor.run_command("sound.undo_render_curve").should be_true
+          editor.run_command("sound.redo_render_curve").should be_true
+          keys = mode.mode_state["audition"]["patch_automation"]["pitch"].as_a
+          keys.map(&.["frame"].as_i).should eq([2311, 2312, 3589])
+          mode.render_patch("0.05")
+          mode.mode_state["audition"]["patch_render_job"].raw.should be_nil
+          mode.render_patch("0.1", {"strike" => "0.05"})
+          mode.preview_patch_parameter("pitch", 110.0)
+          mode.open_asset("mix").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected automated take"
+          pcm = Slice(Float32).new(9600)
+          take.source.render(pcm, A::SAMPLE_RATE).should eq(4800)
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(file.document.tree), parameters: {"pitch" => 330.0, "level" => 0.5})
+          game.output.patch_trigger(cue, "strike", at_frame: 2400_i64)
+          pcm[0, 2].should eq(game.render(1))
+          game.output.patch_parameter(cue, "pitch", 880.0, 2311)
+          game.output.patch_parameter(cue, "level", 0.125, 2311)
+          pcm[2, 4622].should eq(game.render(2311))
+          game.output.patch_parameter(cue, "pitch", 220.0)
+          pcm[4624, 2].should eq(game.render(1))
+          game.output.patch_parameter(cue, "pitch", 660.0, 1277)
+          pcm[4626..].should eq(game.render(2487))
+          file.document.revision.should eq(revision)
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "drags patch render keys and keeps automation only while the signal stays the same" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 900_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          router.activate(find.call("render-options").entity).should be_true
+          box = find.call("render-curve:pitch").bounds
+          x = box.x + box.width / 2
+          y = box.y + box.height / 2
+          router.move(x, y)
+          router.down
+          router.up
+          editor.frame(1280_f32, 900_f32)
+          curve = -> { mode.mode_state["audition"]["patch_automation"] }
+          curve.call["pitch"][0]["frame"].as_i.should be_close(24_000, 1)
+          box = find.call("render-curve:pitch").bounds
+          router.move(box.x + box.width / 2, box.y + box.height / 2)
+          router.down
+          router.move(box.x + 6, box.y + 6)
+          router.up
+          editor.frame(1280_f32, 900_f32)
+          file = session.document("patch")
+          file.document.apply_json([JSON.parse({op: "move_nodes", nodes: ["tone"], delta: [40, 35]}.to_json)])
+          editor.frame(1280_f32, 900_f32)
+          curve.call["pitch"].as_a.size.should eq(1)
+          curve.call["pitch"][0]["frame"].should eq(0)
+          curve.call["pitch"][0]["value"].should eq(1200.0)
+          file.document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.5}))])
+          editor.frame(1280_f32, 900_f32)
+          curve.call.as_h.should be_empty
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "recovers a stopped patch performance with live ramps and triggers on the exact audition frames" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
