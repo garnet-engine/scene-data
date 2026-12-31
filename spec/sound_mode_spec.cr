@@ -99,6 +99,155 @@
     end
 
     describe E::SoundTake do
+      it "previews a range in output order with the original fade envelope" do
+        take = E::SoundTake.new(97)
+        take.append(Slice(Float32).new(194) { |i| i / 200_f32 })
+        take.toggle_reverse
+        take.fades(1, 1)
+        full = Slice(Float32).new(194)
+        take.source.render(full, A::SAMPLE_RATE)
+        part = take.source(A::StreamRegion.new(12, 33))
+        part.frames.should eq(21)
+        output = Slice(Float32).new(100)
+        part.render(output[0, 6], A::SAMPLE_RATE).should eq(3)
+        part.render(output[6..], A::SAMPLE_RATE).should eq(18)
+        part.finished?.should be_true
+        output[0, 42].should eq(full[24, 42])
+        expect_raises(ArgumentError) { take.source(A::StreamRegion.new(1, 98)) }
+      end
+
+      it "drags a take range independently of the pinned clip and undoes linked crops in playback order" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 900_f32)
+          %w[music sfx].each do |bus|
+            mode.choose_item(bus)
+            editor.run_command("sound.arm_bus")
+          end
+          editor.run_command("sound.record_stems").should be_true
+          tracks = mode.monitor.mixer.takes
+          tracks.each_with_index do |track, index|
+            pcm = Slice(Float32).new(8192)
+            pcm[0] = 1_f32
+            pcm[6000] = 0.5_f32 / (index + 1)
+            track.append(pcm)
+          end
+          editor.run_command("sound.end_take")
+          editor.run_command("sound.reverse_take")
+          editor.run_command("sound.normalize_take")
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 900_f32)
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-take-waveform")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.5_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.125_f32, y)
+          router.up
+          editor.frame(1280_f32, 900_f32)
+          region = mode.mode_state["audition"]["recording"]["selection"]
+          region["first"].as_i.should be_close(512, 1)
+          region["limit"].as_i.should be_close(2049, 1)
+          mode.mode_state["audition"]["region"].raw.should be_nil
+          editor.run_command("sound.next_stem").should be_true
+          mode.preview_take_selection(output: false)
+          output = Slice(Float32).new(4096)
+          mode.monitor.output_mixer.render(output)
+          output.max.should be_close(0.22281, 0.0001)
+          editor.run_command("sound.crop_take").should be_true
+          mode.monitor.previewing_take?.should be_false
+          expected = {4096 - region["limit"].as_i, 4096 - region["first"].as_i}
+          tracks.map(&.range).should eq([expected, expected])
+          tracks[1].source.render(output, A::SAMPLE_RATE).should eq(expected[1] - expected[0])
+          output.max.should be_close(0.445625, 0.0001)
+          editor.run_command("sound.undo_take").should be_true
+          tracks.map(&.range).should eq([{0, 4096}, {0, 4096}])
+          mode.mode_state["audition"]["recording"]["selection"].should eq(region)
+          editor.run_command("sound.redo_take").should be_true
+          tracks.map(&.range).should eq([expected, expected])
+          editor.run_command("sound.undo_take").should be_true
+          editor.run_command("sound.fade_in").should be_true
+          editor.run_command("sound.redo_take").should be_false
+          editor.run_command("sound.discard_take").should be_true
+          editor.run_command("sound.record_mix")
+          mode.monitor.mixer.render(Slice(Float32).new(20))
+          editor.run_command("sound.end_take")
+          editor.run_command("sound.undo_take").should be_false
+          editor.run_command("sound.crop_take").should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "sets exact frame bounds and saves only the cropped samples of a clip copy" do
+        SoundSpec.project(varied: true) do |editor, session, mode|
+          editor.run_command("sound.waveform")
+          SoundSpec.await_wave(editor, mode)
+          mode.select_region(100, 1900)
+          editor.run_command("sound.edit_clip")
+          state = SoundSpec.await_extract(editor, mode)
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1024_f32, 768_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          change = ->(field : String, value : String) do
+            router.focus_entity(find.call(field)).should be_true
+            router.text_command(:select_all)
+            router.text_input(value).should be_true
+          end
+          router.activate(find.call("take-frames")).should be_true
+          change.call("take-out", "1801")
+          router.activate(find.call("set-take-range")).should be_true
+          editor.run_command("sound.crop_take").should be_false
+          change.call("take-in", "97")
+          change.call("take-out", "418")
+          router.activate(find.call("set-take-range")).should be_true
+          editor.run_command("sound.reverse_take").should be_true
+          selection = mode.mode_state["audition"]["recording"]["selection"]
+          selection["first"].as_i.should eq(1382)
+          selection["limit"].as_i.should eq(1703)
+          router.activate(find.call("crop-take")).should be_true
+          take = mode.monitor.mixer.takes.first
+          take.range.should eq({97, 418})
+          mode.mode_state["audition"]["region"]["first"].as_i.should eq(100)
+          source = A::Sound.load(session.database.source("tap")).samples
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 10.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Cropped take import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1024_f32, 768_f32)
+            sleep 5.milliseconds
+          end
+          saved = A::Sound.load(session.database.source("sound.#{state["name"]}")).samples
+          saved.size.should eq(642)
+          321.times { |i| saved[i * 2, 2].should eq(source[(517 - i) * 2, 2]) }
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "keeps trim margins inside a crop and excludes peaks across partial block edges" do
+        take = E::SoundTake.new(3000)
+        samples = Slice(Float32).new(6000)
+        samples[240] = 1_f32
+        samples[2049] = -0.5_f32
+        samples[5400] = 1_f32
+        take.append(samples)
+        take.crop(A::StreamRegion.new(121, 2700))
+        take.range_peak.should eq(0.5_f32)
+        take.toggle_trim
+        take.range.should eq({544, 1505})
+        take.overview.peaks.max.should eq(0.5_f32)
+        take.crop(A::StreamRegion.new(481, 961))
+        take.range.should eq({1025, 1505})
+        take.toggle_trim
+        take.range.should eq({1025, 1505})
+        take.overview.peaks.max.should eq(0)
+      end
+
       it "extracts exact frames from sequential audio and reverses frames without swapping channels" do
         wav = A::Recording.new(48_000, 2)
         wav.append(Slice[0.9_f32, 0.9_f32, 0.25_f32, -0.25_f32, 0.5_f32, 0.125_f32, 0.8_f32, 0.8_f32])

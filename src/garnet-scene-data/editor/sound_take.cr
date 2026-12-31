@@ -50,7 +50,7 @@ module Garnet::Editor
   end
 
   class SoundTake
-    LIMIT = Audio::SAMPLE_RATE * 60
+    LIMIT   = Audio::SAMPLE_RATE * 60
     getter frames = 0
     getter? active = true
     getter peak = 0_f32
@@ -63,13 +63,29 @@ module Garnet::Editor
     getter asset : String?
     getter bus : String?
     getter? pre_fader : Bool
-    @first : Int32?
-    @last = 0
+    private BLOCK = 128
+    private SILENCE = 0.00025_f32
+    @crop : Tuple(Int32, Int32)?
+    @blocks : Slice(Float32)
+
+    record Edit, crop : Tuple(Int32, Int32)?, trim : Bool, linked_range : Tuple(Int32, Int32)?,
+      normalize : Bool, linked_peak : Float32?, reversed : Bool, attack : Int32, release : Int32
+
+    def edit
+      Edit.new(@crop, @trim, @linked_range, @normalize, @linked_peak, @reversed, @fade_in_ms, @fade_out_ms)
+    end
+
+    def restore(edit : Edit)
+      @crop, @trim, @linked_range = edit.crop, edit.trim, edit.linked_range
+      @normalize, @linked_peak = edit.normalize, edit.linked_peak
+      @reversed, @fade_in_ms, @fade_out_ms = edit.reversed, edit.attack, edit.release
+    end
 
     def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil,
                    @bus : String? = nil, @pre_fader : Bool = false)
       raise ArgumentError.new("Invalid recording length") unless (1..LIMIT).includes?(@limit)
       @samples = Slice(Float32).new(@limit * 2)
+      @blocks = Slice(Float32).new((@limit + BLOCK - 1) // BLOCK)
     end
 
     def append(output : Slice(Float32))
@@ -83,10 +99,8 @@ module Garnet::Editor
         @samples[offset + 1] = right
         level = {left.abs, right.abs}.max.to_f32
         @peak = level if level > @peak
-        if level > 0.00025_f32
-          @first ||= @frames + i
-          @last = @frames + i + 1
-        end
+        bucket = (@frames + i) // BLOCK
+        @blocks[bucket] = level if level > @blocks[bucket]
       end
       @frames += count
       finish if full?
@@ -127,16 +141,82 @@ module Garnet::Editor
       @fade_in_ms, @fade_out_ms = fade_in_ms, fade_out_ms
     end
 
+    private def level(frame)
+      {@samples[frame * 2].abs, @samples[frame * 2 + 1].abs}.max.to_f32
+    end
+
+    # Skip whole silent blocks, then resolve the boundary to an exact frame.
     def audible_range
-      if first = @first
-        margin = Audio::SAMPLE_RATE // 100
-        { {0, first - margin}.max, {@frames, @last + margin}.min }
+      start, stop = @crop || {0, @frames}
+      first, limit = start, stop
+      while first < limit && level(first) <= SILENCE
+        bucket = first // BLOCK
+        first = @blocks[bucket] <= SILENCE ? (bucket + 1) * BLOCK : first + 1
       end
+      return if first >= limit
+      while level(limit - 1) <= SILENCE
+        bucket = (limit - 1) // BLOCK
+        limit = @blocks[bucket] <= SILENCE ? bucket * BLOCK : limit - 1
+      end
+      margin = Audio::SAMPLE_RATE // 100
+      { {start, first - margin}.max, {stop, limit + margin}.min }
     end
 
     def range
-      span = @linked_range || audible_range
-      @trim && span ? span : {0, @frames}
+      return @linked_range || audible_range || @crop || {0, @frames} if @trim
+      @crop || {0, @frames}
+    end
+
+    # Selections are relative to what the user hears, even after several
+    # crops and changes of direction. The stored bounds always refer to PCM.
+    def crop(region : Audio::StreamRegion)
+      first, limit = range
+      raise ArgumentError.new("Selection past end of take") if region.limit > limit - first
+      @crop = if @reversed
+                {limit - region.limit.to_i, limit - region.first.to_i}
+              else
+                {first + region.first.to_i, first + region.limit.to_i}
+              end
+      @trim = false
+      @linked_range = nil
+      @linked_peak = nil
+    end
+
+    def range_peak
+      first, limit = range
+      first == 0 && limit == @frames ? @peak : peak_between(first, limit)
+    end
+
+    # The same small peak index serves waveform bins and linked normalization.
+    # Read individual frames only in the partial blocks at each edge.
+    private def peak_between(first, limit)
+      best = 0_f32
+      while first < limit
+        if first % BLOCK == 0 && first + BLOCK <= limit
+          best = {best, @blocks[first // BLOCK]}.max
+          first += BLOCK
+        else
+          best = {best, level(first)}.max
+          first += 1
+        end
+      end
+      best
+    end
+
+    def link_peak(@linked_peak : Float32)
+    end
+
+    def overview(bins = SoundWave::BINS)
+      stream = source
+      first, limit = range
+      count = {bins, stream.frames}.min
+      bars = Array(Float32).new(count) do |i|
+        left = i * stream.frames // count
+        right = (i + 1) * stream.frames // count
+        peak = @reversed ? peak_between(limit - right, limit - left) : peak_between(first + left, first + right)
+        (peak * stream.scale_at((left + right - 1) // 2)).clamp(0.0, 1.0).to_f32
+      end
+      TakeWave.new(stream.frames.to_i64, bars)
     end
 
     def input_label
@@ -159,12 +239,12 @@ module Garnet::Editor
 
     # Each playback and export has its own cursor and frozen edit settings.
     # The shared PCM stays read-only once the take is finished.
-    def source
+    def source(region : Audio::StreamRegion? = nil)
       raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @samples.empty?
       first, limit = range
-      peak = @linked_peak || @peak
+      peak = @linked_peak || range_peak
       gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
-      TakeSource.new(@samples[first * 2, (limit - first) * 2], @reversed, gain, @fade_in_ms, @fade_out_ms)
+      TakeSource.new(@samples[first * 2, (limit - first) * 2], @reversed, gain, @fade_in_ms, @fade_out_ms, region)
     end
 
     def encode(io, progress)
@@ -184,6 +264,13 @@ module Garnet::Editor
     # Completed jobs keep their callbacks for the Jobs list.
     def release
       @samples = Slice(Float32).empty
+      @blocks = Slice(Float32).empty
+    end
+  end
+
+  record TakeWave, frames : Int64, peaks : Array(Float32) do
+    def first
+      0_i64
     end
   end
 
@@ -194,11 +281,24 @@ module Garnet::Editor
     @attack : Int32
     @release : Int32
     getter frames : Int32
+    @start : Int32
+    @total : Int32
 
-    def initialize(@samples : Slice(Float32), @reversed : Bool, @gain : Float64, fade_in_ms : Int32, fade_out_ms : Int32)
-      @frames = @samples.size // 2
-      @attack = {fade_in_ms * (Audio::SAMPLE_RATE // 1000), @frames - 1}.min
-      @release = {fade_out_ms * (Audio::SAMPLE_RATE // 1000), @frames - 1}.min
+    def initialize(@samples : Slice(Float32), @reversed : Bool, @gain : Float64, fade_in_ms : Int32, fade_out_ms : Int32, region : Audio::StreamRegion? = nil)
+      @total = @samples.size // 2
+      raise ArgumentError.new("Selection past end of take") if region && region.limit > @total
+      @start = region.try(&.first.to_i) || 0
+      @frames = (region.try(&.limit.to_i) || @total) - @start
+      @attack = {fade_in_ms * (Audio::SAMPLE_RATE // 1000), @total - 1}.min
+      @release = {fade_out_ms * (Audio::SAMPLE_RATE // 1000), @total - 1}.min
+    end
+
+    def scale_at(frame)
+      remaining = @total - 1 - frame
+      scale = @gain
+      scale *= frame / @attack if frame < @attack
+      scale *= remaining / @release if remaining < @release
+      scale
     end
 
     def finished? : Bool
@@ -209,12 +309,9 @@ module Garnet::Editor
       raise ArgumentError.new("Unexpected take sample rate") unless sample_rate == Audio::SAMPLE_RATE
       count = {output.size // 2, @frames - @cursor}.min
       count.times do |index|
-        frame = @cursor + index
-        remaining = @frames - 1 - frame
-        offset = 2 * (@reversed ? remaining : frame)
-        scale = @gain
-        scale *= frame / @attack if frame < @attack
-        scale *= remaining / @release if remaining < @release
+        frame = @start + @cursor + index
+        offset = 2 * (@reversed ? @total - 1 - frame : frame)
+        scale = scale_at(frame)
         output[index * 2] = (@samples[offset] * scale).clamp(-1.0, 1.0).to_f32
         output[index * 2 + 1] = (@samples[offset + 1] * scale).clamp(-1.0, 1.0).to_f32
       end
