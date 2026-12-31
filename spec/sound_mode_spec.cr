@@ -99,6 +99,104 @@
     end
 
     describe E::SoundTake do
+      it "records beyond the PCM preload ceiling and imports a streamable WAV through the Sound editor" do
+        SoundSpec.project do |editor, session, mode|
+          editor.run_command("sound.record_mix").should be_true
+          take = mode.monitor.mixer.takes.first
+          second = Slice(Float32).new(A::SAMPLE_RATE * 2)
+          60.times { take.append(second) }
+          take.active?.should be_true
+          take.append(Slice[0.75_f32, -0.375_f32])
+          editor.run_command("sound.end_take").should be_true
+          state = mode.mode_state["audition"]["recording"]
+          state["frames"].as_i.should eq(2_880_001)
+          state["max_frames"].as_i.should eq(A::SAMPLE_RATE * 60 * 30)
+          take.overview.peaks.last.should eq(0.75_f32)
+          editor.run_command("sound.save_take").should be_true
+          deadline = Time.instant + 30.seconds
+          while mode.mode_state["audition"]["recording"].raw
+            fail "Long take import timed out" if Time.instant > deadline
+            session.poll if session.refreshing?
+            editor.frame(1280_f32, 820_f32)
+            sleep 5.milliseconds
+          end
+          mode.clip.should eq("sound.#{state["name"]}")
+          editor.run_command("sound.waveform").should be_true
+          wave = SoundSpec.await_wave(editor, mode)
+          wave["frames"].as_i.should eq(2_880_001)
+          mode.select_region(2_879_999, 2_880_001)
+          editor.run_command("sound.edit_clip").should be_true
+          SoundSpec.await_extract(editor, mode)
+          frames = Slice(Float32).new(4)
+          mode.monitor.mixer.takes.first.source.render(frames, A::SAMPLE_RATE).should eq(2)
+          frames.should eq(Slice[0_f32, 0_f32, 0.75_f32, -0.375_f32])
+        end
+      end
+
+      it "reads both directions across page boundaries and removes scratch audio on discard or workspace close" do
+        dir = File.tempname("take-pages")
+        Dir.mkdir_p(dir)
+        page = E::TakeStorage::PAGE
+        samples = Slice(Float32).new(4 * page + 18) { |i| ((i % 71) - 35) / 40_f32 }
+        SoundSpec.project do |editor, _, mode|
+          2.times do |pass|
+            take = E::SoundTake.new(samples.size // 2, storage: E::TakeStorage.new(dir))
+            mode.monitor.take = take
+            take.append(samples[0, 38])
+            take.append(samples[38..])
+            Dir.children(dir).size.should eq(1)
+            take.crop(A::StreamRegion.new(page - 6, 2 * page + 5))
+            direct = take.source
+            take.toggle_reverse
+            reverse = take.source
+            a = Slice(Float32).new(2 * (page + 11))
+            b = Slice(Float32).new(a.size)
+            direct.render(a[0, 24], A::SAMPLE_RATE)
+            reverse.render(b[0, 24], A::SAMPLE_RATE)
+            direct.render(a[24..], A::SAMPLE_RATE)
+            reverse.render(b[24..], A::SAMPLE_RATE)
+            a.should eq(samples[2 * (page - 6), a.size])
+            (page + 11).times { |i| b[2 * i, 2].should eq(a[a.size - 2 * i - 2, 2]) }
+            if pass == 0
+              editor.run_command("sound.discard_take").should be_true
+              Dir.children(dir).should be_empty
+            end
+          end
+          editor.run_command("workspace.mode.scenes")
+        end
+        Dir.children(dir).should be_empty
+      ensure
+        FileUtils.rm_rf(dir) if dir
+      end
+
+      it "stops every stem at the last recoverable frame on scratch storage failure" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("mix")
+          editor.frame(1280_f32, 820_f32)
+          page = E::TakeStorage::PAGE
+          master = E::SoundTake.new
+          stem = E::SoundTake.new(bus: "music", storage: E::TakeStorage.new(File.tempname("missing-dir")))
+          mode.monitor.takes = [master, stem]
+          mixer = mode.monitor.mixer
+          mixer.gain(mode.monitor.buses["music"], 1)
+          samples = Slice(Float32).new((page + 10) * 2, 0.25_f32)
+          samples[page * 2] = 0.9_f32
+          mixer.play(A::Sound.new(samples), mode.monitor.buses["music"])
+          mixer.render(Slice(Float32).new(samples.size))
+          mixer.takes.each do |take|
+            take.active?.should be_false
+            take.storage_error.should_not be_nil
+            take.frames.should eq(page)
+            take.peak.should be_close(0.25, 0.0001)
+            out_frames = Slice(Float32).new(samples.size)
+            take.source.render(out_frames, A::SAMPLE_RATE).should eq(page)
+            out_frames[0, page * 2].should eq(samples[0, page * 2])
+          end
+          mode.mode_state["audition"]["recording"]["storage_error"].as_s.should_not be_empty
+          editor.run_command("sound.discard_take").should be_true
+        end
+      end
+
       it "previews a range in output order with the original fade envelope" do
         take = E::SoundTake.new(97)
         take.append(Slice(Float32).new(194) { |i| i / 200_f32 })
@@ -268,7 +366,7 @@
         expect_raises(ArgumentError, "Selection past end of clip") do
           E::SoundWave.extract(source, "voice", A::StreamRegion.new(3, 5), progress)
         end
-        expect_raises(ArgumentError, "Select up to 60 seconds to edit") do
+        expect_raises(ArgumentError, "Select up to 30 minutes to edit") do
           E::SoundWave.extract(source, "voice", A::StreamRegion.new(0, E::SoundTake::LIMIT + 1), progress)
         end
       end

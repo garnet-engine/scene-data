@@ -24,18 +24,24 @@ module Garnet::Editor
     # Decode just the selected mixer frames, even in long streaming assets.
     def self.extract(source : Content::Source, asset : String, region : Audio::StreamRegion, progress : JobProgress)
       frames = region.limit - region.first
-      raise ArgumentError.new("Select up to 60 seconds to edit") if frames > SoundTake::LIMIT
+      raise ArgumentError.new("Select up to #{SoundTake::MINUTES} minutes to edit") if frames > SoundTake::LIMIT
+      take = SoundTake.new(frames.to_i, origin: region, asset: asset)
       with_decoder(source, region, progress) do |decoder|
-        take = SoundTake.new(frames.to_i, origin: region, asset: asset)
         buffer = Slice(Float32).new(8192)
         while (count = read_block(decoder, buffer, region)) > 0
           progress.check!
           take.append(buffer[0, count * 2])
+          if failure = take.storage_error
+            raise IO::Error.new(failure)
+          end
           progress.report(take.frames / frames, "Reading selection")
         end
         raise ArgumentError.new("Selection past end of clip") unless take.full?
         take
       end
+    rescue error
+      take.try(&.release)
+      raise error
     end
 
     private def self.with_decoder(source, region, progress, &)

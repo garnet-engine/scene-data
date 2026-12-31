@@ -64,7 +64,7 @@ module Garnet::Editor
       entry = selected_clip || return
       wave = @wave || return
       region = @region || Audio::StreamRegion.new(0, wave.frames)
-      raise ArgumentError.new("Select up to 60 seconds to edit") if region.limit - region.first > SoundTake::LIMIT
+      raise ArgumentError.new("Select up to #{SoundTake::MINUTES} minutes to edit") if region.limit - region.first > SoundTake::LIMIT
       asset = entry.reference
       source = Content::FileSource.new(wave.path, revision: entry.revision.presence)
       job = context.jobs.submit("Extract · #{File.basename(entry.path)}", category: "audio") do |progress|
@@ -134,6 +134,12 @@ module Garnet::Editor
       @seen = nil
     end
 
+    def close_takes
+      @monitor.stop(disarm: true)
+      @monitor.mixer.takes.each(&.release)
+      @monitor.take = nil
+    end
+
     private def discard_take
       return unless editable_take?
       @monitor.stop if @monitor.previewing_take?
@@ -189,10 +195,10 @@ module Garnet::Editor
       file
     end
 
-    private def write_take(take, dir, progress)
+    private def write_take(take, dir, progress, index, total)
       temp = File.tempfile(".garnet-take-", ".tmp", dir: dir)
       begin
-        take.encode(temp, progress)
+        take.encode(temp, progress, index, total)
         temp.close
         temp.path
       rescue error
@@ -205,7 +211,7 @@ module Garnet::Editor
     private def write_takes(files, dir, progress)
       temps = [] of String
       begin
-        files.each { |file| temps << write_take(file[:track], dir, progress) }
+        files.each_with_index { |file, index| temps << write_take(file[:track], dir, progress, index, files.size) }
         temps
       rescue error
         temps.each { |temp| File.delete?(temp) }
@@ -271,11 +277,16 @@ module Garnet::Editor
         label = multitrack? ? "#{tracks.size} stems" : take.input_label
         gui.label(size: 12, color: PRIMARY) do
           peak = tracks.max_of(&.peak)
-          take.frames == 0 ? "Armed · Play to record #{label}" : "Recording #{label} · #{take.duration} / 60 s · Peak #{level_text(peak)} dBFS"
+          take.frames == 0 ? "Armed · Play to record #{label}" : "Recording #{label} · #{take.duration} / #{SoundTake::MINUTES} min · Peak #{level_text(peak)} dBFS"
         end
       elsif @take_job || @take_import
         gui.label("Saving #{@take_name}…", size: 12, color: MUTED)
       else
+        if error = take.storage_error
+          gui.label("Recording stopped · Kept #{take.duration} s on all tracks · #{error}", size: 12, color: PRIMARY)
+        elsif take.full? && !take.origin && multitrack?
+          gui.label("Recording stopped at #{SoundTake::MINUTES} minutes", size: 12, color: PRIMARY)
+        end
         take_actions(gui, take)
       end
     end
@@ -311,7 +322,7 @@ module Garnet::Editor
     end
 
     private def take_edits(gui, take)
-      title = take.origin ? "Clip copy" : (take.full? ? "Take · 60 s limit reached" : "Take")
+      title = take.origin ? "Clip copy" : (take.full? ? "Take · #{SoundTake::MINUTES} min limit reached" : "Take")
       unless multitrack?
         title = "#{title} · #{take.input_label}" if take.bus
         gui.label(title, size: 12, color: PRIMARY)

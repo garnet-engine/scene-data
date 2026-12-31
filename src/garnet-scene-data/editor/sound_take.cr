@@ -1,3 +1,5 @@
+require "./sound_take_storage"
+
 module Garnet::Editor
   # The master take follows final output clipping. A stem instead receives
   # every segment of its bus before downstream routing and master processing.
@@ -31,9 +33,15 @@ module Garnet::Editor
 
     def render(output : Slice(Float32)) : Nil
       super
-      return if @takes.empty?
+      return if @recording_taps.empty? && !take.try(&.active?)
       @takes.each { |track| track.append(output) unless track.bus }
-      detach_taps if !@recording_taps.empty? && !take.try(&.active?)
+      if error = @takes.find(&.storage_error).try(&.storage_error)
+        # A failed write always stops at a whole page. Keep only the
+        # common prefix, even if other taps already processed this buffer.
+        frames = @takes.min_of(&.frames)
+        @takes.each(&.finish_at(frames, error))
+      end
+      detach_taps unless take.try(&.active?)
     end
 
     def finish_take(*, disarm = false)
@@ -50,7 +58,10 @@ module Garnet::Editor
   end
 
   class SoundTake
-    LIMIT   = Audio::SAMPLE_RATE * 60
+    MINUTES = 30
+    LIMIT   = Audio::SAMPLE_RATE * 60 * MINUTES
+    getter storage_error : String?
+    @reader : TakeStorage::Reader
     getter frames = 0
     getter? active = true
     getter peak = 0_f32
@@ -82,28 +93,44 @@ module Garnet::Editor
     end
 
     def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil,
-                   @bus : String? = nil, @pre_fader : Bool = false)
+                   @bus : String? = nil, @pre_fader : Bool = false, @storage : TakeStorage = TakeStorage.new)
       raise ArgumentError.new("Invalid recording length") unless (1..LIMIT).includes?(@limit)
-      @samples = Slice(Float32).new(@limit * 2)
+      @reader = TakeStorage::Reader.new(@storage)
       @blocks = Slice(Float32).new((@limit + BLOCK - 1) // BLOCK)
     end
 
     def append(output : Slice(Float32))
       return unless @active
       count = {output.size // 2, @limit - @frames}.min
-      count.times do |i|
-        offset = 2 * (@frames + i)
-        left = clean(output[2 * i])
-        right = clean(output[2 * i + 1])
-        @samples[offset] = left
-        @samples[offset + 1] = right
-        level = {left.abs, right.abs}.max.to_f32
-        @peak = level if level > @peak
-        bucket = (@frames + i) // BLOCK
-        @blocks[bucket] = level if level > @blocks[bucket]
+      written = 0
+      while written < count
+        page = @storage.writable_page(@frames)
+        start = @frames % TakeStorage::PAGE
+        size = {count - written, TakeStorage::PAGE - start}.min
+        size.times do |i|
+          offset = 2 * (start + i)
+          left = clean(output[2 * (written + i)])
+          right = clean(output[2 * (written + i) + 1])
+          page[offset] = left
+          page[offset + 1] = right
+          level = {left.abs, right.abs}.max.to_f32
+          @peak = level if level > @peak
+          bucket = (@frames + i) // BLOCK
+          @blocks[bucket] = level if level > @blocks[bucket]
+        end
+        written += size
+        @frames += size
       end
-      @frames += count
       finish if full?
+    rescue error : IO::Error
+      @storage_error = error.message || "Could not store take"
+      finish
+    end
+
+    def finish_at(frames : Int32, @storage_error : String)
+      @frames = frames
+      @peak = peak_between(0, frames)
+      finish
     end
 
     private def clean(sample)
@@ -142,19 +169,20 @@ module Garnet::Editor
     end
 
     private def level(frame)
-      {@samples[frame * 2].abs, @samples[frame * 2 + 1].abs}.max.to_f32
+      left, right = @reader.frame(frame)
+      {left.abs, right.abs}.max.to_f32
     end
 
     # Skip whole silent blocks, then resolve the boundary to an exact frame.
     def audible_range
       start, stop = @crop || {0, @frames}
       first, limit = start, stop
-      while first < limit && level(first) <= SILENCE
+      while first < limit && (@blocks[first // BLOCK] <= SILENCE || level(first) <= SILENCE)
         bucket = first // BLOCK
         first = @blocks[bucket] <= SILENCE ? (bucket + 1) * BLOCK : first + 1
       end
       return if first >= limit
-      while level(limit - 1) <= SILENCE
+      while @blocks[(limit - 1) // BLOCK] <= SILENCE || level(limit - 1) <= SILENCE
         bucket = (limit - 1) // BLOCK
         limit = @blocks[bucket] <= SILENCE ? bucket * BLOCK : limit - 1
       end
@@ -210,12 +238,19 @@ module Garnet::Editor
       stream = source
       first, limit = range
       count = {bins, stream.frames}.min
+      # Align internal bin edges to indexed peaks on long takes. Only
+      # the two outer crop boundaries can require a disk read.
+      left = first
       bars = Array(Float32).new(count) do |i|
-        left = i * stream.frames // count
-        right = (i + 1) * stream.frames // count
-        peak = @reversed ? peak_between(limit - right, limit - left) : peak_between(first + left, first + right)
-        (peak * stream.scale_at((left + right - 1) // 2)).clamp(0.0, 1.0).to_f32
+        right = first + ((i + 1).to_i64 * stream.frames // count).to_i
+        right -= right % BLOCK if stream.frames // count >= BLOCK && right < limit
+        center = (left + right - 1) // 2
+        scale = stream.scale_at(@reversed ? limit - 1 - center : center - first)
+        peak = peak_between(left, right)
+        left = right
+        (peak * scale).clamp(0.0, 1.0).to_f32
       end
+      bars.reverse! if @reversed
       TakeWave.new(stream.frames.to_i64, bars)
     end
 
@@ -231,7 +266,7 @@ module Garnet::Editor
     def snapshot
       first, limit = range
       {active: @active, full: full?, frames: @frames, max_frames: @limit, peak: @peak,
-       bus: @bus, pre_fader: @pre_fader,
+       storage_error: @storage_error, bus: @bus, pre_fader: @pre_fader,
        asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
        reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, first: first, limit: limit}
@@ -240,30 +275,34 @@ module Garnet::Editor
     # Each playback and export has its own cursor and frozen edit settings.
     # The shared PCM stays read-only once the take is finished.
     def source(region : Audio::StreamRegion? = nil)
-      raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @samples.empty?
+      raise ArgumentError.new("Finish recording first") if active? || @frames == 0 || @storage.closed?
       first, limit = range
       peak = @linked_peak || range_peak
       gain = @normalize && peak > 0 ? 10.0 ** (-1.0 / 20) / peak : 1.0
-      TakeSource.new(@samples[first * 2, (limit - first) * 2], @reversed, gain, @fade_in_ms, @fade_out_ms, region)
+      TakeSource.new(@storage, first, limit - first, @reversed, gain, @fade_in_ms, @fade_out_ms, region)
     end
 
-    def encode(io, progress)
+    def encode(io, progress, index = 0, total = 1)
+      progress.check!
       stream = source
-      recording = Audio::Recording.new(Audio::SAMPLE_RATE, 2, stream.frames)
+      encoder = Kino::WAV::Encoder.new(io, sample_rate: Audio::SAMPLE_RATE, channels: 2,
+        format: Kino::WAV::SampleFormat::Float32, total_frames: stream.frames.to_i64)
+      progress.message = "Writing stereo WAV #{index + 1} of #{total}"
       buffer = Slice(Float32).new(8192)
       until stream.finished?
         progress.check!
         count = stream.render(buffer, Audio::SAMPLE_RATE)
-        recording.append(buffer[0, count * 2])
+        encoder.write_interleaved(buffer[0, count * 2])
+        progress.report((index + encoder.frames_written / stream.frames) / total)
       end
-      progress.report(0.5, "Writing stereo WAV")
-      recording.write_wav(io, bits: 32)
+      encoder.finish
       progress.check!
     end
 
     # Completed jobs keep their callbacks for the Jobs list.
     def release
-      @samples = Slice(Float32).empty
+      @reader.release
+      @storage.close
       @blocks = Slice(Float32).empty
     end
   end
@@ -284,8 +323,11 @@ module Garnet::Editor
     @start : Int32
     @total : Int32
 
-    def initialize(@samples : Slice(Float32), @reversed : Bool, @gain : Float64, fade_in_ms : Int32, fade_out_ms : Int32, region : Audio::StreamRegion? = nil)
-      @total = @samples.size // 2
+    @reader : TakeStorage::Reader
+
+    def initialize(storage : TakeStorage, @first : Int32, @total : Int32, @reversed : Bool, @gain : Float64,
+                   fade_in_ms : Int32, fade_out_ms : Int32, region : Audio::StreamRegion? = nil)
+      @reader = TakeStorage::Reader.new(storage)
       raise ArgumentError.new("Selection past end of take") if region && region.limit > @total
       @start = region.try(&.first.to_i) || 0
       @frames = (region.try(&.limit.to_i) || @total) - @start
@@ -310,10 +352,10 @@ module Garnet::Editor
       count = {output.size // 2, @frames - @cursor}.min
       count.times do |index|
         frame = @start + @cursor + index
-        offset = 2 * (@reversed ? @total - 1 - frame : frame)
+        left, right = @reader.frame(@first + (@reversed ? @total - 1 - frame : frame))
         scale = scale_at(frame)
-        output[index * 2] = (@samples[offset] * scale).clamp(-1.0, 1.0).to_f32
-        output[index * 2 + 1] = (@samples[offset + 1] * scale).clamp(-1.0, 1.0).to_f32
+        output[index * 2] = (left * scale).clamp(-1.0, 1.0).to_f32
+        output[index * 2 + 1] = (right * scale).clamp(-1.0, 1.0).to_f32
       end
       @cursor += count
       count
