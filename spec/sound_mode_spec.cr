@@ -2677,6 +2677,70 @@
         profile.over_budget.should eq(0)
       end
 
+      it "inspects the spectrum of a pinned oscillator around the scope cursor and clears stale readings" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch tone]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse(%({"op":"set_property","node":"pitch","name":"value","value":375}))])
+          before = doc.revision
+          editor.frame(1380_f32, 1200_f32)
+          editor.run_command("sound.patch_scope").should be_true
+          editor.run_command("sound.patch_scope_pin").should be_true
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(26_000))
+          mode.preview_patch_parameter("pitch", 750.0)
+          mode.monitor.mixer.render(Slice(Float32).new(26_000))
+          mode.choose_item("output")
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["spectrum"]?.try(&.raw).should be_nil
+          editor.run_command("sound.patch_scope_window").should be_true
+          editor.run_command("sound.patch_scope_spectrum").should be_true
+          spectrum = state.call["spectrum"]
+          spectrum["frames"].should eq(4096)
+          spectrum["first"].should eq(26_000 - 4096)
+          spectrum["left"]["dominant_hz"].should eq(750.0)
+          spectrum["right"]["dominant_hz"].should eq(750.0)
+          spectrum["correlation"].as_f.should be_close(1, 0.00001)
+          bus = E::SoundAnalyzer.new("reference")
+          trace = mode.monitor.monitored_patch.not_nil!.probe.not_nil!
+          bus.process(Slice(Float32).new(8192) { |i| trace[trace.size - 4096 + i // 2][i % 2].to_f32 }, A::SAMPLE_RATE)
+          bus.measure
+          spectrum["left"]["dominant_dbfs"].as_f.should be_close(bus.left.peak, 0.001)
+          spectrum["right"]["rms_dbfs"].as_f.should be_close(bus.right.rms, 0.001)
+          mode.monitor.analyzer.should be_nil
+          frame = editor.frame(1380_f32, 1200_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-patch-spectrum")).bounds
+          router.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+          router.down
+          router.up
+          state.call["spectrum"]["cursor"].as_i.should be > 0
+          state.call["status"].should eq("live")
+          editor.run_command("sound.patch_scope_clear_peaks").should be_true
+          state.call["spectrum"]["cursor"].raw.should be_nil
+          state.call["spectrum"]["left"]["hold_dbfs"].as_a.map(&.as_f).max.should eq(E::SoundAnalyzer::FLOOR)
+          editor.run_command("sound.patch_scope_next").should be_true
+          state.call["cursor"]["frame"].should eq(2000)
+          state.call["spectrum"]["first"].should eq(2000)
+          state.call["spectrum"]["left"]["dominant_hz"].should eq(375.0)
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          state.call["spectrum"]["first"].should eq(2000)
+          2.times { editor.run_command("sound.patch_scope_window").should be_true }
+          state.call["spectrum"]["frames"].should eq(240)
+          editor.run_command("sound.stop")
+          state.call["spectrum"]["first"].should eq(2000)
+          editor.run_command("sound.patch_scope_pin").should be_true
+          state.call["spectrum"].raw.should be_nil
+          mode.choose_item("strike")
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(512))
+          state.call["spectrum"].raw.should be_nil
+          editor.run_command("sound.patch_scope_spectrum").should be_false
+          doc.revision.should eq(before)
+        end
+      end
+
       it "limits visible scope statistics to the displayed range when inspecting older samples" do
         trace = Garnet::Audio::PatchProbe.new("test", false, 480)
         480.times { |i| trace.record(i.to_i64, 48_000, i.to_f64, -i.to_f64) }

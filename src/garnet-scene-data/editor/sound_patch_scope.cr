@@ -13,6 +13,9 @@ module Garnet::Editor
     getter owner : String?
     @cursor : Int32?
     @offset : Int32?
+    getter? show_spectrum = false
+    getter spectrum_first : Int64?
+    @spectrum : SoundAnalyzer::Spectrum?
 
     def select(id, ports, port = "out")
       return if id == @node && ports == @ports && port == @port
@@ -26,6 +29,7 @@ module Garnet::Editor
 
     def clear_trace
       @trace = nil
+      @spectrum = @spectrum_first = nil
       @stamp = @view = nil
       clear_cursor
     end
@@ -69,9 +73,8 @@ module Garnet::Editor
         return
       end
       return if @trace && source.probe == @trace
+      clear_trace
       @trace = source.probe(name, capacity: Audio::SAMPLE_RATE // 2)
-      clear_cursor
-      @stamp = nil
     end
 
     private def clear_cursor
@@ -219,6 +222,38 @@ module Garnet::Editor
       @view
     end
 
+    def signal_trace?
+      !!@trace.try { |probe| !probe.event? }
+    end
+
+    def toggle_spectrum
+      @show_spectrum = !@show_spectrum
+      @spectrum = @spectrum_first = nil
+    end
+
+    # Follow the newest visible samples until the designer picks a frame.
+    # Cache by absolute frame so a rolling, full ring still advances.
+    def spectrum
+      return unless @show_spectrum
+      trace = @trace || return
+      return if trace.event? || trace.sample_rate != Audio::SAMPLE_RATE
+      visible = view || return
+      count = {SoundAnalyzer::SIZE, visible.frames}.min
+      last_start = visible.first + visible.frames - count
+      first = if index = @cursor
+                (trace.first_frame + index - count // 2).clamp(visible.first, last_start)
+              else
+                last_start
+              end
+      result = @spectrum ||= SoundAnalyzer::Spectrum.new
+      if @spectrum_first != first || result.frames != count
+        offset = (first - trace.first_frame).to_i
+        result.update(count) { |i| trace[offset + i] }
+        @spectrum_first = first
+      end
+      result
+    end
+
     def status(source)
       return "inactive" unless target
       return "waiting" unless trace
@@ -229,7 +264,8 @@ module Garnet::Editor
     def snapshot(source)
       {node: node, port: port, ports: ports, target: target, pinned: pinned?, owner: owner,
        status: status(source), window_ms: window, paused: !!trace.try(&.paused?),
-       sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot), cursor: cursor}
+       sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot), cursor: cursor,
+       spectrum: spectrum.try(&.snapshot.merge({first: @spectrum_first}))}
     end
   end
 
@@ -257,6 +293,19 @@ module Garnet::Editor
         enabled: -> { !!@patch_scope.try(&.samples?) }) { step_patch_scope(1) }
       commands.register("sound.patch_scope_peak", "Inspect highest sample peak in patch scope", category: "Sound", mode: "sound",
         enabled: -> { !!@patch_scope.try(&.samples?(signal_only: true)) }) { peak_patch_scope }
+      commands.register("sound.patch_scope_spectrum", "Toggle patch node spectrum", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.signal_trace?) }) { toggle_patch_spectrum }
+      commands.register("sound.patch_scope_clear_peaks", "Clear patch spectrum peaks and band selection", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try { |scope| scope.show_spectrum? && scope.signal_trace? } }) { clear_patch_spectrum }
+    end
+
+    private def toggle_patch_spectrum
+      @patch_scope.try(&.toggle_spectrum)
+      @seen = nil
+    end
+
+    private def clear_patch_spectrum
+      @patch_scope.try(&.spectrum).try(&.clear_peaks)
     end
 
     private def toggle_patch_scope
@@ -432,7 +481,10 @@ module Garnet::Editor
       gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
         button(gui, "‹ #{unit.capitalize}", "patch-scope-previous") { step_patch_scope(-1) }
         button(gui, "#{unit.capitalize} ›", "patch-scope-next") { step_patch_scope(1) }
-        button(gui, "Peak", "patch-scope-peak") { peak_patch_scope } unless event
+        unless event
+          button(gui, "Peak", "patch-scope-peak") { peak_patch_scope }
+          button(gui, "Spectrum", "patch-scope-spectrum", scope.show_spectrum?) { toggle_patch_spectrum }
+        end
       end
       gui.label(size: 11, color: SIGNAL) do
         if point = scope.cursor
@@ -442,6 +494,35 @@ module Garnet::Editor
           "Drag on the trace to inspect a frame"
         end
       end
+      patch_spectrum_panel(gui, scope) if scope.show_spectrum? && !event
+    end
+
+    private def patch_spectrum_panel(gui, scope)
+      gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
+        gui.label("L", size: 11, color: SIGNAL)
+        gui.label("R", size: 11, color: PRIMARY)
+        gui.label(size: 11, color: MUTED) do
+          if (result = scope.spectrum) && (start = scope.spectrum_first)
+            "Frames #{start}–#{start + result.frames - 1}"
+          else
+            "Waiting for samples"
+          end
+        end
+        gui.spacer
+        button(gui, "Clear peaks", "patch-scope-clear-peaks") { clear_patch_spectrum }
+      end
+      spectrum_plot(gui, "sound-patch-spectrum", "Inspect patch frequency band") { scope.spectrum }
+      gui.label(size: 11) do
+        if result = scope.spectrum
+          spectrum_levels(result)
+        else
+          "Drag on the spectrum to inspect a band"
+        end
+      end
+      gui.label(size: 11, color: MUTED) do
+        phase = scope.spectrum.try(&.correlation).try(&.round(2).to_s) || "—"
+        "Correlation  #{phase}"
+      end
     end
 
     private def paint_patch_scope(canvas, width, height, scope)
@@ -449,6 +530,10 @@ module Garnet::Editor
       quad(canvas, 0, height / 2, width, 1, ScopeDraw::GRID_LINE)
       view = scope.view || return
       step = width / view.columns.size
+      if (analysis = scope.spectrum) && analysis.frames < view.frames && (start = scope.spectrum_first)
+        pixels = width / view.frames
+        quad(canvas, (start - view.first) * pixels, 0, analysis.frames * pixels, height, ScopeDraw::SELECT_FILL)
+      end
       if view.event?
         view.columns.each_with_index do |column, i|
           quad(canvas, i * step, 3, step, height - 6, PRIMARY) if column.high_l > 0
