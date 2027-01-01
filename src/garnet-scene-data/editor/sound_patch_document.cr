@@ -27,6 +27,15 @@ module Garnet::Editor
         JSON
     end
 
+    def node_title(op)
+      case op
+      when .adsr?       then "ADSR"
+      when .lfo?        then "LFO"
+      when .db_to_gain? then "dB to gain"
+      else                   op.to_s.underscore.tr("_", " ").capitalize
+      end
+    end
+
     def registry(tree)
       registry = G::Registry.new("soundpatch", reroute: false)
       Audio::PatchOp.each do |op|
@@ -37,7 +46,7 @@ module Garnet::Editor
           label = op.event? ? "Trigger" : port.capitalize
           ports << G::PortSpec.output(port, type, label: label)
         end
-        title = op.adsr? ? "ADSR" : name.tr("_", " ").capitalize
+        title = node_title(op)
         registry.register(G::NodeType.new(name, title, ports, width: op.adsr? ? 208.0 : 184.0, category: op.category))
       end
       if definitions = tree["subpatches"]?
@@ -79,10 +88,10 @@ module Garnet::Editor
         convert_to_adsr(tree, op)
       when "expose_input"
         expose_input(tree, op)
+      when "map_input"
+        map_input(tree, op)
       when "reset_subpatch_input"
-        node = tree["nodes"][op["node"].as_s]
-        raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
-        node["properties"]?.try(&.as_h.delete(op["name"].as_s))
+        reset_subpatch_input(tree, op)
       when "set_subpatch"
         definitions = tree.as_h["subpatches"] ||= JSON.parse("{}")
         definitions.as_h[op["name"].as_s] = op["value"]
@@ -97,6 +106,12 @@ module Garnet::Editor
       end
     rescue error : G::Error
       raise ArgumentError.new(error.message)
+    end
+
+    private def reset_subpatch_input(tree, op)
+      node = tree["nodes"][op["node"].as_s]
+      raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
+      node["properties"]?.try(&.as_h.delete(op["name"].as_s))
     end
 
     def free_inputs(patch, node)
@@ -121,16 +136,21 @@ module Garnet::Editor
       end
     end
 
-    private def expose_input(tree, op)
+    private def free_input(patch, op)
       target = op["node"].as_s
       name = op["name"].as_s
-      id = op["id"].as_s
-      patch = Audio::SoundPatch.from_json(tree)
       node = patch.nodes.find { |item| item.id == target } || raise ArgumentError.new("Unknown patch node #{target}")
       pins = patch.pins(target)
       index = pins.index { |pin| pin.name == name && pin.connect }
       raise ArgumentError.new("Select an unwired input on #{target}") unless index && node.inputs[index] < 0
-      pin = pins[index]
+      {node, pins[index], index}
+    end
+
+    private def expose_input(tree, op)
+      id = op["id"].as_s
+      patch = Audio::SoundPatch.from_json(tree)
+      node, pin, index = free_input(patch, op)
+      target, name = node.id, pin.name
       properties = if pin.trigger
                      {on_play: starts_on_play?(patch, node, name) ? 1 : 0}
                    else
@@ -144,6 +164,43 @@ module Garnet::Editor
       graph.apply([control])
       redirect_presets(tree, patch, "#{target}.#{name}", id) if node.definition
       JSON.parse(graph.to_json).as_h.each { |key, value| tree.as_h[key] = value }
+    end
+
+    private def map_input(tree, op)
+      patch = Audio::SoundPatch.from_json(tree)
+      node, pin, index = free_input(patch, op)
+      raise ArgumentError.new("Choose a numeric input") if pin.trigger
+      source = patch.nodes.find { |item| item.id == op["source"].as_s && item.live_parameter? }
+      raise ArgumentError.new("Choose a parameter in this graph") unless source
+      check_mapped_presets(tree, "#{node.id}.#{pin.name}") if node.definition
+      id = op["id"].as_s
+      properties = {input_min: source.values[1], input_max: source.values[2],
+                    output_min: mapped_endpoint(op["output_min"], pin), output_max: mapped_endpoint(op["output_max"], pin),
+                    curve: op.as_h.fetch("curve") { JSON::Any.new(1.0) }}
+      graph = graph(tree)
+      x, y = control_position(graph, graph.node(node.id), index, Audio::PatchOp::MapRange.pins.size)
+      edges = [G::Edge.new(G::PortRef.new(source.id, "out"), G::PortRef.new(id, "signal")),
+               G::Edge.new(G::PortRef.new(id, "out"), G::PortRef.new(node.id, pin.name))]
+      graph.apply([G::AddNode.new(id, "map_range", x, y, title: "Map #{pin.name.tr("_", " ")}",
+        properties: JSON.parse(properties.to_json).as_h, edges: edges)])
+      JSON.parse(graph.to_json).as_h.each { |key, value| tree.as_h[key] = value }
+    end
+
+    private def mapped_endpoint(raw, pin)
+      value = raw.as_f? || raw.as_i64.to_f64
+      raise ArgumentError.new("Set both endpoints within #{pin.min} to #{pin.max}") unless (pin.min..pin.max).includes?(value)
+      value
+    end
+
+    # A shared control can already drive other branches. Moving child
+    # automation onto it would silently change those branches too.
+    private def check_mapped_presets(tree, lane)
+      presets = tree["render_presets"]? || return
+      presets.as_h.each do |name, data|
+        if %w[parameters curves].any? { |key| data[key].as_h.has_key?(lane) }
+          raise ArgumentError.new("Preset #{name} controls #{lane}. Remove that lane or expose it separately.")
+        end
+      end
     end
 
     # The parent wire takes over the child's live lane. Move saved automation
@@ -167,16 +224,17 @@ module Garnet::Editor
     end
 
     # Start beside the input and move down past occupied rows in this column.
-    private def control_position(graph, target, index)
+    private def control_position(graph, target, index, control_rows = 1)
       style = G::EditorStyle.new
       x = target.x - 240.0
       y = target.y + index * style.row_height
-      height = style.header_height + style.row_height + style.footer
+      base = style.header_height + style.footer
+      height = base + control_rows * style.row_height
       graph.nodes.sort_by(&.y).each do |other|
         type = graph.node_type?(other) || next
         next if other.x + type.width + 16 <= x || x + 200 <= other.x
         rows = {type.inputs.size, type.outputs.size, 1}.max
-        bottom = other.y + height + (rows - 1) * style.row_height + 16
+        bottom = other.y + base + rows * style.row_height + 16
         y = bottom if y < bottom && y + height + 16 > other.y
       end
       {x, y}
@@ -227,7 +285,8 @@ module Garnet::Editor
     end
 
     def operations
-      {"expose_input" => %w[node name id], "convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
+      {"expose_input" => %w[node name id], "map_input" => %w[node name id source output_min output_max],
+       "convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
        "add_render_preset" => %w[name value], "update_render_preset" => %w[name value], "remove_render_preset" => %w[name],
        "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
        "connect" => %w[from to], "disconnect" => %w[to], "set_property" => %w[node name value],

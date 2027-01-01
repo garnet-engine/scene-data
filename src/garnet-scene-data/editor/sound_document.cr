@@ -193,10 +193,18 @@ module Garnet::Editor
       schema["items"]["oneOf"].as_a.each do |variant|
         props = variant["properties"]
         action = props["op"]["const"].as_s
-        if action == "expose_input"
+        if action.in?("expose_input", "map_input")
           props.as_h["node"] = JSON.parse({type: "string", description: "Receiving patch node"}.to_json)
-          props.as_h["name"] = JSON.parse({type: "string", description: "Unwired input from audition.patch_graph.free_inputs"}.to_json)
-          props.as_h["id"] = JSON.parse({type: "string", pattern: "^[a-zA-Z0-9_:-]{1,128}$", description: "New parameter or trigger ID for gameplay"}.to_json)
+          inputs = action == "map_input" ? "map_inputs" : "free_inputs"
+          props.as_h["name"] = JSON.parse({type: "string", description: "Unwired input from audition.patch_graph.#{inputs}"}.to_json)
+          description = action == "map_input" ? "New map_range node ID" : "New parameter or trigger ID for gameplay"
+          props.as_h["id"] = JSON.parse({type: "string", pattern: "^[a-zA-Z0-9_:-]{1,128}$", description: description}.to_json)
+        end
+        if action == "map_input"
+          props.as_h["source"] = JSON.parse({type: "string", description: "Parameter ID from audition.patch_graph.map_sources"}.to_json)
+          props.as_h["output_min"] = JSON.parse({type: "number", description: "Destination value at the source minimum, within the input limits"}.to_json)
+          props.as_h["output_max"] = JSON.parse({type: "number", description: "Destination value at the source maximum, within the input limits"}.to_json)
+          props.as_h["curve"] = JSON.parse({type: "number", minimum: 0.1, maximum: 8, default: 1}.to_json)
         end
         next unless action.ends_with?("_render_preset")
         props.as_h["name"] = JSON.parse({type: "string", minLength: 1, maxLength: 64}.to_json)

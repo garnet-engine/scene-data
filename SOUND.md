@@ -1235,6 +1235,56 @@ rejects the entire batch.
 [{"op":"expose_input","node":"output","name":"gain","id":"volume"}]
 ```
 
+### Map one parameter to several inputs
+
+Use **Map parameter** when two properties should move together but use
+different units or ranges. In the starter patch, **Pitch** already drives
+the oscillator from 60 to 1200 Hz. To make it quieter as the pitch rises,
+select **Output**, choose **Map parameter** and pick **Gain**. Choose
+`pitch` as the source. Enter `0.75` at 60 and `0` at 1200. Leave the
+curve at `1`. The preview shows the gain at the parameter's default value.
+Choose **Create mapping** and audition the patch. Moving **Pitch** now
+changes both frequency and volume. The same relationship applies to
+recorded automation, presets and gameplay.
+
+The inspector offers unwired numeric inputs and parameters on this canvas,
+including parameters awaiting their first connection. The arrows switch
+sources. Each endpoint must be within the target's limits. You can reverse
+the response by swapping the two output values. A curve above 1 starts
+slowly and one below 1 starts quickly.
+
+Each mapping adds a **Map range** node and two wires. Select the node
+to inspect the response graph and midpoint, or to change the endpoints
+and curve. The graph uses the authored values before modulation. The
+input range starts as a copy of the parameter's limits. If you change
+those limits later, adjust **Input min** and **Input max** on the mapping
+to match. Undo removes the entire mapping in one step. Disconnecting
+the destination restores its previous fixed value.
+
+Mapping a subpatch input replaces the instance's qualified gameplay
+control. If a saved preset sets or automates that input, remove the lane
+first or use **Expose input** to keep its automation on a separate control.
+
+The palette command is `sound.patch_map`. For MCP, read `map_sources` and
+`map_inputs` under `audition.patch_graph` in `get_mode_context`. Supply
+a unique ID for the mapping node in `apply_document_operations`. The
+optional `curve` ranges from 0.1 to 8 and defaults to 1.
+
+```json
+[{"op":"map_input","node":"output","name":"gain","source":"pitch",
+  "id":"output_gain_map","output_min":0.75,"output_max":0,"curve":1}]
+```
+
+For finer control, use **+ Node** to add processing along either branch.
+
+| Goal | Node and connections |
+| --- | --- |
+| Soften abrupt changes | **Smooth** follows the first value immediately. Set separate rise and fall times in milliseconds in the inspector. Patch files store seconds. |
+| Change a value only on beats | **Sample hold** captures the first frame, then samples again on each trigger. Connect **Trigger repeat** to its trigger input. |
+| Play distinct notes | **Quantize** snaps to a step size relative to an origin. Use step 1 before **Note to frequency** to play whole MIDI notes. A4 defaults to 440 Hz. |
+| Transpose a clip | **Semitones to ratio** converts intervals to speed multipliers. A value of 12 doubles playback speed. |
+| Fade in decibels | **dB to gain** converts a decibel value to linear gain. −120 dB produces silence. |
+
 ### Preview a patch before rendering
 
 Choose **Preview** under **Offline render** to hear the current starting
@@ -2142,7 +2192,7 @@ this operation array adds a parallel reverb return to a starter mixer.
 | Mix automation | [Unity Audio Mixer](https://docs.unity.com/en-us/engine/6000.6/manual/audio/mixer/specifics) and [Godot buses](https://docs.godotengine.org/en/stable/tutorials/audio/audio_buses.html). Snapshots now capture full mixes or individual strips. Offline tests compare samples during curved gain, insert and send transitions. Individual control curves support handle editing, inheritance, weighted blends and undo. |
 | Repetition | [Unity Audio Random Container](https://docs.unity3d.com/6000.0/Documentation/Manual/AudioRandomContainer-UI.html). Reusable group patterns run in the game and studio. Tests compare audio, timing and skips across different render block sizes. Live intensity changes retime active runs and modulate subsequent gain and pitch. Game and studio output are compared across a mid-interval change and a pitched stream between two short clips. |
 | Interactive music | [Godot interactive streams](https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html) and [Unreal Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine). Directed rules, pickups, beat subdivisions and mixed-length loop anchors are supported. Playlists support entry offsets, tempo changes and queued cuts or crossfades. Tests compare game and editor samples through a queued fade. |
-| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
+| Procedural sound | [Unreal MetaSounds](https://dev.epicgames.com/documentation/unreal-engine/metasounds-the-next-generation-sound-sources-in-unreal-engine). The editor and game share a signal graph and sample-level control ramps. [Parameter mappings](#map-one-parameter-to-several-inputs) let a single control drive several inputs with independent ranges and curves. A regression compares editor and game samples after saving a reversed gain mapping driven by pitch. Typed triggers start clips and envelopes on exact samples, with repeat, delay and merge nodes. Reusable patch instances have typed inputs, independent state, undoable source refresh and game/editor sample comparisons. An offline test compares all 128 active nodes against game playback. The profiler measures render time, active clip storage and device underruns during auditions. |
 | Spatial scenes | [Godot AudioStreamPlayer3D](https://docs.godotengine.org/en/stable/classes/class_audiostreamplayer3d.html). Distance profiles and snapshot zones have offline game/editor playback comparisons. The mixer map uses world coordinates. The 3D viewport supports [loop placement and range editing](#place-a-loop-in-a-3d-scene) and read-only acoustic zone overlays. Sound's [3D zone editor](#edit-zones-in-3d) renders the open scene. [Scene Loops](#audition-scene-loops) compares an authored loop against headless game output in a sample-level regression. Tests exercise zone handles, undo, save and listener placement on mesh surfaces. |
 | Runtime diagnosis | [Unreal Audio Insights](https://dev.epicgames.com/documentation/unreal-engine/audio-insights-in-unreal-engine) and [Unity Audio Profiler](https://docs.unity3d.com/6000.0/Documentation/Manual/ProfilerAudio.html). The Profiler’s Audio pane and MCP report recorded mixer load, active PCM storage, stream costs, voice counts, bus peaks and device underruns. Select a range and jump to a peak frame. [Voices](README.md#profiling-sessions) links recorded requests and mixer voices to historical emitters, including skipped and culled requests. PCM clips support [priority-based virtualization](#set-an-audible-clip-limit). Streams and procedural sources stay active. |
 

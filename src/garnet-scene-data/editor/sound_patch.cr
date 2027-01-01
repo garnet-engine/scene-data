@@ -2,6 +2,7 @@ require "./sound_adsr"
 require "./sound_patch_regions"
 require "./sound_patch_drafts"
 require "./sound_patch_scope"
+require "./sound_patch_mapping"
 
 module Garnet::Editor
   class SoundMode
@@ -19,6 +20,11 @@ module Garnet::Editor
     @exposing_node : String?
     @control_input : String?
     @control_key : String?
+    @mapping_input = false
+    @mapping_source : String?
+    @mapping_start : String?
+    @mapping_end : String?
+    @mapping_curve = "1"
 
     # Node positions, labels, comments and disconnected branches don't
     # change the signal, so organizing the canvas can leave a voice running.
@@ -60,6 +66,7 @@ module Garnet::Editor
                                "Math" => Color.hex(0x414955), "Process" => Color.hex(0x3a5067), "Output" => Color.hex(0x794933)}
       style.category_colors["Subpatch"] = Color.hex(0x265972)
       style.category_colors["Trigger"] = Color.hex(0x704932)
+      style.category_colors["Convert"] = Color.hex(0x355e6b)
       style.type_colors["trigger"] = PRIMARY
       style.type_colors["signal"] = SIGNAL
       style.selection = PRIMARY
@@ -248,6 +255,7 @@ module Garnet::Editor
 
     private def trigger_hint(op, pin)
       return "Source trigger" if op.subpatch?
+      return "Sample on play and each hit" if op.sample_hold?
       case pin.name
       when "start"          then "Starts on play"
       when "release"        then "Exit loop and play tail"
@@ -256,6 +264,10 @@ module Garnet::Editor
       when "stop", "cancel" then "Optional"
       else                       op.trigger_merge? || op.trigger_delay? ? "Connect a trigger" : "Starts on play"
       end
+    end
+
+    private def milliseconds_pin?(op, name)
+      (op.adsr? && name.in?("attack", "decay", "release")) || (op.smooth? && name.in?("rise", "fall"))
     end
 
     private def patch_pin(gui, node, pin, index)
@@ -267,7 +279,7 @@ module Garnet::Editor
         button(gui, enabled ? "Fire on play · On" : "Fire on play · Off", "patch-on-play", enabled) do
           edit({op: "set_property", node: id, name: pin.name, value: enabled ? 0 : 1})
         end
-      elsif node.op.adsr? && pin.name.in?("attack", "decay", "release")
+      elsif milliseconds_pin?(node.op, pin.name)
         value = node.values[index]
         input(gui, "#{pin.name.capitalize} (ms)", (value * 1000).round(4).to_s) do |v|
           patch_number(v, value * 1000) { |milliseconds| edit({op: "set_property", node: id, name: pin.name, value: milliseconds / 1000}) }
@@ -286,8 +298,10 @@ module Garnet::Editor
     end
 
     private def patch_value_label(op, name)
+      return "A4 tuning (Hz)" if op.note_to_frequency? && name == "tuning"
+      return "MIDI note" if op.note_to_frequency? && name == "note"
       return "#{name.capitalize} in seconds" if op.event?
-      return name.capitalize unless op.clip?
+      return name.tr("_", " ").capitalize unless op.clip?
       default = name.starts_with?("loop") ? "trim" : (name == "start_time" ? "start" : "end")
       "#{name.tr("_", " ").capitalize} (s) · 0 uses #{default}"
     end
@@ -321,6 +335,7 @@ module Garnet::Editor
         return
       end
       patch_clip_controls(gui, node) if node.op.clip?
+      mapping_chart(gui, node) if node.op.map_range?
       envelope_controls(gui, patch, node) if node.op.envelope? || node.op.adsr?
 
       node.op.output_ports.each do |port, type|
@@ -332,54 +347,123 @@ module Garnet::Editor
       end
     end
 
-    private def toggle_patch_input
-      @exposing_node = @exposing_node == @selected ? nil : @selected
-      @control_input = @control_key = nil
+    private def can_map_input?
+      graph = @footprint || return false
+      !graph.map_sources.empty? && graph.map_inputs.has_key?(@selected)
+    end
+
+    private def toggle_patch_input(*, mapping = false)
+      @exposing_node = @exposing_node == @selected && mapping == @mapping_input ? nil : @selected
+      @mapping_input = mapping
+      @mapping_source = nil
+      select_control_input(nil)
+    end
+
+    private def select_control_input(name)
+      @control_input = name
+      @control_key = @mapping_start = @mapping_end = nil
+      @mapping_curve = "1"
       @seen = nil
     end
 
     private def patch_input_controls(gui, patch, node)
-      names = @footprint.try(&.free_inputs[node.id]?) || return
+      footprint = @footprint || return
+      names = footprint.free_inputs[node.id]? || return
       active = @exposing_node == node.id
-      button(gui, "Expose input", "patch-expose", active) { toggle_patch_input }
+      gui.row(gap: 4, wrap: true, shrink: 0) do
+        button(gui, "Expose input", "patch-expose", active && !@mapping_input) { toggle_patch_input }
+        if can_map_input?
+          button(gui, "Map parameter", "patch-map", active && @mapping_input) { toggle_patch_input(mapping: true) }
+        end
+      end
       return unless active
+      if @mapping_input
+        return unless can_map_input?
+        names = footprint.map_inputs[node.id]
+      end
       name = names.find { |candidate| candidate == @control_input } || names.first
       pins = patch.pins(node.id)
       index = pins.index! { |pin| pin.name == name }
       pin = pins[index]
       graph = @patch_editor.try(&.graph) || return
-      key = @control_key || graph.unique_id("#{node.id}_#{name}"[0, 120])
       gui.column(padding: 8, gap: 5, shrink: 0, box: CARD) do
         gui.row(gap: 4, wrap: true, shrink: 0) do
           names.each do |item|
             button(gui, item.tr("_", " ").capitalize, "patch-input:#{item}", item == name) do
-              @control_input = item
-              @control_key = nil
-              @seen = nil
+              select_control_input(item)
             end
           end
         end
-        if pin.trigger
-          starts = PatchGraph.starts_on_play?(patch, node, name)
-          gui.label(starts ? "Fires on play" : "Waits for a trigger", size: 11, color: MUTED)
+        if @mapping_input
+          patch_mapping_controls(gui, footprint, graph, node, pin)
         else
-          gui.label("Default #{node.values[index]}  ·  #{pin.min} to #{pin.max}", size: 11, color: MUTED)
-        end
-        if node.definition
-          gui.label("Replaces #{node.id}.#{name} in gameplay", size: 11, color: PRIMARY)
-          gui.label("Update game code to use the new ID", size: 11, color: MUTED)
-        end
-        field = input(gui, "Gameplay ID", key, max_bytes: 128) { |value| @control_key = value }
-        button(gui, pin.trigger ? "Create trigger" : "Create parameter", "patch-create-control", true) do
-          expose_patch_input(node.id, name, field.buffer.text.strip)
+          patch_expose_controls(gui, patch, graph, node, pin, index)
         end
       end
     end
 
-    private def expose_patch_input(target, name, id)
+    private def patch_expose_controls(gui, patch, graph, node, pin, index)
+      name = pin.name
+      key = @control_key || graph.unique_id("#{node.id}_#{name}"[0, 120])
+      if pin.trigger
+        starts = PatchGraph.starts_on_play?(patch, node, name)
+        gui.label(starts ? "Fires on play" : "Waits for a trigger", size: 11, color: MUTED)
+      else
+        gui.label("Default #{node.values[index]}  ·  #{pin.min} to #{pin.max}", size: 11, color: MUTED)
+      end
+      if node.definition
+        gui.label("Replaces #{node.id}.#{name} in gameplay", size: 11, color: PRIMARY)
+        gui.label("Update game code to use the new ID", size: 11, color: MUTED)
+      end
+      field = input(gui, "Gameplay ID", key, max_bytes: 128) { |value| @control_key = value }
+      button(gui, pin.trigger ? "Create trigger" : "Create parameter", "patch-create-control", true) do
+        apply_patch_control({op: "expose_input", node: node.id, name: name, id: field.buffer.text.strip})
+      end
+    end
+
+    private def patch_mapping_controls(gui, footprint, graph, node, pin)
+      sources = footprint.map_sources.keys.sort!
+      index = sources.index(@mapping_source) || 0
+      source = sources[index]
+      bounds = footprint.map_sources[source]
+      gui.label("Source parameter  ·  #{index + 1} of #{sources.size}", size: 11, color: MUTED)
+      gui.row(gap: 4, align: :center, shrink: 0) do
+        if sources.size > 1
+          button(gui, "‹", "patch-map-prev") { choose_map_source(sources[index - 1]) }
+        end
+        gui.label(source, size: 12, color: SIGNAL, grow: 1, min_width: 0)
+        if sources.size > 1
+          button(gui, "›", "patch-map-next") { choose_map_source(sources[(index + 1) % sources.size]) }
+        end
+      end
+      gui.label("Target range  ·  #{pin.min} to #{pin.max}", size: 11, color: MUTED)
+      first = input(gui, "At minimum", @mapping_start || pin.min.to_s, caption: "At #{bounds[:minimum]}") { |v| @mapping_start = v }
+      last = input(gui, "At maximum", @mapping_end || pin.max.to_s, caption: "At #{bounds[:maximum]}") { |v| @mapping_end = v }
+      curve = input(gui, "Response curve", @mapping_curve, caption: "Curve  ·  1 linear, 0.1–8") { |v| @mapping_curve = v }
+      gui.label(size: 11, color: SIGNAL) { mapping_preview(bounds, pin, first, last, curve) }
+      gui.label("Replaces #{node.id}.#{pin.name} in gameplay", size: 11, color: PRIMARY) if node.definition
+      button(gui, "Create mapping", "patch-apply-map", true) do
+        id = graph.unique_id("#{node.id}_#{pin.name}_map"[0, 120])
+        apply_patch_control({op: "map_input", node: node.id, name: pin.name, id: id, source: source,
+                             output_min: map_number(first), output_max: map_number(last), curve: map_number(curve)})
+      end
+    end
+
+    private def choose_map_source(source)
+      @mapping_source = source
+      @seen = nil
+    end
+
+    private def map_number(field)
+      value = field.buffer.text.strip.to_f64?
+      raise ArgumentError.new("Enter numeric endpoints and a curve from 0.1 to 8") unless value && value.finite?
+      value
+    end
+
+    private def apply_patch_control(operation)
       file = current || return
       return unless file.kind == "soundpatch" && file.document.object_id == @patch_document
-      op = JSON.parse({op: "expose_input", node: target, name: name, id: id}.to_json)
+      op = JSON.parse(operation.to_json)
       file.document.apply_json([op], expected_revision: @patch_revision)
       @exposing_node = nil
       @fit_patch = true
@@ -389,7 +473,7 @@ module Garnet::Editor
 
     private def patch_node(gui, data, patch, node)
       id = node.id
-      section(gui, "#{node.op.adsr? ? "ADSR" : node.op.to_s}  ·  #{id}")
+      section(gui, "#{PatchGraph.node_title(node.op)}  ·  #{id}")
       title = data["nodes"][id]["title"]?.try(&.as_s) || ""
       input(gui, "Node label", title) { |v| edit({op: "set_title", node: id, title: v.presence}) unless title == v }
       if name = node.definition

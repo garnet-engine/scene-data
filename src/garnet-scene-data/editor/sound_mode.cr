@@ -83,6 +83,8 @@ module Garnet::Editor
       setup_patch_scope(commands)
       commands.register("sound.patch_expose", "Expose a patch input as a parameter or trigger", category: "Sound", mode: "sound",
         enabled: -> { !!@footprint.try(&.free_inputs.has_key?(@selected)) }) { toggle_patch_input }
+      commands.register("sound.patch_map", "Map an existing parameter to a patch input", category: "Sound", mode: "sound",
+        enabled: -> { can_map_input? }) { toggle_patch_input(mapping: true) }
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
       commands.register("sound.patch_adsr", "Convert selected envelope to ADSR with a release trigger", category: "Sound", mode: "sound") { add_note_off(convert: true) }
       commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
