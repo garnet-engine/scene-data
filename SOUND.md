@@ -1265,6 +1265,31 @@ The palette and MCP expose `sound.render_patch` and
 `get_mode_context` with `get_job`. The finished take appears under
 `audition.recording`.
 
+### Zoom the patch timeline
+
+Open **Options** under **Offline render**. The narrow strip between
+**−** and **+** shows the entire patch. Marks above the center line
+show automation keys. Marks below it show timed hits. The highlighted
+range is the part you can edit in the graph below.
+
+- Drag across the strip in either direction to enlarge a passage.
+  Click elsewhere in the strip to center the same span there.
+- **+** and **−** zoom around the selected key or hit when it is visible.
+  Otherwise they use the middle of the view. **Fit** shows all frames,
+  including events beyond a shortened render limit.
+- Switch between parameter curves and **Hit timeline** to line up a
+  change in value with a trigger. Both graphs keep the same range.
+  **Previous** and **Next** bring the selected event into view.
+- Frame numbers and beat positions always start at the beginning of
+  the patch. Zooming leaves the timing, preview and rendered audio
+  unchanged. Loading a preset or changing the signal resets the view.
+
+The palette and MCP expose `sound.zoom_patch_in`, `sound.zoom_patch_out`,
+`sound.pan_patch_left`, `sound.pan_patch_right` and `sound.fit_patch`.
+Pan moves by half the visible span. In `get_mode_context`,
+`audition.patch_view` reports the inclusive `first` and `last` frames
+and `total` frame count while a graph is open.
+
 ### Time trigger hits
 
 Under **Offline render → Options**, turn on **Hit timeline** and choose a

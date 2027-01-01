@@ -3317,6 +3317,98 @@
         end
       end
 
+      it "resolves adjacent frames at the end of a long patch and only snap to visible beats" do
+        total = E::SoundTake::LIMIT.to_i64
+        view = E::PatchWindow.new(0_i64, total - 1)
+        30.times { view = view.zoom(true, total - 1, total) }
+        view.frames.should eq(2)
+        view.position(6_f32, 262_f32).should eq(total - 2)
+        view.position(262_f32, 262_f32).should eq(total - 1)
+        view.x(total - 1, 262_f32).should eq(256)
+        view.pan(1, total).should eq(view)
+        view.snap(total - 1, 24000.0).should be_nil
+        spacing = A::SAMPLE_RATE * 60.0 / 137 / 3
+        tick = (1234 * spacing).round.to_i64
+        E::PatchWindow.new(tick, tick + 5).snap(tick + 3, spacing).should eq(tick)
+        E::PatchWindow.new(tick - 5, tick).snap(tick - 3, spacing).should eq(tick)
+        E::PatchWindow.new(tick + 1, tick + 5).snap(tick + 3, spacing).should be_nil
+        one = E::PatchWindow.new(0_i64, 0_i64)
+        one.zoom(true, nil, 1_i64).should eq(one)
+        one.position(40, 100).should eq(0)
+      end
+
+      it "clips linear ramps and holds at either edge of a zoomed curve" do
+        keys = [E::PatchLane::Key.new(100, 2.0), E::PatchLane::Key.new(200, 5.0, true), E::PatchLane::Key.new(400, 9.0)]
+        E::PatchLane.value_at(keys, 1.0, 50).should eq(1.5)
+        E::PatchLane.value_at(keys, 1.0, 199).should eq(2.0)
+        E::PatchLane.value_at(keys, 1.0, 200).should eq(5.0)
+        E::PatchLane.value_at(keys, 1.0, 250).should eq(6.0)
+        E::PatchLane.value_at(keys, 1.0, 350).should eq(8.0)
+        E::PatchLane.value_at(keys, 1.0, 500).should eq(9.0)
+      end
+
+      it "zooms a shared patch timeline without retiming hits, curves or playback" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          click = ->(id : String) { router.activate(find.call(id).entity).should be_true }
+          view = -> { mode.mode_state["audition"]["patch_view"] }
+          drag = ->(id : String, from : Float32, to : Float32, inset : Int32) do
+            box = find.call(id).bounds
+            y = box.y + box.height / 2
+            router.move(box.x + inset + (box.width - 2 * inset) * from, y)
+            router.down
+            router.move(box.x + inset + (box.width - 2 * inset) * to, y)
+            router.up
+            editor.frame(1280_f32, 960_f32)
+          end
+          editor.run_command("sound.zoom_patch_in").should be_false
+          click.call("render-options")
+          drag.call("patch-overview", 0.8_f32, 0.6_f32, 0)
+          first = view.call["first"].as_i
+          last = view.call["last"].as_i
+          first.should be_close(28800, 2)
+          last.should be_close(38400, 2)
+          drag.call("render-curve:pitch", 0.5_f32, 0.5_f32, 6)
+          key = mode.mode_state["audition"]["patch_automation"]["pitch"][0]["frame"].as_i
+          key.should be_close(33600, 2)
+          click.call("hit-timeline")
+          click.call("hit-grid:2")
+          drag.call("hit-lane:strike", 0.75_f32, 0.75_f32, 6)
+          hits = -> { mode.mode_state["audition"]["patch_hits"]["strike"] }
+          hits.call["frames"].should eq([36000])
+          editor.run_command("sound.zoom_patch_in").should be_true
+          view.call["first"].as_i.should be < 36000
+          view.call["last"].as_i.should be >= 36000
+          (view.call["last"].as_i - view.call["first"].as_i).should be < (last - first)
+          editor.run_command("sound.pan_patch_left").should be_true
+          editor.run_command("sound.pan_patch_right").should be_true
+          drag.call("patch-overview", 0.0_f32, 0.0_f32, 0)
+          view.call["first"].should eq(0)
+          view.call["last"].as_i.should be < 36000
+          editor.run_command("sound.undo_patch_hits").should be_true
+          hits.call["frames"].as_a.should be_empty
+          editor.run_command("sound.redo_patch_hits").should be_true
+          view.call["last"].as_i.should be >= 36000
+          editor.run_command("sound.zoom_patch_out").should be_true
+          mode.preview_patch_render(output: false)
+          mode.monitor.output_mixer.render(Slice(Float32).new(74000))
+          mode.mode_state["audition"]["patch_triggers"]["strike"]["last_frame"].should eq(36000)
+          click.call("fit-patch")
+          view.call["first"].should eq(0)
+          view.call["last"].should eq(47999)
+          hits.call["frames"].should eq([36000])
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "places and drags timed patch hits on a beat grid and restores frame edits" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
