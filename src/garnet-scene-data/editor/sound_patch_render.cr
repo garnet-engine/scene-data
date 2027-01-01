@@ -195,6 +195,7 @@ module Garnet::Editor
       setup_render_curves(commands)
       setup_patch_hits(commands)
       setup_render_library(commands)
+      setup_patch_drafts(commands)
       commands.register("sound.preview_last_play", "Preview last patch performance", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch? && !!@last_play.try(&.ready?) }) { preview_last_play }
       commands.register("sound.preview_render", "Preview patch with render automation", category: "Sound", mode: "sound",
@@ -412,7 +413,8 @@ module Garnet::Editor
       limit = render_limit(patch)
       fields = {} of String => U::TextField
       if @render_options
-        duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
+        lanes = @render_lanes
+        duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text if @render_lanes.same?(lanes) }
         patch_view_actions(gui, duration, fields)
         @render_control ||= controls.first?.try(&.id)
         @hit_trigger ||= triggers.first?.try(&.id)
@@ -423,7 +425,11 @@ module Garnet::Editor
         hit_panel(gui, triggers, axis, overview, fields) do
           render_curve_panel(gui, controls, axis, overview)
         end
+        track_patch_inputs(duration, fields)
+      else
+        @flush_patch_inputs = nil
       end
+      patch_draft_controls(gui)
       render_library_panel(gui, patch, duration, fields) if @render_library
       render_actions(gui, duration, fields)
       if @render_options

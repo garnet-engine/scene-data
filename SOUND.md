@@ -1476,8 +1476,8 @@ follows the current settings during dry and mixed previews.
   at 48 kHz. Coincident times on one trigger fire once. Each trigger
   accepts up to 256 entries.
 - **Remove** deletes the selected hit. **Clear hits**, **Undo** and
-  **Redo** affect only the displayed trigger. Save a preset to keep
-  edits across asset switches or signal changes.
+  **Redo** affect the displayed trigger and any lanes linked by a passage
+  edit. Save a preset to keep edits across sessions or signal changes.
 
 The palette and MCP expose `sound.next_patch_hit`, `sound.remove_patch_hit`,
 `sound.undo_patch_hits` and `sound.redo_patch_hits` for the visible lane.
@@ -1509,11 +1509,37 @@ trigger hits.
 
 Unsaved curves are temporary render settings. They leave **Play** and
 **Render last play** unchanged. Moving nodes keeps the curves.
-Changing the signal or switching assets clears them. The palette and MCP
+Changing the signal resets them. The palette and MCP
 offer `sound.undo_render_curve` and `sound.redo_render_curve` for the
 visible parameter. Read `audition.patch_automation` in `get_mode_context`
 for each programmed parameter's keys in frame order, with `frame`, `value`
 and `step` fields.
+
+### Return to a patch draft
+
+Open **Options** under **Offline render** and choose **Duplicate draft**
+to try a new rhythm. The copy starts with the same settings and fresh
+undo history. Each **Load** also opens a separate draft. Use
+**Previous draft** and **Next draft** to compare versions. Switching
+stops playback. Choose **Preview** to hear the current draft.
+
+Each draft remembers its live parameter values, clip loading mode,
+render limit, grid, passage and lane selection. It also keeps its own
+undo history for hits and curves. Browsing or previewing a preset
+leaves the drafts alone.
+
+You can open the mixer or another asset and come back to the same draft.
+Workshop keeps up to eight drafts per patch and remembers up to eight
+other patches in this session. At the limit, the inspector shows which
+draft the next load or duplicate will replace. Changing the signal,
+reloading the document or refreshing the asset database can invalidate
+drafts. Use **Add preset** and save the patch to keep a version in
+the project.
+
+The palette and MCP expose `sound.duplicate_patch_draft`,
+`sound.previous_patch_draft` and `sound.next_patch_draft`.
+Read `audition.patch_draft` in
+`get_mode_context` for the current draft number, count and limit.
 
 ### Save and reuse patch render presets
 
@@ -1529,7 +1555,7 @@ the duration limit and the number of keys and hits.
 - **Preview** plays the dry preset. **Play in mix** includes bus effects.
 - **Render** makes a dry take directly from the preset. The current
   audition keeps playing and your working settings stay intact.
-- **Load** stops playback and replaces the working settings. Change a
+- **Load** stops playback and opens a [new draft](#return-to-a-patch-draft). Change a
   curve or parameter, then choose **Update** to replace that preset or
   **Add preset** with a new name to keep both variations.
 

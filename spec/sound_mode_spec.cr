@@ -3703,6 +3703,194 @@
         end
       end
 
+      it "recovers patch drafts across assets without transferring controls to another signal" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state = -> { mode.mode_state["audition"] }
+          mode.preview_patch_parameter("pitch", 770.0)
+          editor.run_command("sound.patch_stream").should be_true
+          mode.set_patch_grid("patch", 93_i64, 3_i64)
+          mode.set_patch_view("patch", 500_i64, 2000_i64)
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.only_patch_event_lane").should be_true
+          view = state.call["patch_view"]
+          mode.open_asset("bell").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state.call["patch_parameters"].as_h.should be_empty
+          state.call["patch_clips"]["loading"].should eq("auto")
+          mode.preview_patch_parameter("pitch", 330.0)
+          mode.open_asset("mix").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state.call["patch_parameters"]["pitch"].should eq(770.0)
+          state.call["patch_clips"]["loading"].should eq("stream")
+          state.call["patch_view"].should eq(view)
+          session.document("patch").dirty?.should be_false
+          # Commands and rapid navigation can arrive before the next frame.
+          mode.open_asset("bell").should be_true
+          state.call["patch_parameters"]["pitch"].should eq(330.0)
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.01}))])
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state.call["patch_parameters"].as_h.should be_empty
+          index = state.call["patch_view"]
+          index["passage"].should be_false unless index.raw.nil?
+        end
+      end
+
+      it "keeps pending patch draft input when navigating before the field loses focus" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("patch").should be_true
+          mode.select_patch_lane("patch", "pitch")
+          router = Garnet::UI::Router.new
+          focus = ->(label : String) do
+            frame = editor.frame(1280_f32, 1200_f32)
+            router.present(frame)
+            router.focus_entity(frame.accessibility.find!(&.test_id.==("sound-input:#{label}")).entity).should be_true
+            router.text_command(:select_all)
+          end
+          focus.call("Maximum seconds")
+          router.text_input("0.25").should be_true
+          mode.open_asset("mix").should be_true
+          mode.open_asset("patch").should be_true
+          mode.mode_state["audition"]["patch_view"]["total"].should eq(12000)
+          focus.call("Fire strike at")
+          router.text_input("unfinished").should be_true
+          editor.run_command("sound.duplicate_patch_draft").should be_true
+          error = -> { mode.mode_state["audition"]["patch_hits"]["strike"]["error"] }
+          error.call.as_s.should_not be_empty
+          editor.run_command("sound.previous_patch_draft").should be_true
+          error.call.as_s.should_not be_empty
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.undo_patch_hits").should be_true
+          error.call.raw.should be_nil
+          editor.run_command("sound.next_patch_draft").should be_true
+          error.call.as_s.should_not be_empty
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "duplicates an editable patch draft with fresh history and restores the original sound" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          mode.set_patch_view("patch", 0_i64, 5000_i64)
+          mode.select_patch_lane("patch", "pitch")
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 1200_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          router.activate(find.call("add-render-key")).should be_true
+          router.focus_entity(find.call("input:Fire strike at")).should be_true
+          router.text_input("0.001, 0.05").should be_true
+          router.activate(find.call("duplicate-patch-draft")).should be_true
+          editor.run_command("sound.undo_render_curve").should be_false
+          editor.run_command("sound.undo_patch_hits").should be_false
+          state = -> { mode.mode_state["audition"] }
+          state.call["patch_hits"]["strike"]["frames"].should eq([48, 2400])
+          listen = -> {
+            mode.preview_patch_render(output: false)
+            samples = Slice(Float32).new(4096)
+            mode.monitor.output_mixer.render(samples)
+            samples
+          }
+          reference = listen.call
+          reference.max.should be > 0.0
+          mode.edit_patch_events("patch", "clear")
+          state.call["patch_automation"].as_h.should be_empty
+          state.call["patch_hits"]["strike"]["frames"].as_a.should be_empty
+          listen.call.should_not eq(reference)
+          editor.run_command("sound.previous_patch_draft").should be_true
+          state.call["patch_draft"]["number"].should eq(1)
+          listen.call.should eq(reference)
+          editor.run_command("sound.undo_render_curve").should be_true
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "bounds the draft history and keeps the original when branching from the oldest slot" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state = -> { mode.mode_state["audition"] }
+          9.times do |i|
+            mode.preview_patch_parameter("pitch", 300.0 + i)
+            editor.run_command("sound.duplicate_patch_draft").should be_true
+          end
+          state.call["patch_draft"]["count"].should eq(8)
+          7.times { editor.run_command("sound.previous_patch_draft").should be_true }
+          editor.run_command("sound.previous_patch_draft").should be_false
+          state.call["patch_parameters"]["pitch"].should eq(302.0)
+          editor.run_command("sound.duplicate_patch_draft").should be_true
+          mode.preview_patch_parameter("pitch", 440.0)
+          editor.run_command("sound.previous_patch_draft").should be_true
+          state.call["patch_parameters"]["pitch"].should eq(302.0)
+          2.times { editor.run_command("sound.next_patch_draft").should be_true }
+          state.call["patch_parameters"]["pitch"].should eq(303.0)
+          state.call["patch_draft"]["count"].should eq(8)
+        end
+      end
+
+      it "keeps independent patch drafts and linked undo when loading and revisiting presets" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[1000,9000]},
+             "curves":{"pitch":[{"frame":1000,"value":440,"step":true}]}}
+            JSON
+          doc.apply_json([JSON.parse({op: "add_render_preset", name: "Pulse", value: preset}.to_json)])
+          revision = doc.revision
+          editor.frame(1280_f32, 1200_f32)
+          state = -> { mode.mode_state["audition"] }
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 1200_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          mode.preview_patch_parameter("pitch", 610.0)
+          editor.run_command("sound.previous_patch_draft").should be_false
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.set_patch_view("patch", 0_i64, 10000_i64)
+          mode.select_patch_lane("patch", "pitch")
+          mode.edit_patch_events("patch", "copy", 10000_i64)
+          before = state.call
+          click.call("load-render-preset")
+          mode.preview_patch_parameter("pitch", 880.0)
+          state.call["patch_draft"]["count"].should eq(3)
+          click.call("previous-patch-draft")
+          %w[patch_automation patch_hits patch_view patch_parameters].each do |key|
+            state.call[key].should eq(before[key])
+          end
+          editor.run_command("sound.undo_render_curve").should be_true
+          state.call["patch_hits"]["strike"]["frames"].should eq([1000, 9000])
+          mode.open_asset("mix").should be_true
+          mode.open_asset("patch").should be_true
+          editor.run_command("sound.previous_patch_draft").should be_true
+          state.call["patch_parameters"]["pitch"].should eq(610.0)
+          click.call("next-patch-draft")
+          editor.run_command("sound.redo_render_curve").should be_true
+          state.call["patch_hits"].should eq(before["patch_hits"])
+          editor.run_command("sound.next_patch_draft").should be_true
+          state.call["patch_parameters"]["pitch"].should eq(880.0)
+          editor.run_command("sound.next_patch_draft").should be_false
+          doc.revision.should eq(revision)
+          doc.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.01}))])
+          editor.run_command("sound.previous_patch_draft")
+          state.call["patch_parameters"].as_h.should be_empty
+          state.call["patch_draft"]["count"].should eq(1)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "edits selected passage lanes independently of the active graph and resets selection on preset load" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

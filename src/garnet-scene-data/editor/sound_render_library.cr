@@ -77,6 +77,7 @@ module Garnet::Editor
       preset = PatchRenderPreset.parse(tree["render_presets"][name])
       preset.check(Audio::SoundPatch.from_json(tree))
       stop
+      @drafts.append(current_patch_draft)
       clip_loading("soundpatch", preset.stream_all?)
       @patch_values = preset.parameters
       @patch_window = nil
