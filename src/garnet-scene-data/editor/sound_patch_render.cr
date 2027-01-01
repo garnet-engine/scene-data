@@ -143,13 +143,13 @@ module Garnet::Editor
       raise error
     end
 
-    def render(progress : JobProgress, window : PatchWindow? = nil, index = 0, total = 1)
+    def render(progress : JobProgress, window : PatchWindow? = nil, index = 0, total = 1, meter : SoundLoudness? = nil)
       first = window.try(&.first.to_i) || 0
       limit = window ? {window.last.to_i + 1, @frames}.min : @frames
       raise ArgumentError.new("View starts beyond the render limit") if first >= limit
       source = sequence(progress)
       take = SoundTake.new(limit - first, asset: @asset, patch_first: window.try(&.first))
-      write_passage(source, take, first, limit, progress, index, total)
+      write_passage(source, take, first, limit, progress, index, total, meter)
       if take.frames.zero?
         raise ArgumentError.new(window ? "Patch finished before the visible range" : "Patch finished before producing audio")
       end
@@ -165,7 +165,7 @@ module Garnet::Editor
 
     # Run the lead-in so voices, delays and ramps have the same state as
     # in a full render. Only the requested frames go to take storage.
-    private def write_passage(source, take, first, limit, progress, index, total)
+    private def write_passage(source, take, first, limit, progress, index, total, meter)
       buffer = Slice(Float32).new(2048 * 2)
       position = 0
       while position < limit && !source.finished?
@@ -174,13 +174,23 @@ module Garnet::Editor
         count = source.render(buffer[0, size * 2], RATE)
         break if count.zero?
         skip = (first - position).clamp(0, count)
-        take.append(buffer[skip * 2, (count - skip) * 2]) if skip < count
+        append_passage(take, buffer[skip * 2, (count - skip) * 2], meter) if skip < count
         if failure = take.storage_error
           raise IO::Error.new(failure)
         end
         position += count
         progress.report((index + position / limit) / total)
       end
+      meter.try(&.finish)
+    end
+
+    private def append_passage(take, samples, meter)
+      take.append(samples)
+      return unless meter
+      # Measure the same full-scale clamp as TakeSource, after storing the
+      # original samples. The lead-in and any loop padding stay unmeasured.
+      samples.map! { |value| value.finite? ? value.clamp(-1_f32, 1_f32) : 0_f32 }
+      meter.process(samples)
     end
   end
 

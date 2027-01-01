@@ -1557,11 +1557,27 @@ ends earlier, it stays silent until both restart together. Choose an
 earlier passage if either version ends before the loop starts.
 
 Playback starts on B. Switch between **A** and **B** while they play
-to hear the same moment in both versions. A five-millisecond crossfade
-smooths the switch. **Match peaks** lowers the louder peak to the quieter
-one before routing. It leaves the drafts unchanged and is unavailable
-when either side is silent. Equal peaks can still sound different in
-perceived loudness.
+to hear the same moment in both versions. The **Dry** readings show
+integrated loudness in LUFS and true peak in dBTP for each rendered
+passage before matching or bus effects. They exclude the lead-in and
+the silence added to align unequal lengths.
+
+- **Match loudness** turns down the louder draft by the difference in
+  integrated LUFS. Use it to judge tone or dynamics without a level
+  advantage. Both drafts need at least one 400 ms window above the
+  loudness gate. A dash indicates an unavailable reading.
+- **Match peaks** matches the highest absolute sample on each side.
+  It works for short effects as long as neither draft is silent.
+  Equal sample peaks can still sound different in perceived loudness.
+- Choose an active match again to turn it off. Only one match can run
+  at a time. Neither changes the drafts or boosts the quieter side.
+
+Choose **Difference** to hear what changed. It plays half of A minus
+half of B after matching, so identical signals cancel and opposite
+peaks stay within full scale. Timing and phase shifts can produce a
+strong difference even when both versions sound similar. Choose
+**Difference** again to return to the previous side, or select **A**
+or **B** directly. Switching and matching use five-millisecond ramps.
 
 To record the switches, arm a mix or stems before choosing **A/B in mix**.
 The comparison plays the versions captured when you started it. Choose
@@ -1569,11 +1585,14 @@ The comparison plays the versions captured when you started it. Choose
 
 The palette and MCP expose `sound.next_comparison_reference`,
 `sound.compare_patch_drafts`, `sound.mix_patch_drafts`,
-`sound.switch_patch_comparison`, `sound.match_patch_peaks` and
+`sound.switch_patch_comparison`, `sound.match_patch_peaks`,
+`sound.match_patch_loudness`, `sound.patch_difference` and
 `sound.stop`. In `get_mode_context`, read
 `audition.patch_draft.comparison_reference` for the reference number.
 While looping, `audition.patch_preview.comparison` reports draft numbers
-`a` and `b`, `selected`, `match_peaks`, and each side's frame count and peak.
+`a` and `b`, `selected`, `difference`, `match_peaks`, `match_loudness`, and
+each side's frame count, peak, integrated loudness (`lufs_a`, `lufs_b`)
+and true peak (`dbtp_a`, `dbtp_b`). Unavailable readings are null.
 
 ### Save and reuse patch render presets
 

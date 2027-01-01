@@ -55,6 +55,7 @@ module Garnet::Editor
 
       def label
         if pair = comparison
+          return "Difference · A − B" if pair.difference?
           return pair.use_b? ? "B · Draft #{pair.b}" : "A · Draft #{pair.a}"
         end
         case kind
