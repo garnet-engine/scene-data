@@ -2631,7 +2631,8 @@ reusable distance profiles,
 [scene loop audition](SOUND.md#audition-scene-loops),
 [3D acoustic zone editing and listener audition](SOUND.md#edit-zones-in-3d),
 [audible clip limits and bus priorities](SOUND.md#set-an-audible-clip-limit),
-whole-mix and per-strip snapshots, editable fader, send and insert curves,
+whole-mix and per-strip snapshots, [reusable snapshot blends](SOUND.md#save-a-snapshot-blend),
+editable fader, send and insert curves,
 [mixed PCM and streamed variations](SOUND.md#choose-how-variations-load) with live gameplay intensity,
 [streamed adaptive music stems and transition pickups](SOUND.md#design-the-change-between-states),
 [playlists with waveform trimming, section splits and musical jumps](SOUND.md#arrange-a-playlist),
@@ -3842,11 +3843,12 @@ can change within a tab.
 | --- | --- |
 | `list_commands`, `run_command` | The command palette: save, build, play, toggle tools, in any mode |
 | `get_state` | Project, modes, scene revision and selection, undo/redo, and visible tab metadata in `active_context` |
-| `get_mode_context` | Inspect the current selection in Scenes, Assets, Animation, Code, Profiler, UI Builder, or Materials & Shaders |
+| `get_mode_context` | Inspect the current selection in Scenes, Assets, Animation, Code, Profiler, UI Builder, Materials & Shaders, or Sound |
 | `reveal_reference` | Open a verified Workshop target and return the new tab context |
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
 | `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns active state, playback time, normalized state time, transition audition, binding issues and event count. |
+| `preview_sound_blend` | Audition a [snapshot blend](SOUND.md#save-a-snapshot-blend) on the open mixer `document`. Pass `weights` keyed by snapshot name, each between 0 and 1 with a positive total. Returns weights, normalized shares and target controls. Use `capture_blend` through `apply_document_operations` to save. |
 | `set_sound_patch_view` | Select a [Sound patch passage](SOUND.md#zoom-the-patch-timeline) on the open `document` with `first` inclusive and `limit` exclusive in 48 kHz frames. Returns `first`, inclusive `last` and `total`. Requires Sound. |
 | `set_sound_patch_grid` | Set the [Sound patch grid](SOUND.md#align-patch-events-and-loops-to-a-beat) on the open `document` with `bpm` (30–300) and `division` (0 for Free or 1–4 per beat). Leaves existing events and the passage unchanged. |
 | `select_sound_patch_probe` | Pin [Scope](SOUND.md#inspect-a-node-with-scope) to an active node in the open `document`. Pass an `id` and optional `port` from `audition.patch_graph.scope_ports`, including signals inside subpatches. Returns the scope state and leaves the canvas selection alone. Use `sound.patch_scope_spectrum` during playback to [inspect frequencies](SOUND.md#inspect-frequencies-at-a-patch-node). |

@@ -12,6 +12,15 @@ module Garnet::Editor
     end
   end
 
+  module MixWeights
+    def self.parse(value : JSON::Any)
+      values = value.as_h? || raise ArgumentError.new("Expected snapshot names and weights")
+      values.transform_values do |weight|
+        weight.as_f? || weight.as_i64?.try(&.to_f64) || raise ArgumentError.new("Expected numeric snapshot weights")
+      end
+    end
+  end
+
   class SoundDocumentType < SceneData::DocumentType
     getter kind : String
 
@@ -133,7 +142,7 @@ module Garnet::Editor
       when "mixer"
         {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
          "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
-         "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name],
+         "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name], "capture_blend" => %w[name weights],
          "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
          "capture_rack_preset" => %w[bus name], "update_rack_preset" => %w[bus name], "remove_rack_preset" => %w[name],
          "apply_rack_preset" => %w[bus name], "insert_effects" => %w[bus effects],
@@ -175,6 +184,9 @@ module Garnet::Editor
         case action = props["op"]["const"].as_s
         when "capture_rack_preset", "update_rack_preset", "remove_rack_preset", "apply_rack_preset", "insert_effects"
           rack_operation_schema(props, action)
+        when "capture_blend"
+          props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "New snapshot name"}.to_json)
+          props.as_h["weights"] = JSON.parse({type: "object", minProperties: 1, additionalProperties: {type: "number", minimum: 0}, description: "Relative snapshot weights with a positive total"}.to_json)
         when "set_clip_budget"   then props.as_h["value"] = JSON.parse(clip_budget_schema.to_json)
         when "set_clip_priority" then props.as_h["value"] = JSON.parse(clip_priority_schema.to_json)
         when "set_acoustics"     then props.as_h["value"] = JSON.parse(acoustic_schema.to_json)
@@ -477,15 +489,15 @@ module Garnet::Editor
       when "add_bus"
         parent = op["parent"]?.try(&.as_s) || "master"
         list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
-      when "set_clip_budget"                                        then draft.as_h["max_real_clips"] = op["value"]
-      when "remove_clip_budget"                                     then draft.as_h.delete("max_real_clips")
-      when "set_acoustics"                                          then draft.as_h["acoustics"] = op["value"]
-      when "remove_acoustics"                                       then draft.as_h.delete("acoustics")
-      when "set_snapshot_curve"                                     then edit_snapshot_curve(draft["snapshots"][name(op)], op)
-      when "set_parameter", "remove_parameter"                      then parameter(draft, op)
-      when "set_duck", "remove_duck"                                then duck(draft, op)
-      when "capture_snapshot", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
-      else                                                               edit_strip(draft, op, op["bus"].as_s)
+      when "set_clip_budget"                                                         then draft.as_h["max_real_clips"] = op["value"]
+      when "remove_clip_budget"                                                      then draft.as_h.delete("max_real_clips")
+      when "set_acoustics"                                                           then draft.as_h["acoustics"] = op["value"]
+      when "remove_acoustics"                                                        then draft.as_h.delete("acoustics")
+      when "set_snapshot_curve"                                                      then edit_snapshot_curve(draft["snapshots"][name(op)], op)
+      when "set_parameter", "remove_parameter"                                       then parameter(draft, op)
+      when "set_duck", "remove_duck"                                                 then duck(draft, op)
+      when "capture_snapshot", "capture_blend", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
+      else                                                                                edit_strip(draft, op, op["bus"].as_s)
       end
     end
 
@@ -680,13 +692,20 @@ module Garnet::Editor
       end
     end
 
-    private def capture_snapshot(config, key, scope)
+    private def capture_snapshot(config, key, scope, fixed)
       snap = config.capture_snapshot(key)
       if scope
         raise ArgumentError.new("Unknown strip #{scope}") unless snap.bus_gains.has_key?(scope)
         snap.bus_gains.select! { |bus, _| bus == scope }
         snap.sends.select! { |route, _| route.bus == scope }
         snap.inserts.select! { |insert, _| insert.bus == scope }
+      elsif fixed
+        # A blend can cover a subset of the controls on several strips.
+        # Update the surviving targets without taking over unrelated automation.
+        previous = config.snapshots[key]
+        snap.bus_gains.select! { |bus, _| previous.bus_gains.has_key?(bus) }
+        snap.sends.select! { |send, _| previous.sends.has_key?(send) }
+        snap.inserts.select! { |insert, _| previous.inserts.has_key?(insert) }
       end
       config.snapshots[key]?.try &.curves.each do |target, curve|
         case target
@@ -697,6 +716,7 @@ module Garnet::Editor
       end
       data = snap.to_json_any
       data.as_h["scope"] = JSON::Any.new(scope) if scope
+      data.as_h["fixed_controls"] = JSON::Any.new(true) if fixed && !scope
       data
     end
 
@@ -706,7 +726,14 @@ module Garnet::Editor
       case op["op"].as_s
       when "capture_snapshot"
         scope = op["scope"]?.try(&.as_s) || snaps[key]?.try(&.["scope"]?).try(&.as_s)
-        snaps[key] = capture_snapshot(Audio::MixerConfig.from_json(draft), key, scope)
+        fixed = snaps[key]?.try(&.["fixed_controls"]?).try(&.as_bool)
+        snaps[key] = capture_snapshot(Audio::MixerConfig.from_json(draft), key, scope, fixed)
+      when "capture_blend"
+        raise ArgumentError.new("Snapshot #{key} already exists") if snaps.has_key?(key)
+        target = Audio::MixerConfig.from_json(draft).blend(MixWeights.parse(op["weights"]))
+        data = target.copy_with(name: key).to_json_any
+        data.as_h["fixed_controls"] = JSON::Any.new(true)
+        snaps[key] = data
       when "recall_snapshot"
         recall_snapshot(draft, snaps[key])
       else snaps.delete(key) || raise ArgumentError.new("Unknown snapshot #{key}")

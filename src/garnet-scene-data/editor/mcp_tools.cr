@@ -97,6 +97,12 @@ class Garnet::Editor::Workspace
     tools = [] of MCP::Tool
     {% if Garnet.has_constant?(:Audio) %}
       if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
+        tools << tool("preview_sound_blend", "Preview relative snapshot weights on the open mixer without editing or starting playback. Use a positive total. Returns the blend target and normalized shares. Use sound.reset_mix to restore the authored mix.",
+          {"document" => {"type" => "string", "description" => "Open mixer from get_mode_context"},
+           "weights"  => {"type" => "object", "minProperties" => 1, "additionalProperties" => {"type" => "number", "minimum" => 0, "maximum" => 1}}}, %w[document weights]) do |args, reply|
+          blend = sound.preview_sound_blend(args["document"].as_s, E::MixWeights.parse(args["weights"]))
+          reply.call(MCP::Reply.json(JSON.parse(blend.to_json)))
+        end
         tools << tool("edit_sound_patch_events", "Edit draft hits and automation keys in the selected passage. Copy and move require the destination start frame. Quantize uses the current grid. Clear removes events only in the passage. Defaults to audition.patch_view.event_lanes.",
           {"document"    => {"type" => "string", "description" => "Open Sound patch document"},
            "action"      => {"type" => "string", "enum" => %w[copy move quantize clear]},
