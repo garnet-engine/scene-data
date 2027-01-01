@@ -185,7 +185,7 @@
         pair.use_b = true
         sample.call(60).should eq(0.625_f32)
         sample.call(60).should eq(0.75_f32)
-        pair.match_peaks = true
+        pair.matching = :peaks
         sample.call(120).should be_close(0.5, 0.00001)
         sample.call(120).should be_close(0.25, 0.00001)
         pair.use_b = false
@@ -194,6 +194,32 @@
         pair.finished?.should be_true
         expect_raises(ArgumentError) { left.source }
         expect_raises(ArgumentError) { right.source }
+      ensure
+        pair.try(&.close)
+      end
+
+      it "nulls identical audio, bounds opposite peaks and ramps out of difference monitoring" do
+        left = E::SoundTake.new(1)
+        right = E::SoundTake.new(1)
+        left.append(Slice[1_f32, 1_f32])
+        right.append(Slice[1_f32, -1_f32])
+        pair = E::PatchComparison.new(left, right, 1, 2)
+        pair.difference = true
+        samples = Slice(Float32).new(240)
+        pair.render(samples, A::SAMPLE_RATE)
+        samples[-2].should eq(0.5_f32)
+        samples[-1].should eq(0_f32)
+        pair.render(samples, A::SAMPLE_RATE)
+        samples[-2].should eq(0_f32)
+        samples[-1].should eq(1_f32)
+        pair.difference = false
+        pair.render(samples, A::SAMPLE_RATE)
+        samples[-2].should eq(0.5_f32)
+        samples[-1].should eq(0_f32)
+        pair.difference = true
+        pair.render(samples, A::SAMPLE_RATE)
+        samples[-2].should eq(0_f32)
+        samples[-1].should eq(1_f32)
       ensure
         pair.try(&.close)
       end
@@ -3915,12 +3941,18 @@
           preview["comparison"]["a"].should eq(1)
           preview["comparison"]["b"].should eq(2)
           preview["comparison"]["selected"].should eq("B")
+          editor.run_command("sound.match_patch_loudness").should be_false
+          preview["comparison"]["lufs_a"].raw.should be_nil
           read = ->(frames : Int32) do
             pcm = Slice(Float32).new(frames * 2)
             monitor.output_mixer.render(pcm)
             pcm
           end
           read.call(317).should eq(b[2468, 634])
+          meter = E::SoundLoudness.new
+          meter.process(b[2468, 8000])
+          meter.finish
+          preview["comparison"]["dbtp_b"].as_f.should be_close(meter.reading.true_peak_dbtp.not_nil!, 0.0001)
           router = Garnet::UI::Router.new
           frame = editor.frame(1280_f32, 1200_f32)
           router.present(frame)
@@ -3940,6 +3972,65 @@
           session.document("patch").dirty?.should be_false
         ensure
           router.try(&.close)
+        end
+      end
+
+      it "matches the integrated loudness of patch drafts and isolates their difference" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.preview_patch_parameter("pitch", 60.0)
+          editor.run_command("sound.duplicate_patch_draft").should be_true
+          mode.preview_patch_parameter("pitch", 1000.0)
+          mode.compare_patch_drafts(output: false)
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor = mode.monitor
+          state = -> { mode.mode_state["audition"]["patch_preview"]["comparison"] }
+          frame = editor.frame(1280_f32, 960_f32)
+          ids = frame.accessibility.map(&.test_id)
+          ids.should contain("sound-match-patch-loudness")
+          ids.should contain("sound-patch-difference")
+          read = -> {
+            pcm = Slice(Float32).new(2 * A::SAMPLE_RATE)
+            monitor.output_mixer.render(pcm)
+            pcm
+          }
+          measure = ->(pcm : Slice(Float32)) {
+            meter = E::SoundLoudness.new
+            meter.process(pcm)
+            meter.reading.integrated_lufs.not_nil!
+          }
+          original_b = read.call
+          editor.run_command("sound.switch_patch_comparison").should be_true
+          read.call
+          original_a = read.call
+          a = measure.call(original_a)
+          b = measure.call(original_b)
+          state.call["lufs_a"].as_f.should be_close(a, 0.01)
+          state.call["lufs_b"].as_f.should be_close(b, 0.01)
+          (b - a).should be > 1.0
+          editor.run_command("sound.match_patch_peaks").should be_true
+          editor.run_command("sound.match_patch_loudness").should be_true
+          state.call["match_peaks"].should be_false
+          state.call["match_loudness"].should be_true
+          read.call
+          read.call.should eq(original_a)
+          editor.run_command("sound.switch_patch_comparison").should be_true
+          read.call
+          matched_b = read.call
+          measure.call(matched_b).should be_close(a, 0.01)
+          editor.run_command("sound.patch_difference").should be_true
+          state.call["difference"].should be_true
+          read.call
+          delta = read.call
+          delta.each_with_index do |sample, i|
+            sample.should be_close((original_a[i] - matched_b[i]) * 0.5, 0.000001)
+          end
+          editor.run_command("sound.patch_difference").should be_true
+          state.call["difference"].should be_false
+          editor.run_command("sound.match_patch_peaks").should be_true
+          state.call["match_loudness"].should be_false
+          editor.run_command("sound.stop").should be_true
         end
       end
 
@@ -3973,13 +4064,21 @@
           editor.run_command("sound.switch_patch_comparison").should be_true
           editor.run_command("sound.mix_patch_drafts").should be_false
           monitor.mixer.render(Slice(Float32).new(512))
+          editor.run_command("sound.patch_difference").should be_true
+          monitor.mixer.render(Slice(Float32).new(480))
+          silence = Slice(Float32).new(512, 1_f32)
+          monitor.mixer.render(silence)
+          silence.all?(&.zero?).should be_true
+          editor.run_command("sound.switch_patch_comparison").should be_true
+          mode.mode_state["audition"]["patch_preview"]["comparison"]["difference"].should be_false
           editor.run_command("sound.stop").should be_true
           monitor.tracks.should be_empty
           take = monitor.mixer.take || fail "Missing comparison recording"
-          take.frames.should eq(4352)
-          recorded = Slice(Float32).new(pcm.size)
+          take.frames.should eq(4848)
+          recorded = Slice(Float32).new(take.frames * 2)
           take.source.render(recorded, A::SAMPLE_RATE)
-          recorded.should eq(pcm)
+          recorded[0, pcm.size].should eq(pcm)
+          recorded[recorded.size - silence.size, silence.size].should eq(silence)
           editor.run_command("sound.discard_take").should be_true
           mode.compare_patch_drafts(output: false)
           editor.run_command("sound.stop").should be_true

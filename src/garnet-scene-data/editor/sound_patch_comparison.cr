@@ -1,3 +1,5 @@
+require "./sound_loudness"
+
 module Garnet::Editor
   # Both sides run on the same mixer clock. Read the shorter side only
   # until its end and wait for the longer side before wrapping either.
@@ -8,27 +10,43 @@ module Garnet::Editor
     getter a : Int32
     getter b : Int32
     property? use_b = true
-    property? match_peaks = false
+    property? difference = false
+    enum Match
+      Off
+      Peaks
+      Loudness
+    end
+
+    property matching = Match::Off
+    getter reading_a : SoundLoudness::Reading?
+    getter reading_b : SoundLoudness::Reading?
     @blend : Int32 = FADE
     @gain_a : Float32
     @gain_b : Float32
+    @loudness_a = 1_f32
+    @loudness_b = 1_f32
     @match = 0
+    @level = 0
+    @delta = 0
     @cursor = 0
     @scratch = Slice(Float32).new(4096)
     @source_a : TakePreview?
     @source_b : TakePreview?
 
     def self.render_pair(left, right, a, b, window, progress)
-      first = left.render(progress, window, 0, 2)
-      second = right.render(progress, window, 1, 2)
-      new(first, second, a, b)
+      meter = SoundLoudness.new
+      first = left.render(progress, window, 0, 2, meter)
+      reading = meter.reading
+      meter.reset
+      second = right.render(progress, window, 1, 2, meter)
+      new(first, second, a, b, reading, meter.reading)
     rescue error
       first.try(&.release)
       second.try(&.release)
       raise error
     end
 
-    def initialize(@left : SoundTake, @right : SoundTake, @a : Int32, @b : Int32)
+    def initialize(@left : SoundTake, @right : SoundTake, @a : Int32, @b : Int32, @reading_a = nil, @reading_b = nil)
       @first = @left.patch_first || 0_i64
       raise ArgumentError.new("Drafts must start together") unless @left.patch_first == @right.patch_first
       @frames = {@left.frames, @right.frames}.max
@@ -40,14 +58,26 @@ module Garnet::Editor
       peak = {peak_a, peak_b}.min
       @gain_a = peak > 0 ? peak / peak_a : 1_f32
       @gain_b = peak > 0 ? peak / peak_b : 1_f32
+      if (la = @reading_a.try(&.integrated_lufs)) && (lb = @reading_b.try(&.integrated_lufs))
+        target = {la, lb}.min
+        @loudness_a = (10.0 ** ((target - la) / 20)).to_f32
+        @loudness_b = (10.0 ** ((target - lb) / 20)).to_f32
+      end
     end
 
     def can_match?
       @left.peak > 0 && @right.peak > 0
     end
 
+    def can_match_loudness?
+      !!(@reading_a.try(&.integrated_lufs) && @reading_b.try(&.integrated_lufs))
+    end
+
     def snapshot
-      {a: a, b: b, selected: use_b? ? "B" : "A", match_peaks: match_peaks?,
+      {a: a, b: b, selected: use_b? ? "B" : "A", match_peaks: matching.peaks?,
+       match_loudness: matching.loudness?, difference: difference?,
+       lufs_a: reading_a.try(&.integrated_lufs), lufs_b: reading_b.try(&.integrated_lufs),
+       dbtp_a: reading_a.try(&.true_peak_dbtp), dbtp_b: reading_b.try(&.true_peak_dbtp),
        frames_a: @left.frames, frames_b: @right.frames, peak_a: @left.peak, peak_b: @right.peak}
     end
 
@@ -91,14 +121,25 @@ module Garnet::Editor
 
     # A five millisecond linear ramp keeps identical signals at unity.
     # Retarget the current ramp on a rapid second switch.
+    private def ramp(position, active)
+      (position + (active ? 1 : -1)).clamp(0, FADE)
+    end
+
     private def crossfade(left, right)
       (right.size // 2).times do |frame|
-        @blend = (@blend + (@use_b ? 1 : -1)).clamp(0, FADE)
-        @match = (@match + (@match_peaks ? 1 : -1)).clamp(0, FADE)
+        @blend = ramp(@blend, @use_b)
+        @match = ramp(@match, @matching.peaks?)
+        @level = ramp(@level, @matching.loudness?)
+        @delta = ramp(@delta, @difference)
         fraction = @blend.to_f32 / FADE
         amount = @match.to_f32 / FADE
-        gain_a = (1 - fraction) * (1 - (1 - @gain_a) * amount)
-        gain_b = fraction * (1 - (1 - @gain_b) * amount)
+        level = @level.to_f32 / FADE
+        delta = @delta.to_f32 / FADE
+        # Subtract after matching, with half gain for opposite-polarity peaks.
+        weight_a = (1 - fraction) * (1 - delta) + 0.5_f32 * delta
+        weight_b = fraction * (1 - delta) - 0.5_f32 * delta
+        gain_a = weight_a * (1 - (1 - @gain_a) * amount - (1 - @loudness_a) * level)
+        gain_b = weight_b * (1 - (1 - @gain_b) * amount - (1 - @loudness_b) * level)
         index = frame * 2
         right[index] = left[index] * gain_a + right[index] * gain_b
         right[index + 1] = left[index + 1] * gain_a + right[index + 1] * gain_b
@@ -125,7 +166,11 @@ module Garnet::Editor
       commands.register("sound.switch_patch_comparison", "Switch patch comparison A/B", category: "Sound", mode: "sound",
         enabled: -> { !!comparison }) { comparison.try { |pair| select_comparison(!pair.use_b?) } }
       commands.register("sound.match_patch_peaks", "Toggle peak matching for patch comparison", category: "Sound", mode: "sound",
-        enabled: -> { !!comparison.try(&.can_match?) }) { toggle_comparison_peaks }
+        enabled: -> { !!comparison.try(&.can_match?) }) { toggle_comparison_match(:peaks) }
+      commands.register("sound.match_patch_loudness", "Match patch drafts by integrated loudness", category: "Sound", mode: "sound",
+        enabled: -> { !!comparison.try(&.can_match_loudness?) }) { toggle_comparison_match(:loudness) }
+      commands.register("sound.patch_difference", "Listen to the difference between patch drafts", category: "Sound", mode: "sound",
+        enabled: -> { !!comparison }) { toggle_comparison_difference }
     end
 
     private def cycle_comparison_reference
@@ -135,13 +180,20 @@ module Garnet::Editor
 
     private def select_comparison(use_b)
       pair = comparison || return
+      pair.difference = false
       pair.use_b = use_b
       @seen = nil
     end
 
-    private def toggle_comparison_peaks
+    private def toggle_comparison_match(kind : PatchComparison::Match)
       pair = comparison || return
-      pair.match_peaks = !pair.match_peaks?
+      pair.matching = pair.matching == kind ? PatchComparison::Match::Off : kind
+      @seen = nil
+    end
+
+    private def toggle_comparison_difference
+      pair = comparison || return
+      pair.difference = !pair.difference?
       @seen = nil
     end
 
@@ -187,16 +239,37 @@ module Garnet::Editor
       problem(error)
     end
 
+    private def comparison_readout(side, reading)
+      "#{side}  #{loudness_level(reading.try(&.integrated_lufs))} LUFS  ·  #{loudness_level(reading.try(&.true_peak_dbtp))} dBTP"
+    end
+
+    private def playing_comparison_controls(gui, pair)
+      gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
+        button(gui, "A · Draft #{pair.a}", "compare-draft-a", !pair.difference? && !pair.use_b?) { select_comparison(false) }
+        button(gui, "B · Draft #{pair.b}", "compare-draft-b", !pair.difference? && pair.use_b?) { select_comparison(true) }
+        button(gui, "Difference", "patch-difference", pair.difference?) { toggle_comparison_difference }
+        button(gui, "Stop A/B", "stop-patch-comparison") { stop; @seen = nil }
+      end
+      gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
+        if pair.can_match?
+          button(gui, "Match peaks", "match-patch-peaks", pair.matching.peaks?) { toggle_comparison_match(:peaks) }
+        end
+        if pair.can_match_loudness?
+          button(gui, "Match loudness", "match-patch-loudness", pair.matching.loudness?) { toggle_comparison_match(:loudness) }
+        else
+          gui.label("LUFS needs 400 ms above the gate", size: 11, color: MUTED)
+        end
+      end
+      gui.row(gap: 12, wrap: true, shrink: 0) do
+        gui.label("Dry", size: 11, color: MUTED)
+        gui.label(comparison_readout("A", pair.reading_a), size: 11, color: SIGNAL)
+        gui.label(comparison_readout("B", pair.reading_b), size: 11, color: SIGNAL)
+      end
+    end
+
     private def patch_comparison_controls(gui)
       if pair = comparison
-        gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
-          button(gui, "A · Draft #{pair.a}", "compare-draft-a", !pair.use_b?) { select_comparison(false) }
-          button(gui, "B · Draft #{pair.b}", "compare-draft-b", pair.use_b?) { select_comparison(true) }
-          if pair.can_match?
-            button(gui, "Match peaks", "match-patch-peaks", pair.match_peaks?) { toggle_comparison_peaks }
-          end
-          button(gui, "Stop A/B", "stop-patch-comparison") { stop; @seen = nil }
-        end
+        playing_comparison_controls(gui, pair)
       elsif can_compare_drafts?(true)
         gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
           reference = "A · Draft #{@drafts.reference + 1}"
