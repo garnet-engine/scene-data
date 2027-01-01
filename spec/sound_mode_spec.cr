@@ -2263,6 +2263,191 @@
         end
       end
 
+      it "inserts a router on just one trigger wire, navigates its targets and scopes the selected step" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","id":"parallel","type":"envelope","position":[480,350]},
+             {"op":"connect","from":["strike","out"],"to":["parallel","trigger"]}]
+            JSON
+          before = doc.tree
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          editor.frame(1380_f32, 1100_f32)
+          graph = mode.mode_state["audition"]["patch_graph"]
+          graph["route_inputs"]["shape"].should eq(["trigger"])
+          graph["route_inputs"]["tone"]?.should be_nil
+          editor.run_command("sound.patch_route").should be_true
+          click.call("patch-insert:trigger_sequence")
+          after = doc.tree
+          id = "shape_trigger_route"
+          after["nodes"][id]["type"].should eq("trigger_sequence")
+          after["nodes"][id]["properties"]["steps"].should eq(2)
+          after["edges"].as_a.should contain(JSON.parse(%({"from":["strike","out"],"to":["parallel","trigger"]})))
+          after["edges"].as_a.should contain(JSON.parse(%({"from":["strike","out"],"to":["#{id}","trigger"]})))
+          after["edges"].as_a.should contain(JSON.parse(%({"from":["#{id}","a"],"to":["shape","trigger"]})))
+          frame = editor.frame(1380_f32, 1100_f32)
+          mode.selected.should eq(id)
+          ids = frame.accessibility.map(&.test_id)
+          ids.should contain("sound-route-probe:b")
+          ids.should contain("sound-route-probe:done")
+          ids.should_not contain("sound-route-probe:c")
+          editor.run_command("workspace.undo").should be_true
+          doc.tree.should eq(before)
+          editor.run_command("workspace.redo").should be_true
+          doc.tree.should eq(after)
+          editor.frame(1380_f32, 1100_f32)
+          mode.choose_item(id)
+          click.call("route-probe:b")
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(256)
+          mode.monitor.mixer.render(pcm)
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          scope = mode.mode_state["audition"]["patch_scope"]
+          scope["target"].should eq("#{id}.b")
+          scope["pinned"].should eq(true)
+          scope["view"]["hits"].should eq(1)
+          click.call("route-target:a:shape.trigger")
+          mode.selected.should eq("shape")
+          doc.tree.should eq(after)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "offers only free, acyclic trigger targets and keeps wired steps visible when shortening a cycle" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"insert_router","node":"shape","name":"trigger","id":"upstream","type":"trigger_sequence"},
+             {"op":"insert_router","node":"shape","name":"trigger","id":"downstream","type":"trigger_shuffle"},
+             {"op":"set_subpatch","name":"chime","value":{"patch":#{E::PatchGraph.starter.to_json}}},
+             {"op":"add_node","type":"patch:chime","id":"bell","position":[0,500]},
+             {"op":"connect","from":["bell","out"],"to":["shape","attack"]},
+             {"op":"add_render_preset","name":"Saved","value":{"frames":4096,"stream_all":false,
+               "parameters":{},"curves":{},"hits":{"bell.strike":[1200]}}},
+             {"op":"add_node","id":"tail","type":"envelope","position":[480,360]}]
+            JSON
+          before = doc.tree
+          editor.frame(1280_f32, 820_f32)
+          mode.choose_item("downstream")
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 820_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          # At this height Wire is at the bottom. Opening it must reveal
+          # the destinations without a separate scroll.
+          click.call("route-wire:b")
+          ids = editor.frame(1280_f32, 820_f32).accessibility.map(&.test_id)
+          ids.should contain("sound-route-connect:tail.trigger")
+          ids.should_not contain("sound-route-connect:bell.strike")
+          ids.should_not contain("sound-route-connect:upstream.reset")
+          ids.should_not contain("sound-route-connect:downstream.reset")
+          ids.should_not contain("sound-route-connect:shape.trigger")
+          ids.should_not contain("sound-route-connect:tail.attack")
+          click.call("route-connect:tail.trigger")
+          doc.tree["edges"].as_a.should contain(JSON.parse(%({"from":["downstream","b"],"to":["tail","trigger"]})))
+          editor.frame(1280_f32, 820_f32)
+          doc.apply_json([JSON.parse(%({"op":"set_property","node":"downstream","name":"steps","value":1}))])
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.map(&.test_id).should contain("sound-route-target:b:tail.trigger")
+          frame.accessibility.map(&.test_id).should_not contain("sound-route-wire:b")
+          editor.run_command("workspace.undo").should be_true
+          editor.run_command("workspace.undo").should be_true
+          doc.tree.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "preserves named event ports and rejects invalid router insertions atomically" do
+        doc = E::SoundDocument.new("soundpatch", E::PatchGraph.starter)
+        schema = E::SoundDocumentType.new("soundpatch").operations_schema(D::Registry.new)
+        variants = schema["items"]["oneOf"].as_a
+        op = variants.find! { |item| item["properties"]["op"]["const"] == "insert_router" }
+        op["properties"]["type"]["enum"].as_a.map(&.as_s).sort.should eq(%w[trigger_branch trigger_sequence trigger_shuffle])
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"insert_router","node":"shape","name":"trigger","type":"trigger_branch","id":"branch"},
+           {"op":"insert_router","node":"shape","name":"trigger","type":"trigger_shuffle","id":"shuffle"}]
+          JSON
+        before = doc.tree
+        before["edges"].as_a.should contain(JSON.parse(%({"from":["branch","yes"],"to":["shuffle","trigger"]})))
+        before["nodes"]["branch"]["properties"]["condition"].should eq(1)
+        rev = doc.revision
+        [{"tone", "frequency", "trigger_branch", "bad"}, {"shuffle", "reset", "trigger_sequence", "missing"},
+         {"shape", "trigger", "threshold", "wrong"}, {"shape", "trigger", "trigger_branch", "pitch"}].each do |node, name, type, id|
+          expect_raises(D::Error) do
+            doc.apply_json([JSON.parse(%({"op":"set_duration","seconds":9})),
+                            JSON.parse({op: "insert_router", node: node, name: name, type: type, id: id}.to_json)])
+          end
+          doc.tree.should eq(before)
+          doc.revision.should eq(rev)
+        end
+      end
+
+      it "auditions and saves an entire trigger chain in Sound" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          doc = session.document("patch").document
+          schema = E::PatchGraph.schema
+
+          ops = %w[threshold trigger_branch trigger_shuffle trigger_sequence].map_with_index do |kind, i|
+            schema["output_ports"][kind]["out"].should eq("signal")
+            JSON.parse({op: "add_node", type: kind, id: "r#{i}", position: [230 * i, 450]}.to_json)
+          end
+          schema["output_ports"]["trigger_shuffle"]["a"].should eq("trigger")
+          schema["output_ports"]["trigger_sequence"]["done"].should eq("trigger")
+          schema["output_ports"]["trigger_branch"]["yes"].should eq("trigger")
+          schema["output_ports"]["threshold"]["rise"].should eq("trigger")
+          ops.concat(JSON.parse(<<-JSON).as_a)
+            [{"op":"map_input","node":"r0","name":"signal","source":"pitch","id":"convert","output_min":0,"output_max":1},
+             {"op":"connect","from":["r0","out"],"to":["r1","condition"]},
+             {"op":"connect","from":["strike","out"],"to":["r1","trigger"]},
+             {"op":"connect","from":["r1","yes"],"to":["r2","trigger"]},
+             {"op":"connect","from":["r2","done"],"to":["r3","trigger"]},
+             {"op":"connect","from":["r3","done"],"to":["output","finish"]}]
+            JSON
+          doc.apply_json(ops)
+          E::PatchGraph.check(doc.tree)
+          patch = A::SoundPatch.from_json(doc.tree.to_json)
+          info = E::PatchFootprint.new(patch)
+          info.scope_ports["r3"].should contain("done")
+
+          editor.frame(1380_f32, 1100_f32)
+          mode.choose_item("r2")
+          editor.frame(1380_f32, 1100_f32)
+          mode.select_patch_probe("patch", "r2", "done")
+          mode.save
+          saved = A::SoundPatch.from_json(File.read(session.document("patch").path))
+          source = A::PatchSource.new(saved)
+          mode.audition(output: false)
+          mode.preview_patch_parameter("pitch", 1200.0)
+          source.parameter("pitch", 1200.0, 240)
+          17.times do |i|
+            if i > 0
+              mode.fire_patch_trigger("strike", output: false)
+              source.trigger("strike")
+            end
+            a = Slice(Float32).new(512)
+            b = Slice(Float32).new(512)
+            mode.monitor.mixer.render(a)
+            source.render(b, 48000)
+            a.should eq(b)
+          end
+          mode.monitor.patch_trigger_state("r2.done").try(&.[:count]).should eq(4)
+          source.finished?.should be_true
+        end
+      end
+
       it "maps a shared parameter in the inspector and matches saved game audio through undo and redo" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch output]).should be_true

@@ -193,6 +193,12 @@ module Garnet::Editor
       schema["items"]["oneOf"].as_a.each do |variant|
         props = variant["properties"]
         action = props["op"]["const"].as_s
+        if action == "insert_router"
+          props.as_h["node"] = JSON.parse({type: "string", description: "Receiving patch node"}.to_json)
+          props.as_h["name"] = JSON.parse({type: "string", description: "Wired trigger input from audition.patch_graph.route_inputs"}.to_json)
+          props.as_h["id"] = JSON.parse({type: "string", pattern: "^[a-zA-Z0-9_:-]{1,128}$", description: "New router node ID"}.to_json)
+          props.as_h["type"] = JSON.parse({enum: PatchGraph::ROUTERS.keys}.to_json)
+        end
         if action.in?("expose_input", "map_input")
           props.as_h["node"] = JSON.parse({type: "string", description: "Receiving patch node"}.to_json)
           inputs = action == "map_input" ? "map_inputs" : "free_inputs"
