@@ -1,7 +1,7 @@
 require "./sound_stem_sum"
 
 module Garnet::Editor
-  # Only the dry preview wraps. The encoder always reads a finite TakeSource.
+  # Only the preview wraps. The encoder always reads a finite TakeSource.
   class TakePreview < Audio::SoundSource
     enum Kind
       Once

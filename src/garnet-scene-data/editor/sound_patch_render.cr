@@ -203,6 +203,10 @@ module Garnet::Editor
         enabled: -> { can_play_patch_view? }) { preview_patch_view }
       commands.register("sound.loop_patch_view", "Loop visible patch range", category: "Sound", mode: "sound",
         enabled: -> { can_play_patch_view? }) { preview_patch_view(loop: true) }
+      commands.register("sound.mix_patch_view", "Play visible patch range through mixer", category: "Sound", mode: "sound",
+        enabled: -> { can_play_patch_view?(mix: true) }) { preview_patch_view(mix: true) }
+      commands.register("sound.loop_patch_view_in_mix", "Loop visible patch range through mixer", category: "Sound", mode: "sound",
+        enabled: -> { can_play_patch_view?(mix: true) }) { preview_patch_view(loop: true, mix: true) }
       commands.register("sound.render_patch_view", "Render visible patch range to take", category: "Sound", mode: "sound",
         enabled: -> { can_play_patch_view? && take_available? }) { render_patch_view }
       commands.register("sound.mix_last_play", "Replay last patch performance through mixer", category: "Sound", mode: "sound",
@@ -223,16 +227,18 @@ module Garnet::Editor
     end
 
     private def can_preview_patch?(*, mix = false)
-      current.try(&.kind) == "soundpatch" && (take_available? || editable_take? || !!@monitor.patch_view_job || (mix && armed_take?))
+      return false unless current.try(&.kind) == "soundpatch"
+      return mix && armed_take? if @monitor.mixer.take.try(&.active?)
+      take_available? || editable_take? || !!@monitor.patch_view_job
     end
 
-    private def can_play_patch_view?
-      !!@patch_window && !@patch_render_job && can_preview_patch? && !!patch_view_snapshot
+    private def can_play_patch_view?(*, mix = false)
+      !!@patch_window && !@patch_render_job && can_preview_patch?(mix: mix) && !!patch_view_snapshot
     end
 
-    def preview_patch_view(*, output = true, loop = false)
-      return unless can_play_patch_view?
-      render_patch(preview: loop ? "loop_view" : "view", output: output, window: patch_window)
+    def preview_patch_view(*, output = true, loop = false, mix = false)
+      return unless can_play_patch_view?(mix: mix)
+      render_patch(preview: loop ? "loop_view" : "view", output: output, window: patch_window, mix: mix)
     end
 
     private def render_patch_view
@@ -288,12 +294,12 @@ module Garnet::Editor
         @seen = nil
         return
       end
-      queue_patch_render(file, plan, window, preview, output)
+      queue_patch_render(file, plan, window, preview, output, mix ? patch.bus : nil)
     rescue error
       problem(error)
     end
 
-    private def queue_patch_render(file, plan, window, preview, output)
+    private def queue_patch_render(file, plan, window, preview, output, bus)
       session = context.session || return
       @monitor.stop if preview
       job = context.jobs.submit("Render patch · #{File.basename(file.path)}", category: "audio") do |progress|
@@ -307,7 +313,7 @@ module Garnet::Editor
         if job.cancel_requested? || !session.same?(context.session)
           take.release
         elsif preview
-          play_rendered_view(job, file, take, preview, output)
+          play_rendered_view(job, file, take, preview, output, bus)
         elsif @monitor.mixer.take
           take.release
         else
@@ -325,13 +331,13 @@ module Garnet::Editor
       problem(error)
     end
 
-    private def play_rendered_view(job, file, take, preview, output)
-      if @monitor.patch_view_job != job || current.try(&.reference) != file.reference || @monitor.mixer.take.try(&.active?)
+    private def play_rendered_view(job, file, take, preview, output, bus)
+      if @monitor.patch_view_job != job || current.try(&.reference) != file.reference || !can_preview_patch?(mix: !!bus)
         take.release
         return
       end
       @monitor.patch_view_job = nil
-      @monitor.preview_patch_view(take, preview == "loop_view")
+      @monitor.preview_patch_view(take, preview == "loop_view", bus)
       @monitor.listen if output
     rescue error
       problem(error)
@@ -363,13 +369,18 @@ module Garnet::Editor
     end
 
     private def patch_view_actions(gui, duration, fields)
+      return if !@patch_window || @patch_render_job
       remember = remember_render_inputs(duration, fields)
-      if @patch_window && can_preview_patch? && !@patch_render_job
+      if can_preview_patch?
         gui.row(gap: 4, wrap: true, shrink: 0) do
           button(gui, "Play view", "play-patch-view") { remember.call; preview_patch_view }
           button(gui, "Loop view", "loop-patch-view") { remember.call; preview_patch_view(loop: true) }
           button(gui, "View to take", "render-patch-view") { remember.call; render_patch_view } if take_available?
         end
+      end
+      gui.row(gap: 4, wrap: true, shrink: 0) do
+        button(gui, "Play view in mix", "mix-patch-view") { remember.call; preview_patch_view(mix: true) }
+        button(gui, "Loop view in mix", "loop-patch-view-in-mix") { remember.call; preview_patch_view(loop: true, mix: true) }
       end
     end
 
@@ -404,7 +415,7 @@ module Garnet::Editor
       render_library_panel(gui, patch, duration, fields) if @render_library
       render_actions(gui, duration, fields)
       if @render_options
-        gui.label("Preview and render bypass mixer effects", size: 11, color: MUTED)
+        gui.label("Only “in mix” playback uses mixer effects", size: 11, color: MUTED)
       else
         extra = @hit_lanes.any? { |_, lane| !lane.text.blank? } ? " · timed hits" : ""
         extra += " · automation" if @render_lanes.any? { |_, lane| !lane.keys.empty? }

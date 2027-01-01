@@ -1296,18 +1296,30 @@ Zoom in on a transition or hit. **Play view** plays the highlighted
 frames once. **Loop view** repeats the same audio until you press
 **Stop**. **View to take** puts the passage in an empty take slot for
 editing or export. You can audition a passage while keeping a finished
-take. These controls bypass the mixer and are unavailable while recording
-or armed.
+take. These three controls bypass the mixer and are unavailable while
+recording or armed.
+
+Choose **Play view in mix** or **Loop view in mix** to hear the same
+passage through the patch's bus, or master if the bus is missing.
+The mixer receives only the audible passage. Its faders and effects stay
+live across repeats, so a delay can carry over into the next loop.
+Arm **Record mix** or **Record armed** before playback to capture
+the first frame. During recording, finish the take before starting
+another preview. **End take** keeps the loop playing. **Stop** ends both.
 
 Sound processes the lead-in silently in a background job so earlier hits,
-effects and automation carry into the passage. A late passage can take
+patch effects and automation carry into the passage. A late passage can take
 longer to prepare. Stop cancels a pending preview. Moving the view or
 changing the settings leaves the current preview alone. Start a new
-preview to hear your changes. If the patch finishes early, playback and
-capture end there. A view entirely past the end reports an empty range.
+preview to hear your changes. If the patch finishes early, the passage
+ends there. A loop repeats just that shorter passage. Mixed playback
+still lets bus effects ring out after a single pass. A view entirely
+past the end reports an empty range.
 
 Use `sound.play_patch_view`, `sound.loop_patch_view` and
-`sound.render_patch_view` from the palette or MCP. During preparation
+`sound.render_patch_view` from the palette or MCP. For mixed playback,
+use `sound.mix_patch_view` or `sound.loop_patch_view_in_mix`.
+The preview's `bus` reports the resolved route. During preparation
 `audition.patch_render_job` identifies the job. Add the preview's
 `first` to its relative `position` to get the frame in the patch.
 When `loop` is true, the position wraps at `frames`. A captured take
