@@ -1212,20 +1212,29 @@ the open automation graph. An Output finish event can end playback early.
 - Each preview starts at frame zero and replaces current playback. The
   preview uses the settings from when you pressed the button. After editing
   a curve or moving a slider, press **Preview** again to hear the change.
-- A preview sends the dry patch directly to the output. It bypasses the
-  mixer rack, creates no take and starts no background render. Switch
-  between it and an edited take's **Preview** to compare them. Your edits,
-  selection and undo history stay intact.
-- Choose **Stop** to end a preview. Use **Play** for live controls through
-  the mixer. Mix and stem recording are unavailable during dry playback,
-  and an armed recording blocks patch previews.
+- **Preview** and **Replay** send the dry patch directly to the output.
+  Use these to compare the patch with a rendered take before bus effects.
+- **Play in mix** runs the current settings or selected preset through the
+  patch's bus, falling back to master if the bus is missing. **Replay in
+  mix** does the same for the last performance. Listen to the effects and
+  watch the meters while you adjust the mix. Use **Play** to perform live
+  with the patch controls instead.
+- Arm **Record mix** before mixed playback to capture the first sample,
+  or start recording while listening. For separate tracks, [arm the
+  strips you want](#record-several-stems-together), including master if
+  needed. Dry playback is unavailable while armed or recording. Once
+  recording starts, finish the take before starting another preview.
+- Choose **Stop** to end playback. Neither route starts a background render
+  or changes your edits, selection or undo history.
 
 The command palette and MCP expose `sound.preview_render`,
-`sound.preview_preset`, `sound.preview_last_play` and `sound.stop`.
+`sound.preview_preset` and `sound.preview_last_play` for dry playback,
+`sound.mix_render`, `sound.mix_preset` and `sound.mix_last_play` for
+mixed playback, and `sound.stop` for both.
 During playback, `audition.patch_preview` reports the `kind` (`options`,
-`preset` or `last_play`), optional preset name, sample rate, playback
-position and duration in frames. Position excludes audio still queued
-on the device.
+`preset` or `last_play`), optional preset name, output `bus` (null for dry
+playback), sample rate, playback position and duration in frames. Position
+starts at zero for each preview and excludes audio still queued on the device.
 
 ### Render a patch to a take
 
@@ -1300,7 +1309,7 @@ as exact frames at 48 kHz.
 Use **Previous** and **Next** to browse the presets. The summary shows
 the duration limit and the number of keys and hits.
 
-- **Preview** plays the preset immediately and replaces current playback.
+- **Preview** plays the dry preset. **Play in mix** includes bus effects.
 - **Render** makes a dry take directly from the preset. The current
   audition keeps playing and your working settings stay intact.
 - **Load** stops playback and replaces the working settings. Change a
@@ -1311,15 +1320,31 @@ To rename a compatible preset, type a new **Render preset name** and
 choose **Rename selected**. This keeps the saved values even if you have
 since moved the controls. Names must be unique. **Delete** removes the
 selected preset. All these edits use patch undo and redo. A patch can
-hold up to 64 presets.
-The game ignores them. They use the current graph and audio files, so
+hold up to 64 presets. They use the current graph and audio files, so
 changing a sample or rewiring nodes can change how a preset sounds.
 Use **Save WAV** to preserve a particular render.
 
 If a control disappears, a value falls outside its new range or the patch
 gets shorter than a preset, Workshop shows the problem and disables
-**Load**, **Preview** and **Render** for that preset. Restore the control or duration,
-update the preset from compatible settings, or delete it.
+**Load**, **Preview**, **Play in mix** and **Render** for that preset.
+Restore the control or duration, update the preset from compatible
+settings, or delete it.
+
+In game code, inspect `patch.preset_names` and pass a saved name to
+`play_patch`. The game and Workshop share the same scheduler. The mixer
+converts deadlines to its own sample rate.
+
+```crystal
+output.play_patch(patch, preset: "Performance 1")
+
+# Prepare once for repeated plays with this patch and mixer rate.
+plan = patch.preset("Performance 1", output.sample_rate)
+output.play_patch(patch, preset: plan)
+```
+
+For patches with samples, supply the game's clip and stream mappings as
+usual. Read `plan.stream_all?` for the saved loading preference. Omitting
+`preset` plays the base patch even if a saved preset has become invalid.
 
 The palette and MCP expose `sound.next_render_preset`,
 `sound.load_render_preset` and `sound.render_preset`. Read

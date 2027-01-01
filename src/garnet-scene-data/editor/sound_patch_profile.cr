@@ -108,8 +108,8 @@ module Garnet::Editor
   class ProfiledPatchSource < Audio::PatchSource
     getter profile : PatchProfile
 
-    def initialize(patch, sounds, rate, streams)
-      super(patch, sounds, streams: streams)
+    def initialize(patch, sounds, rate, streams, *, preset = nil)
+      super(patch, sounds, streams: streams, preset: preset)
       @profile = PatchProfile.new(rate, patch, sounds, stream_count)
     end
 

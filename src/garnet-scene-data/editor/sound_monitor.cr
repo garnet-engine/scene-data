@@ -38,7 +38,7 @@ module Garnet::Editor
     @device : Audio::Device?
     @dry_output : Audio::Mixer?
     getter take_preview : TakePreview?
-    record PatchPreview, source : PatchSequence, kind : String, preset : String? do
+    record PatchPreview, source : PatchSequence, kind : String, preset : String?, bus : String? = nil, start : UInt64 = 0_u64 do
       def label
         case kind
         when "last_play" then "Last performance"
@@ -157,9 +157,24 @@ module Garnet::Editor
       @take_preview = preview
     end
 
-    def preview_patch(source : PatchSequence, kind : String, preset : String?)
-      play_dry(source)
-      @patch_preview = PatchPreview.new(source, kind, preset)
+    def preview_patch(source : PatchSequence, kind : String, preset : String?, *, mix = false)
+      unless mix
+        play_dry(source)
+        @patch_preview = PatchPreview.new(source, kind, preset)
+        return
+      end
+      stop
+      route = route_patch(source.voice.patch, source, preset || "Patch")
+      @patch_profile = source.voice.as?(ProfiledPatchSource).try(&.profile)
+      @patch_preview = PatchPreview.new(source, kind, preset, route, @mixer.sample_clock)
+    rescue error
+      source.close
+      stop
+      raise error
+    end
+
+    def dry_preview?
+      !!@dry_output
     end
 
     private def play_dry(source)
@@ -175,12 +190,13 @@ module Garnet::Editor
 
     def patch_preview_snapshot
       return unless preview = @patch_preview
-      {kind: preview.kind, preset: preview.preset, position: patch_preview_position, frames: preview.source.duration, sample_rate: Audio::SAMPLE_RATE}
+      {kind: preview.kind, preset: preview.preset, bus: preview.bus, position: patch_preview_position, frames: preview.source.duration, sample_rate: Audio::SAMPLE_RATE}
     end
 
     def patch_preview_position
-      return unless (dry = @dry_output) && (preview = @patch_preview)
-      (dry.sample_clock.to_i64 - (@device.try(&.queued_frames) || 0)).clamp(0_i64, preview.source.duration)
+      return unless preview = @patch_preview
+      elapsed = (output_mixer.sample_clock - preview.start).to_i64
+      (elapsed - (@device.try(&.queued_frames) || 0)).clamp(0_i64, preview.source.duration)
     end
 
     def output_mixer : Audio::Mixer
@@ -273,13 +289,22 @@ module Garnet::Editor
       if @tracks.empty?
         @playlist = nil
         @playlist_streams = nil
-      end
-      if @tracks.empty? && (source = @patch_source)
-        @last_triggers = source.trigger_state
-        @patch_source = nil
-        @revision &+= 1
+        finish_patch
       end
       @transition_at = nil if @transition_at.try { |frame| @mixer.sample_clock >= frame }
+    end
+
+    private def finish_patch
+      if preview = @patch_preview
+        # The dry output drains separately. Mixed voices can leave the
+        # mixer before the device plays their final buffer.
+        return unless preview.bus && (@stream_error || patch_preview_position == preview.source.duration)
+      end
+      return unless source = monitored_patch
+      @last_triggers = source.trigger_state
+      @patch_source = nil
+      @patch_preview = nil
+      @revision &+= 1
     end
 
     def meter(name)
@@ -349,27 +374,36 @@ module Garnet::Editor
       @revision &+= 1
     end
 
+    private def monitored_patch
+      @patch_source || @patch_preview.try(&.source.voice)
+    end
+
     def patch_trigger_state(name)
-      if source = @patch_source
+      if source = monitored_patch
         return source.trigger_state(name)
       end
       @last_triggers[name]?
     end
 
     def patch_triggers
-      @patch_source.try(&.trigger_state) || @last_triggers
+      monitored_patch.try(&.trigger_state) || @last_triggers
     end
 
     def play_patch(patch, sounds, values, *, streams = {} of String => Audio::MusicStream)
       stop
       source = ProfiledPatchSource.new(patch, sounds, @mixer.sample_rate, streams)
       values.each { |id, value| source.parameter(id, value) }
-      route = @buses.has_key?(patch.bus) ? patch.bus : "master"
-      voice = @mixer.play_source(source, bus: @buses[route])
+      route_patch(patch, source, "Patch")
       @patch_source = source
       @patch_profile = source.profile
-      @tracks << Track.new(voice, "Patch", route, 1_f32, 1_f32)
+    end
+
+    private def route_patch(patch, source, label)
+      route = @buses.has_key?(patch.bus) ? patch.bus : "master"
+      voice = @mixer.play_source(source, bus: @buses[route])
+      @tracks << Track.new(voice, label, route, 1_f32, 1_f32)
       @last_active = @mixer.sample_clock
+      route
     end
 
     def play_clip(sound : Audio::Sound, name : String, bus : String, fraction = 0_f32)
@@ -499,7 +533,7 @@ module Garnet::Editor
 
     def place(@x : Float32 = @x, @y : Float32 = @y, @range : Float32 = @range, @obstruction : Float32 = @obstruction, @falloff : Audio::Falloff = @falloff)
       gain, pan = spatial
-      return if scene_playing? || @player || @playlist || @patch_source
+      return if scene_playing? || @player || @playlist || @patch_source || @patch_preview
       @tracks.each do |track|
         next unless @mixer.active?(track.voice)
         @mixer.gain(track.voice, gain * track.gain)

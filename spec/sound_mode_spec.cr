@@ -2800,6 +2800,101 @@
         long.problem.to_s.should contain("minutes")
       end
 
+      it "plays patch presets through the project mix and records the same samples as the game" do
+        SoundSpec.project do |editor, session, mode|
+          mix = session.document("mix").document
+          mix.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"sfx","gain":0.5},
+             {"op":"add_effect","bus":"sfx","effect":{"type":"volume","params":{"gain":0.5,"smoothing_seconds":0}}}]
+            JSON
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          preset = JSON.parse(<<-JSON)
+            {"frames":6107,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[2190]},
+             "curves":{"pitch":[{"frame":0,"value":440,"step":true},{"frame":37,"value":220,"step":false},
+             {"frame":2057,"value":660,"step":true},{"frame":4000,"value":880,"step":false}]}}
+            JSON
+          file.document.apply_json([JSON.parse({op: "add_render_preset", name: "Jump", value: preset}.to_json)])
+          editor.frame(1280_f32, 960_f32)
+          mode.preview_patch_parameter("pitch", 110.0)
+          mode.preview_render_preset(output: false)
+          dry = Slice(Float32).new(12214)
+          mode.monitor.output_mixer.render(dry)
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.render(Slice(Float32).new(6000))
+          editor.run_command("sound.record_mix").should be_true
+          editor.run_command("sound.preview_preset").should be_false
+          mode.preview_render_preset(output: false, mix: true)
+          mode.monitor.output_mixer.should be(mode.monitor.mixer)
+          state = -> { mode.mode_state["audition"] }
+          state.call["patch_preview"]["bus"].should eq("sfx")
+          state.call["patch_preview"]["position"].should eq(0)
+          pcm = Slice(Float32).new(dry.size)
+          mode.monitor.output_mixer.render(pcm[0, 202])
+          state.call["patch_preview"]["position"].should eq(101)
+          editor.run_command("sound.mix_preset").should be_false
+          mode.preview_render_preset(output: false, mix: true)
+          mode.monitor.output_mixer.render(pcm[202..])
+          mode.monitor.sweep
+          state.call["patch_preview"].raw.should be_nil
+          state.call["patch_profile"]["frames"].should eq(6107)
+          state.call["patch_triggers"]["strike"]["last_frame"].should eq(2190)
+          state.call["patch_parameters"]["pitch"].should eq(110)
+          editor.run_command("sound.end_take").should be_true
+          game = A::Headless.new(A::Output.new(mixer_config: A::MixerConfig.from_json(mix.tree)))
+          game.output.play_patch(A::SoundPatch.from_json(file.document.tree), preset: "Jump")
+          (pcm == game.render(6107)).should be_true
+          pcm.max.should be_close(dry.max * 0.25, 0.00001)
+          take = mode.monitor.mixer.take || fail "Missing mix"
+          take.frames.should eq(6107)
+          recorded = Slice(Float32).new(pcm.size)
+          take.source.render(recorded, A::SAMPLE_RATE)
+          (recorded == pcm).should be_true
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "replays an interrupted live ramp into armed stems without changing the original performance" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("mix").should be_true
+          mode.choose_item("sfx")
+          editor.run_command("sound.arm_bus_pre").should be_true
+          mode.choose_item("master")
+          editor.run_command("sound.arm_bus").should be_true
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.audition(output: false)
+          original = Slice(Float32).new(2048)
+          monitor = mode.monitor
+          monitor.mixer.render(original[0, 128])
+          mode.preview_patch_parameter("pitch", 660.0)
+          monitor.mixer.render(original[128, 122])
+          mode.preview_patch_parameter("pitch", 330.0)
+          monitor.mixer.render(original[250..])
+          editor.run_command("sound.stop")
+          original.max.should be > 0
+          performance = mode.mode_state["audition"]["last_play"]
+          monitor.mixer.gain(monitor.buses["sfx"], 0.5)
+          editor.run_command("sound.record_stems").should be_true
+          frame = editor.frame(1280_f32, 960_f32)
+          frame.accessibility.find!(&.test_id.==("sound-mix-last-play"))
+          frame.accessibility.any?(&.test_id.==("sound-preview-last-play")).should be_false
+          mode.preview_last_play(output: false, mix: true)
+          mixed = Slice(Float32).new(original.size)
+          monitor.mixer.render(mixed)
+          editor.run_command("sound.end_take").should be_true
+          monitor.mixer.takes.size.should eq(2)
+          monitor.mixer.takes.each do |take|
+            buffer = Slice(Float32).new(original.size)
+            take.source.render(buffer, A::SAMPLE_RATE)
+            (buffer == (take.bus ? original : mixed)).should be_true
+          end
+          mixed.max.should be_close(original.max * 0.5, 0.00001)
+          mode.mode_state["audition"]["last_play"].should eq(performance)
+        end
+      end
+
       it "previews an automated patch preset immediately and matches a dry render across buffer sizes" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
@@ -2818,6 +2913,7 @@
           mode.preview_render_preset(output: false)
           state = -> { mode.mode_state["audition"] }
           state.call["patch_preview"]["preset"].should eq("Jump")
+          state.call["patch_preview"]["bus"].raw.should be_nil
           state.call["patch_preview"]["position"].should eq(0)
           state.call["patch_parameters"]["pitch"].should eq(110)
           state.call["patch_render_job"].raw.should be_nil
@@ -2898,6 +2994,12 @@
           mode.preview_patch_render(output: false)
           mode.monitor.patch_preview.should be_nil
           mode.monitor.mixer.take.try(&.active?).should be_true
+          mode.preview_patch_render("0.125", {"strike" => "0.03, 0.09"}, output: false, mix: true)
+          mixed = Slice(Float32).new(pcm.size)
+          mode.monitor.mixer.render(mixed)
+          (mixed == pcm).should be_true
+          mode.mode_state["audition"]["patch_profile"]["stream_count"].should eq(1)
+          mode.monitor.mixer.take.try(&.frames).should eq(6000)
         ensure
           game.try(&.close)
         end
@@ -3206,6 +3308,9 @@
           router.activate(frame.accessibility.find!(&.test_id.==("sound-keep-last-play")).entity).should be_true
           editor.frame(1280_f32, 960_f32)
           saved = file.document.tree["render_presets"]["Performance 1"]
+          game = A::Headless.new
+          game.output.play_patch(A::SoundPatch.from_json(file.document.tree), preset: "Performance 1")
+          (game.render(1000) == samples).should be_true
           saved["frames"].should eq(1000)
           saved["parameters"]["pitch"].should eq(330)
           saved["hits"]["strike"].should eq([140])
@@ -3227,6 +3332,7 @@
           mode.monitor.output_mixer.render(replay)
           replay.should eq(samples)
         ensure
+          game.try(&.close)
           router.try(&.close)
         end
       end

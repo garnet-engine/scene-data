@@ -112,7 +112,7 @@ module Garnet::Editor
     end
 
     private def can_record_mix?
-      take_available? && !@monitor.patch_preview
+      take_available? && !@monitor.dry_preview?
     end
 
     private def can_record_bus?
@@ -312,7 +312,7 @@ module Garnet::Editor
         button(gui, "Cancel extraction", "cancel-extract") { cancel_extract }
       elsif take = @monitor.mixer.take
         button(gui, "End take", "end-take", true) { end_take } if take.active?
-      elsif @monitor.patch_preview
+      elsif @monitor.dry_preview?
         gui.label("Dry preview", size: 11, color: SIGNAL)
       elsif @armed_buses.empty?
         button(gui, "Record mix", "record-mix") { start_take }
