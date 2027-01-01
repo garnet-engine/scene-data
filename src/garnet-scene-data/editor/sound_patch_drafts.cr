@@ -1,3 +1,5 @@
+require "./sound_patch_comparison"
+
 module Garnet::Editor
   class SoundMode
     # Transfer the lane objects together. Their histories share batch entries
@@ -15,6 +17,24 @@ module Garnet::Editor
       LIMIT = 8
       @slots = [nil] of PatchDraft?
       getter index = 0
+      @reference : Int32?
+
+      def reference
+        @reference || (@index.zero? ? 1 : @index - 1)
+      end
+
+      def snapshot
+        {number: @index + 1, count: size, limit: LIMIT, comparison_reference: (reference + 1 if size > 1)}
+      end
+
+      def next_reference
+        candidate = (reference + 1) % size
+        @reference = candidate == @index ? (candidate + 1) % size : candidate
+      end
+
+      def comparison_draft
+        @slots[reference] || raise "Choose another draft to compare"
+      end
 
       def size
         @slots.size
@@ -25,6 +45,7 @@ module Garnet::Editor
       end
 
       def take(index = @index)
+        @reference = nil if index != @index
         @index = index
         draft = @slots[@index] || raise "Cannot resume the active patch draft"
         @slots[@index] = nil
@@ -39,6 +60,7 @@ module Garnet::Editor
       end
 
       def append(draft)
+        @reference = nil
         park(draft)
         if discard = replacement
           @slots.delete_at(discard)
@@ -168,6 +190,7 @@ module Garnet::Editor
     end
 
     private def setup_patch_drafts(commands)
+      setup_patch_comparison(commands)
       commands.register("sound.duplicate_patch_draft", "Duplicate current patch draft", category: "Sound", mode: "sound",
         enabled: -> { draft_available?(0) }) { duplicate_patch_draft }
       commands.register("sound.previous_patch_draft", "Return to previous patch draft", category: "Sound", mode: "sound",

@@ -143,13 +143,13 @@ module Garnet::Editor
       raise error
     end
 
-    def render(progress : JobProgress, window : PatchWindow? = nil)
+    def render(progress : JobProgress, window : PatchWindow? = nil, index = 0, total = 1)
       first = window.try(&.first.to_i) || 0
       limit = window ? {window.last.to_i + 1, @frames}.min : @frames
       raise ArgumentError.new("View starts beyond the render limit") if first >= limit
       source = sequence(progress)
       take = SoundTake.new(limit - first, asset: @asset, patch_first: window.try(&.first))
-      write_passage(source, take, first, limit, progress)
+      write_passage(source, take, first, limit, progress, index, total)
       if take.frames.zero?
         raise ArgumentError.new(window ? "Patch finished before the visible range" : "Patch finished before producing audio")
       end
@@ -165,7 +165,7 @@ module Garnet::Editor
 
     # Run the lead-in so voices, delays and ramps have the same state as
     # in a full render. Only the requested frames go to take storage.
-    private def write_passage(source, take, first, limit, progress)
+    private def write_passage(source, take, first, limit, progress, index, total)
       buffer = Slice(Float32).new(2048 * 2)
       position = 0
       while position < limit && !source.finished?
@@ -179,7 +179,7 @@ module Garnet::Editor
           raise IO::Error.new(failure)
         end
         position += count
-        progress.report(position / limit)
+        progress.report((index + position / limit) / total)
       end
     end
   end
@@ -246,8 +246,8 @@ module Garnet::Editor
       render_patch(window: patch_window) if can_play_patch_view? && take_available?
     end
 
-    private def render_limit(patch)
-      @render_seconds || (patch.duration > 0 ? patch.duration : 5.0).to_s
+    private def render_limit(patch, seconds = @render_seconds)
+      seconds || (patch.duration > 0 ? patch.duration : 5.0).to_s
     end
 
     def preview_last_play(*, output = true, mix = false)
@@ -270,14 +270,23 @@ module Garnet::Editor
       reset_audition(current)
       return if window && !@patch_window
       submit_patch_render(preview, output: output, mix: mix, window: window) do |patch|
-        preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || render_hits, @render_lanes)
-        preset.curves.each do |name, lane|
-          if (key = lane.keys.last?) && key.frame >= preset.frames
-            raise ArgumentError.new("#{name} key at frame #{key.frame} exceeds the render. Move it or extend the limit.")
-          end
-        end
-        Audio::PatchPreset.from_json(patch, JSON.parse(preset.snapshot.to_json))
+        render_settings(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || render_hits, @render_lanes)
       end
+    end
+
+    private def render_settings(patch, values, stream, seconds, hits, curves)
+      preset = PatchRenderPreset.capture(patch, values, stream, seconds, hits, curves)
+      preset.curves.each do |name, lane|
+        if (key = lane.keys.last?) && key.frame >= preset.frames
+          raise ArgumentError.new("#{name} key at frame #{key.frame} exceeds the render. Move it or extend the limit.")
+        end
+      end
+      Audio::PatchPreset.from_json(patch, JSON.parse(preset.snapshot.to_json))
+    end
+
+    private def patch_render_plan(file, patch, settings)
+      paths = patch.program.compact_map(&.clip).uniq!.to_h { |name| {name, resolve_clip(name)} }
+      PatchRender.new(patch, file.reference, paths, settings)
     end
 
     private def submit_patch_render(preview = nil, *, output = true, mix = false, preset_name = nil, window : PatchWindow? = nil, &)
@@ -285,9 +294,7 @@ module Garnet::Editor
       file = current || return
       return unless file.kind == "soundpatch"
       patch = Audio::SoundPatch.from_json(file.document.tree)
-      settings = yield patch
-      paths = patch.program.compact_map(&.clip).uniq!.to_h { |name| {name, resolve_clip(name)} }
-      plan = PatchRender.new(patch, file.reference, paths, settings)
+      plan = patch_render_plan(file, patch, yield patch)
       if preview && !window
         @monitor.preview_patch(plan.sequence(profile: mix), preview, preset_name, mix: mix)
         @monitor.listen if output
@@ -306,10 +313,7 @@ module Garnet::Editor
       job = context.jobs.submit("Render patch · #{File.basename(file.path)}", category: "audio") do |progress|
         plan.render(progress, window)
       end
-      @patch_render_job = job
-      @monitor.patch_view_job = job if preview
-      @notice = ""
-      @seen = nil
+      track_patch_render(job, preview)
       job.on_success do |take|
         if job.cancel_requested? || !session.same?(context.session)
           take.release
@@ -322,22 +326,43 @@ module Garnet::Editor
           @monitor.take = take
         end
       end
+    rescue error
+      problem(error)
+    end
+
+    private def track_patch_render(job, preview)
+      @patch_render_job = job
+      @monitor.patch_view_job = job if preview
+      @notice = ""
+      @seen = nil
       job.on_failure { |error| problem(error) }
       job.on_finish do
         @monitor.patch_view_job = nil if @monitor.patch_view_job == job
         @patch_render_job = nil
         @seen = nil
       end
+    end
+
+    # Job callbacks can run before the next editor frame. Recheck the signal
+    # now so an intervening edit invalidates the render before any audio plays.
+    private def claim_patch_preview?(job, file, bus)
+      return false unless @monitor.patch_view_job == job
+      selected = current || return false
+      return false unless selected.reference == file.reference
+      reset_audition(selected)
+      return false unless @monitor.patch_view_job == job && can_preview_patch?(mix: !!bus)
+      @monitor.patch_view_job = nil
+      true
     rescue error
       problem(error)
+      false
     end
 
     private def play_rendered_view(job, file, take, preview, output, bus)
-      if @monitor.patch_view_job != job || current.try(&.reference) != file.reference || !can_preview_patch?(mix: !!bus)
+      unless claim_patch_preview?(job, file, bus)
         take.release
         return
       end
-      @monitor.patch_view_job = nil
       @monitor.preview_patch_view(take, preview == "loop_view", bus)
       @monitor.listen if output
     rescue error
@@ -407,8 +432,17 @@ module Garnet::Editor
     end
 
     private def patch_render_controls(gui, patch, triggers, controls)
-      return unless can_preview_patch?(mix: true)
-      section(gui, "Offline render")
+      # A recording locks render edits, but the live switch must stay
+      # reachable. Keep idle comparison actions below the preset controls.
+      editable = can_preview_patch?(mix: true)
+      section(gui, "Offline render") if editable
+      patch_comparison_controls(gui) if comparison
+      return unless editable
+      patch_render_options(gui, patch, triggers, controls)
+      patch_comparison_controls(gui) if @drafts.size > 1 && !comparison
+    end
+
+    private def patch_render_options(gui, patch, triggers, controls)
       last_play_control(gui)
       limit = render_limit(patch)
       fields = {} of String => U::TextField

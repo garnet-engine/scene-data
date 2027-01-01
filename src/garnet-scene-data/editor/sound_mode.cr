@@ -541,7 +541,7 @@ module Garnet::Editor
         {clip: track.name, bus: track.bus, pitch: track.pitch, virtual: virtual}
       end
       kind = file.try(&.kind)
-      patch_draft = {number: @drafts.index + 1, count: @drafts.size, limit: PatchDrafts::LIMIT} if kind == "soundpatch"
+      patch_draft = @drafts.snapshot if kind == "soundpatch"
       patch_clips = clip_snapshot.merge({region: patch_range_snapshot}) if kind == "soundpatch"
       pattern = pattern_snapshot(kind == "sfxbank")
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
