@@ -50,12 +50,36 @@ module Garnet::Editor
       tick = (position / spacing).round.to_i64.clamp(first_tick, last_tick)
       (tick * spacing).round.to_i64
     end
+
+    # Round absolute ticks, not the spacing. Already-aligned boundaries
+    # must stay put even when a beat falls between samples.
+    def cover_grid(spacing, total)
+      left = (first / spacing).round.to_i64
+      left -= 1 if (left * spacing).round > first
+      right = ((last + 1) / spacing).round.to_i64
+      right += 1 if (right * spacing).round < last + 1
+      PatchWindow.new((left * spacing).round.to_i64, {(right * spacing).round.to_i64, total}.min - 1)
+    end
+
+    def quantize(events, spacing)
+      frames = events.map do |frame|
+        next frame unless includes?(frame)
+        snap(frame, spacing) || raise ArgumentError.new("No grid line in view · Zoom out or choose a finer grid")
+      end
+      if frames.uniq.size != frames.size
+        raise ArgumentError.new("Two events would share a frame · Choose a finer grid")
+      end
+      frames
+    end
   end
 
   class SoundMode
     @patch_window : PatchWindow?
     @patch_axis : Proc(Int32)?
     @editing_patch_frames = false
+    @show_patch_grid = false
+    @patch_bpm = 120
+    @patch_division = 0
 
     private def patch_extent(limit = @patch_axis.try { |axis| render_axis(axis) } || 0)
       last = {0_i64, limit.to_i64 - 1}.max
@@ -73,10 +97,19 @@ module Garnet::Editor
       return unless @render_options && @patch_axis && can_preview_patch?(mix: true)
       full = patch_extent
       view = patch_window(full)
-      {first: view.first, last: view.last, total: full.frames}
+      lane = if @hit_timeline
+               @hit_trigger.try { |id| {kind: "trigger", id: id} }
+             else
+               @render_control.try { |id| {kind: "parameter", id: id} }
+             end
+      {first: view.first, last: view.last, total: full.frames, bpm: @patch_bpm, division: @patch_division, lane: lane, passage: !!@patch_window}
     end
 
     private def setup_patch_timeline(commands)
+      commands.register("sound.snap_patch_view", "Expand patch passage to grid", category: "Sound", mode: "sound",
+        enabled: -> { !!(@patch_window && patch_spacing && patch_view_snapshot) }) { snap_patch_view }
+      commands.register("sound.quantize_patch_lane", "Quantize visible events in active patch lane", category: "Sound", mode: "sound",
+        enabled: -> { !!(patch_spacing && patch_view_snapshot && (active_hit_lane || active_render_lane)) }) { quantize_patch_lane }
       commands.register("sound.patch_frames", "Enter patch timeline In and Out frames", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch?(mix: true) }) { edit_patch_frames }
       commands.register("sound.show_playing_patch_view", "Show playing patch passage", category: "Sound", mode: "sound",
@@ -100,21 +133,35 @@ module Garnet::Editor
       @seen = nil
     end
 
-    # The inspector and MCP use the same exclusive Out convention as takes.
-    # Convert once to the inclusive endpoints used by graph hit testing.
-    def set_patch_view(document : String, first : Int64, limit : Int64)
+    private def patch_view_axis(document)
       file = current
       unless file && file.reference == document && file.kind == "soundpatch"
         raise ArgumentError.new("Select the requested document as the open patch first")
       end
       raise ArgumentError.new("Patch timeline unavailable during recording or rendering") unless can_preview_patch?(mix: true)
       reset_audition(file)
-      axis = @patch_axis if @render_options
-      unless axis
-        patch = Audio::SoundPatch.from_json(file.document.tree)
-        frames = PatchLane.frame_count(render_limit(patch), patch.duration)
-        axis = -> { frames }
-      end
+      axis = @patch_axis
+      return axis if @render_options && axis
+      patch = Audio::SoundPatch.from_json(file.document.tree)
+      frames = PatchLane.frame_count(render_limit(patch), patch.duration)
+      -> { frames }
+    end
+
+    def set_patch_grid(document : String, bpm : Int64, division : Int64)
+      raise ArgumentError.new("Use 30 to 300 BPM") unless 30 <= bpm <= 300
+      raise ArgumentError.new("Use 0 for Free or 1 to 4 divisions per beat") unless 0 <= division <= 4
+      @patch_axis = patch_view_axis(document)
+      @render_options = @show_patch_grid = true
+      @patch_bpm = bpm.to_i
+      @patch_division = division.to_i
+      @seen = nil
+      patch_view_snapshot
+    end
+
+    # The inspector and MCP use the same exclusive Out convention as takes.
+    # Convert once to the inclusive endpoints used by graph hit testing.
+    def set_patch_view(document : String, first : Int64, limit : Int64)
+      axis = patch_view_axis(document)
       full = patch_extent(axis.call)
       unless 0 <= first < limit <= full.frames
         raise ArgumentError.new("Use 0 ≤ In < Out ≤ #{full.frames}")
@@ -126,15 +173,32 @@ module Garnet::Editor
       patch_view_snapshot
     end
 
-    private def set_patch_window(view, full)
+    private def set_patch_window(view, full, *, keep_passage = false)
       @seen = nil if @editing_patch_frames || @monitor.patch_preview.try(&.passage)
-      @patch_window = view == full ? nil : view
+      @patch_window = view == full && !keep_passage ? nil : view
       @editing_patch_frames = false
     end
 
     private def fit_patch_window
       full = patch_extent
       set_patch_window(full, full)
+    end
+
+    private def snap_patch_view
+      spacing = patch_spacing || return
+      full = patch_extent
+      # Snapping both ends to the patch edges should still allow Loop view.
+      set_patch_window(patch_window(full).cover_grid(spacing, full.frames), full, keep_passage: true)
+    end
+
+    private def quantize_patch_lane
+      lane = active_hit_lane || active_render_lane || return
+      spacing = patch_spacing || return
+      lane.quantize(patch_window, spacing)
+      @notice = ""
+      @seen = nil
+    rescue error : ArgumentError
+      problem(error)
     end
 
     private def pan_patch_window(direction)
@@ -146,12 +210,12 @@ module Garnet::Editor
       return unless preview = @monitor.patch_preview
       return unless preview.passage && patch_view_snapshot
       view = PatchWindow.new(preview.first, preview.first + preview.frames - 1)
-      view if view.last < patch_extent.frames && view != patch_window
+      view if view.last < patch_extent.frames && (!@patch_window || view != patch_window)
     end
 
     private def show_playing_patch_window
       if view = playing_patch_window
-        set_patch_window(view, patch_extent)
+        set_patch_window(view, patch_extent, keep_passage: true)
       end
     end
 
@@ -176,10 +240,62 @@ module Garnet::Editor
       @seen = nil
     end
 
+    private def patch_grid_controls(gui, duration, fields, has_lane)
+      remember = remember_render_inputs(duration, fields)
+      gui.row(gap: 4, wrap: true, shrink: 0, align: :center) do
+        gui.label("Snap", size: 11, color: MUTED)
+        {"Free", "Beat", "½", "⅓", "¼"}.each_with_index do |label, division|
+          button(gui, label, "hit-grid:#{division}", @patch_division == division) do
+            remember.call
+            @patch_division = division
+            @seen = nil
+          end
+        end
+      end
+      unless @patch_division.zero?
+        slider(gui, "BPM", "hit-bpm", @patch_bpm, 30, 300, 1) { |value| @patch_bpm = value.round.to_i; @seen = nil }
+        gui.row(gap: 4, wrap: true, shrink: 0) do
+          if @patch_window
+            button(gui, "Expand to grid", "snap-patch-view") { remember.call; snap_patch_view }
+          end
+          if has_lane
+            button(gui, "Quantize visible", "quantize-patch-lane") { remember.call; quantize_patch_lane }
+          end
+        end
+      end
+    end
+
+    private def patch_spacing
+      Audio::SAMPLE_RATE * 60.0 / (@patch_bpm * @patch_division) unless @patch_division.zero?
+    end
+
+    private def patch_frame_at(x, width, view)
+      position = view.position(x, width)
+      if spacing = patch_spacing
+        return view.snap(position, spacing)
+      end
+      position.round.to_i64
+    end
+
+    private def paint_patch_grid(canvas, width, height, view)
+      scale = view.scale(width)
+      if spacing = patch_spacing
+        stride = {1, (5 / (spacing * scale)).ceil.to_i}.max
+        i = ((view.first - 0.5) / (spacing * stride)).ceil.to_i * stride
+        while (tick = (i * spacing).round) <= view.last
+          inset = (i % @patch_division).zero? ? 4 : 13
+          quad(canvas, view.x(tick, width), inset, 1, height - 2 * inset, TRACK)
+          i += stride
+        end
+      else
+        1.upto(3) { |i| quad(canvas, 6 + (width - 12) * i / 4, 4, 1, height - 8, TRACK) }
+      end
+    end
+
     private def patch_navigation(gui, limit)
       @patch_axis = limit
       overview = U::Interactive.new
-      gui.row(gap: 4, align: :center, shrink: 0) do
+      gui.row(gap: 4, align: :center, shrink: 0, wrap: true) do
         button(gui, "−", "zoom-patch-out") { zoom_patch(false) }
         strip = gui.panel(height: 22, grow: 1, min_width: 32, box: CARD)
         strip << U::Semantics.new(:slider, "Drag to zoom or click to center the patch timeline", test_id: "sound-patch-overview")
@@ -188,6 +304,10 @@ module Garnet::Editor
         button(gui, "+", "zoom-patch-in") { zoom_patch(true) }
         button(gui, "Fit", "fit-patch") { fit_patch_window }
         button(gui, "Frames…", "patch-frames", @editing_patch_frames) { edit_patch_frames }
+        unless @hit_timeline
+          label = @show_patch_grid || @patch_division.zero? ? "Grid" : "Grid · #{@patch_bpm} BPM"
+          button(gui, label, "patch-grid", @show_patch_grid || !@patch_division.zero?) { @show_patch_grid = !@show_patch_grid; @seen = nil }
+        end
       end
       patch_frame_controls(gui) if @editing_patch_frames
       if playing_patch_window

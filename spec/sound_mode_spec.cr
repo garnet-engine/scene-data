@@ -3337,6 +3337,47 @@
         one.position(40, 100).should eq(0)
       end
 
+      it "expands patch boundaries to rounded beats without drifting on repeated snaps" do
+        spacing = A::SAMPLE_RATE * 60.0 / 137 / 3
+        first = (1234 * spacing).round.to_i64
+        limit = (1235 * spacing).round.to_i64
+        view = E::PatchWindow.new(first + 1, limit - 2)
+        aligned = view.cover_grid(spacing, limit + 100)
+        aligned.should eq(E::PatchWindow.new(first, limit - 1))
+        aligned.cover_grid(spacing, limit + 100).should eq(aligned)
+        view.cover_grid(spacing, limit - 1).last.should eq(limit - 2)
+      end
+
+      it "quantizes only visible patch events as one reversible edit and refuses collisions" do
+        view = E::PatchWindow.new(7000_i64, 33000_i64)
+        hits = E::PatchHitLane.new("strike", [37_i64, 11500_i64, 23500_i64, 33001_i64])
+        hits.step(1)
+        original = hits.snapshot
+        hits.quantize(view, 12000.0)
+        hits.frames.should eq([37, 12000, 24000, 33001])
+        hits.selected.should eq(12000)
+        hits.quantize(view, 12000.0)
+        hits.restore(true)
+        hits.snapshot.should eq(original)
+        hits.restore(false)
+        hits.selected.should eq(12000)
+        hits.edit("oops")
+        expect_raises(ArgumentError) { hits.quantize(view, 12000.0) }
+        hits.text.should eq("oops")
+
+        keys = [E::PatchLane::Key.new(8001, 1.0, true), E::PatchLane::Key.new(24900, 5.0)]
+        lane = E::PatchLane.new(keys)
+        expect_raises(ArgumentError, /share/) { lane.quantize(view, 24000.0) }
+        expect_raises(ArgumentError, /No grid/) { lane.quantize(view, 48000.0) }
+        lane.undo.should be_empty
+        lane.quantize(view, 12000.0)
+        lane.keys.should eq([keys[0].copy_with(frame: 12000), keys[1].copy_with(frame: 24000)])
+        lane.selected.should eq(12000)
+        lane.restore(true)
+        lane.keys.should eq(keys)
+        lane.selected.should eq(8001)
+      end
+
       it "clips linear ramps and holds at either edge of a zoomed curve" do
         keys = [E::PatchLane::Key.new(100, 2.0), E::PatchLane::Key.new(200, 5.0, true), E::PatchLane::Key.new(400, 9.0)]
         E::PatchLane.value_at(keys, 1.0, 50).should eq(1.5)
@@ -3659,6 +3700,70 @@
           editor.run_command("sound.render_patch_view").should be_true
           editor.job_runner.wait(10.seconds).should be_true
           mode.monitor.mixer.take.not_nil!.frames.should eq(200)
+        end
+      end
+
+      it "shares a patch grid across MCP, passage boundaries, automation and hits" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 1080_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          click = ->(id : String) { router.activate(find.call(id).entity).should be_true }
+          click.call("render-options")
+          editor.run_command("sound.quantize_patch_lane").should be_false
+          click.call("patch-grid")
+          click.call("hit-grid:2")
+          mode.set_patch_view("patch", 7000_i64, 33000_i64)
+          view = -> { mode.mode_state["audition"]["patch_view"] }
+          view.call["first"].should eq(7000)
+          editor.run_command("sound.snap_patch_view").should be_true
+          view.call["first"].should eq(0)
+          view.call["last"].should eq(35999)
+          box = find.call("render-curve:pitch").bounds
+          router.move(box.x + box.width * 0.29_f32, box.y + box.height / 2)
+          router.down
+          router.up
+          editor.frame(1280_f32, 1080_f32)
+          key = -> { mode.mode_state["audition"]["patch_automation"]["pitch"][0]["frame"] }
+          key.call.should eq(12000)
+          tool = editor.mcp_tools.find!(&.name.==("set_sound_patch_grid"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          args = JSON.parse({document: "patch", bpm: 144, division: 2}.to_json).as_h
+          tool.run.call(args, deliver)
+          replies.last.structured.should eq(view.call)
+          view.call["bpm"].should eq(144)
+          view.call["lane"]["id"].should eq("pitch")
+          view.call["last"].should eq(35999)
+          key.call.should eq(12000)
+          editor.run_command("sound.quantize_patch_lane").should be_true
+          key.call.should eq(10000)
+          click.call("hit-timeline")
+          click.call("hit-grid:3")
+          view.call["division"].should eq(3)
+          view.call["lane"]["id"].should eq("strike")
+          expect_raises(ArgumentError) { mode.set_patch_grid("patch", 29_i64, 1_i64) }
+          expect_raises(ArgumentError) { mode.set_patch_grid("patch", 90_i64, 5_i64) }
+          expect_raises(ArgumentError) { mode.set_patch_grid("other", 90_i64, 1_i64) }
+          view.call["bpm"].should eq(144)
+          mode.set_patch_view("patch", 100_i64, 47900_i64)
+          click.call("snap-patch-view")
+          view.call["first"].should eq(0)
+          view.call["last"].should eq(47999)
+          view.call["passage"].should eq(true)
+          find.call("loop-patch-view")
+          editor.run_command("sound.fit_patch").should be_true
+          view.call["passage"].should eq(false)
+          editor.run_command("sound.zoom_patch_in").should be_true
+          click.call("hit-grid:0")
+          editor.run_command("sound.snap_patch_view").should be_false
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
         end
       end
 

@@ -1295,8 +1295,10 @@ Pan moves by half the visible span. `sound.patch_frames` opens frame
 entry directly. Patches without live parameters still get the overview
 and range controls. Expand **Hit timeline** to edit any triggers.
 In `get_mode_context`,
-`audition.patch_view` reports the inclusive `first` and `last` frames
-and `total` frame count while the timeline is open.
+`audition.patch_view` reports the inclusive `first` and `last` frames,
+`total` frame count, `bpm` and `division` while the timeline is open.
+`lane` identifies the active parameter or trigger when available.
+`passage` indicates whether the view is selected for passage playback.
 
 To set the same range from MCP, pass the current Sound `document` from
 `get_mode_context` to `set_sound_patch_view` with `first` and an
@@ -1304,6 +1306,33 @@ exclusive `limit`. For example, `{"document":"patch","first":12000,"limit":36000
 returns a view ending at frame 35999. The tool opens the render options
 and leaves playback unchanged. It rejects a different document, empty
 ranges and frames outside the timeline.
+
+### Align patch events and loops to a beat
+
+Open **Grid** beside **Frames…**. The hit timeline shows these controls
+automatically. Choose **Beat**, **½**, **⅓** or **¼** and set the tempo
+from 30 to 300 BPM. The same lines guide clicks and drags on automation
+curves and trigger lanes. **Free** turns snapping off. Typed frames
+always stay exact, even when the grid is on.
+
+Changing the grid leaves existing events and the current passage in
+place. Use either action independently.
+
+- **Expand to grid** moves In back and Out forward to enclose whole
+  subdivisions, stopping at the timeline edges. At 120 BPM with **½**
+  selected, frames 7000 through 32999 expand to In 0 and Out 36000.
+  Choose **Loop view** to hear the new passage. If it spans the whole
+  patch, the loop controls stay available until you choose **Fit**.
+- **Quantize visible** moves events in the active lane to the nearest
+  visible grid lines. Events outside the view stay put. One **Undo**
+  restores the lane. If two events would land on the same frame, the
+  entire edit is rejected. Choose a finer grid or move one event first.
+
+The grid is an editor setting. Presets store the resulting event times.
+For MCP, call `set_sound_patch_grid` with the open patch's `document`,
+`bpm` and `division` (0 for Free, 1–4 for subdivisions per beat).
+The palette commands `sound.snap_patch_view` and
+`sound.quantize_patch_lane` are also available through `run_command`.
 
 ### Listen to a passage
 

@@ -34,6 +34,13 @@ module Garnet::Editor
       @selected = @keys[(index + offset) % @keys.size].frame
     end
 
+    def quantize(view, spacing)
+      frames = view.quantize(@keys.map(&.frame.to_i64), spacing)
+      index = @keys.index { |key| key.frame == @selected }
+      keys = @keys.map_with_index { |key, i| key.copy_with(frame: frames[i].to_i) }
+      commit(keys, index.try { |i| keys[i].frame })
+    end
+
     def remove
       remaining = @keys.reject { |key| key.frame == @selected }
       commit(remaining, remaining.last?.try(&.frame))
@@ -196,7 +203,7 @@ module Garnet::Editor
       end
       state.on(:pointer_move) do |event|
         if drag && (point = event.local_position)
-          drag = render_key_at(point, event.target_width, patch_window, low, high, original.try(&.step) || false)
+          drag = render_key_at(point, event.target_width, patch_window, low, high, original.try(&.step) || false) || original
         end
       end
       state.on(:pointer_cancel) { |_| drag = original = nil }
@@ -216,15 +223,21 @@ module Garnet::Editor
           "Frame #{key.frame} · #{key.value.round(4)}"
         elsif overview.hovered?
           "Drag to zoom · Click to center"
-        elsif render_axis(limit).zero?
-          "Enter a valid render length"
-        elsif (last = lane.keys.last?) && last.frame >= render_axis(limit)
-          "Check the render limit · last key at #{last.frame}"
         else
-          view = patch_window
-          "#{view.first} – #{view.last} frames · #{low} – #{high}"
+          render_curve_status(lane, render_axis(limit), patch_window, low, high)
         end
       end
+    end
+
+    private def render_curve_status(lane, limit, view, low, high)
+      return "Enter a valid render length" if limit.zero?
+      if (spacing = patch_spacing) && !view.snap(view.first, spacing)
+        return "No grid line in view · Choose Free or zoom out"
+      end
+      if (last = lane.keys.last?) && last.frame >= limit
+        return "Check the render limit · last key at #{last.frame}"
+      end
+      "#{view.first} – #{view.last} frames · #{low} – #{high}"
     end
 
     private def paint_render_playhead(canvas, width, height, view)
@@ -265,9 +278,9 @@ module Garnet::Editor
     end
 
     private def render_key_at(point, width, view, low, high, step)
-      frame = view.position(point[0], width).round.to_i
+      frame = patch_frame_at(point[0], width, view) || return
       value = high - ((point[1] - 6.0) / 100).clamp(0.0, 1.0) * (high - low)
-      PatchLane::Key.new(frame, value.clamp(low, high), step)
+      PatchLane::Key.new(frame.to_i, value.clamp(low, high), step)
     end
 
     private def paint_render_curve(canvas, width, height, lane, start, view, low, high, original, drag)
@@ -276,10 +289,8 @@ module Garnet::Editor
       keys = (keys.reject { |k| k == original } << drag).sort_by!(&.frame) if drag
       w = width - 12.0
       h = height - 12.0
-      1.upto(3) do |i|
-        quad(canvas, 6 + i * w / 4, 6, 1, h, TRACK)
-        quad(canvas, 6, 6 + i * h / 4, w, 1, TRACK)
-      end
+      paint_patch_grid(canvas, width, height, view)
+      1.upto(3) { |i| quad(canvas, 6, 6 + i * h / 4, w, 1, TRACK) }
       curve = Garnet::Vector::Path.build do |path|
         y = 6 + h * (high - PatchLane.value_at(keys, start, view.first)) / (high - low)
         path.move_to(6, y)

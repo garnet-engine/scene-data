@@ -53,6 +53,16 @@ module Garnet::Editor
       @selected = @frames[(index + delta) % @frames.size]
     end
 
+    def quantize(view, spacing)
+      if message = @error
+        raise ArgumentError.new(message)
+      end
+      frames = view.quantize(@frames, spacing)
+      return if frames == @frames
+      index = @frames.index(@selected)
+      edit(seconds(frames), index.try { |i| frames[i] })
+    end
+
     def remove
       return unless index = @frames.index(@selected)
       remaining = @frames.dup
@@ -80,8 +90,6 @@ module Garnet::Editor
     @hit_lanes = {} of String => PatchHitLane
     @hit_trigger : String?
     @hit_timeline = false
-    @hit_division = 0
-    @hit_bpm = 120
 
     private def active_hit_lane
       @hit_trigger.try { |id| @hit_lanes[id]? } if @render_options && @hit_timeline && can_preview_patch?(mix: true)
@@ -126,7 +134,6 @@ module Garnet::Editor
         end
       end
       if @hit_timeline
-        hit_grid(gui, fields)
         limit = -> { PatchLane.frame_count(field.buffer.text, duration) }
         hit_graph(gui, id, lane, limit)
         hit_controls(gui, lane, limit)
@@ -134,22 +141,6 @@ module Garnet::Editor
         yield
       end
       fields[id] = input(gui, "Fire #{id} at", lane.text, max_bytes: 8192, caption: "Fire #{id} at · seconds, comma-separated") { |text| lane.edit(text) }
-    end
-
-    private def hit_grid(gui, fields)
-      gui.row(gap: 4, wrap: true, shrink: 0, align: :center) do
-        gui.label("Snap", size: 11, color: MUTED)
-        {"Free", "Beat", "½", "⅓", "¼"}.each_with_index do |label, division|
-          button(gui, label, "hit-grid:#{division}", @hit_division == division) do
-            remember_hit_fields(fields)
-            @hit_division = division
-            @seen = nil
-          end
-        end
-      end
-      unless @hit_division.zero?
-        slider(gui, "BPM", "hit-bpm", @hit_bpm, 30, 300, 1) { |value| @hit_bpm = value.round.to_i; @seen = nil }
-      end
     end
 
     private def hit_controls(gui, lane, limit)
@@ -175,18 +166,6 @@ module Garnet::Editor
 
     private def read_hit_frame(field)
       field.buffer.text.strip.to_i64? || raise ArgumentError.new("Enter a whole number in Hit frame")
-    end
-
-    private def hit_spacing
-      Audio::SAMPLE_RATE * 60.0 / (@hit_bpm * @hit_division) unless @hit_division.zero?
-    end
-
-    private def hit_frame_at(x, width, view)
-      position = view.position(x, width)
-      if spacing = hit_spacing
-        return view.snap(position, spacing)
-      end
-      position.round.to_i64
     end
 
     private def nearby_hit(lane, x, width, view)
@@ -215,11 +194,11 @@ module Garnet::Editor
         width = event.target_width
         view = patch_window
         original = nearby_hit(lane, point[0], width, view)
-        drag = original || hit_frame_at(point[0], width, view)
+        drag = original || patch_frame_at(point[0], width, view)
       end
       state.on(:pointer_move) do |event|
         if drag && (point = event.local_position)
-          drag = hit_frame_at(point[0], event.target_width, patch_window) || original
+          drag = patch_frame_at(point[0], event.target_width, patch_window) || original
         end
       end
       state.on(:pointer_cancel) { |_| drag = original = nil }
@@ -259,7 +238,7 @@ module Garnet::Editor
         return "Check the render limit · last hit at #{last}"
       end
       view = patch_window
-      if (spacing = hit_spacing) && !view.snap(view.first, spacing)
+      if (spacing = patch_spacing) && !view.snap(view.first, spacing)
         return "No grid line in view · Choose Free or zoom out"
       end
       "#{view.first} – #{view.last} frames · #{lane.frames.size} #{lane.frames.size == 1 ? "hit" : "hits"}"
@@ -267,22 +246,11 @@ module Garnet::Editor
 
     private def paint_hits(canvas, width, height, lane, view, limit, original, drag)
       return if width <= 12
-      scale = view.scale(width)
       if limit <= view.last
         x = view.x({limit, view.first}.max, width)
         quad(canvas, x, 3, width - x, height - 6, TRACK)
       end
-      if spacing = hit_spacing
-        stride = {1, (5 / (spacing * scale)).ceil.to_i}.max
-        i = ((view.first - 0.5) / (spacing * stride)).ceil.to_i * stride
-        while (tick = (i * spacing).round) <= view.last
-          inset = (i % @hit_division).zero? ? 4 : 13
-          quad(canvas, view.x(tick, width), inset, 1, height - 2 * inset, TRACK)
-          i += stride
-        end
-      else
-        1.upto(3) { |i| quad(canvas, 6 + (width - 12) * i / 4, 4, 1, height - 8, TRACK) }
-      end
+      paint_patch_grid(canvas, width, height, view)
       quad(canvas, 6, height - 9, width - 12, 1, MUTED)
       selected = drag || lane.selected
       lane.frames.each do |frame|
