@@ -40,20 +40,23 @@ module Garnet::Editor
     getter take_preview : TakePreview?
     property patch_view_job : Job?
     record PatchPreview, source : PatchSequence?, kind : String, preset : String?, bus : String? = nil, start : UInt64 = 0_u64,
-      take : SoundTake? = nil, passage : TakePreview? = nil do
+      take : SoundTake? = nil, passage : TakePreview? = nil, comparison : PatchComparison? = nil do
       def first
-        take.try(&.patch_first) || 0_i64
+        comparison.try(&.first) || take.try(&.patch_first) || 0_i64
       end
 
       def frames
-        take.try(&.frames.to_i64) || source.try(&.duration) || 0_i64
+        comparison.try(&.frames.to_i64) || take.try(&.frames.to_i64) || source.try(&.duration) || 0_i64
       end
 
       def duration
-        frames unless passage.try(&.kind.loop?)
+        frames unless comparison || passage.try(&.kind.loop?)
       end
 
       def label
+        if pair = comparison
+          return pair.use_b? ? "B · Draft #{pair.b}" : "A · Draft #{pair.a}"
+        end
         case kind
         when "view"      then "Patch view"
         when "loop_view" then "Looping view"
@@ -205,6 +208,20 @@ module Garnet::Editor
       raise error
     end
 
+    def preview_comparison(pair : PatchComparison, bus : String?)
+      if bus
+        stop
+        route = route_patch(bus, pair, "Patch A/B")
+      else
+        play_dry(pair)
+      end
+      @patch_preview = PatchPreview.new(nil, "comparison", nil, route, output_mixer.sample_clock, comparison: pair)
+    rescue error
+      pair.close
+      stop
+      raise error
+    end
+
     # Both outputs can read temporary passage storage. Release it only
     # after the voice has stopped or its final buffer has drained.
     private def clear_patch_preview
@@ -230,19 +247,21 @@ module Garnet::Editor
     def patch_preview_snapshot
       return unless preview = @patch_preview
       {kind: preview.kind, preset: preview.preset, bus: preview.bus, position: patch_preview_position,
-       first: preview.first, frames: preview.frames, loop: preview.duration.nil?, sample_rate: Audio::SAMPLE_RATE}
+       first: preview.first, frames: preview.frames, loop: preview.duration.nil?, sample_rate: Audio::SAMPLE_RATE,
+       comparison: preview.comparison.try(&.snapshot)}
     end
 
     def patch_preview_position
       return unless preview = @patch_preview
       elapsed = (output_mixer.sample_clock - preview.start).to_i64
       heard = elapsed - (@device.try(&.queued_frames) || 0)
+      return {heard, 0_i64}.max % preview.frames if preview.comparison
       preview.passage.try(&.position(heard)) || heard.clamp(0_i64, preview.frames)
     end
 
     def patch_playhead
       return unless preview = @patch_preview
-      return unless preview.kind == "options" || preview.take
+      return unless preview.kind == "options" || preview.take || preview.comparison
       patch_preview_position.try { |position| position + preview.first }
     end
 

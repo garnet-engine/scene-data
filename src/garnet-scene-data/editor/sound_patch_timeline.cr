@@ -184,7 +184,7 @@ module Garnet::Editor
     end
 
     private def set_patch_window(view, full, *, keep_passage = false)
-      @seen = nil if @editing_patch_frames || @show_patch_events || @monitor.patch_preview.try(&.passage)
+      @seen = nil if @editing_patch_frames || @show_patch_events || @monitor.patch_preview.try { |preview| preview.passage || preview.comparison }
       @patch_window = view == full && !keep_passage ? nil : view
       @editing_patch_frames = false
     end
@@ -218,7 +218,7 @@ module Garnet::Editor
 
     private def playing_patch_window
       return unless preview = @monitor.patch_preview
-      return unless preview.passage && patch_view_bounds
+      return unless (preview.passage || preview.comparison) && patch_view_bounds
       view = PatchWindow.new(preview.first, preview.first + preview.frames - 1)
       view if view.last < patch_extent.frames && (!@patch_window || view != patch_window)
     end

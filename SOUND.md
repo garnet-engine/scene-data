@@ -1232,7 +1232,7 @@ The command palette and MCP expose `sound.preview_render`,
 `sound.mix_render`, `sound.mix_preset` and `sound.mix_last_play` for
 mixed playback, and `sound.stop` for both.
 During playback, `audition.patch_preview` reports the `kind` (`options`,
-`preset`, `last_play`, `view` or `loop_view`), optional preset name, output `bus` (null for dry
+`preset`, `last_play`, `view`, `loop_view` or `comparison`), optional preset name, output `bus` (null for dry
 playback), sample rate, playback position and duration in frames. Position
 starts at zero for each preview and excludes audio still queued on the device.
 
@@ -1520,8 +1520,9 @@ and `step` fields.
 Open **Options** under **Offline render** and choose **Duplicate draft**
 to try a new rhythm. The copy starts with the same settings and fresh
 undo history. Each **Load** also opens a separate draft. Use
-**Previous draft** and **Next draft** to compare versions. Switching
-stops playback. Choose **Preview** to hear the current draft.
+**Previous draft** and **Next draft** to change which version you edit.
+Switching drafts stops playback. To compare versions without restarting
+the sound, use [Loop A/B](#compare-two-patch-drafts-by-ear).
 
 Each draft remembers its live parameter values, clip loading mode,
 render limit, grid, passage and lane selection. It also keeps its own
@@ -1540,6 +1541,39 @@ The palette and MCP expose `sound.duplicate_patch_draft`,
 `sound.previous_patch_draft` and `sound.next_patch_draft`.
 Read `audition.patch_draft` in
 `get_mode_context` for the current draft number, count and limit.
+
+### Compare two patch drafts by ear
+
+With at least two drafts, **B** is the one you're editing. **A** defaults
+to the previous draft, or the next one if you're on the first. With three
+or more drafts, click the **A** label to cycle through references.
+
+Choose **Loop A/B** to hear the dry sound or **A/B in mix** to hear it
+through the patch bus. Both versions render in the background using B's
+visible passage. Choose **Fit** first to compare the entire sounds.
+Each version plays through its lead-in before the loop starts, so a
+delay or ramp that began earlier is in the right state. If one version
+ends earlier, it stays silent until both restart together. Choose an
+earlier passage if either version ends before the loop starts.
+
+Playback starts on B. Switch between **A** and **B** while they play
+to hear the same moment in both versions. A five-millisecond crossfade
+smooths the switch. **Match peaks** lowers the louder peak to the quieter
+one before routing. It leaves the drafts unchanged and is unavailable
+when either side is silent. Equal peaks can still sound different in
+perceived loudness.
+
+To record the switches, arm a mix or stems before choosing **A/B in mix**.
+The comparison plays the versions captured when you started it. Choose
+**Stop A/B** and start again to hear later edits.
+
+The palette and MCP expose `sound.next_comparison_reference`,
+`sound.compare_patch_drafts`, `sound.mix_patch_drafts`,
+`sound.switch_patch_comparison`, `sound.match_patch_peaks` and
+`sound.stop`. In `get_mode_context`, read
+`audition.patch_draft.comparison_reference` for the reference number.
+While looping, `audition.patch_preview.comparison` reports draft numbers
+`a` and `b`, `selected`, `match_peaks`, and each side's frame count and peak.
 
 ### Save and reuse patch render presets
 

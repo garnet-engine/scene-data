@@ -167,6 +167,56 @@
       end
     end
 
+    describe E::PatchComparison do
+      it "ramps switches and peak matching across blocks without boosting the quiet side" do
+        left = E::SoundTake.new(600)
+        right = E::SoundTake.new(600)
+        left.append(Slice(Float32).new(1200, 0.25_f32))
+        right.append(Slice(Float32).new(1200, 0.75_f32))
+        pair = E::PatchComparison.new(left, right, 1, 2)
+        sample = ->(count : Int32) do
+          block = Slice(Float32).new(count * 2)
+          pair.render(block, A::SAMPLE_RATE).should eq(count)
+          block.last
+        end
+        sample.call(9).should eq(0.75_f32)
+        pair.use_b = false
+        sample.call(120).should eq(0.5_f32)
+        pair.use_b = true
+        sample.call(60).should eq(0.625_f32)
+        sample.call(60).should eq(0.75_f32)
+        pair.match_peaks = true
+        sample.call(120).should be_close(0.5, 0.00001)
+        sample.call(120).should be_close(0.25, 0.00001)
+        pair.use_b = false
+        sample.call(500).should eq(0.25_f32)
+        pair.close
+        pair.finished?.should be_true
+        expect_raises(ArgumentError) { left.source }
+        expect_raises(ArgumentError) { right.source }
+      ensure
+        pair.try(&.close)
+      end
+
+      it "pads the shorter side to the common loop and handles one-frame passages" do
+        left = E::SoundTake.new(3)
+        right = E::SoundTake.new(1)
+        left.append(Slice(Float32).new(6, 0_f32))
+        right.append(Slice[0.1_f32, -0.2_f32])
+        pair = E::PatchComparison.new(left, right, 1, 2)
+        pair.can_match?.should be_false
+        samples = Slice(Float32).new(22, 1_f32)
+        pair.render(samples[0, 4], A::SAMPLE_RATE)
+        pair.render(samples[4..], A::SAMPLE_RATE)
+        11.times do |index|
+          samples[index * 2].should eq(index % 3 == 0 ? 0.1_f32 : 0_f32)
+          samples[index * 2 + 1].should eq(index % 3 == 0 ? -0.2_f32 : 0_f32)
+        end
+      ensure
+        pair.try(&.close)
+      end
+    end
+
     describe E::SoundTake do
       it "zooms a take in playback order across disk pages without restarting the fades" do
         page = E::TakeStorage::PAGE
@@ -3834,6 +3884,121 @@
           2.times { editor.run_command("sound.next_patch_draft").should be_true }
           state.call["patch_parameters"]["pitch"].should eq(303.0)
           state.call["patch_draft"]["count"].should eq(8)
+        end
+      end
+
+      it "switches patch drafts in a synchronized loop without changing the editable draft" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 1200_f32)
+          editor.run_command("sound.compare_patch_drafts").should be_false
+          monitor = mode.monitor
+          capture = ->(hz : Float64) do
+            mode.preview_patch_parameter("pitch", hz)
+            mode.preview_patch_render(output: false)
+            pcm = Slice(Float32).new(16000)
+            monitor.output_mixer.render(pcm)
+            monitor.stop
+            pcm
+          end
+          a = capture.call(220.0)
+          editor.run_command("sound.duplicate_patch_draft").should be_true
+          b = capture.call(550.0)
+          mode.set_patch_view("patch", 1234_i64, 5234_i64)
+          state = -> { mode.mode_state["audition"] }
+          mode.compare_patch_drafts(output: false)
+          editor.job_runner.wait(10.seconds).should be_true
+          preview = state.call["patch_preview"]
+          preview["loop"].should be_true
+          preview["first"].should eq(1234)
+          preview["frames"].should eq(4000)
+          preview["comparison"]["a"].should eq(1)
+          preview["comparison"]["b"].should eq(2)
+          preview["comparison"]["selected"].should eq("B")
+          read = ->(frames : Int32) do
+            pcm = Slice(Float32).new(frames * 2)
+            monitor.output_mixer.render(pcm)
+            pcm
+          end
+          read.call(317).should eq(b[2468, 634])
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 1200_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-compare-draft-a")).entity).should be_true
+          state.call["patch_preview"]["comparison"]["selected"].should eq("A")
+          read.call(240)
+          read.call(3443).should eq(a[(1234 + 557) * 2, 6886])
+          monitor.patch_playhead.should eq(1234)
+          read.call(47).should eq(a[2468, 94])
+          editor.run_command("sound.switch_patch_comparison").should be_true
+          read.call(240)
+          read.call(250).should eq(b[(1234 + 287) * 2, 500])
+          state.call["patch_draft"]["number"].should eq(2)
+          state.call["patch_parameters"]["pitch"].should eq(550.0)
+          editor.run_command("sound.stop").should be_true
+          editor.run_command("sound.switch_patch_comparison").should be_false
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "compares patch drafts through the bus and abandons stale comparison jobs" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 1200_f32)
+          2.times { editor.run_command("sound.duplicate_patch_draft").should be_true }
+          mode.mode_state["audition"]["patch_draft"]["comparison_reference"].should eq(2)
+          editor.run_command("sound.next_comparison_reference").should be_true
+          mode.mode_state["audition"]["patch_draft"]["comparison_reference"].should eq(1)
+          monitor = mode.monitor
+          monitor.mixer.gain(monitor.buses["sfx"], 0.5)
+          monitor.mixer.render(Slice(Float32).new(512))
+          editor.run_command("sound.record_mix").should be_true
+          editor.run_command("sound.compare_patch_drafts").should be_false
+          mode.compare_patch_drafts(output: false, mix: true)
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor.output_mixer.should be(monitor.mixer)
+          preview = mode.mode_state["audition"]["patch_preview"]
+          preview["comparison"]["a"].should eq(1)
+          preview["comparison"]["b"].should eq(3)
+          preview["bus"].should eq("sfx")
+          pcm = Slice(Float32).new(8192)
+          monitor.mixer.render(pcm)
+          pcm.max.should be_close(0.1, 0.003)
+          frame = editor.frame(1280_f32, 1200_f32)
+          frame.accessibility.map(&.test_id).should contain("sound-compare-draft-a")
+          editor.run_command("sound.match_patch_peaks").should be_true
+          mode.mode_state["audition"]["patch_preview"]["comparison"]["match_peaks"].should be_true
+          editor.run_command("sound.switch_patch_comparison").should be_true
+          editor.run_command("sound.mix_patch_drafts").should be_false
+          monitor.mixer.render(Slice(Float32).new(512))
+          editor.run_command("sound.stop").should be_true
+          monitor.tracks.should be_empty
+          take = monitor.mixer.take || fail "Missing comparison recording"
+          take.frames.should eq(4352)
+          recorded = Slice(Float32).new(pcm.size)
+          take.source.render(recorded, A::SAMPLE_RATE)
+          recorded.should eq(pcm)
+          editor.run_command("sound.discard_take").should be_true
+          mode.compare_patch_drafts(output: false)
+          editor.run_command("sound.stop").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor.patch_preview.should be_nil
+          mode.compare_patch_drafts(output: false)
+          mode.open_asset("mix").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor.patch_preview.should be_nil
+          monitor.mixer.take.should be_nil
+
+          # An edit can arrive before the next editor frame refreshes the audition.
+          mode.open_asset("patch").should be_true
+          mode.compare_patch_drafts(output: false)
+          monitor.patch_view_job.should_not be_nil
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.3}))])
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor.patch_preview.should be_nil
+          monitor.mixer.take.should be_nil
         end
       end
 
