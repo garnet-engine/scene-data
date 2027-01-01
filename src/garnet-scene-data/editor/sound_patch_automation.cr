@@ -107,6 +107,11 @@ module Garnet::Editor
     end
 
     private def render_curve_panel(gui, controls, duration, field)
+      limit = -> { PatchLane.frame_count(field.buffer.text, duration) }
+      if controls.empty?
+        patch_navigation(gui, limit)
+        return
+      end
       control = controls.find { |item| item.id == @render_control } || controls.first
       id = control.id
       @render_control = id
@@ -120,7 +125,6 @@ module Garnet::Editor
           button(gui, label, "render-lane:#{name}", name == id) { @render_control = name; @seen = nil }
         end
       end
-      limit = -> { PatchLane.frame_count(field.buffer.text, duration) }
       default, low, high = control.values
       start = -> { @patch_values.fetch(id, default) }
       render_curve_graph(gui, id, lane, limit, start, low, high)

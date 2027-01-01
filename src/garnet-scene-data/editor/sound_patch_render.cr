@@ -390,7 +390,12 @@ module Garnet::Editor
         button(gui, "Preview", "preview-render") { remember.call; preview_patch_render } if can_preview_patch?
         button(gui, "Play in mix", "mix-render") { remember.call; preview_patch_render(mix: true) }
         button(gui, "Render to take", "render-patch", true) { remember.call; render_patch } if take_available?
-        button(gui, "Options", "render-options", @render_options) { remember.call; @render_options = !@render_options; @seen = nil }
+        button(gui, "Options", "render-options", @render_options) do
+          remember.call
+          @editing_patch_frames = false
+          @render_options = !@render_options
+          @seen = nil
+        end
         button(gui, "Presets", "render-presets", @render_library) { remember.call; @render_library = !@render_library; @seen = nil }
       end
     end
@@ -405,10 +410,10 @@ module Garnet::Editor
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
         patch_view_actions(gui, duration, fields)
         if triggers.empty?
-          render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
+          render_curve_panel(gui, controls, patch.duration, duration)
         else
           hit_panel(gui, triggers, patch.duration, duration, fields) do
-            render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
+            render_curve_panel(gui, controls, patch.duration, duration)
           end
         end
       end

@@ -55,9 +55,9 @@ module Garnet::Editor
   class SoundMode
     @patch_window : PatchWindow?
     @patch_axis : Proc(Int32)?
+    @editing_patch_frames = false
 
-    private def patch_extent
-      limit = @patch_axis.try { |axis| render_axis(axis) } || 0
+    private def patch_extent(limit = @patch_axis.try { |axis| render_axis(axis) } || 0)
       last = {0_i64, limit.to_i64 - 1}.max
       @hit_lanes.each_value { |lane| last = {last, lane.frames.last? || 0_i64}.max }
       @render_lanes.each_value { |lane| last = {last, lane.keys.last?.try(&.frame.to_i64) || 0_i64}.max }
@@ -70,30 +70,96 @@ module Garnet::Editor
     end
 
     private def patch_view_snapshot
-      return unless active_hit_lane || active_render_lane
+      return unless @render_options && @patch_axis && can_preview_patch?(mix: true)
       full = patch_extent
       view = patch_window(full)
       {first: view.first, last: view.last, total: full.frames}
     end
 
     private def setup_patch_timeline(commands)
+      commands.register("sound.patch_frames", "Enter patch timeline In and Out frames", category: "Sound", mode: "sound",
+        enabled: -> { can_preview_patch?(mix: true) }) { edit_patch_frames }
+      commands.register("sound.show_playing_patch_view", "Show playing patch passage", category: "Sound", mode: "sound",
+        enabled: -> { !!playing_patch_window }) { show_playing_patch_window }
       commands.register("sound.zoom_patch_in", "Zoom into patch timeline", category: "Sound", mode: "sound",
         enabled: -> { !!patch_view_snapshot.try { |view| view[:last] - view[:first] > 1 } }) { zoom_patch(true) }
       commands.register("sound.zoom_patch_out", "Zoom out of patch timeline", category: "Sound", mode: "sound",
         enabled: -> { !!patch_view_snapshot.try { |view| view[:last] - view[:first] + 1 < view[:total] } }) { zoom_patch(false) }
       commands.register("sound.fit_patch", "Fit entire patch timeline", category: "Sound", mode: "sound",
-        enabled: -> { !!(@patch_window && patch_view_snapshot) }) { @patch_window = nil }
+        enabled: -> { !!(@patch_window && patch_view_snapshot) }) { fit_patch_window }
       commands.register("sound.pan_patch_left", "Show earlier patch frames", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:first] > 0 } }) { @patch_window = patch_window.pan(-1, patch_extent.frames) }
+        enabled: -> { !!patch_view_snapshot.try { |view| view[:first] > 0 } }) { pan_patch_window(-1) }
       commands.register("sound.pan_patch_right", "Show later patch frames", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:last] + 1 < view[:total] } }) { @patch_window = patch_window.pan(1, patch_extent.frames) }
+        enabled: -> { !!patch_view_snapshot.try { |view| view[:last] + 1 < view[:total] } }) { pan_patch_window(1) }
+    end
+
+    private def edit_patch_frames
+      reset_audition(current)
+      @render_options = true
+      @editing_patch_frames = true
+      @seen = nil
+    end
+
+    # The inspector and MCP use the same exclusive Out convention as takes.
+    # Convert once to the inclusive endpoints used by graph hit testing.
+    def set_patch_view(document : String, first : Int64, limit : Int64)
+      file = current
+      unless file && file.reference == document && file.kind == "soundpatch"
+        raise ArgumentError.new("Select the requested document as the open patch first")
+      end
+      raise ArgumentError.new("Patch timeline unavailable during recording or rendering") unless can_preview_patch?(mix: true)
+      reset_audition(file)
+      axis = @patch_axis if @render_options
+      unless axis
+        patch = Audio::SoundPatch.from_json(file.document.tree)
+        frames = PatchLane.frame_count(render_limit(patch), patch.duration)
+        axis = -> { frames }
+      end
+      full = patch_extent(axis.call)
+      unless 0 <= first < limit <= full.frames
+        raise ArgumentError.new("Use 0 ≤ In < Out ≤ #{full.frames}")
+      end
+      @patch_axis = axis
+      @render_options = true
+      set_patch_window(PatchWindow.new(first, limit - 1), full)
+      @seen = nil
+      patch_view_snapshot
+    end
+
+    private def set_patch_window(view, full)
+      @seen = nil if @editing_patch_frames || @monitor.patch_preview.try(&.passage)
+      @patch_window = view == full ? nil : view
+      @editing_patch_frames = false
+    end
+
+    private def fit_patch_window
+      full = patch_extent
+      set_patch_window(full, full)
+    end
+
+    private def pan_patch_window(direction)
+      full = patch_extent
+      set_patch_window(patch_window(full).pan(direction, full.frames), full)
+    end
+
+    private def playing_patch_window
+      return unless preview = @monitor.patch_preview
+      return unless preview.passage && patch_view_snapshot
+      view = PatchWindow.new(preview.first, preview.first + preview.frames - 1)
+      view if view.last < patch_extent.frames && view != patch_window
+    end
+
+    private def show_playing_patch_window
+      if view = playing_patch_window
+        set_patch_window(view, patch_extent)
+      end
     end
 
     private def zoom_patch(inward)
       selected = active_hit_lane.try(&.selected) || active_render_lane.try(&.selected)
       full = patch_extent
       view = patch_window(full).zoom(inward, selected, full.frames)
-      @patch_window = view == full ? nil : view
+      set_patch_window(view, full)
     end
 
     private def restore_patch_lane(lane, back)
@@ -120,9 +186,34 @@ module Garnet::Editor
         strip << overview
         patch_overview(strip)
         button(gui, "+", "zoom-patch-in") { zoom_patch(true) }
-        button(gui, "Fit", "fit-patch") { @patch_window = nil }
+        button(gui, "Fit", "fit-patch") { fit_patch_window }
+        button(gui, "Frames…", "patch-frames", @editing_patch_frames) { edit_patch_frames }
+      end
+      patch_frame_controls(gui) if @editing_patch_frames
+      if playing_patch_window
+        button(gui, "Show playing passage", "show-playing-patch-view") { show_playing_patch_window }
       end
       overview.state
+    end
+
+    private def patch_frame_controls(gui)
+      document = @reference.to_s
+      view = patch_window
+      hint = "Frames · Out exclusive"
+      gui.row(gap: 5, align: :center, shrink: 0, wrap: true) do
+        first = frame_field(gui, "In", view.first, "Patch")
+        limit = frame_field(gui, "Out", view.last + 1, "Patch")
+        button(gui, "Set range", "set-patch-range", true) do
+          start = first.buffer.text.strip.to_i64?
+          stop = limit.buffer.text.strip.to_i64?
+          raise ArgumentError.new("Enter whole frame numbers") unless start && stop
+          set_patch_view(document, start, stop)
+        rescue ex : ArgumentError
+          hint = ex.message || "Invalid range"
+        end
+        button(gui, "Cancel", "cancel-patch-range") { @editing_patch_frames = false; @seen = nil }
+      end
+      gui.label(size: 11, color: PRIMARY, shrink: 0) { hint }
     end
 
     private def patch_overview(strip)
@@ -130,9 +221,9 @@ module Garnet::Editor
         full = patch_extent
         view = patch_window(full)
         if region && region.limit - region.first > 1
-          @patch_window = PatchWindow.new(region.first, region.limit - 1)
+          set_patch_window(PatchWindow.new(region.first, region.limit - 1), full)
         elsif view != full
-          @patch_window = view.centered(frame, view.frames, full.frames)
+          set_patch_window(view.centered(frame, view.frames, full.frames), full)
         end
       end
       strip << U::ContentPaint.new do |canvas, width, height|

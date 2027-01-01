@@ -34,6 +34,7 @@ module Garnet::Editor
       @render_seconds = nil
       @patch_axis = nil
       @patch_window = nil
+      @editing_patch_frames = false
       @hit_lanes.clear
       @hit_trigger = nil
       @hit_timeline = false

@@ -1277,6 +1277,11 @@ range is the part you can edit in the graph below.
 - **+** and **−** zoom around the selected key or hit when it is visible.
   Otherwise they use the middle of the view. **Fit** shows all frames,
   including events beyond a shortened render limit.
+- Choose **Frames…** to enter an exact range. **In** is the first frame
+  to include. **Out** is the first frame to leave out, just like on a
+  take. At 48 kHz, In 12000 and Out 36000 select half a second starting
+  a quarter second into the patch. **Set range** applies the view.
+  **Cancel** keeps the previous range.
 - Switch between parameter curves and **Hit timeline** to line up a
   change in value with a trigger. Both graphs keep the same range.
   **Previous** and **Next** bring the selected event into view.
@@ -1286,9 +1291,19 @@ range is the part you can edit in the graph below.
 
 The palette and MCP expose `sound.zoom_patch_in`, `sound.zoom_patch_out`,
 `sound.pan_patch_left`, `sound.pan_patch_right` and `sound.fit_patch`.
-Pan moves by half the visible span. In `get_mode_context`,
+Pan moves by half the visible span. `sound.patch_frames` opens frame
+entry directly. Patches without live parameters still get the overview
+and range controls. Expand **Hit timeline** to edit any triggers.
+In `get_mode_context`,
 `audition.patch_view` reports the inclusive `first` and `last` frames
-and `total` frame count while a graph is open.
+and `total` frame count while the timeline is open.
+
+To set the same range from MCP, pass the current Sound `document` from
+`get_mode_context` to `set_sound_patch_view` with `first` and an
+exclusive `limit`. For example, `{"document":"patch","first":12000,"limit":36000}`
+returns a view ending at frame 35999. The tool opens the render options
+and leaves playback unchanged. It rejects a different document, empty
+ranges and frames outside the timeline.
 
 ### Listen to a passage
 
@@ -1315,6 +1330,11 @@ preview to hear your changes. If the patch finishes early, the passage
 ends there. A loop repeats just that shorter passage. Mixed playback
 still lets bus effects ring out after a single pass. A view entirely
 past the end reports an empty range.
+
+If you pan or zoom away while a passage plays, **Show playing passage**
+(`sound.show_playing_patch_view`) brings its exact frames back into view
+without restarting playback. It is available when the playing range
+differs from the view and still fits on the timeline.
 
 Use `sound.play_patch_view`, `sound.loop_patch_view` and
 `sound.render_patch_view` from the palette or MCP. For mixed playback,

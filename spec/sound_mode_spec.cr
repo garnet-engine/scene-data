@@ -3556,6 +3556,112 @@
         end
       end
 
+      it "sets exact patch frames from the inspector and keeps invalid input available for correction" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          click = ->(id : String) { router.activate(find.call(id)).should be_true }
+          type = ->(id : String, text : String) do
+            router.focus_entity(find.call("patch-#{id}")).should be_true
+            router.text_command(:select_all)
+            router.text_input(text).should be_true
+          end
+          view = -> { mode.mode_state["audition"]["patch_view"] }
+          click.call("render-options")
+          click.call("patch-frames")
+          type.call("in", "12345")
+          type.call("out", "12345")
+          click.call("set-patch-range")
+          view.call["first"].should eq(0)
+          type.call("out", "12446")
+          click.call("set-patch-range")
+          view.call["first"].should eq(12345)
+          view.call["last"].should eq(12445)
+          click.call("hit-timeline")
+          editor.run_command("sound.patch_frames").should be_true
+          type.call("in", "0")
+          click.call("cancel-patch-range")
+          view.call["first"].should eq(12345)
+          editor.run_command("sound.render_patch_view").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Expected patch passage"
+          take.patch_first.should eq(12345)
+          take.frames.should eq(101)
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "sets exact patch frames through MCP without retargeting, changing playback or editing the document" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          tool = editor.mcp_tools.find!(&.name.==("set_sound_patch_view"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          set = ->(first : Int32, limit : Int32) do
+            args = JSON.parse({document: "patch", first: first, limit: limit}.to_json).as_h
+            tool.run.call(args, deliver)
+          end
+          set.call(47999, 48000)
+          view = -> { mode.mode_state["audition"]["patch_view"] }
+          replies.last.structured.should eq(view.call)
+          view.call["first"].should eq(47999)
+          view.call["last"].should eq(47999)
+          mode.preview_patch_view(output: false, loop: true)
+          editor.job_runner.wait(10.seconds).should be_true
+          editor.frame(1280_f32, 960_f32)
+          monitor = mode.monitor
+          monitor.patch_preview.not_nil!.frames.should eq(1)
+          set.call(100, 900)
+          monitor.output_mixer.render(Slice(Float32).new(34))
+          monitor.patch_playhead.should eq(47999)
+          [{-1, 200}, {10, 10}, {200, 40}, {0, 48001}].each do |span|
+            expect_raises(ArgumentError) { set.call(*span) }
+          end
+          view.call["first"].should eq(100)
+          view.call["last"].should eq(899)
+          editor.run_command("sound.show_playing_patch_view").should be_true
+          view.call["first"].should eq(47999)
+          editor.run_command("sound.stop")
+          editor.run_command("sound.show_playing_patch_view").should be_false
+          set.call(0, 48000)
+          editor.run_command("sound.render_patch_view").should be_false
+          session.document("patch").dirty?.should be_false
+          mode.open_asset("mix").should be_true
+          expect_raises(ArgumentError, /open patch/) { set.call(0, 100) }
+          mode.mode_state["document"].should eq("mix")
+        end
+      end
+
+      it "keeps exact patch frames available with only triggers or no live controls" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["tone","frequency"]}))])
+          editor.run_command("sound.patch_frames").should be_true
+          ids = editor.frame(1280_f32, 960_f32).accessibility.map(&.test_id)
+          ids.should contain("sound-hit-timeline")
+          ids.should contain("sound-patch-overview")
+          ids.should contain("sound-patch-in")
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["shape","trigger"]}))])
+          editor.frame(1280_f32, 960_f32)
+          mode.set_patch_view("patch", 50_i64, 250_i64)
+          ids = editor.frame(1280_f32, 960_f32).accessibility.map(&.test_id)
+          ids.should contain("sound-patch-overview")
+          ids.should_not contain("sound-hit-timeline")
+          editor.run_command("sound.render_patch_view").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          mode.monitor.mixer.take.not_nil!.frames.should eq(200)
+        end
+      end
+
       it "zooms a shared patch timeline without retiming hits, curves or playback" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
