@@ -84,6 +84,7 @@ module Garnet::Editor
     getter fade_out_ms = 0
     getter origin : Audio::StreamRegion?
     getter asset : String?
+    getter patch_first : Int64?
     getter bus : String?
     getter? pre_fader : Bool
     private BLOCK = 128
@@ -106,6 +107,7 @@ module Garnet::Editor
     end
 
     def initialize(@limit : Int32 = LIMIT, *, @origin : Audio::StreamRegion? = nil, @asset : String? = nil,
+                   @patch_first : Int64? = nil,
                    @bus : String? = nil, @pre_fader : Bool = false, @storage : TakeStorage = TakeStorage.new)
       raise ArgumentError.new("Invalid recording length") unless (1..LIMIT).includes?(@limit)
       @reader = TakeStorage::Reader.new(@storage)
@@ -326,7 +328,7 @@ module Garnet::Editor
        finishing: finishing?, pending_pages: writer.try(&.pending) || 0,
        capacity_pages: writer.try(&.capacity) || 0, peak_pending_pages: writer.try(&.high_water) || 0,
        underrun_frames: @underrun_frames, storage_error: storage_error, bus: @bus, pre_fader: @pre_fader,
-       asset: @asset, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
+       asset: @asset, patch_first: @patch_first, origin: @origin.try { |span| {first: span.first, limit: span.limit} },
        crossfade: crossfade, reversed: @reversed, fade_in_ms: @fade_in_ms, fade_out_ms: @fade_out_ms,
        sample_rate: Audio::SAMPLE_RATE, trim: @trim, normalize: @normalize, gain_db: @gain_db, first: first, limit: limit}
     end

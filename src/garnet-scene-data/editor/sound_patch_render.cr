@@ -143,21 +143,16 @@ module Garnet::Editor
       raise error
     end
 
-    def render(progress : JobProgress)
+    def render(progress : JobProgress, window : PatchWindow? = nil)
+      first = window.try(&.first.to_i) || 0
+      limit = window ? {window.last.to_i + 1, @frames}.min : @frames
+      raise ArgumentError.new("View starts beyond the render limit") if first >= limit
       source = sequence(progress)
-      take = SoundTake.new(@frames, asset: @asset)
-      buffer = Slice(Float32).new(2048 * 2)
-      while take.active? && !source.finished?
-        progress.check!
-        count = source.render(buffer, RATE)
-        break if count.zero?
-        take.append(buffer[0, count * 2])
-        if failure = take.storage_error
-          raise IO::Error.new(failure)
-        end
-        progress.report(take.frames / @frames)
+      take = SoundTake.new(limit - first, asset: @asset, patch_first: window.try(&.first))
+      write_passage(source, take, first, limit, progress)
+      if take.frames.zero?
+        raise ArgumentError.new(window ? "Patch finished before the visible range" : "Patch finished before producing audio")
       end
-      raise ArgumentError.new("Patch finished before producing audio") if take.frames.zero?
       take.finish
       progress.check!
       take
@@ -166,6 +161,26 @@ module Garnet::Editor
       raise error
     ensure
       source.try(&.close)
+    end
+
+    # Run the lead-in so voices, delays and ramps have the same state as
+    # in a full render. Only the requested frames go to take storage.
+    private def write_passage(source, take, first, limit, progress)
+      buffer = Slice(Float32).new(2048 * 2)
+      position = 0
+      while position < limit && !source.finished?
+        progress.check!
+        size = {2048, limit - position}.min
+        count = source.render(buffer[0, size * 2], RATE)
+        break if count.zero?
+        skip = (first - position).clamp(0, count)
+        take.append(buffer[skip * 2, (count - skip) * 2]) if skip < count
+        if failure = take.storage_error
+          raise IO::Error.new(failure)
+        end
+        position += count
+        progress.report(position / limit)
+      end
     end
   end
 
@@ -184,6 +199,12 @@ module Garnet::Editor
         enabled: -> { can_preview_patch? && !!@last_play.try(&.ready?) }) { preview_last_play }
       commands.register("sound.preview_render", "Preview patch with render automation", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch? }) { preview_patch_render }
+      commands.register("sound.play_patch_view", "Play visible patch range", category: "Sound", mode: "sound",
+        enabled: -> { can_play_patch_view? }) { preview_patch_view }
+      commands.register("sound.loop_patch_view", "Loop visible patch range", category: "Sound", mode: "sound",
+        enabled: -> { can_play_patch_view? }) { preview_patch_view(loop: true) }
+      commands.register("sound.render_patch_view", "Render visible patch range to take", category: "Sound", mode: "sound",
+        enabled: -> { can_play_patch_view? && take_available? }) { render_patch_view }
       commands.register("sound.mix_last_play", "Replay last patch performance through mixer", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch?(mix: true) && !!@last_play.try(&.ready?) }) { preview_last_play(mix: true) }
       commands.register("sound.mix_render", "Play patch automation through mixer", category: "Sound", mode: "sound",
@@ -202,7 +223,20 @@ module Garnet::Editor
     end
 
     private def can_preview_patch?(*, mix = false)
-      current.try(&.kind) == "soundpatch" && (take_available? || editable_take? || (mix && armed_take?))
+      current.try(&.kind) == "soundpatch" && (take_available? || editable_take? || !!@monitor.patch_view_job || (mix && armed_take?))
+    end
+
+    private def can_play_patch_view?
+      !!@patch_window && !@patch_render_job && can_preview_patch? && !!patch_view_snapshot
+    end
+
+    def preview_patch_view(*, output = true, loop = false)
+      return unless can_play_patch_view?
+      render_patch(preview: loop ? "loop_view" : "view", output: output, window: patch_window)
+    end
+
+    private def render_patch_view
+      render_patch(window: patch_window) if can_play_patch_view? && take_available?
     end
 
     private def render_limit(patch)
@@ -225,9 +259,10 @@ module Garnet::Editor
       render_patch(seconds, hits, preview: "options", output: output, mix: mix)
     end
 
-    def render_patch(seconds : String? = nil, hits : Hash(String, String)? = nil, *, preview = nil, output = true, mix = false)
+    def render_patch(seconds : String? = nil, hits : Hash(String, String)? = nil, *, preview = nil, output = true, mix = false, window : PatchWindow? = nil)
       reset_audition(current)
-      submit_patch_render(preview, output: output, mix: mix) do |patch|
+      return if window && !@patch_window
+      submit_patch_render(preview, output: output, mix: mix, window: window) do |patch|
         preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || render_hits, @render_lanes)
         preset.curves.each do |name, lane|
           if (key = lane.keys.last?) && key.frame >= preset.frames
@@ -238,7 +273,7 @@ module Garnet::Editor
       end
     end
 
-    private def submit_patch_render(preview = nil, *, output = true, mix = false, preset_name = nil, &)
+    private def submit_patch_render(preview = nil, *, output = true, mix = false, preset_name = nil, window : PatchWindow? = nil, &)
       return unless preview ? can_preview_patch?(mix: mix) : take_available?
       file = current || return
       return unless file.kind == "soundpatch"
@@ -246,28 +281,34 @@ module Garnet::Editor
       settings = yield patch
       paths = patch.program.compact_map(&.clip).uniq!.to_h { |name| {name, resolve_clip(name)} }
       plan = PatchRender.new(patch, file.reference, paths, settings)
-      if preview
+      if preview && !window
         @monitor.preview_patch(plan.sequence(profile: mix), preview, preset_name, mix: mix)
         @monitor.listen if output
         @notice = ""
         @seen = nil
         return
       end
-      queue_patch_render(file, plan)
+      queue_patch_render(file, plan, window, preview, output)
     rescue error
       problem(error)
     end
 
-    private def queue_patch_render(file, plan)
+    private def queue_patch_render(file, plan, window, preview, output)
       session = context.session || return
+      @monitor.stop if preview
       job = context.jobs.submit("Render patch · #{File.basename(file.path)}", category: "audio") do |progress|
-        plan.render(progress)
+        plan.render(progress, window)
       end
       @patch_render_job = job
+      @monitor.patch_view_job = job if preview
       @notice = ""
       @seen = nil
       job.on_success do |take|
-        if job.cancel_requested? || !session.same?(context.session) || @monitor.mixer.take
+        if job.cancel_requested? || !session.same?(context.session)
+          take.release
+        elsif preview
+          play_rendered_view(job, file, take, preview, output)
+        elsif @monitor.mixer.take
           take.release
         else
           @take_name = "patch_#{Time.utc.to_unix_ms}"
@@ -276,9 +317,22 @@ module Garnet::Editor
       end
       job.on_failure { |error| problem(error) }
       job.on_finish do
+        @monitor.patch_view_job = nil if @monitor.patch_view_job == job
         @patch_render_job = nil
         @seen = nil
       end
+    rescue error
+      problem(error)
+    end
+
+    private def play_rendered_view(job, file, take, preview, output)
+      if @monitor.patch_view_job != job || current.try(&.reference) != file.reference || @monitor.mixer.take.try(&.active?)
+        take.release
+        return
+      end
+      @monitor.patch_view_job = nil
+      @monitor.preview_patch_view(take, preview == "loop_view")
+      @monitor.listen if output
     rescue error
       problem(error)
     end
@@ -301,11 +355,26 @@ module Garnet::Editor
       end
     end
 
-    private def render_actions(gui, duration, fields)
-      remember = -> {
+    private def remember_render_inputs(duration, fields)
+      -> {
         @render_seconds = duration.buffer.text if duration
         remember_hit_fields(fields)
       }
+    end
+
+    private def patch_view_actions(gui, duration, fields)
+      remember = remember_render_inputs(duration, fields)
+      if @patch_window && can_preview_patch? && !@patch_render_job
+        gui.row(gap: 4, wrap: true, shrink: 0) do
+          button(gui, "Play view", "play-patch-view") { remember.call; preview_patch_view }
+          button(gui, "Loop view", "loop-patch-view") { remember.call; preview_patch_view(loop: true) }
+          button(gui, "View to take", "render-patch-view") { remember.call; render_patch_view } if take_available?
+        end
+      end
+    end
+
+    private def render_actions(gui, duration, fields)
+      remember = remember_render_inputs(duration, fields)
       gui.row(gap: 4, wrap: true, shrink: 0) do
         button(gui, "Preview", "preview-render") { remember.call; preview_patch_render } if can_preview_patch?
         button(gui, "Play in mix", "mix-render") { remember.call; preview_patch_render(mix: true) }
@@ -323,6 +392,7 @@ module Garnet::Editor
       fields = {} of String => U::TextField
       if @render_options
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
+        patch_view_actions(gui, duration, fields)
         if triggers.empty?
           render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
         else

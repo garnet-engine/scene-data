@@ -38,9 +38,25 @@ module Garnet::Editor
     @device : Audio::Device?
     @dry_output : Audio::Mixer?
     getter take_preview : TakePreview?
-    record PatchPreview, source : PatchSequence, kind : String, preset : String?, bus : String? = nil, start : UInt64 = 0_u64 do
+    property patch_view_job : Job?
+    record PatchPreview, source : PatchSequence?, kind : String, preset : String?, bus : String? = nil, start : UInt64 = 0_u64,
+      take : SoundTake? = nil, passage : TakePreview? = nil do
+      def first
+        take.try(&.patch_first) || 0_i64
+      end
+
+      def frames
+        take.try(&.frames.to_i64) || source.try(&.duration) || 0_i64
+      end
+
+      def duration
+        frames unless passage.try(&.kind.loop?)
+      end
+
       def label
         case kind
+        when "view"      then "Patch view"
+        when "loop_view" then "Looping view"
         when "last_play" then "Last performance"
         when "preset"    then "Preset · #{preset}"
         else                  "Render settings"
@@ -81,6 +97,8 @@ module Garnet::Editor
     end
 
     def stop(*, keep_profile = false, disarm = false)
+      @patch_view_job.try(&.cancel)
+      @patch_view_job = nil
       @patch_profile = nil unless keep_profile
       sample_patch_device
       @analyzer.try(&.finish)
@@ -90,6 +108,7 @@ module Garnet::Editor
       @dry_output.try(&.close)
       @dry_output = nil
       @take_preview = nil
+      @patch_preview.try(&.take).try(&.release)
       @patch_preview = nil
       @playing = false
       @scene_playing = false
@@ -173,6 +192,15 @@ module Garnet::Editor
       raise error
     end
 
+    def preview_patch_view(take : SoundTake, looping : Bool)
+      source = TakePreview.new(take.source, looping ? TakePreview::Kind::Loop : TakePreview::Kind::Once)
+      play_dry(source)
+      @patch_preview = PatchPreview.new(nil, looping ? "loop_view" : "view", nil, take: take, passage: source)
+    rescue error
+      take.release
+      raise error
+    end
+
     def dry_preview?
       !!@dry_output
     end
@@ -190,13 +218,21 @@ module Garnet::Editor
 
     def patch_preview_snapshot
       return unless preview = @patch_preview
-      {kind: preview.kind, preset: preview.preset, bus: preview.bus, position: patch_preview_position, frames: preview.source.duration, sample_rate: Audio::SAMPLE_RATE}
+      {kind: preview.kind, preset: preview.preset, bus: preview.bus, position: patch_preview_position,
+       first: preview.first, frames: preview.frames, loop: preview.duration.nil?, sample_rate: Audio::SAMPLE_RATE}
     end
 
     def patch_preview_position
       return unless preview = @patch_preview
       elapsed = (output_mixer.sample_clock - preview.start).to_i64
-      (elapsed - (@device.try(&.queued_frames) || 0)).clamp(0_i64, preview.source.duration)
+      heard = elapsed - (@device.try(&.queued_frames) || 0)
+      preview.passage.try(&.position(heard)) || heard.clamp(0_i64, preview.frames)
+    end
+
+    def patch_playhead
+      return unless preview = @patch_preview
+      return unless preview.kind == "options" || preview.take
+      patch_preview_position.try { |position| position + preview.first }
     end
 
     def output_mixer : Audio::Mixer
@@ -239,7 +275,7 @@ module Garnet::Editor
           label = @patch_preview ? "Patch" : "Take"
           stop
           @message = "#{label} preview failed · #{error}"
-        elsif duration = @patch_preview.try(&.source.duration) || @take_preview.try(&.duration)
+        elsif duration = @patch_preview.try(&.duration) || @take_preview.try(&.duration)
           stop if dry.sample_clock.to_i64 - device.queued_frames >= duration
         end
         @revision &+= 1
@@ -298,7 +334,7 @@ module Garnet::Editor
       if preview = @patch_preview
         # The dry output drains separately. Mixed voices can leave the
         # mixer before the device plays their final buffer.
-        return unless preview.bus && (@stream_error || patch_preview_position == preview.source.duration)
+        return unless preview.bus && (@stream_error || patch_preview_position == preview.frames)
       end
       return unless source = monitored_patch
       @last_triggers = source.trigger_state
@@ -375,7 +411,7 @@ module Garnet::Editor
     end
 
     private def monitored_patch
-      @patch_source || @patch_preview.try(&.source.voice)
+      @patch_source || @patch_preview.try(&.source).try(&.voice)
     end
 
     def patch_trigger_state(name)

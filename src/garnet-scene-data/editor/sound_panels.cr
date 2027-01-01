@@ -476,7 +476,7 @@ module Garnet::Editor
       if preview = @monitor.patch_preview
         position = @monitor.patch_preview_position || 0
         route = preview.bus.try { |bus| "Mix → #{bus}" } || "Dry"
-        "#{preview.label} · #{route} · #{(position / Audio::SAMPLE_RATE).round(3)} / #{(preview.source.duration / Audio::SAMPLE_RATE).round(3)} s"
+        "#{preview.label} · #{route} · #{(position / Audio::SAMPLE_RATE).round(3)} / #{(preview.frames / Audio::SAMPLE_RATE).round(3)} s"
       elsif take = @monitor.take_preview
         case take.kind
         when TakePreview::Kind::Loop then "Looping take · Stop to end preview"

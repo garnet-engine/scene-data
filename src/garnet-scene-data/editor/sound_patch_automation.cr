@@ -224,8 +224,7 @@ module Garnet::Editor
     end
 
     private def paint_render_playhead(canvas, width, height, view)
-      return unless @monitor.patch_preview.try(&.kind) == "options"
-      return unless (position = @monitor.patch_preview_position) && view.includes?(position)
+      return unless (position = @monitor.patch_playhead) && view.includes?(position)
       x = view.x(position, width)
       quad(canvas, x, 3, 1, height - 6, PRIMARY)
     end

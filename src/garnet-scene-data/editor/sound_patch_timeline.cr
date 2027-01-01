@@ -153,7 +153,7 @@ module Garnet::Editor
         end
         quad(canvas, left, 0, 1, height, MUTED)
         quad(canvas, {limit * scale - 1, left}.max, 0, 1, height, MUTED)
-        if @monitor.patch_preview.try(&.kind) == "options" && (frame = @monitor.patch_preview_position) && full.includes?(frame)
+        if (frame = @monitor.patch_playhead) && full.includes?(frame)
           quad(canvas, frame * scale, 0, 1, height, PRIMARY)
         end
       end
