@@ -1,3 +1,5 @@
+require "./sound_patch_tracks"
+
 module Garnet::Editor
   # Endpoints are both editable sample frames. Do the time arithmetic before
   # converting to pixels so adjacent frames stay distinct in a long patch.
@@ -106,6 +108,7 @@ module Garnet::Editor
     end
 
     private def setup_patch_timeline(commands)
+      setup_patch_tracks(commands)
       commands.register("sound.snap_patch_view", "Expand patch passage to grid", category: "Sound", mode: "sound",
         enabled: -> { !!(@patch_window && patch_spacing && patch_view_snapshot) }) { snap_patch_view }
       commands.register("sound.quantize_patch_lane", "Quantize visible events in active patch lane", category: "Sound", mode: "sound",
@@ -292,7 +295,7 @@ module Garnet::Editor
       end
     end
 
-    private def patch_navigation(gui, limit)
+    private def patch_navigation(gui, limit, remember)
       @patch_axis = limit
       overview = U::Interactive.new
       gui.row(gap: 4, align: :center, shrink: 0, wrap: true) do
@@ -303,13 +306,17 @@ module Garnet::Editor
         patch_overview(strip)
         button(gui, "+", "zoom-patch-in") { zoom_patch(true) }
         button(gui, "Fit", "fit-patch") { fit_patch_window }
+        if multiple_patch_lanes?
+          button(gui, "Tracks", "patch-tracks", @show_patch_tracks) { remember.call; toggle_patch_tracks }
+        end
         button(gui, "Frames…", "patch-frames", @editing_patch_frames) { edit_patch_frames }
         unless @hit_timeline
           label = @show_patch_grid || @patch_division.zero? ? "Grid" : "Grid · #{@patch_bpm} BPM"
-          button(gui, label, "patch-grid", @show_patch_grid || !@patch_division.zero?) { @show_patch_grid = !@show_patch_grid; @seen = nil }
+          button(gui, label, "patch-grid", @show_patch_grid || !@patch_division.zero?) { remember.call; @show_patch_grid = !@show_patch_grid; @seen = nil }
         end
       end
       patch_frame_controls(gui) if @editing_patch_frames
+      patch_track_rows(gui, limit, remember) if @show_patch_tracks && multiple_patch_lanes?
       if playing_patch_window
         button(gui, "Show playing passage", "show-playing-patch-view") { show_playing_patch_window }
       end

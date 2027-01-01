@@ -7,6 +7,7 @@ module Garnet::Editor
     getter disconnected = [] of String
     getter instances = {} of String => Int32
     getter operations = {} of String => Int32
+    getter lanes = [] of Audio::PatchNode
 
     def initialize(patch : Audio::SoundPatch)
       @active = patch.program.size
@@ -17,6 +18,7 @@ module Garnet::Editor
         @instances[node.id] = size if node.definition && index <= patch.output
       end
       patch.program.each do |node|
+        @lanes << node if node.live_parameter? || node.live_trigger?
         kind = node.op.to_s.underscore
         @operations[kind] = @operations.fetch(kind, 0) + 1
       end
@@ -24,7 +26,8 @@ module Garnet::Editor
 
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
-       instances: instances, operations: operations}
+       instances: instances, operations: operations,
+       lanes: lanes.map { |node| {id: node.id, kind: node.live_trigger? ? "trigger" : "parameter"} }}
     end
   end
 

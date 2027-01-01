@@ -409,13 +409,14 @@ module Garnet::Editor
       if @render_options
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
         patch_view_actions(gui, duration, fields)
+        @render_control ||= controls.first?.try(&.id)
+        @hit_trigger ||= triggers.first?.try(&.id)
+        seconds = patch.duration
+        axis = -> { PatchLane.frame_count(duration.buffer.text, seconds) }
+        overview = patch_navigation(gui, axis, remember_render_inputs(duration, fields))
         patch_grid_controls(gui, duration, fields, !controls.empty? || @hit_timeline) if @show_patch_grid || @hit_timeline
-        if triggers.empty?
-          render_curve_panel(gui, controls, patch.duration, duration)
-        else
-          hit_panel(gui, triggers, patch.duration, duration, fields) do
-            render_curve_panel(gui, controls, patch.duration, duration)
-          end
+        hit_panel(gui, triggers, axis, overview, fields) do
+          render_curve_panel(gui, controls, axis, overview)
         end
       end
       render_library_panel(gui, patch, duration, fields) if @render_library

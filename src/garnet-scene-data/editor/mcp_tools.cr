@@ -97,6 +97,12 @@ class Garnet::Editor::Workspace
     tools = [] of MCP::Tool
     {% if Garnet.has_constant?(:Audio) %}
       if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
+        tools << tool("select_sound_patch_lane", "Open a live parameter or trigger lane in the Sound patch timeline. Choose an id from audition.patch_graph.lanes in get_mode_context. Keeps the grid, passage and performance.",
+          {"document" => {"type" => "string", "description" => "Open patch document from get_mode_context"},
+           "id"       => {"type" => "string", "description" => "Live parameter or trigger node id"}}, %w[document id]) do |args, reply|
+          view = sound.select_patch_lane(args["document"].as_s, args["id"].as_s)
+          reply.call(MCP::Reply.json(JSON.parse(view.to_json)))
+        end
         tools << tool("set_sound_patch_grid", "Set the open Sound patch editor grid without moving events. Use sound.snap_patch_view to expand a passage or sound.quantize_patch_lane to move visible events on the active lane.",
           {"document" => {"type" => "string", "description" => "Sound document from get_mode_context"},
            "bpm"      => {"type" => "integer", "minimum" => 30, "maximum" => 300},
