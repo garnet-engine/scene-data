@@ -1881,6 +1881,61 @@ cue to reproduce an audition change. Call `output.patch_trigger(cue, "strike")`
 for an immediate hit or queue one in advance with `at_frame: 24000_i64`
 for half a second into a 48 kHz voice. Each playing cue has separate state.
 
+### Route hits between sounds
+
+Select the **receiving** node on an orange wire and choose **Route hits**.
+If several trigger inputs are connected, choose which one to split. The
+editor inserts a router and selects it. Other connections from the same
+source stay intact. One undo restores the original wire.
+
+- **Branch** keeps the previous destination on **Yes**. Each hit goes to
+  Yes when **Condition** is at least 0.5, otherwise to **No**. A newly
+  inserted branch starts at 1. Wire a gameplay parameter to Condition
+  to switch sounds while playing.
+- **Sequence** advances in order. Use it to alternate left and right
+  footsteps. **Shuffle** plays each choice once per cycle and avoids an
+  immediate repeat between cycles when there are several choices.
+  Inserting either starts with two steps. **A** keeps the original
+  destination. **B** receives hits but plays nothing until you wire it.
+
+Choose **Wire** on an output to pick a free trigger input, or **+ Wire**
+to send the same event to another destination. The picker skips cycles,
+occupied inputs and child triggers used by saved presets. Click a destination
+to select and frame it. A router needs a path to Output to run. For an
+active router, choose **Scope** beside a port to pin its trace. Each event
+has its own count and last hit frame.
+
+Sequence and Shuffle wait for a hit. **Steps** sets the number of choices
+from 1 to 8. The inspector keeps wired letters outside the current count
+visible so you can recover them by increasing Steps. A wired step count
+is sampled on each hit. A change in count starts a fresh cycle. **Reset**
+clears the selection before any hit on the same sample. **Out** holds the
+selected step number, or 0 before the first hit. **Done** fires on the
+last step. Wiring Done to Output's **Finish** cuts off that sample. To
+hear a final clip through its tail, use the clip's **Finished** event.
+
+To start from a changing value, add **Threshold** with **+ Node**.
+For example, a danger level with a threshold of 0.8 and hysteresis of
+0.1 fires **Rise** when it reaches 0.8. It fires **Fall** only after it
+drops below 0.7. **Out** stays at 1 between those events and 0 otherwise.
+Connect Out to a Branch's Condition to keep small fluctuations from
+switching sounds repeatedly.
+
+The command palette action is `sound.patch_route`. In MCP, choose a
+connected input from `audition.patch_graph.route_inputs` in
+`get_mode_context`. With `apply_document_operations`, supply the receiver,
+input name, unique router ID and type (`trigger_branch`,
+`trigger_sequence` or `trigger_shuffle`). This example splits the
+starter envelope's trigger.
+
+```json
+[{"op":"insert_router","node":"shape","name":"trigger",
+  "id":"alternate","type":"trigger_sequence"}]
+```
+
+Use `connect` from `["alternate","b"]` to another trigger input, or
+`select_sound_patch_probe` with ID `alternate` and port `b` to inspect it.
+
 ### Hold and release a note
 
 Select the starter chime's **Envelope** and choose **Convert to ADSR**.

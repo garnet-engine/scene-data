@@ -3,6 +3,7 @@ require "./sound_patch_regions"
 require "./sound_patch_drafts"
 require "./sound_patch_scope"
 require "./sound_patch_mapping"
+require "./sound_patch_routing"
 
 module Garnet::Editor
   class SoundMode
@@ -40,7 +41,9 @@ module Garnet::Editor
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
+      @wire_from = nil
       @exposing_node = nil
+      @routing_node = nil
       @patch_scope.try do |scope|
         scope.clear_trace
         @footprint.try { |graph| scope.sync(@selected, graph.scope_ports) }
@@ -256,6 +259,7 @@ module Garnet::Editor
     private def trigger_hint(op, pin)
       return "Source trigger" if op.subpatch?
       return "Sample on play and each hit" if op.sample_hold?
+      return pin.name == "reset" ? "Optional · resets before a hit" : "Waits for a hit" if op.routing?
       case pin.name
       when "start"          then "Starts on play"
       when "release"        then "Exit loop and play tail"
@@ -328,6 +332,7 @@ module Garnet::Editor
     end
 
     private def patch_node_controls(gui, patch, node)
+      return patch_router_controls(gui, node) if node.op.routing?
       if node.op.event?
         gui.label(size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
           trigger_status(node.id)
@@ -353,6 +358,8 @@ module Garnet::Editor
     end
 
     private def toggle_patch_input(*, mapping = false)
+      @wire_from = nil
+      @routing_node = nil
       @exposing_node = @exposing_node == @selected && mapping == @mapping_input ? nil : @selected
       @mapping_input = mapping
       @mapping_source = nil
@@ -368,15 +375,26 @@ module Garnet::Editor
 
     private def patch_input_controls(gui, patch, node)
       footprint = @footprint || return
-      names = footprint.free_inputs[node.id]? || return
+      inputs = footprint.route_inputs[node.id]?
+      names = footprint.free_inputs[node.id]?
+      return unless inputs || names
       active = @exposing_node == node.id
+      patch_input_actions(gui, node, inputs, names, active)
+      patch_router_insert(gui, node, inputs) if inputs && @routing_node == node.id
+      patch_input_form(gui, patch, node, footprint, names) if names && active
+    end
+
+    private def patch_input_actions(gui, node, inputs, names, active)
       gui.row(gap: 4, wrap: true, shrink: 0) do
-        button(gui, "Expose input", "patch-expose", active && !@mapping_input) { toggle_patch_input }
+        button(gui, "Expose input", "patch-expose", active && !@mapping_input) { toggle_patch_input } if names
         if can_map_input?
           button(gui, "Map parameter", "patch-map", active && @mapping_input) { toggle_patch_input(mapping: true) }
         end
+        button(gui, "Route hits", "patch-route", @routing_node == node.id) { toggle_patch_route } if inputs
       end
-      return unless active
+    end
+
+    private def patch_input_form(gui, patch, node, footprint, names)
       if @mapping_input
         return unless can_map_input?
         names = footprint.map_inputs[node.id]
@@ -460,11 +478,13 @@ module Garnet::Editor
       value
     end
 
-    private def apply_patch_control(operation)
+    private def apply_patch_control(operation, *, focus_id = nil)
       file = current || return
       return unless file.kind == "soundpatch" && file.document.object_id == @patch_document
       op = JSON.parse(operation.to_json)
       file.document.apply_json([op], expected_revision: @patch_revision)
+      @selected = focus_id if focus_id
+      @routing_node = nil
       @exposing_node = nil
       @fit_patch = true
       @notice = ""

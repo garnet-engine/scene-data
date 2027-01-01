@@ -8,6 +8,8 @@ module Garnet::Editor
     extend self
     alias G = Garnet::UIGraph
 
+    ROUTERS = {"trigger_branch" => "Branch", "trigger_sequence" => "Sequence", "trigger_shuffle" => "Shuffle"}
+
     def starter
       JSON.parse(<<-JSON)
         {"format":"garnet-sound-patch-v1","version":1,"duration":1.0,"bus":"sfx",
@@ -86,17 +88,12 @@ module Garnet::Editor
         edit_preset(tree, op)
       when "convert_to_adsr"
         convert_to_adsr(tree, op)
-      when "expose_input"
-        expose_input(tree, op)
-      when "map_input"
-        map_input(tree, op)
+      when "expose_input", "map_input", "insert_router"
+        edit_input(tree, op)
       when "reset_subpatch_input"
         reset_subpatch_input(tree, op)
-      when "set_subpatch"
-        definitions = tree.as_h["subpatches"] ||= JSON.parse("{}")
-        definitions.as_h[op["name"].as_s] = op["value"]
-      when "remove_subpatch"
-        tree["subpatches"].as_h.delete(op["name"].as_s) || raise ArgumentError.new("Unknown subpatch")
+      when "set_subpatch", "remove_subpatch"
+        edit_subpatch(tree, op)
       when "set_duration" then tree.as_h["duration"] = op["seconds"]
       when "set_bus"      then tree.as_h["bus"] = op["bus"]
       else
@@ -108,18 +105,49 @@ module Garnet::Editor
       raise ArgumentError.new(error.message)
     end
 
+    private def edit_subpatch(tree, op)
+      if op["op"] == "set_subpatch"
+        definitions = tree.as_h["subpatches"] ||= JSON.parse("{}")
+        definitions.as_h[op["name"].as_s] = op["value"]
+      else
+        tree["subpatches"].as_h.delete(op["name"].as_s) || raise ArgumentError.new("Unknown subpatch")
+      end
+    end
+
+    private def edit_input(tree, op)
+      case op["op"].as_s
+      when "insert_router" then insert_router(tree, op)
+      when "expose_input"  then expose_input(tree, op)
+      when "map_input"     then map_input(tree, op)
+      end
+    end
+
+    # Split just the selected edge. Its producer may feed other consumers
+    # and may be a named event on a clip, envelope or another router.
+    private def insert_router(tree, op)
+      type = op["type"].as_s
+      raise ArgumentError.new("Select a trigger router") unless ROUTERS.has_key?(type)
+      graph = graph(tree)
+      target = graph.node(op["node"].as_s)
+      destination = G::PortRef.new(target.id, op["name"].as_s)
+      source = graph.edges_into(destination).first?.try(&.from)
+      index = graph.node_type?(target).try(&.inputs.index { |pin| pin.name == destination.port && pin.data_type == "trigger" })
+      raise ArgumentError.new("Select a connected trigger input") unless source && index
+      id = op["id"].as_s
+      branch = type == "trigger_branch"
+      x, y = control_position(graph, target, index, branch ? 3 : Audio::PATCH_ROUTE_STEPS.size + 2)
+      settings = branch ? {condition: 1} : {steps: 2}
+      edges = [G::Edge.new(source, G::PortRef.new(id, "trigger")),
+               G::Edge.new(G::PortRef.new(id, branch ? "yes" : "a"), destination)]
+      router = G::AddNode.new(id, type, x, y, properties: JSON.parse(settings.to_json).as_h, edges: edges)
+      graph.apply([G::Disconnect.new(destination, source), router] of G::Operation)
+      JSON.parse(graph.to_json).as_h.each { |key, value| tree.as_h[key] = value }
+    end
+
     private def reset_subpatch_input(tree, op)
       node = tree["nodes"][op["node"].as_s]
       raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
       node["properties"]?.try(&.as_h.delete(op["name"].as_s))
-    end
-
-    def free_inputs(patch, node)
-      names = [] of String
-      patch.pins(node.id).each_with_index do |pin, i|
-        names << pin.name if pin.connect && node.inputs[i] < 0
-      end
-      names
     end
 
     # Wiring a trigger replaces implicit starts, including the saved on-play
@@ -286,6 +314,7 @@ module Garnet::Editor
 
     def operations
       {"expose_input" => %w[node name id], "map_input" => %w[node name id source output_min output_max],
+       "insert_router" => %w[node name id type],
        "convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
        "add_render_preset" => %w[name value], "update_render_preset" => %w[name value], "remove_render_preset" => %w[name],
        "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],

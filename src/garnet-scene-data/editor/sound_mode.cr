@@ -81,6 +81,8 @@ module Garnet::Editor
       setup_patch_regions
       commands = context.commands
       setup_patch_scope(commands)
+      commands.register("sound.patch_route", "Insert a router on a connected trigger input", category: "Sound", mode: "sound",
+        enabled: -> { !!@footprint.try(&.route_inputs.has_key?(@selected)) }) { toggle_patch_route }
       commands.register("sound.patch_expose", "Expose a patch input as a parameter or trigger", category: "Sound", mode: "sound",
         enabled: -> { !!@footprint.try(&.free_inputs.has_key?(@selected)) }) { toggle_patch_input }
       commands.register("sound.patch_map", "Map an existing parameter to a patch input", category: "Sound", mode: "sound",
@@ -251,6 +253,7 @@ module Garnet::Editor
       @zone_point = Audio::Position.new(0, 0, 0)
       @show_patch_profile = false
       @exposing_node = nil
+      @routing_node = nil
       @patch_scope = nil
       @curve_snapshot = nil
       @curve_target = nil
