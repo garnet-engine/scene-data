@@ -3703,6 +3703,146 @@
         end
       end
 
+      it "duplicates patch events into the next passage and auditions the copied trigger" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 1300_f32)
+          mode.set_patch_view("patch", 0_i64, 12000_i64)
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 1300_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          click = ->(id : String) { router.activate(find.call(id)).should be_true }
+          click.call("patch-events")
+          router.focus_entity(find.call("input:Fire strike at")).should be_true
+          router.text_input("0.2").should be_true
+          click.call("copy-patch-events")
+          state = -> { mode.mode_state["audition"] }
+          hits = -> { state.call["patch_hits"]["strike"]["frames"] }
+          hits.call.should eq([9600, 21600])
+          state.call["patch_view"]["lane"]["id"].should eq("strike")
+          state.call["patch_view"]["first"].should eq(12000)
+          mode.preview_patch_render(output: false)
+          mode.monitor.output_mixer.render(Slice(Float32).new(44000))
+          state.call["patch_triggers"]["strike"]["last_frame"].should eq(21600)
+          editor.run_command("sound.stop")
+          click.call("undo-hit")
+          hits.call.should eq([9600])
+          state.call["patch_view"]["first"].should eq(0)
+          editor.run_command("sound.duplicate_patch_events").should be_true
+          hits.call.should eq([9600, 21600])
+          router.focus_entity(find.call("input:Fire strike at")).should be_true
+          router.text_command(:select_all)
+          router.text_input("0.125").should be_true
+          router.blur
+          click.call("undo-hit")
+          hits.call.should eq([9600, 21600])
+          state.call["patch_view"]["first"].should eq(12000)
+          editor.run_command("sound.fit_patch").should be_true
+          editor.run_command("sound.duplicate_patch_events").should be_false
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "rejects invalid hit drafts and lane overflow before committing a batch" do
+        view = E::PatchWindow.new(0_i64, 99_i64)
+        target = E::PatchWindow.new(1000_i64, 1099_i64)
+        lane = E::PatchLane.new([E::PatchLane::Key.new(1, 10.0)])
+        hits = E::PatchHitLane.new("strike")
+        hits.edit("1, unfinished")
+        expect_raises(ArgumentError, /strike/) do
+          E::PatchEventBatch.new(view, target, true).apply({"pitch" => lane}, {"strike" => hits})
+        end
+        hits.text.should eq("1, unfinished")
+        lane.undo.should be_empty
+        full = E::PatchHitLane.new("strike", Array.new(A::PatchSource::MAX_HITS, &.to_i64))
+        expect_raises(ArgumentError, /strike/) do
+          E::PatchEventBatch.new(view, target, true).apply({"pitch" => lane}, {"strike" => full})
+        end
+        full.undo.should be_empty
+        lane.undo.should be_empty
+        lane.keys.size.should eq(1)
+      end
+
+      it "copies and moves passage events across lanes with linked undo and collision checks" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[1000,9999,11000]},
+             "curves":{"pitch":[{"frame":1500,"value":440,"step":true},{"frame":10600,"value":220,"step":false},
+             {"frame":23000,"value":660,"step":false}]}}
+            JSON
+          doc.apply_json([JSON.parse({op: "add_render_preset", name: "Pulse", value: preset}.to_json)])
+          revision = doc.revision
+          editor.frame(1280_f32, 1100_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.set_patch_view("patch", 1000_i64, 11000_i64)
+          editor.frame(1280_f32, 1100_f32)
+          state = -> { mode.mode_state["audition"] }
+          hits = -> { state.call["patch_hits"]["strike"]["frames"] }
+          keys = -> { state.call["patch_automation"]["pitch"].as_a }
+          view = -> { state.call["patch_view"] }
+          original = state.call
+          tool = editor.mcp_tools.find!(&.name.==("edit_sound_patch_events"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          edit = ->(action : String, destination : Int64) do
+            args = JSON.parse({document: "patch", action: action, destination: destination}.to_json).as_h
+            tool.run.call(args, deliver)
+          end
+          expect_raises(ArgumentError, /strike/) { edit.call("copy", 11000_i64) }
+          expect_raises(ArgumentError, /pitch/) { edit.call("move", 22500_i64) }
+          expect_raises(ArgumentError) { edit.call("copy", Int64::MAX) }
+          expect_raises(ArgumentError) { edit.call("move", -1_i64) }
+          state.call["patch_hits"].should eq(original["patch_hits"])
+          state.call["patch_automation"].should eq(original["patch_automation"])
+          editor.run_command("sound.undo_render_curve").should be_false
+          edit.call("copy", 20000_i64)
+          replies.last.structured.should eq(view.call)
+          hits.call.should eq([1000, 9999, 11000, 20000, 28999])
+          keys.call.map(&.["frame"].as_i).should eq([1500, 10600, 20500, 23000, 29600])
+          keys.call[2]["step"].should eq(true)
+          keys.call[2]["value"].should eq(440)
+          view.call["first"].should eq(20000)
+          view.call["last"].should eq(29999)
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.remove_patch_hit").should be_true
+          mode.select_patch_lane("patch", "pitch")
+          editor.run_command("sound.undo_render_curve").should be_false
+          frame = editor.frame(1280_f32, 1100_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-history-undo")).entity).should be_true
+          view.call["lane"]["id"].should eq("strike")
+          editor.run_command("sound.undo_patch_hits").should be_true
+          editor.run_command("sound.undo_patch_hits").should be_true
+          state.call["patch_hits"].should eq(original["patch_hits"])
+          state.call["patch_automation"].should eq(original["patch_automation"])
+          view.call["first"].should eq(1000)
+          mode.select_patch_lane("patch", "pitch")
+          editor.run_command("sound.redo_render_curve").should be_true
+          hits.call.should eq([1000, 9999, 11000, 20000, 28999])
+          editor.run_command("sound.undo_render_curve").should be_true
+          edit.call("move", 2000_i64)
+          hits.call.should eq([2000, 10999, 11000])
+          keys.call.map(&.["frame"].as_i).should eq([2500, 11600, 23000])
+          editor.run_command("sound.undo_render_curve").should be_true
+          mode.set_patch_grid("patch", 300_i64, 4_i64)
+          editor.run_command("sound.quantize_patch_events").should be_true
+          hits.call.should eq([2400, 9600, 11000])
+          keys.call.map(&.["frame"].as_i).should eq([2400, 9600, 23000])
+          editor.run_command("sound.undo_render_curve").should be_true
+          doc.revision.should eq(revision)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "compares patch tracks on one timeline and switches lanes without changing the performance" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

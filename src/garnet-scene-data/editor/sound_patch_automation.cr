@@ -3,7 +3,8 @@ module Garnet::Editor
   # Keep immutable versions for undo without retaining any rendered audio.
   class PatchLane
     record Key, frame : Int32, value : Float64, step : Bool = false
-    private record Version, keys : Array(Key), selected : Int32?
+    include PatchEventHistory
+    private record Version, keys : Array(Key), selected : Int32?, batch : PatchEventBatch?
     MAX_KEYS = Audio::PatchPreset::MAX_KEYS
     getter keys : Array(Key)
     getter selected : Int32?
@@ -50,10 +51,17 @@ module Garnet::Editor
       commit([] of Key, nil)
     end
 
-    private def commit(keys, selected)
+    def plan_events(batch)
+      result = batch.arrange(@keys, @keys.map(&.frame.to_i64), MAX_KEYS) { |key, frame| key.copy_with(frame: frame.to_i) }
+      return unless result
+      keys, selected = result
+      -> { commit(keys, selected.to_i, batch); nil }
+    end
+
+    private def commit(keys, selected, batch = nil)
       if @keys != keys
         @undo.shift if @undo.size >= 64
-        @undo << Version.new(@keys, @selected)
+        @undo << Version.new(@keys, @selected, batch)
         @redo.clear
       end
       @keys = keys
@@ -63,7 +71,7 @@ module Garnet::Editor
     def restore(back)
       from, to = back ? {@undo, @redo} : {@redo, @undo}
       version = from.pop? || return
-      to << Version.new(@keys, @selected)
+      to << Version.new(@keys, @selected, version.batch)
       @keys, @selected = version.keys, version.selected
     end
 
@@ -108,9 +116,9 @@ module Garnet::Editor
 
     private def setup_render_curves(commands)
       commands.register("sound.undo_render_curve", "Undo render curve edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_render_lane.try(&.undo.last?) }) { restore_patch_lane(active_render_lane, true) }
+        enabled: -> { !!active_render_lane.try(&.restorable?(true)) }) { restore_patch_lane(active_render_lane, true) }
       commands.register("sound.redo_render_curve", "Redo render curve edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_render_lane.try(&.redo.last?) }) { restore_patch_lane(active_render_lane, false) }
+        enabled: -> { !!active_render_lane.try(&.restorable?(false)) }) { restore_patch_lane(active_render_lane, false) }
     end
 
     private def render_curve_panel(gui, controls, limit, overview)
@@ -170,8 +178,7 @@ module Garnet::Editor
           button(gui, "Linear", "linear-render-key", !key.step) { lane.update(key.copy_with(step: false), key.frame); @seen = nil }
           button(gui, "Step", "step-render-key", key.step) { lane.update(key.copy_with(step: true), key.frame); @seen = nil }
         end
-        button(gui, "Undo", "undo-render-key") { restore_patch_lane(lane, true) } unless lane.undo.empty?
-        button(gui, "Redo", "redo-render-key") { restore_patch_lane(lane, false) } unless lane.redo.empty?
+        patch_history_buttons(gui, lane, "render-key")
         button(gui, "Clear curve", "clear-render-curve") { lane.clear; @seen = nil } unless lane.keys.empty?
       end
     end

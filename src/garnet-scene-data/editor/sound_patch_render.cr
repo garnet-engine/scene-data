@@ -381,7 +381,9 @@ module Garnet::Editor
       gui.row(gap: 4, wrap: true, shrink: 0) do
         button(gui, "Play view in mix", "mix-patch-view") { remember.call; preview_patch_view(mix: true) }
         button(gui, "Loop view in mix", "loop-patch-view-in-mix") { remember.call; preview_patch_view(loop: true, mix: true) }
+        button(gui, "All lanes…", "patch-events", @show_patch_events) { remember.call; toggle_patch_events }
       end
+      patch_event_controls(gui, remember) if @show_patch_events
     end
 
     private def render_actions(gui, duration, fields)
