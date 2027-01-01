@@ -2,7 +2,8 @@ module Garnet::Editor
   # Keep the seconds field verbatim (including incomplete input). The timeline
   # and scheduler share the same parser and duplicate-frame rule.
   class PatchHitLane
-    private record Version, text : String, selected : Int64?
+    include PatchEventHistory
+    private record Version, text : String, selected : Int64?, batch : PatchEventBatch?
     getter frames = [] of Int64
     getter selected : Int64?
     getter text = ""
@@ -33,10 +34,21 @@ module Garnet::Editor
       @selected = nil
     end
 
-    def edit(text, selected = @selected)
+    def plan_events(batch)
+      if message = @error
+        raise ArgumentError.new(message)
+      end
+      result = batch.arrange(@frames, @frames, Audio::PatchSource::MAX_HITS) { |_, frame| frame }
+      return unless result
+      frames, selected = result
+      text = seconds(frames)
+      -> { edit(text, selected, batch); nil }
+    end
+
+    def edit(text, selected = @selected, batch = nil)
       return if text == @text
       @undo.shift if @undo.size >= 64
-      @undo << Version.new(@text, @selected)
+      @undo << Version.new(@text, @selected, batch)
       @redo.clear
       load(text, selected)
     end
@@ -44,7 +56,7 @@ module Garnet::Editor
     def restore(back)
       from, to = back ? {@undo, @redo} : {@redo, @undo}
       version = from.pop? || return
-      to << Version.new(@text, @selected)
+      to << Version.new(@text, @selected, version.batch)
       load(version.text, version.selected)
     end
 
@@ -97,9 +109,9 @@ module Garnet::Editor
 
     private def setup_patch_hits(commands)
       commands.register("sound.undo_patch_hits", "Undo timed trigger edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try(&.undo.last?) }) { restore_patch_lane(active_hit_lane, true) }
+        enabled: -> { !!active_hit_lane.try(&.restorable?(true)) }) { restore_patch_lane(active_hit_lane, true) }
       commands.register("sound.redo_patch_hits", "Redo timed trigger edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try(&.redo.last?) }) { restore_patch_lane(active_hit_lane, false) }
+        enabled: -> { !!active_hit_lane.try(&.restorable?(false)) }) { restore_patch_lane(active_hit_lane, false) }
       commands.register("sound.next_patch_hit", "Select next timed hit", category: "Sound", mode: "sound",
         enabled: -> { !!active_hit_lane.try { |lane| lane.frames.size > 1 } }) { active_hit_lane.try { |lane| lane.step(1); reveal_patch_frame(lane.selected) } }
       commands.register("sound.remove_patch_hit", "Remove selected timed hit", category: "Sound", mode: "sound",
@@ -140,7 +152,12 @@ module Garnet::Editor
       else
         yield
       end
-      fields[id] = input(gui, "Fire #{id} at", lane.text, max_bytes: 8192, caption: "Fire #{id} at · seconds, comma-separated") { |text| lane.edit(text) }
+      fields[id] = input(gui, "Fire #{id} at", lane.text, max_bytes: 8192, caption: "Fire #{id} at · seconds, comma-separated") do |text|
+        if text != lane.text
+          lane.edit(text)
+          @seen = nil
+        end
+      end
     end
 
     private def hit_controls(gui, lane, limit)
@@ -158,8 +175,7 @@ module Garnet::Editor
           reveal_patch_frame(lane.selected)
         end
         button(gui, "Remove", "remove-hit") { lane.remove; reveal_patch_frame(lane.selected) }
-        button(gui, "Undo", "undo-hit") { restore_patch_lane(lane, true) }
-        button(gui, "Redo", "redo-hit") { restore_patch_lane(lane, false) }
+        patch_history_buttons(gui, lane, "hit")
         button(gui, "Clear hits", "clear-hits") { lane.edit(""); @seen = nil }
       end
     end

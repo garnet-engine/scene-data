@@ -1,4 +1,5 @@
 require "./sound_patch_tracks"
+require "./sound_patch_events"
 
 module Garnet::Editor
   # Endpoints are both editable sample frames. Do the time arithmetic before
@@ -109,6 +110,7 @@ module Garnet::Editor
 
     private def setup_patch_timeline(commands)
       setup_patch_tracks(commands)
+      setup_patch_events(commands)
       commands.register("sound.snap_patch_view", "Expand patch passage to grid", category: "Sound", mode: "sound",
         enabled: -> { !!(@patch_window && patch_spacing && patch_view_snapshot) }) { snap_patch_view }
       commands.register("sound.quantize_patch_lane", "Quantize visible events in active patch lane", category: "Sound", mode: "sound",
@@ -177,7 +179,7 @@ module Garnet::Editor
     end
 
     private def set_patch_window(view, full, *, keep_passage = false)
-      @seen = nil if @editing_patch_frames || @monitor.patch_preview.try(&.passage)
+      @seen = nil if @editing_patch_frames || @show_patch_events || @monitor.patch_preview.try(&.passage)
       @patch_window = view == full && !keep_passage ? nil : view
       @editing_patch_frames = false
     end
@@ -230,9 +232,16 @@ module Garnet::Editor
     end
 
     private def restore_patch_lane(lane, back)
-      return unless lane
-      lane.restore(back)
-      reveal_patch_frame(lane.selected)
+      return unless lane && lane.restorable?(back)
+      if batch = lane.event_batch(back)
+        batch.lanes.each_value(&.restore(back))
+        set_patch_window(back ? batch.source : batch.target, patch_extent, keep_passage: true)
+        @notice = ""
+        @seen = nil
+      else
+        lane.restore(back)
+        reveal_patch_frame(lane.selected)
+      end
     end
 
     private def reveal_patch_frame(frame)
