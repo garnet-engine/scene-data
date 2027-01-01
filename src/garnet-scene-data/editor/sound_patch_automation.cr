@@ -113,12 +113,8 @@ module Garnet::Editor
         enabled: -> { !!active_render_lane.try(&.redo.last?) }) { restore_patch_lane(active_render_lane, false) }
     end
 
-    private def render_curve_panel(gui, controls, duration, field)
-      limit = -> { PatchLane.frame_count(field.buffer.text, duration) }
-      if controls.empty?
-        patch_navigation(gui, limit)
-        return
-      end
+    private def render_curve_panel(gui, controls, limit, overview)
+      return if controls.empty?
       control = controls.find { |item| item.id == @render_control } || controls.first
       id = control.id
       @render_control = id
@@ -134,7 +130,7 @@ module Garnet::Editor
       end
       default, low, high = control.values
       start = -> { @patch_values.fetch(id, default) }
-      render_curve_graph(gui, id, lane, limit, start, low, high)
+      render_curve_graph(gui, id, lane, limit, start, low, high, overview)
       render_key_fields(gui, lane, limit, start.call, low, high)
     end
 
@@ -188,8 +184,7 @@ module Garnet::Editor
       PatchLane::Key.new(frame, value, step)
     end
 
-    private def render_curve_graph(gui, id, lane, limit, start, low, high)
-      overview = patch_navigation(gui, limit)
+    private def render_curve_graph(gui, id, lane, limit, start, low, high, overview)
       graph = gui.panel(height: 112, shrink: 0, box: CARD)
       graph << U::Interactive.new
       graph << U::Semantics.new(:slider, "Click to add or drag a #{id} key", test_id: "sound-render-curve:#{id}")

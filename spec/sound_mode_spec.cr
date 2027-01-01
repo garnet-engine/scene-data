@@ -3703,6 +3703,141 @@
         end
       end
 
+      it "compares patch tracks on one timeline and switches lanes without changing the performance" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[12110,24000]},
+             "curves":{"pitch":[{"frame":0,"value":440,"step":true},{"frame":18000,"value":220,"step":false},
+             {"frame":24100,"value":660,"step":true},{"frame":40000,"value":880,"step":false}]}}
+            JSON
+          doc.apply_json([JSON.parse({op: "add_render_preset", name: "Jump", value: preset}.to_json)])
+          revision = doc.revision
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 1200_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          editor.frame(1280_f32, 1200_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.set_patch_view("patch", 10000_i64, 31000_i64)
+          mode.set_patch_grid("patch", 120_i64, 2_i64)
+          state = -> { mode.mode_state["audition"] }
+          view = -> { state.call["patch_view"] }
+          original = state.call
+          router.activate(find.call("patch-tracks").entity).should be_true
+          curve = find.call("patch-track:pitch").bounds
+          hits = find.call("patch-track:strike")
+          hits.bounds.x.should eq(curve.x)
+          hits.bounds.width.should eq(curve.width)
+          router.activate(hits.entity).should be_true
+          find.call("hit-lane:strike")
+          view.call["lane"]["id"].should eq("strike")
+          editor.run_command("sound.next_patch_lane").should be_true
+          find.call("render-curve:pitch")
+          view.call["lane"]["id"].should eq("pitch")
+          editor.run_command("sound.previous_patch_lane").should be_true
+          view.call["lane"]["id"].should eq("strike")
+          view.call["first"].should eq(10000)
+          view.call["last"].should eq(30999)
+          view.call["division"].should eq(2)
+          state.call["patch_automation"].should eq(original["patch_automation"])
+          state.call["patch_hits"].should eq(original["patch_hits"])
+          editor.run_command("sound.quantize_patch_lane").should be_true
+          state.call["patch_hits"]["strike"]["frames"].should eq([12000, 24000])
+          editor.run_command("sound.next_patch_lane").should be_true
+          editor.run_command("sound.undo_patch_hits").should be_false
+          editor.run_command("sound.previous_patch_lane").should be_true
+          editor.run_command("sound.undo_patch_hits").should be_true
+          state.call["patch_hits"].should eq(original["patch_hits"])
+          router.focus_entity(find.call("input:Fire strike at").entity).should be_true
+          router.text_command(:select_all)
+          router.text_input("0.375").should be_true
+          router.activate(find.call("patch-track:pitch").entity).should be_true
+          view.call["lane"]["id"].should eq("pitch")
+          state.call["patch_hits"]["strike"]["frames"].should eq([18000])
+          doc.revision.should eq(revision)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "pages the track comparison with the active lane on larger graphs" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          ops = [JSON.parse(%({"op":"disconnect","to":["output","signal"]}))]
+          source = "amp"
+          3.times do |i|
+            gain = "gain_#{i}"
+            stage = "stage_#{i}"
+            ops << JSON.parse({op: "add_node", type: "parameter", id: gain, position: [0, i * 120 + 300]}.to_json)
+            ops << JSON.parse({op: "add_node", type: "multiply", id: stage, position: [240, i * 120 + 300]}.to_json)
+            ops << JSON.parse({op: "connect", from: [source, "out"], to: [stage, "a"]}.to_json)
+            ops << JSON.parse({op: "connect", from: [gain, "out"], to: [stage, "b"]}.to_json)
+            source = stage
+          end
+          ops << JSON.parse({op: "connect", from: [source, "out"], to: ["output", "signal"]}.to_json)
+          doc.apply_json(ops)
+          router = Garnet::UI::Router.new
+          frame = -> do
+            display = editor.frame(1280_f32, 1400_f32)
+            router.present(display)
+            display.accessibility
+          end
+          frame.call
+          editor.run_command("sound.patch_tracks").should be_true
+          first = frame.call
+          first.count { |item| item.test_id.to_s.starts_with?("sound-patch-track:") }.should eq(4)
+          router.activate(first.find!(&.test_id.==("sound-later-patch-tracks")).entity).should be_true
+          last = frame.call
+          last.count { |item| item.test_id.to_s.starts_with?("sound-patch-track:") }.should eq(1)
+          id = mode.mode_state["audition"]["patch_view"]["lane"]["id"].as_s
+          last.map(&.test_id).should contain("sound-patch-track:#{id}")
+          router.activate(last.find!(&.test_id.==("sound-earlier-patch-tracks")).entity).should be_true
+          frame.call.map(&.test_id).should contain("sound-later-patch-tracks")
+          editor.run_command("sound.patch_tracks").should be_true
+          frame.call.map(&.test_id).should_not contain("sound-later-patch-tracks")
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "selects only live patch lanes through MCP and rejects stale targets" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          state = -> { mode.mode_state["audition"] }
+          lanes = -> { state.call["patch_graph"]["lanes"].as_a.map(&.["id"].as_s).sort }
+          lanes.call.should eq(%w[pitch strike])
+          tool = editor.mcp_tools.find!(&.name.==("select_sound_patch_lane"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          choose_lane = ->(document : String, id : String) do
+            tool.run.call(JSON.parse({document: document, id: id}.to_json).as_h, deliver)
+          end
+          choose_lane.call("patch", "strike")
+          replies.last.structured.should eq(state.call["patch_view"])
+          state.call["patch_view"]["lane"]["kind"].should eq("trigger")
+          choose_lane.call("patch", "pitch")
+          state.call["patch_view"]["lane"]["kind"].should eq("parameter")
+          expect_raises(ArgumentError, /open patch/) { choose_lane.call("other", "strike") }
+          expect_raises(ArgumentError, /live/) { choose_lane.call("patch", "tone") }
+          state.call["patch_view"]["lane"]["id"].should eq("pitch")
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"disconnect","to":["tone","frequency"]}))])
+          expect_raises(ArgumentError, /live/) { choose_lane.call("patch", "pitch") }
+          editor.frame(1280_f32, 960_f32)
+          lanes.call.should eq(["strike"])
+          editor.run_command("sound.next_patch_lane").should be_false
+          choose_lane.call("patch", "strike")
+          state.call["patch_view"]["lane"]["id"].should eq("strike")
+          mode.open_asset("mix").should be_true
+          expect_raises(ArgumentError, /open patch/) { choose_lane.call("patch", "strike") }
+        end
+      end
+
       it "shares a patch grid across MCP, passage boundaries, automation and hits" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

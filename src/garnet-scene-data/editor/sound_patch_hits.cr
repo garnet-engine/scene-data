@@ -115,7 +115,8 @@ module Garnet::Editor
       fields.each { |id, field| @hit_lanes[id].edit(field.buffer.text) }
     end
 
-    private def hit_panel(gui, triggers, duration, field, fields, &)
+    private def hit_panel(gui, triggers, limit, overview, fields, &)
+      return yield if triggers.empty?
       id = @hit_trigger ||= triggers.first.id
       lane = @hit_lanes[id] ||= PatchHitLane.new(id)
       gui.row(gap: 4, wrap: true, shrink: 0, align: :center) do
@@ -134,8 +135,7 @@ module Garnet::Editor
         end
       end
       if @hit_timeline
-        limit = -> { PatchLane.frame_count(field.buffer.text, duration) }
-        hit_graph(gui, id, lane, limit)
+        hit_graph(gui, id, lane, limit, overview)
         hit_controls(gui, lane, limit)
       else
         yield
@@ -182,8 +182,7 @@ module Garnet::Editor
       nearest
     end
 
-    private def hit_graph(gui, id, lane, limit)
-      overview = patch_navigation(gui, limit)
+    private def hit_graph(gui, id, lane, limit, overview)
       graph = gui.panel(height: 48, shrink: 0, box: CARD)
       graph << U::Interactive.new
       graph << U::Semantics.new(:slider, "Click to add or drag a #{id} hit", test_id: "sound-hit-lane:#{id}")

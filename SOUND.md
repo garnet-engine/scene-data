@@ -1307,6 +1307,28 @@ returns a view ending at frame 35999. The tool opens the render options
 and leaves playback unchanged. It rejects a different document, empty
 ranges and frames outside the timeline.
 
+### Compare patch tracks
+
+When a patch has two or more live inputs, choose **Offline render → Options →
+Tracks**. Each parameter curve and trigger lane uses the same horizontal
+scale, beat grid and playhead. Look down a column to check which hits
+coincide with a change in pitch or gain. Each curve uses its own value
+range, so compare timing across rows and read exact values in the editor
+below.
+
+Click a strip to edit that lane. Clicking the strip leaves events in
+place. The graph below it accepts new hits or keys. Switching between
+lanes keeps your zoom, passage, tempo and per-lane undo history. **Earlier**
+and **Later** select the first lane on the adjacent page when there are
+more than four tracks. Choose **Tracks** again to hide the comparison.
+
+Use `sound.patch_tracks`, `sound.previous_patch_lane` and
+`sound.next_patch_lane` from the palette or MCP. For direct selection,
+read `audition.patch_graph.lanes` in `get_mode_context`, then pass the
+open `document` and a lane `id` to `select_sound_patch_lane`. It opens
+render options and returns the current view with the selected lane.
+Disconnected nodes and inputs driven by a wire are excluded.
+
 ### Align patch events and loops to a beat
 
 Open **Grid** beside **Frames…**. The hit timeline shows these controls
