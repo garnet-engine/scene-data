@@ -97,6 +97,13 @@ class Garnet::Editor::Workspace
     tools = [] of MCP::Tool
     {% if Garnet.has_constant?(:Audio) %}
       if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
+        tools << tool("set_sound_patch_grid", "Set the open Sound patch editor grid without moving events. Use sound.snap_patch_view to expand a passage or sound.quantize_patch_lane to move visible events on the active lane.",
+          {"document" => {"type" => "string", "description" => "Sound document from get_mode_context"},
+           "bpm"      => {"type" => "integer", "minimum" => 30, "maximum" => 300},
+           "division" => {"type" => "integer", "minimum" => 0, "maximum" => 4, "description" => "0 for Free or 1–4 subdivisions per beat"}}, %w[document bpm division]) do |args, reply|
+          view = sound.set_patch_grid(args["document"].as_s, args["bpm"].as_i64, args["division"].as_i64)
+          reply.call(MCP::Reply.json(JSON.parse(view.to_json)))
+        end
         tools << tool("set_sound_patch_view", "Set the open Sound patch timeline range in 48 kHz frames. Opens render options without starting playback. Returns first, inclusive last and total. Use run_command with sound.play_patch_view or sound.loop_patch_view to listen.",
           {"document" => {"type" => "string", "description" => "Sound document from get_mode_context"},
            "first"    => {"type" => "integer", "minimum" => 0, "description" => "First frame, inclusive"},

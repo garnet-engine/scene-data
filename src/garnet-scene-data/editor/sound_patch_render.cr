@@ -409,6 +409,7 @@ module Garnet::Editor
       if @render_options
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
         patch_view_actions(gui, duration, fields)
+        patch_grid_controls(gui, duration, fields, !controls.empty? || @hit_timeline) if @show_patch_grid || @hit_timeline
         if triggers.empty?
           render_curve_panel(gui, controls, patch.duration, duration)
         else
