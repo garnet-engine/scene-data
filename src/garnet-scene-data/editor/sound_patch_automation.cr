@@ -81,7 +81,7 @@ module Garnet::Editor
     end
 
     private def active_render_lane
-      @render_control.try { |id| @render_lanes[id]? } if @render_options && can_preview_patch?(mix: true)
+      @render_control.try { |id| @render_lanes[id]? } if @render_options && !@hit_timeline && can_preview_patch?(mix: true)
     end
 
     private def setup_render_curves(commands)

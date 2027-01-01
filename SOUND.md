@@ -1248,11 +1248,8 @@ and live **Fire** presses only affect the audition.
 - **Options** sets a maximum length in seconds. The default is the patch
   duration, or five seconds for a sustained patch. The limit is 30 minutes.
   A shorter duration or an Output finish event ends the take early.
-- Each live trigger accepts extra times in seconds. For example, type
-  `0.25, 0.5` under **Fire strike at** for two more hits. Leave a field
-  empty for the patch's usual behavior. Times round to the nearest frame
-  at 48 kHz and must fall before the end. Coincident hits on one trigger
-  fire once. You can enter up to 256 times per trigger.
+- [Timed hits](#time-trigger-hits) fire live triggers at specific frames
+  alongside the patch's usual behavior.
 - Rendering captures the stereo patch output before the mixer. For bus
   effects, snapshot changes or a live performance, use **Record mix** or
   record a stem instead.
@@ -1267,6 +1264,40 @@ The palette and MCP expose `sound.render_patch` and
 `sound.cancel_patch_render`. Follow `audition.patch_render_job` in
 `get_mode_context` with `get_job`. The finished take appears under
 `audition.recording`.
+
+### Time trigger hits
+
+Under **Offline render → Options**, turn on **Hit timeline** and choose a
+trigger beside it. Turn it off to return to parameter curves. Each trigger
+has its own lane. **Preview**, **Play in mix** and **Render
+to take** play all lanes and parameter curves together. The playhead
+follows the current settings during dry and mixed previews.
+
+- Click an empty spot to add a hit, or drag a marker to move it. Choose
+  **Free** for unsnapped placement. **Beat**, **½**, **⅓** and **¼** snap
+  new placements and drags to the beat or a fraction of it. At 120 BPM,
+  half a beat is 0.25 seconds. Changing the grid or tempo leaves existing
+  hits where they are. Presets store the resulting times. The grid stays
+  local to the editor.
+- Select a marker or use **Previous** and **Next** to reach overlapping
+  markers. Enter **Hit frame** and choose **Add hit** or **Move** for
+  exact placement independent of snapping. Frame zero is the start.
+  Shortening the render leaves later hits visible so you can move or
+  remove them before previewing or saving.
+- To enter several hits at once, type seconds separated by commas in
+  the trigger's field. For example, `0.25, 0.5` under **Fire strike at**
+  places hits at frames 12000 and 24000. Times round to the nearest frame
+  at 48 kHz. Coincident times on one trigger fire once. Each trigger
+  accepts up to 256 entries.
+- **Remove** deletes the selected hit. **Clear hits**, **Undo** and
+  **Redo** affect only the displayed trigger. Save a preset to keep
+  edits across asset switches or signal changes.
+
+The palette and MCP expose `sound.next_patch_hit`, `sound.remove_patch_hit`,
+`sound.undo_patch_hits` and `sound.redo_patch_hits` for the visible lane.
+In `get_mode_context`, read `audition.hit_trigger` for the chosen trigger
+and `audition.patch_hits` for each edited lane's sorted frames, selected
+frame and any input error.
 
 ### Automate a patch render
 
