@@ -8,6 +8,8 @@ module Garnet::Editor
     getter ports = [] of String
     getter port = "out"
     getter trace : Audio::PatchProbe?
+    @cursor : Int32?
+    @offset : Int32?
 
     def select(id, ports)
       return if id == @node && ports == @ports
@@ -23,6 +25,11 @@ module Garnet::Editor
       @port == "out" ? id : "#{id}.#{@port}"
     end
 
+    def samples?(*, signal_only = false)
+      trace = @trace || return false
+      trace.size > 0 && !(signal_only && trace.event?)
+    end
+
     def next_port
       return if @ports.size < 2
       @port = @ports[(@ports.index!(@port) + 1) % @ports.size]
@@ -31,6 +38,7 @@ module Garnet::Editor
 
     def next_window
       @window = WINDOWS[(WINDOWS.index!(@window) + 1) % WINDOWS.size]
+      center_cursor
     end
 
     def attach(source)
@@ -41,7 +49,78 @@ module Garnet::Editor
       end
       return if @trace && source.probe == @trace
       @trace = source.probe(name, capacity: Audio::SAMPLE_RATE // 2)
+      clear_cursor
       @stamp = nil
+    end
+
+    private def clear_cursor
+      @cursor = @offset = nil
+    end
+
+    def toggle_freeze
+      trace = @trace || return
+      trace.paused = !trace.paused?
+      clear_cursor unless trace.paused?
+    end
+
+    # Cursor and offset are indices in the frozen ring. Report absolute
+    # patch frames so the readout and trigger history have the same clock.
+    def cursor
+      trace = @trace || return
+      index = @cursor || return
+      left, right = trace[index]
+      {frame: trace.first_frame + index, left: left, right: right}
+    end
+
+    private def center_cursor
+      trace = @trace || return
+      index = @cursor || return
+      frames = {@window * trace.sample_rate // 1000, trace.size}.min
+      @offset = (index - frames // 2).clamp(0, trace.size - frames)
+    end
+
+    private def inspect_index(trace, index)
+      return unless 0 <= index < trace.size
+      trace.paused = true
+      @cursor = index
+      visible = view || return
+      center_cursor unless (trace.first_frame + index - visible.first).in?(0...visible.frames)
+    end
+
+    def scrub(fraction)
+      visible = view || return
+      trace = @trace || return
+      start = (visible.first - trace.first_frame).to_i
+      x = fraction.clamp(0.0, 1.0)
+      index = start + {(x * visible.frames).to_i, visible.frames - 1}.min
+      if trace.event?
+        # A single pulse may occupy only a fraction of the displayed bin.
+        count = visible.columns.size
+        bin = {(x * count).to_i, count - 1}.min
+        range = (start + bin * visible.frames // count)...(start + (bin + 1) * visible.frames // count)
+        index = range.find { |i| trace[i][0] > 0 } || index
+      end
+      inspect_index(trace, index)
+    end
+
+    def step(direction)
+      trace = @trace || return
+      index = (@cursor || (direction < 0 ? trace.size : -1)) + direction
+      while 0 <= index < trace.size
+        return inspect_index(trace, index) if !trace.event? || trace[index][0] > 0
+        index += direction
+      end
+    end
+
+    def peak
+      visible = view || return
+      trace = @trace || return
+      start = (visible.first - trace.first_frame).to_i
+      index = (start...(start + visible.frames)).max_by do |i|
+        l, r = trace[i]
+        {l.abs, r.abs}.max
+      end
+      inspect_index(trace, index)
     end
 
     # Reduce each column to both extrema. A one-frame impulse must remain
@@ -59,10 +138,10 @@ module Garnet::Editor
       getter hits = 0
       getter? event : Bool
 
-      def initialize(trace, ms)
+      def initialize(trace, ms, start_index = nil)
         @event = trace.event?
         @frames = {ms * trace.sample_rate // 1000, trace.size}.min
-        offset = trace.size - @frames
+        offset = start_index || trace.size - @frames
         @first = trace.first_frame + offset
         @last = trace[trace.size - 1]
         @low = @high = @last[0]
@@ -106,15 +185,15 @@ module Garnet::Editor
     end
 
     @view : View?
-    @stamp : Tuple(Int64, Int32, Int32)?
+    @stamp : Tuple(Int64, Int32, Int32, Int32?)?
 
     def view
       trace = @trace || return
       return if trace.size.zero?
-      key = {trace.first_frame, trace.size, @window}
+      key = {trace.first_frame, trace.size, @window, @offset}
       if @stamp != key
         @stamp = key
-        @view = View.new(trace, @window)
+        @view = View.new(trace, @window, @offset)
       end
       @view
     end
@@ -128,7 +207,7 @@ module Garnet::Editor
 
     def snapshot(source)
       {node: node, port: port, ports: ports, status: status(source), window_ms: window, paused: !!trace.try(&.paused?),
-       sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot)}
+       sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot), cursor: cursor}
     end
   end
 
@@ -144,6 +223,12 @@ module Garnet::Editor
         enabled: -> { !!@patch_scope }) { next_scope_window }
       commands.register("sound.patch_scope_freeze", "Freeze or resume patch scope", category: "Sound", mode: "sound",
         enabled: -> { !!@monitor.monitored_patch.try(&.probe) }) { freeze_patch_scope }
+      commands.register("sound.patch_scope_previous", "Previous patch scope sample or hit", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.samples?) }) { step_patch_scope(-1) }
+      commands.register("sound.patch_scope_next", "Next patch scope sample or hit", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.samples?) }) { step_patch_scope(1) }
+      commands.register("sound.patch_scope_peak", "Inspect highest sample peak in patch scope", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.samples?(signal_only: true)) }) { peak_patch_scope }
     end
 
     private def toggle_patch_scope
@@ -165,8 +250,17 @@ module Garnet::Editor
     end
 
     private def freeze_patch_scope
-      trace = @patch_scope.try(&.trace) || return
-      trace.paused = !trace.paused?
+      @patch_scope.try(&.toggle_freeze)
+      @seen = nil
+    end
+
+    private def step_patch_scope(direction)
+      @patch_scope.try(&.step(direction))
+      @seen = nil
+    end
+
+    private def peak_patch_scope
+      @patch_scope.try(&.peak)
       @seen = nil
     end
 
@@ -196,7 +290,8 @@ module Garnet::Editor
         end
         if scope.target
           panel = gui.panel(height: 84, shrink: 0, box: CARD)
-          panel << U::Semantics.new(:image, "Signal at #{scope.target}", test_id: "sound-patch-trace")
+          panel << U::Semantics.new(:slider, "Inspect signal at #{scope.target}", test_id: "sound-patch-trace")
+          bind_patch_cursor(panel, scope)
           panel << U::ContentPaint.new { |canvas, width, height| paint_patch_scope(canvas, width, height, scope) }
           gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
             if view = scope.view
@@ -208,8 +303,42 @@ module Garnet::Editor
           gui.label(size: 11, revision: -> { @monitor.revision }) do
             scope.view.try(&.label) || "Play or preview the patch to capture samples"
           end
+          patch_cursor_controls(gui, scope) if scope.trace
         else
           gui.label("Outside the active signal path", size: 11, color: MUTED)
+        end
+      end
+    end
+
+    private def bind_patch_cursor(panel, scope)
+      panel << U::Interactive.new
+      state = panel[U::Interactive].state
+      {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
+        state.on(kind) do |event|
+          next unless kind.pointer_down? || state.pressed?
+          point = event.local_position || next
+          scope.scrub(point[0] / event.target_width) if event.target_width > 0
+        end
+      end
+      # Keep the captured panel mounted for the entire drag.
+      state.on(:pointer_up) { |_| @seen = nil }
+      state.on(:pointer_cancel) { |_| @seen = nil }
+    end
+
+    private def patch_cursor_controls(gui, scope)
+      event = scope.trace.try(&.event?)
+      unit = event ? "hit" : "sample"
+      gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
+        button(gui, "‹ #{unit.capitalize}", "patch-scope-previous") { step_patch_scope(-1) }
+        button(gui, "#{unit.capitalize} ›", "patch-scope-next") { step_patch_scope(1) }
+        button(gui, "Peak", "patch-scope-peak") { peak_patch_scope } unless event
+      end
+      gui.label(size: 11, color: SIGNAL) do
+        if point = scope.cursor
+          value = event ? (point[:left] > 0 ? "Hit" : "No hit") : "L #{point[:left].round(5)}   R #{point[:right].round(5)}"
+          "Frame #{point[:frame]}  ·  #{value}"
+        else
+          "Drag on the trace to inspect a frame"
         end
       end
     end
@@ -231,6 +360,10 @@ module Garnet::Editor
           quad(canvas, i * step, height / 4 - column.high_l * scale, step, 1 + (column.high_l - column.low_l) * scale, SIGNAL)
           quad(canvas, i * step, height * 0.75 - column.high_r * scale, step, 1 + (column.high_r - column.low_r) * scale, PRIMARY)
         end
+      end
+      if cursor = scope.cursor
+        x = (cursor[:frame] - view.first + 0.5) * width / view.frames
+        quad(canvas, x.clamp(0, width - 1), 0, 1, height, THEME.color(:foreground))
       end
     end
   end

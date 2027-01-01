@@ -375,7 +375,8 @@ module Garnet::Editor
       sync_patch_selection if file.try(&.kind) == "soundpatch"
       sync_patch_scope
       @finishing_take = !!@monitor.mixer.take.try(&.finishing?)
-      key = {!!@patch_window, @finishing_take, armed_take?, !!@monitor.patch_preview, @monitor.dry_preview?, @last_play.try(&.ready?), revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
+      scope_live = !!@monitor.monitored_patch.try(&.probe)
+      key = {scope_live, !!@patch_window, @finishing_take, armed_take?, !!@monitor.patch_preview, @monitor.dry_preview?, @last_play.try(&.ready?), revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
       return if @seen == key
       @seen = key
       rebuild(file)
