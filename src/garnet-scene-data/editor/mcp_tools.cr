@@ -97,11 +97,13 @@ class Garnet::Editor::Workspace
     tools = [] of MCP::Tool
     {% if Garnet.has_constant?(:Audio) %}
       if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
-        tools << tool("edit_sound_patch_events", "Copy, move or quantize hits and automation keys in the selected passage across all patch lanes. Copy and move require the destination start frame. Quantize uses the current grid. Edits affect the audition draft.",
+        tools << tool("edit_sound_patch_events", "Edit draft hits and automation keys in the selected passage. Copy and move require the destination start frame. Quantize uses the current grid. Clear removes events only in the passage. Defaults to audition.patch_view.event_lanes.",
           {"document"    => {"type" => "string", "description" => "Open Sound patch document"},
-           "action"      => {"type" => "string", "enum" => %w[copy move quantize]},
+           "action"      => {"type" => "string", "enum" => %w[copy move quantize clear]},
+           "lanes"       => {"type" => "array", "items" => {"type" => "string"}, "minItems" => 1, "uniqueItems" => true, "description" => "Optional live lane IDs for this call only, from audition.patch_graph.lanes"},
            "destination" => {"type" => "integer", "minimum" => 0}}, %w[document action]) do |args, reply|
-          view = sound.edit_patch_events(args["document"].as_s, args["action"].as_s, args["destination"]?.try(&.as_i64))
+          lanes = args["lanes"]?.try(&.as_a.map(&.as_s))
+          view = sound.edit_patch_events(args["document"].as_s, args["action"].as_s, args["destination"]?.try(&.as_i64), lanes)
           reply.call(MCP::Reply.json(JSON.parse(view.to_json)))
         end
         tools << tool("select_sound_patch_lane", "Open a live parameter or trigger lane in the Sound patch timeline. Choose an id from audition.patch_graph.lanes in get_mode_context. Keeps the grid, passage and performance.",

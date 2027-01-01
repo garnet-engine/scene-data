@@ -83,7 +83,7 @@ module Garnet::Editor
         end
       end
       visible.each do |node|
-        patch_track_row(gui, node, limit, node.id == selected, choose)
+        patch_track_row(gui, node, limit, node.id == selected, choose, remember)
       end
     end
 
@@ -100,12 +100,28 @@ module Garnet::Editor
       lane.keys.size == 1 ? "1 key" : "#{lane.keys.size} keys"
     end
 
-    private def patch_track_row(gui, node, limit, selected, choose)
+    private def patch_track_header(gui, id, title, lane, selected, remember)
+      color = selected ? PRIMARY : MUTED
+      gui.row(gap: 5, align: :center, shrink: 0) do
+        if @show_patch_events && @patch_window && sole_patch_event_lane?(id)
+          gui.label("Only lane", size: 11, color: PRIMARY, shrink: 0)
+        elsif @show_patch_events && @patch_window
+          included = @patch_event_lanes.nil? || !!@patch_event_lanes.try(&.includes?(id))
+          button(gui, included ? "Included" : "Include", "patch-event-lane:#{id}", included) do
+            remember.call
+            toggle_patch_event_lane(id)
+          end
+        end
+        gui.label(size: 11, color: color) { "#{title} · #{track_detail(lane)}" }
+      end
+    end
+
+    private def patch_track_row(gui, node, limit, selected, choose, remember)
       id = node.id
       # An empty comparison row must not create a lane in a render preset.
       lane = node.live_trigger? ? (@hit_lanes[id]? || PatchHitLane.new(id)) : (@render_lanes[id]? || PatchLane.new)
       title = patch_track_title(id)
-      gui.label(size: 11, color: selected ? PRIMARY : MUTED, shrink: 0) { "#{title} · #{track_detail(lane)}" }
+      patch_track_header(gui, id, title, lane, selected, remember)
       plot = gui.panel(height: 38, shrink: 0, box: CARD)
       plot << U::Semantics.new(:button, "Edit #{title} (#{id})", test_id: "sound-patch-track:#{id}")
       plot << U::Interactive.new

@@ -3703,6 +3703,113 @@
         end
       end
 
+      it "edits selected passage lanes independently of the active graph and resets selection on preset load" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[1000,9000,12000]},
+             "curves":{"pitch":[{"frame":1000,"value":440,"step":true},{"frame":13000,"value":220,"step":false}]}}
+            JSON
+          doc.apply_json([JSON.parse({op: "add_render_preset", name: "Pulse", value: preset}.to_json)])
+          revision = doc.revision
+          editor.frame(1280_f32, 1400_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.set_patch_view("patch", 1000_i64, 12000_i64)
+          mode.select_patch_lane("patch", "pitch")
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 1400_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          state = -> { mode.mode_state["audition"] }
+          lanes = -> { state.call["patch_view"]["event_lanes"].as_a.map(&.as_s).sort }
+          hits = -> { state.call["patch_hits"]["strike"]["frames"] }
+          keys = -> { state.call["patch_automation"]["pitch"].as_a.map(&.["frame"].as_i) }
+          lanes.call.should eq(%w[pitch strike])
+          click.call("patch-events")
+          click.call("choose-patch-event-lanes")
+          click.call("patch-event-lane:pitch")
+          lanes.call.should eq(["strike"])
+          state.call["patch_view"]["lane"]["id"].should eq("pitch")
+          # The excluded pitch key would collide at 13000.
+          mode.edit_patch_events("patch", "copy", 13000_i64)
+          hits.call.should eq([1000, 9000, 12000, 13000, 21000])
+          keys.call.should eq([1000, 13000])
+          editor.run_command("sound.undo_patch_hits").should be_true
+          mode.select_patch_lane("patch", "pitch")
+          editor.run_command("sound.only_patch_event_lane").should be_true
+          lanes.call.should eq(["pitch"])
+          editor.run_command("sound.toggle_patch_event_lane").should be_false
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.toggle_patch_event_lane").should be_true
+          lanes.call.should eq(%w[pitch strike])
+          editor.run_command("sound.toggle_patch_event_lane").should be_true
+          lanes.call.should eq(["pitch"])
+          click.call("clear-patch-events")
+          keys.call.should eq([13000])
+          hits.call.should eq([1000, 9000, 12000])
+          editor.run_command("sound.all_patch_event_lanes").should be_true
+          editor.run_command("sound.undo_render_curve").should be_true
+          keys.call.should eq([1000, 13000])
+          editor.run_command("sound.clear_patch_events").should be_true
+          hits.call.should eq([12000])
+          keys.call.should eq([13000])
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.undo_patch_hits").should be_true
+          keys.call.should eq([1000, 13000])
+          hits.call.should eq([1000, 9000, 12000])
+          mode.select_patch_lane("patch", "pitch")
+          editor.run_command("sound.redo_render_curve").should be_true
+          hits.call.should eq([12000])
+          keys.call.should eq([13000])
+          editor.run_command("sound.only_patch_event_lane").should be_true
+          editor.run_command("sound.load_render_preset").should be_true
+          editor.frame(1280_f32, 1400_f32)
+          lanes.call.should eq(%w[pitch strike])
+          doc.revision.should eq(revision)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "validates one-off MCP lane lists before changing any patch events" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 1000_f32)
+          mode.set_patch_view("patch", 0_i64, 10000_i64)
+          mode.select_patch_lane("patch", "pitch")
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 1000_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-add-render-key")).entity).should be_true
+          mode.select_patch_lane("patch", "strike")
+          editor.run_command("sound.only_patch_event_lane").should be_true
+          tool = editor.mcp_tools.find!(&.name.==("edit_sound_patch_events"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          clear = ->(ids : Array(String)) do
+            args = JSON.parse({document: "patch", action: "clear", lanes: ids}.to_json).as_h
+            tool.run.call(args, deliver)
+          end
+          before = mode.mode_state["audition"]
+          [([] of String), %w[pitch pitch], %w[pitch missing], %w[tone]].each do |ids|
+            expect_raises(ArgumentError, /lane/) { clear.call(ids) }
+          end
+          mode.mode_state["audition"]["patch_automation"].should eq(before["patch_automation"])
+          clear.call(["pitch"])
+          replies.last.structured.should eq(mode.mode_state["audition"]["patch_view"])
+          mode.mode_state["audition"]["patch_view"]["event_lanes"].should eq(["strike"])
+          mode.mode_state["audition"]["patch_automation"].as_h.should be_empty
+          editor.run_command("sound.undo_render_curve").should be_true
+          mode.mode_state["audition"]["patch_automation"].should eq(before["patch_automation"])
+          session.document("patch").dirty?.should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "duplicates patch events into the next passage and auditions the copied trigger" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
@@ -3755,13 +3862,13 @@
         hits = E::PatchHitLane.new("strike")
         hits.edit("1, unfinished")
         expect_raises(ArgumentError, /strike/) do
-          E::PatchEventBatch.new(view, target, true).apply({"pitch" => lane}, {"strike" => hits})
+          E::PatchEventBatch.new(view, target, :copy).apply({"pitch" => lane}, {"strike" => hits})
         end
         hits.text.should eq("1, unfinished")
         lane.undo.should be_empty
         full = E::PatchHitLane.new("strike", Array.new(A::PatchSource::MAX_HITS, &.to_i64))
         expect_raises(ArgumentError, /strike/) do
-          E::PatchEventBatch.new(view, target, true).apply({"pitch" => lane}, {"strike" => full})
+          E::PatchEventBatch.new(view, target, :copy).apply({"pitch" => lane}, {"strike" => full})
         end
         full.undo.should be_empty
         lane.undo.should be_empty

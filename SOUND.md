@@ -1329,40 +1329,60 @@ open `document` and a lane `id` to `select_sound_patch_lane`. It opens
 render options and returns the current view with the selected lane.
 Disconnected nodes and inputs driven by a wire are excluded.
 
-### Edit passage events across all lanes
+### Edit passage events on selected lanes
 
 Zoom into a passage or use **Frames…** to set In and Out. Choose
-**All lanes…** beside the playback controls. The selection includes hits
-and keys at In and stops just before Out, even on tracks outside the
-current page. These actions edit the audition draft. Save a render preset
-to keep the result.
+**Events…** beside the playback controls. The selection starts at In
+and stops just before Out. These actions edit the audition draft.
+Save a render preset to keep the result.
+
+All live lanes are included by default, even on other pages. To repeat
+a rhythm while keeping a pitch sweep in place, open the trigger lane
+and choose **Only active**. You can now inspect the pitch curve without
+changing which events will be copied. For a custom selection, open
+**Choose tracks** and use **Include** or **Included** beside each plot.
+At least one lane must stay included. Choose **All** to restore the
+default. Loading a preset also restores all lanes.
 
 - **Copy** places the events at the destination frame, preserving their
   offsets from In. The destination defaults to Out so you can repeat a
   pattern. Each copy becomes the next selection.
 - **Move** shifts the events instead. The source and destination may
   overlap. Unselected events keep their original times.
-- **Quantize all** aligns the selected events to visible grid lines on
-  every lane. Choose a beat grid to enable it. **Quantize visible**
-  still affects only the active lane.
+- **Quantize** aligns events on included lanes to the visible grid.
+  Choose a beat grid to enable it. **Quantize visible** still affects
+  only the active lane.
+- **Clear events** removes hits and keys on included lanes inside the
+  passage. Later events stay at their original times.
 
 Values and step settings travel with their keys. A ramp crossing the
 selection boundary contributes only its selected keys. The editor
 recalculates the curve between keys and leaves the patch duration unchanged.
 The whole destination must fit within the render. If two events would
-occupy one frame on the same lane, a lane exceeds its event limit or a
-time field is invalid, the entire operation is rejected.
+occupy one frame on the same included lane, an included lane exceeds
+its event limit or a selected time field is invalid, the entire operation
+is rejected.
 
-**Undo all lanes** and **Redo all lanes** restore the linked changes and
-the corresponding passage from any affected lane. If a newer edit on
-another lane blocks undo, choose **Go to** to reach that lane and undo
-the newer edit first. Edits on unrelated lanes stay intact.
+**Undo** and **Redo** show the number of lanes when an edit changes
+several tracks. Use either from any affected lane to restore the linked
+changes and the corresponding passage, even after changing which lanes
+are included. If a newer edit on another lane blocks undo, choose
+**Go to** to reach that lane and undo the newer edit first. Edits on
+unrelated lanes stay intact.
 
-The palette provides `sound.patch_events`, `sound.duplicate_patch_events`
-and `sound.quantize_patch_events`. Through MCP, use `set_sound_patch_view`
-to select the source and `edit_sound_patch_events` with the open
-`document` and an `action` of `copy`, `move` or `quantize`. Supply
-`destination` in 48 kHz frames for copy and move only.
+The palette provides `sound.patch_events`, `sound.all_patch_event_lanes`,
+`sound.only_patch_event_lane` and `sound.toggle_patch_event_lane`.
+Use `sound.duplicate_patch_events`, `sound.quantize_patch_events` or
+`sound.clear_patch_events` to edit the included lanes.
+
+Through MCP, use `set_sound_patch_view` to select the source and
+`edit_sound_patch_events` with the open `document` and an `action` of
+`copy`, `move`, `quantize` or `clear`. Supply `destination` in 48 kHz
+frames for copy and move only. By default the tool uses the lane IDs
+in `audition.patch_view.event_lanes`. Pass `lanes` as a nonempty array
+of distinct IDs from `audition.patch_graph.lanes` to override that
+selection for one call. The response reports the editor's persistent
+selection. After an edit, the graph may focus a changed lane for undo.
 
 ### Align patch events and loops to a beat
 
