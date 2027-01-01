@@ -24,17 +24,22 @@ module Garnet::Editor
       hits = {} of String => Array(Int64)
       triggers.each do |name, text|
         next if text.blank?
-        times = text.split(',', Audio::PatchSource::MAX_HITS + 1)
-        raise ArgumentError.new("Too many hits for #{name}") if times.size > Audio::PatchSource::MAX_HITS
-        hits[name] = times.map do |time|
-          at = time.strip.to_f64?
-          unless at && at.finite? && 0 <= at < frames / Audio::SAMPLE_RATE && (at * Audio::SAMPLE_RATE).round < frames
-            raise ArgumentError.new("Enter #{name} times from 0 to before #{frames / Audio::SAMPLE_RATE} seconds")
-          end
-          (at * Audio::SAMPLE_RATE).round.to_i64
-        end.sort!.uniq!
+        hits[name] = hit_frames(name, text, frames)
       end
       new(frames, parameters, stream_all, hits, lanes.reject { |_, lane| lane.keys.empty? })
+    end
+
+    def self.hit_frames(name, text, frames)
+      return [] of Int64 if text.blank?
+      times = text.split(',', Audio::PatchSource::MAX_HITS + 1)
+      raise ArgumentError.new("Too many hits for #{name}") if times.size > Audio::PatchSource::MAX_HITS
+      times.map do |time|
+        at = time.strip.to_f64?
+        unless at && at.finite? && 0 <= at < frames / Audio::SAMPLE_RATE && (at * Audio::SAMPLE_RATE).round < frames
+          raise ArgumentError.new("Enter #{name} times from 0 to before #{frames / Audio::SAMPLE_RATE} seconds")
+        end
+        (at * Audio::SAMPLE_RATE).round.to_i64
+      end.sort!.uniq!
     end
 
     # Only capture gestures that have reached the patch output. On one frame

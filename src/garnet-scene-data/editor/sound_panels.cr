@@ -347,9 +347,9 @@ module Garnet::Editor
       end
     end
 
-    private def input(gui, label, value, &update : String ->)
-      gui.label(label, size: 11, color: MUTED, shrink: 0) unless label == "Search"
-      field = U::TextField.new(value, context.font, 12_f32)
+    private def input(gui, label, value, *, max_bytes = 4096, caption = label, &update : String ->)
+      gui.label(caption, size: 11, color: MUTED, shrink: 0) unless label == "Search"
+      field = U::TextField.new(value, context.font, 12_f32, max_bytes: max_bytes)
       entity = gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, label, test_id: "sound-input:#{label}"),
         height: 28, padding: 5, min_width: 0, shrink: 0)
       state = entity[U::Interactive].state

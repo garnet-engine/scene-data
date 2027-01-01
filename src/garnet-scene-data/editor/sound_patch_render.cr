@@ -1,4 +1,5 @@
 require "./sound_patch_automation"
+require "./sound_patch_hits"
 require "./sound_render_library"
 
 module Garnet::Editor
@@ -171,11 +172,11 @@ module Garnet::Editor
     @patch_render_job : Job?
     @last_play : PatchPerformance?
     @render_seconds : String?
-    @render_hits = {} of String => String
     @render_options = false
 
     private def setup_patch_render(commands)
       setup_render_curves(commands)
+      setup_patch_hits(commands)
       setup_render_library(commands)
       commands.register("sound.preview_last_play", "Preview last patch performance", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch? && !!@last_play.try(&.ready?) }) { preview_last_play }
@@ -225,7 +226,7 @@ module Garnet::Editor
     def render_patch(seconds : String? = nil, hits : Hash(String, String)? = nil, *, preview = nil, output = true, mix = false)
       reset_audition(current)
       submit_patch_render(preview, output: output, mix: mix) do |patch|
-        preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || @render_hits, @render_lanes)
+        preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds || render_limit(patch), hits || render_hits, @render_lanes)
         preset.curves.each do |name, lane|
           if (key = lane.keys.last?) && key.frame >= preset.frames
             raise ArgumentError.new("#{name} key at frame #{key.frame} exceeds the render. Move it or extend the limit.")
@@ -301,7 +302,7 @@ module Garnet::Editor
     private def render_actions(gui, duration, fields)
       remember = -> {
         @render_seconds = duration.buffer.text if duration
-        @render_hits = fields.transform_values(&.buffer.text) unless fields.empty?
+        remember_hit_fields(fields)
       }
       gui.row(gap: 4, wrap: true, shrink: 0) do
         button(gui, "Preview", "preview-render") { remember.call; preview_patch_render } if can_preview_patch?
@@ -320,12 +321,11 @@ module Garnet::Editor
       fields = {} of String => U::TextField
       if @render_options
         duration = input(gui, "Maximum seconds", limit) { |text| @render_seconds = text }
-        render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
-        unless triggers.empty?
-          gui.label("Extra hits in seconds · separate with commas", size: 11, color: MUTED)
-          triggers.each do |node|
-            id = node.id
-            fields[id] = input(gui, "Fire #{id} at", @render_hits.fetch(id, "")) { |text| @render_hits[id] = text }
+        if triggers.empty?
+          render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
+        else
+          hit_panel(gui, triggers, patch.duration, duration, fields) do
+            render_curve_panel(gui, controls, patch.duration, duration) unless controls.empty?
           end
         end
       end
@@ -334,7 +334,7 @@ module Garnet::Editor
       if @render_options
         gui.label("Preview and render bypass mixer effects", size: 11, color: MUTED)
       else
-        extra = @render_hits.values.any? { |value| !value.blank? } ? " · timed hits" : ""
+        extra = @hit_lanes.any? { |_, lane| !lane.text.blank? } ? " · timed hits" : ""
         extra += " · automation" if @render_lanes.any? { |_, lane| !lane.keys.empty? }
         gui.label("Limit #{limit} s#{extra}", size: 11, color: MUTED)
       end

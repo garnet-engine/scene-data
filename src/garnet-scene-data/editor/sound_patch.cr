@@ -32,7 +32,9 @@ module Garnet::Editor
       @last_play = nil
       @patch_values.clear
       @render_seconds = nil
-      @render_hits.clear
+      @hit_lanes.clear
+      @hit_trigger = nil
+      @hit_timeline = false
       @render_lanes.clear
       @render_control = nil
       return if file.try(&.kind.in?("mixer", "falloff"))

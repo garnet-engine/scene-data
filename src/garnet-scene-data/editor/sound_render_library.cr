@@ -80,7 +80,8 @@ module Garnet::Editor
       clip_loading("soundpatch", preset.stream_all?)
       @patch_values = preset.parameters
       @render_seconds = (preset.frames / Audio::SAMPLE_RATE).to_s
-      @render_hits = preset.hits.transform_values { |frames| frames.join(", ") { |frame| (frame / Audio::SAMPLE_RATE).to_s } }
+      @hit_lanes = preset.hits.to_h { |id, frames| {id, PatchHitLane.new(id, frames)} }
+      @hit_trigger = @hit_lanes.keys.first?
       @render_lanes = preset.curves
       @render_control = @render_lanes.keys.first?
       @render_options = true
@@ -93,9 +94,9 @@ module Garnet::Editor
 
     private def store_render_preset(name, patch, duration, fields, *, update = false)
       file = current || return
-      hits = fields.empty? ? @render_hits : fields.transform_values(&.buffer.text)
+      remember_hit_fields(fields)
       seconds = duration.try(&.buffer.text) || render_limit(patch)
-      preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds, hits, @render_lanes)
+      preset = PatchRenderPreset.capture(patch, @patch_values, @stream_all, seconds, render_hits, @render_lanes)
       write_render_preset(file, name, preset, @patch_revision, update)
     end
 

@@ -3094,6 +3094,7 @@
           editor.run_command("sound.load_render_preset").should be_true
           mode.mode_state["audition"]["patch_parameters"]["pitch"].should eq(330.0)
           mode.mode_state["audition"]["patch_automation"].should eq(stored["curves"])
+          mode.mode_state["audition"]["patch_hits"]["strike"]["frames"].should eq([1500, 3000])
           file.dirty?.should be_false
           editor.run_command("sound.render_patch").should be_true
           editor.job_runner.wait(10.seconds).should be_true
@@ -3240,6 +3241,134 @@
         ensure
           router.try(&.close)
           game.try(&.close)
+        end
+      end
+
+      it "retains dense, overlapping and outlying hits and lets the user recover invalid input" do
+        frames = Array(Int64).new(256) { |i| (i * 320_000 + 1).to_i64 }
+        lane = E::PatchHitLane.new("strike", frames)
+        lane.text.bytesize.should be > 4096
+        lane.place(2_i64, 3, frames.last)
+        lane.frames.should eq(([2_i64] + frames[0...-1]).sort)
+        expect_raises(ArgumentError, /already exists/) { lane.place(1_i64, 3, 2_i64) }
+        expect_raises(ArgumentError, /Too many hits/) { lane.place(0_i64, 3) }
+        expect_raises(ArgumentError, /between/) { lane.place(3_i64, 3, 2_i64) }
+        lane.restore(true)
+        lane.frames.should eq(frames)
+        lane.edit("0.5, invalid")
+        lane.error.should_not be_nil
+        expect_raises(ArgumentError) { lane.place(0_i64, 10) }
+        lane.text.should eq("0.5, invalid")
+        lane.edit("0.5, 0, 0.500001")
+        lane.frames.should eq([0, 24000])
+        lane.redo.should be_empty
+        lane.restore(true)
+        lane.text.should eq("0.5, invalid")
+        lane.restore(true)
+        lane.frames.should eq(frames)
+      end
+
+      it "stores independent trigger lanes even when switching before the seconds field loses focus" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["shape","trigger"]},
+             {"op":"add_node","type":"trigger","id":"tap","position":[0,380]},
+             {"op":"add_node","type":"trigger_merge","id":"merge","position":[140,380]},
+             {"op":"connect","from":["strike","out"],"to":["merge","a"]},
+             {"op":"connect","from":["tap","out"],"to":["merge","b"]},
+             {"op":"connect","from":["merge","out"],"to":["shape","trigger"]}]
+            JSON
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          click = ->(id : String) { router.activate(find.call(id)).should be_true }
+          type = ->(label : String, text : String) do
+            router.focus_entity(find.call("input:#{label}")).should be_true
+            router.text_command(:select_all)
+            router.text_input(text).should be_true
+          end
+          click.call("render-options")
+          click.call("hit-timeline")
+          click.call("hit-trigger:strike")
+          type.call("Fire strike at", "0.75, 0.25")
+          click.call("hit-trigger:tap")
+          type.call("Fire tap at", "0.5")
+          click.call("render-presets")
+          type.call("Render preset name", "Duo")
+          click.call("save-render-preset")
+          hits = file.document.tree["render_presets"]["Duo"]["hits"]
+          hits["strike"].should eq([12000, 36000])
+          hits["tap"].should eq([24000])
+          click.call("hit-trigger:strike")
+          editor.run_command("sound.next_patch_hit").should be_true
+          editor.run_command("sound.remove_patch_hit").should be_true
+          working = mode.mode_state["audition"]["patch_hits"]
+          working["strike"]["frames"].should eq([12000])
+          working["tap"]["frames"].should eq([24000])
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.mode_state["audition"]["patch_hits"]["strike"]["frames"].should eq([12000, 36000])
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "places and drags timed patch hits on a beat grid and restores frame edits" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+          end
+          click = ->(id : String) { router.activate(find.call(id).entity).should be_true }
+          click.call("render-options")
+          click.call("hit-timeline")
+          click.call("hit-grid:2")
+          drag = ->(from : Float32, to : Float32) do
+            box = find.call("hit-lane:strike").bounds
+            x = box.x + 6
+            y = box.y + box.height / 2
+            router.move(x + (box.width - 12) * from, y)
+            router.down
+            router.move(x + (box.width - 12) * to, y)
+            router.up
+            editor.frame(1280_f32, 960_f32)
+          end
+          hits = -> { mode.mode_state["audition"]["patch_hits"]["strike"] }
+          drag.call(0.27_f32, 0.27_f32)
+          hits.call["frames"].should eq([12000])
+          drag.call(0.25_f32, 0.72_f32)
+          hits.call["frames"].should eq([36000])
+          router.focus_entity(find.call("input:Hit frame").entity).should be_true
+          router.text_command(:select_all)
+          router.text_input("17").should be_true
+          click.call("add-hit")
+          hits.call["frames"].should eq([17, 36000])
+          click.call("next-hit")
+          hits.call["selected"].should eq(36000)
+          click.call("remove-hit")
+          hits.call["frames"].should eq([17])
+          editor.run_command("sound.undo_patch_hits").should be_true
+          hits.call["frames"].should eq([17, 36000])
+          editor.run_command("sound.redo_patch_hits").should be_true
+          hits.call["frames"].should eq([17])
+          mode.preview_patch_render(output: false)
+          mode.monitor.output_mixer.render(Slice(Float32).new(256))
+          mode.mode_state["audition"]["patch_triggers"]["strike"]["last_frame"].should eq(17)
+          file = session.document("patch")
+          file.dirty?.should be_false
+          file.document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.5}))])
+          editor.frame(1280_f32, 960_f32)
+          mode.mode_state["audition"]["patch_hits"].as_h.values.all?(&.["frames"].as_a.empty?).should be_true
+          editor.run_command("sound.undo_patch_hits").should be_false
+        ensure
+          router.try(&.close)
         end
       end
 
