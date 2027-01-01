@@ -478,7 +478,11 @@ module Garnet::Editor
             scope.view.try(&.label) || "Play or preview the patch to capture samples"
           end
           scope_reference_panel(gui, scope) if scope.reference
-          patch_cursor_controls(gui, scope) if scope.trace
+          if scope.trace
+            patch_cursor_controls(gui, scope)
+          elsif can_capture_hits?
+            render_hits_button(gui)
+          end
         else
           gui.label("Outside the active signal path", size: 11, color: MUTED)
           button(gui, "Clear reference", "patch-scope-reference") { toggle_scope_reference } if scope.reference
@@ -507,7 +511,9 @@ module Garnet::Editor
       gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
         button(gui, "‹ #{unit.capitalize}", "patch-scope-previous") { step_patch_scope(-1) }
         button(gui, "#{unit.capitalize} ›", "patch-scope-next") { step_patch_scope(1) }
-        unless event
+        if event
+          capture_hit_actions(gui) if can_capture_hits?
+        else
           button(gui, "Peak", "patch-scope-peak") { peak_patch_scope }
           button(gui, "Spectrum", "patch-scope-spectrum", scope.show_spectrum?) { toggle_patch_spectrum }
         end

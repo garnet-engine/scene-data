@@ -1571,6 +1571,51 @@ In `get_mode_context`, read `audition.hit_trigger` for the chosen trigger
 and `audition.patch_hits` for each edited lane's sorted frames, selected
 frame and any input error.
 
+### Capture a rhythm from the graph
+
+You can turn pulses from a graph into editable timing for another sound.
+For example, select **Scope B** on a Sequence to capture every second
+step. Paste those hits into a clap trigger and adjust individual accents
+on the [hit timeline](#time-trigger-hits). The copy contains frame numbers
+only. The original graph continues to run with its wires intact.
+
+Choose a trigger output in [Scope](#inspect-a-node-with-scope). This can
+also be a clip's **Looped** event or an ADSR envelope's **Peak**.
+
+- **Copy visible** takes exactly the hits in the upper trace at the moment
+  you copy. Freeze or stop playback to keep that window still. Use this
+  for a live performance you want to keep.
+- **Render draft hits** runs the draft with its parameter curves, scheduled
+  triggers and render duration in a background job. With a passage selected,
+  **Render passage hits** runs from frame zero to preserve the timing and
+  random choices, then keeps hits from In up to but excluding Out.
+  Your audition continues and the current take stays untouched.
+
+Check the rhythm strip and destination before pasting. You can open another
+patch in Sound and take the rhythm with you. The destination defaults to
+the selected trigger lane or the first live trigger. Click the name beside
+**To** to cycle through available triggers.
+
+- **Paste in place** preserves absolute patch frames.
+- **Start at In** puts the first hit at the destination passage's In frame
+  and keeps the spacing between hits. Out does not trim the result.
+
+Pasting keeps existing hits and combines duplicates without snapping.
+An invalid lane, a hit outside the render duration, or a total above 256
+hits prevents the entire paste. **Undo** on the hit timeline reverses one
+paste. Save a render preset to keep the timing. **Dismiss** or leaving Sound
+clears the temporary copy. A failed, cancelled or empty capture leaves the
+previous copy available.
+
+Through MCP, choose an event from `audition.patch_graph.event_targets`
+with `select_sound_patch_probe`. Run `sound.copy_scope_hits` or
+`sound.render_patch_hits`. For a render, check `audition.patch_render_job`
+and the job result before using the copy. In `get_mode_context`,
+`audition.captured_hits` includes the source document, output, range,
+frames and destination. Use `select_sound_patch_lane` to target a trigger
+and run `sound.paste_patch_hits` or `sound.paste_patch_hits_at_in`.
+Use `sound.clear_captured_hits` to dismiss the copy.
+
 ### Automate a patch render
 
 Open **Options** under **Offline render**. Each live parameter connected

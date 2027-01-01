@@ -198,6 +198,7 @@ module Garnet::Editor
     private def patch_controls(gui, data)
       patch = Audio::SoundPatch.from_json(data)
       @patch_scope.try { |scope| patch_scope_panel(gui, scope) }
+      captured_hits_panel(gui, patch) if @captured_hits
       patch_profile_panel(gui) if @show_patch_profile
       active = patch.program
       if active.any?(&.clip)
