@@ -2102,6 +2102,42 @@ stereo values, extrema and event counts.
 The scope measures generated samples, which may still be queued at the
 device. The profiler includes the cost of capturing samples while enabled.
 
+#### Compare two nodes during playback
+
+In **Scope**, choose **Set reference** on a node or event port, then
+select another node or output. The upper trace follows your selection.
+The lower one keeps watching the reference. Both read the same running
+voice, so even a shuffled choice or noise burst lines up. Changing the
+pair starts fresh traces on the next render block. If playback has ended,
+press **Play** again. **Clear ref** returns to a single trace.
+
+- To check a gain change, set the starter patch's **amp** as the reference
+  and select **output**. The plots share a scale. **Δ peak** gives the
+  largest absolute difference on either channel. **RMS** measures the
+  difference across both channels. Both use the signals' native units.
+  Choose **Peak difference** to freeze at the first maximum.
+- To check a branch, set its incoming trigger as the reference and select
+  **Yes**. The counts show simultaneous hits and hits unique to each side.
+  **First unmatched hit** freezes on the earliest difference. If the
+  traces match, there is no difference to jump to.
+- To check an envelope's attack, compare its trigger with the envelope
+  signal. The traces share a clock. Each keeps its own units, so there
+  is no difference score for this pair.
+
+Drag either trace to freeze both and inspect the same frame. Zooming
+changes the comparison range. Only frames present in both buffers count.
+An event that ends the voice may have no matching audio sample.
+Stopping keeps the last pair available. Disconnecting the reference
+removes it. Changing references leaves the patch and audio routing intact.
+
+For MCP, pin the first node with `select_sound_patch_probe`, run
+`sound.patch_scope_reference` to keep it as the reference and follow
+selection, then pin the second node. Read `reference`, `comparison`
+and `reference_cursor` under `audition.patch_scope` in `get_mode_context`.
+`comparison.view` describes the reference over the shared interval.
+`sound.patch_scope_difference` jumps to `comparison.peak_frame` when
+available. Run `sound.patch_scope_reference` again to clear the reference.
+
 #### Inspect frequencies at a patch node
 
 Select an oscillator, start playback and choose **Spectrum** beneath

@@ -3164,6 +3164,147 @@
         profile.over_budget.should eq(0)
       end
 
+      it "aligns a wrapped reference after a finish pulse advances only the event ring" do
+        doc = E::SoundDocument.new("soundpatch", E::PatchGraph.starter)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_node","type":"trigger","id":"end_note","position":[0,500]},
+           {"op":"connect","from":["end_note","out"],"to":["output","finish"]}]
+          JSON
+        source = A::PatchSource.new(A::SoundPatch.from_json(doc.tree))
+        scope = E::PatchScope.new
+        scope.select("end_note", ["out"])
+        scope.toggle_reference
+        scope.select("output", ["out"])
+        2.times { scope.next_window }
+        scope.attach(source)
+        source.trigger("end_note", at_frame: 24000_i64)
+        source.render(Slice(Float32).new(48000), 48000).should eq(24000)
+        scope.comparison.try(&.view.frames).should eq(24000)
+        source.render(Slice(Float32).new(2), 48000).should eq(0)
+        scope.view.try(&.first).should eq(0)
+        shared = scope.comparison || raise "Missing comparison"
+        shared.view.first.should eq(1)
+        shared.view.frames.should eq(23999)
+        shared.view.hits.should eq(0)
+        scope.scrub(0.0)
+        scope.reference_cursor.should be_nil
+        scope.step(1)
+        scope.reference_cursor.try(&.[:frame]).should eq(1)
+      end
+
+      it "snaps the shared cursor to a single reference hit inside a wide column" do
+        source = A::PatchSource.new(A::SoundPatch.from_json(E::PatchGraph.starter))
+        scope = E::PatchScope.new
+        scope.select("strike", ["out"])
+        scope.toggle_reference
+        scope.select("tone", ["out"])
+        scope.attach(source)
+        source.trigger("strike", at_frame: 10_i64)
+        source.render(Slice(Float32).new(2400), 48000)
+        scope.scrub(1.1 / 192, reference: true)
+        scope.cursor.try(&.[:frame]).should eq(10)
+        scope.reference_cursor.try(&.[:left]).should eq(1.0)
+      end
+
+      it "measures differences on both stereo channels and skips matching samples" do
+        a = A::PatchProbe.new("left", false, 4)
+        b = A::PatchProbe.new("right", false, 4)
+        4.times do |i|
+          a.record(i.to_i64, 48000, 0.25, 0.0)
+          b.record(i.to_i64, 48000, 0.25, i == 2 ? -0.5 : 0.0)
+        end
+        diff = E::PatchScope::Comparison.new(a, b, 0_i64, 4)
+        diff.peak.should eq(0.5)
+        diff.peak_frame.should eq(2)
+        diff.rms.should eq(Math.sqrt(0.25 / 8))
+        E::PatchScope::Comparison.new(a, b, 0_i64, 2).peak_frame.should be_nil
+      end
+
+      it "compares scope signals on the same frames and holds both across freeze, zoom and stop" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch amp]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          doc = session.document("patch").document
+          before = doc.revision
+          editor.run_command("sound.patch_scope").should be_true
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 900_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-scope-reference")).entity).should be_true
+          mode.choose_item("output")
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(4096)
+          mode.monitor.mixer.render(pcm)
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          frame = editor.frame(1280_f32, 900_f32)
+          frame.accessibility.map(&.test_id).should contain("sound-patch-reference-trace")
+          current = state.call
+          current["reference"].should eq("amp")
+          current["target"].should eq("output")
+          delta = current["comparison"]
+          delta["view"]["first"].should eq(848)
+          delta["view"]["frames"].should eq(1200)
+          samples = (848...2048).map { |i| pcm[i * 2].to_f64 * 4 }
+          delta["peak"].as_f.should be_close(samples.max_of(&.abs), 0.00001)
+          delta["rms"].as_f.should be_close(Math.sqrt(samples.sum { |v| v * v } / samples.size), 0.00001)
+          editor.run_command("sound.patch_scope_difference").should be_true
+          frozen = state.call
+          frozen["cursor"]["frame"].should eq(delta["peak_frame"])
+          frozen["reference_cursor"]["left"].as_f.should be_close(frozen["cursor"]["left"].as_f * 5, 0.00001)
+          mode.monitor.mixer.render(pcm)
+          state.call.should eq(frozen)
+          editor.run_command("sound.patch_scope_window").should be_true
+          state.call["comparison"]["view"]["first"].should eq(0)
+          editor.run_command("sound.patch_scope_freeze").should be_true
+          mode.monitor.mixer.render(pcm)
+          state.call["comparison"]["view"]["first"].should eq(4096)
+          editor.run_command("sound.stop").should be_true
+          state.call["comparison"]["view"]["first"].should eq(4096)
+          editor.run_command("sound.patch_scope_reference").should be_true
+          state.call["comparison"].raw.should be_nil
+          state.call["view"]["first"].should eq(4096)
+          doc.revision.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "compares trigger arrivals on exact frames and drops a disconnected reference" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse(%({"op":"insert_router","node":"shape","name":"trigger","id":"alt","type":"trigger_sequence"}))])
+          editor.frame(1280_f32, 900_f32)
+          mode.select_patch_probe("patch", "alt", "a")
+          editor.run_command("sound.patch_scope_reference").should be_true
+          mode.select_patch_probe("patch", "alt", "b")
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(64)
+          mode.monitor.mixer.render(pcm)
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["reference"].should eq("alt.a")
+          delta = state.call["comparison"]
+          delta["view"]["last_hit"].should eq(0)
+          delta["both"].should eq(0)
+          delta["only_current"].should eq(1)
+          delta["only_reference"].should eq(1)
+          editor.run_command("sound.patch_scope_difference").should be_true
+          state.call["cursor"]["frame"].should eq(0)
+          mode.select_patch_probe("patch", "tone")
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          state.call["comparison"]["view"]["last_hit"].should eq(64)
+          state.call["comparison"]["peak"].raw.should be_nil
+          editor.run_command("sound.patch_scope_difference").should be_false
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["shape","trigger"]}))])
+          editor.frame(1280_f32, 900_f32)
+          state.call["reference"].raw.should be_nil
+          state.call["comparison"].raw.should be_nil
+        end
+      end
+
       it "inspects the spectrum of a pinned oscillator around the scope cursor and clears stale readings" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch tone]).should be_true
