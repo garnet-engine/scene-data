@@ -10,12 +10,19 @@ module Garnet::Editor
     getter lanes = [] of Audio::PatchNode
     getter scope_ports = {} of String => Array(String)
     getter free_inputs = {} of String => Array(String)
+    getter map_inputs = {} of String => Array(String)
+    getter map_sources = {} of String => NamedTuple(minimum: Float64, maximum: Float64, value: Float64)
 
     def initialize(patch : Audio::SoundPatch)
       @active = patch.program.size
       patch.nodes.each_with_index do |node, index|
         available = PatchGraph.free_inputs(patch, node)
         @free_inputs[node.id] = available unless available.empty?
+        numeric = patch.pins(node.id).select { |pin| !pin.trigger && available.includes?(pin.name) }.map(&.name)
+        @map_inputs[node.id] = numeric unless numeric.empty?
+        if node.live_parameter?
+          @map_sources[node.id] = {minimum: node.values[1], maximum: node.values[2], value: node.values[0]}
+        end
         size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
         @expanded += size
         @disconnected << node.id if index > patch.output
@@ -37,6 +44,7 @@ module Garnet::Editor
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
        instances: instances, operations: operations, scope_ports: scope_ports, free_inputs: free_inputs,
+       map_sources: map_sources, map_inputs: map_inputs,
        lanes: lanes.map { |node| {id: node.id, kind: node.live_trigger? ? "trigger" : "parameter"} }}
     end
   end

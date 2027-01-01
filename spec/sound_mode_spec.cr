@@ -2263,6 +2263,149 @@
         end
       end
 
+      it "maps a shared parameter in the inspector and matches saved game audio through undo and redo" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          file = session.document("patch")
+          doc = file.document
+          original = doc.tree
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          editor.frame(1380_f32, 1100_f32)
+          editor.run_command("sound.patch_map").should be_true
+          ids = editor.frame(1380_f32, 1100_f32).accessibility.map(&.test_id)
+          ids.should contain("sound-patch-input:gain")
+          ids.should_not contain("sound-patch-input:finish")
+          ids.should_not contain("sound-patch-input:signal")
+          router.focus_entity(find.call("input:At minimum")).should be_true
+          router.text_command(:select_all)
+          router.text_input("0.75").should be_true
+          router.focus_entity(find.call("input:At maximum")).should be_true
+          router.text_command(:select_all)
+          router.text_input("0").should be_true
+          router.activate(find.call("patch-apply-map")).should be_true
+          mapped = doc.tree
+          node = mapped["nodes"]["output_gain_map"]
+          node["type"].should eq("map_range")
+          node["properties"].should eq(JSON.parse(%({"input_min":60,"input_max":1200,"output_min":0.75,"output_max":0,"curve":1})))
+          mapped["edges"].as_a.size.should eq(original["edges"].as_a.size + 2)
+          editor.frame(1380_f32, 1100_f32)
+          mode.choose_item("output_gain_map")
+          chart = editor.frame(1380_f32, 1100_f32).accessibility.find!(&.test_id.==("sound-map-curve"))
+          chart.label.to_s.should contain("630.0 → 0.375")
+          editor.run_command("workspace.undo").should be_true
+          doc.tree.should eq(original)
+          editor.run_command("workspace.redo").should be_true
+          doc.tree.should eq(mapped)
+          editor.frame(1380_f32, 1100_f32)
+          mode.save
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          samples = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(samples)
+          samples.should eq(game.render(1024))
+          samples.any? { |v| !v.zero? }.should be_true
+          mode.preview_patch_parameter("pitch", 1200.0)
+          game.output.patch_parameter(cue, "pitch", 1200.0, frames: 240)
+          mode.monitor.mixer.render(samples)
+          samples.should eq(game.render(1024))
+          samples[-512..].all?(&.zero?).should be_true
+        end
+      end
+
+      it "maps a disconnected control, exposes the ranges to agents and rejects invalid mappings atomically" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","type":"parameter","id":"speed","position":[0,450],"properties":{"minimum":-1,"maximum":1,"value":0}}]
+            JSON
+          editor.frame(1380_f32, 1100_f32)
+          graph = mode.mode_state["audition"]["patch_graph"]
+          graph["map_sources"]["speed"].should eq(JSON.parse(%({"minimum":-1,"maximum":1,"value":0})))
+          graph["map_inputs"]["output"].should eq(["gain"])
+          ops = E::SoundDocumentType.new("soundpatch").operations_schema(D::Registry.new)["items"]["oneOf"].as_a
+          op = ops.find! { |item| item["properties"]["op"]["const"] == "map_input" }
+          op["properties"]["curve"]["maximum"].should eq(8)
+          mapping = JSON.parse(%({"op":"map_input","node":"output","name":"gain","id":"volume","source":"speed","output_min":0,"output_max":1,"curve":2}))
+          before = doc.tree
+          revision = doc.revision
+          [%({"name":"finish"}), %({"name":"signal"}), %({"source":"tone"}), %({"source":"missing"}),
+           %({"id":"pitch"}), %({"curve":0}), %({"output_min":-1}), %({"output_max":2}), %({"output_min":"0"})].each do |edits|
+            invalid = JSON::Any.new(mapping.as_h.merge(JSON.parse(edits).as_h))
+            expect_raises(D::Error) do
+              doc.apply_json([JSON.parse(%({"op":"set_duration","seconds":3})), invalid])
+            end
+            doc.tree.should eq(before)
+            doc.revision.should eq(revision)
+          end
+          doc.apply_json([mapping])
+          source = A::PatchSource.new(A::SoundPatch.from_json(doc.tree))
+          trace = source.probe("volume")
+          source.render(Slice(Float32).new(2), 48000)
+          trace[0][0].should eq(0.25)
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["output","gain"]}))])
+          doc.tree["nodes"]["output"].should eq(before["nodes"]["output"])
+        end
+      end
+
+      it "changes mapping source and previews the selected parameter's default before wiring" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse(%({"op":"add_node","type":"parameter","id":"speed","position":[0,450],"properties":{"value":0.5}}))])
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          router.activate(find.call("patch-map")).should be_true
+          router.activate(find.call("patch-map-prev")).should be_true
+          router.focus_entity(find.call("input:Response curve")).should be_true
+          router.text_command(:select_all)
+          router.text_input("2").should be_true
+          router.activate(find.call("patch-apply-map")).should be_true
+          doc.tree["nodes"]["output_gain_map"]["properties"]["curve"].should eq(2)
+          doc.tree["edges"].as_a.any? { |edge| edge["from"][0] == "speed" && edge["to"][0] == "output_gain_map" }.should be_true
+        end
+      end
+
+      it "protects saved child automation when mapping an instance to a shared control" do
+        doc = E::SoundDocument.new("soundpatch", E::PatchGraph.starter)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_subpatch","name":"chime","value":{"patch":#{E::PatchGraph.starter.to_json}}},
+           {"op":"add_node","type":"patch:chime","id":"bell","position":[450,200],"properties":{"pitch":330}},
+           {"op":"disconnect","to":["amp","b"]},
+           {"op":"connect","from":["bell","out"],"to":["amp","b"]},
+           {"op":"add_render_preset","name":"Rise","value":{"frames":4096,"stream_all":false,
+             "parameters":{"pitch":400},"hits":{"bell.strike":[1200]},
+             "curves":{"bell.pitch":[{"frame":900,"value":620,"step":false}]}}}]
+          JSON
+        before = doc.tree
+        mapping = JSON.parse(%({"op":"map_input","node":"bell","name":"pitch","id":"transpose","source":"pitch","output_min":120,"output_max":1000}))
+        expect_raises(D::Error, /Rise.*bell.pitch/) { doc.apply_json([mapping]) }
+        doc.tree.should eq(before)
+        preset = before["render_presets"]["Rise"].clone
+        preset["curves"].as_h.clear
+        doc.apply_json([JSON.parse({op: "update_render_preset", name: "Rise", value: preset}.to_json), mapping])
+        doc.tree["render_presets"]["Rise"].should eq(preset)
+        doc.tree["subpatches"].should eq(before["subpatches"])
+        doc.tree["nodes"]["bell"].should eq(before["nodes"]["bell"])
+        patch = A::SoundPatch.from_json(doc.tree)
+        E::PatchRenderPreset.parse(preset).check(patch)
+        source = A::PatchSource.new(patch)
+        trace = source.probe("transpose")
+        source.parameter("pitch", 630)
+        source.render(Slice(Float32).new(2), 48000)
+        trace[0][0].should eq(560)
+      end
+
       it "exposes a patch input in one undo step and drives it identically in the editor and game" do
         SoundSpec.project do |editor, session, mode|
           mode.reveal_reference(%w[patch output]).should be_true
