@@ -1900,10 +1900,23 @@ see the frequency control, the raw waveform and the final signal before
 the bus effects. A subpatch instance shows its own output. Nodes outside
 the output path do not run.
 
+Use **Pin** to keep watching a signal while you select another node.
+For example, pin Output and adjust an oscillator upstream. **Locate**
+frames the monitored node on the canvas. **Unpin** follows the current
+selection again. Pinning keeps the probe attached. **Freeze** holds the
+samples themselves. A change to the running program clears old samples
+but keeps a valid pin for the next audition. Disconnecting the pinned
+signal returns the scope to your selection.
+
+On a subpatch, **Inside** lists the active nodes in that instance.
+Choose one to pin its signal, including any instance overrides. The
+page button cycles through longer lists. **Instance** returns to the
+combined output. **Locate** takes you to the enclosing instance.
+
 The top trace is left and the bottom trace is right. Both share a scale
-that expands for values above one. The readout gives the latest values
-and the range across both channels. Each column preserves the lowest
-and highest samples in its interval.
+that expands for values above one. The readout gives the last values in
+the visible window and its range across both channels. Each column
+preserves the lowest and highest samples in its interval.
 
 - Select a trigger to see pulses, the number of hits in view and the
   exact frame of the last hit. For clips and ADSR envelopes, click
@@ -1930,10 +1943,21 @@ Use `sound.patch_scope`, `sound.patch_scope_port`,
 `sound.patch_scope_window` and `sound.patch_scope_freeze` in the palette
 or through MCP. Use `sound.patch_scope_previous`, `sound.patch_scope_next`
 and `sound.patch_scope_peak` to inspect individual frames.
+Use `sound.patch_scope_pin` to toggle pinning, `sound.patch_scope_locate`
+to frame the node and `sound.patch_scope_inside` to toggle the browser.
+
+For a direct connection, call `select_sound_patch_probe` with the open
+`document`, a node `id` from `audition.patch_graph.scope_ports` and an
+optional `port` from that node's list (default `out`). For example,
+`{"document":"patch","id":"bell.shape","port":"peak"}` monitors an
+ADSR peak inside the bell instance. This opens and pins the scope
+without changing selection or starting playback.
+
 In `get_mode_context`, `audition.patch_scope` reports the node, port choices,
-status and time window. The optional `cursor` gives the absolute frame
-and its `left` and `right` values. The `view` gives the first
-patch frame, frame count, latest stereo values, extrema and event counts.
+qualified `target`, canvas `owner`, `pinned` flag, status and time window.
+The optional `cursor` gives the absolute frame and its `left` and `right`
+values. The `view` gives the first patch frame, frame count, last visible
+stereo values, extrema and event counts.
 The scope measures generated samples, which may still be queued at the
 device. The profiler includes the cost of capturing samples while enabled.
 

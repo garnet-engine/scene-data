@@ -106,6 +106,13 @@ class Garnet::Editor::Workspace
           view = sound.edit_patch_events(args["document"].as_s, args["action"].as_s, args["destination"]?.try(&.as_i64), lanes)
           reply.call(MCP::Reply.json(JSON.parse(view.to_json)))
         end
+        tools << tool("select_sound_patch_probe", "Pin Scope to an active signal without changing the graph selection or starting playback. Choose a node and port from audition.patch_graph.scope_ports in get_mode_context. Use sound.patch_scope_pin to follow selection again.",
+          {"document" => {"type" => "string", "description" => "Open patch document from get_mode_context"},
+           "id"       => {"type" => "string", "description" => "Node id, qualified by instance for internal nodes"},
+           "port"     => {"type" => "string", "description" => "Output port, defaults to out"}}, %w[document id]) do |args, reply|
+          scope = sound.select_patch_probe(args["document"].as_s, args["id"].as_s, args["port"]?.try(&.as_s) || "out")
+          reply.call(MCP::Reply.json(JSON.parse(scope.to_json)))
+        end
         tools << tool("select_sound_patch_lane", "Open a live parameter or trigger lane in the Sound patch timeline. Choose an id from audition.patch_graph.lanes in get_mode_context. Keeps the grid, passage and performance.",
           {"document" => {"type" => "string", "description" => "Open patch document from get_mode_context"},
            "id"       => {"type" => "string", "description" => "Live parameter or trigger node id"}}, %w[document id]) do |args, reply|

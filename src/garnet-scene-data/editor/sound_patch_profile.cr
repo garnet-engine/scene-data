@@ -16,12 +16,15 @@ module Garnet::Editor
         size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
         @expanded += size
         @disconnected << node.id if index > patch.output
-        if index <= patch.output
-          @scope_ports[node.id] = node.op.clip? || node.op.adsr? ? node.op.output_ports.keys : ["out"]
+        if node.definition && index <= patch.output
+          @instances[node.id] = size
+          @scope_ports[node.id] = ["out"]
         end
-        @instances[node.id] = size if node.definition && index <= patch.output
       end
       patch.program.each do |node|
+        # The compiled program includes qualified nodes inside each instance.
+        # Its terminal output is also observable despite having no graph socket.
+        @scope_ports[node.id] = node.op.output? ? ["out"] : node.op.output_ports.keys
         @lanes << node if node.live_parameter? || node.live_trigger?
         kind = node.op.to_s.underscore
         @operations[kind] = @operations.fetch(kind, 0) + 1
@@ -30,7 +33,7 @@ module Garnet::Editor
 
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
-       instances: instances, operations: operations,
+       instances: instances, operations: operations, scope_ports: scope_ports,
        lanes: lanes.map { |node| {id: node.id, kind: node.live_trigger? ? "trigger" : "parameter"} }}
     end
   end

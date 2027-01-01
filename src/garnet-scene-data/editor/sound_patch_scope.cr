@@ -8,15 +8,37 @@ module Garnet::Editor
     getter ports = [] of String
     getter port = "out"
     getter trace : Audio::PatchProbe?
+    property? pinned = false
+    property page : Int32?
+    getter owner : String?
     @cursor : Int32?
     @offset : Int32?
 
-    def select(id, ports)
-      return if id == @node && ports == @ports
+    def select(id, ports, port = "out")
+      return if id == @node && ports == @ports && port == @port
+      @page = nil
       @node = id
+      @owner = id.try(&.partition('.').first)
       @ports = ports
-      @port = "out"
+      @port = port
+      clear_trace
+    end
+
+    def clear_trace
       @trace = nil
+      @stamp = @view = nil
+      clear_cursor
+    end
+
+    def sync(selection, routes)
+      id = @node
+      if @pinned && id && (ports = routes[id]?) && ports.includes?(@port)
+        self.select(id, ports, @port)
+      else
+        @pinned = false
+        ports = routes[selection]? || [] of String
+        self.select(selection, ports) unless @node == selection && @ports == ports
+      end
     end
 
     def target
@@ -32,8 +54,7 @@ module Garnet::Editor
 
     def next_port
       return if @ports.size < 2
-      @port = @ports[(@ports.index!(@port) + 1) % @ports.size]
-      @trace = nil
+      self.select(@node, @ports, @ports[(@ports.index!(@port) + 1) % @ports.size])
     end
 
     def next_window
@@ -143,7 +164,7 @@ module Garnet::Editor
         @frames = {ms * trace.sample_rate // 1000, trace.size}.min
         offset = start_index || trace.size - @frames
         @first = trace.first_frame + offset
-        @last = trace[trace.size - 1]
+        @last = trace[offset + @frames - 1]
         @low = @high = @last[0]
         count = {192, @frames}.min
         count.times do |i|
@@ -206,7 +227,8 @@ module Garnet::Editor
     end
 
     def snapshot(source)
-      {node: node, port: port, ports: ports, status: status(source), window_ms: window, paused: !!trace.try(&.paused?),
+      {node: node, port: port, ports: ports, target: target, pinned: pinned?, owner: owner,
+       status: status(source), window_ms: window, paused: !!trace.try(&.paused?),
        sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot), cursor: cursor}
     end
   end
@@ -217,6 +239,12 @@ module Garnet::Editor
     private def setup_patch_scope(commands)
       commands.register("sound.patch_scope", "Toggle scope for selected patch node", category: "Sound", mode: "sound",
         enabled: -> { current.try(&.kind) == "soundpatch" }) { toggle_patch_scope }
+      commands.register("sound.patch_scope_pin", "Pin scope or follow patch selection", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.target) }) { toggle_scope_pin }
+      commands.register("sound.patch_scope_locate", "Frame monitored patch node", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try(&.target) }) { locate_scope_node }
+      commands.register("sound.patch_scope_inside", "Browse signals inside scoped subpatch", category: "Sound", mode: "sound",
+        enabled: -> { !!@patch_scope.try { |scope| scope_instance?(scope) } }) { toggle_scope_browser }
       commands.register("sound.patch_scope_port", "Next patch scope output", category: "Sound", mode: "sound",
         enabled: -> { !!@patch_scope.try { |scope| scope.ports.size > 1 } }) { next_scope_port }
       commands.register("sound.patch_scope_window", "Change patch scope time window", category: "Sound", mode: "sound",
@@ -245,8 +273,48 @@ module Garnet::Editor
     private def sync_patch_scope
       scope = @patch_scope || return
       graph = @footprint || return
-      scope.select(@selected, graph.scope_ports[@selected]? || [] of String)
+      scope.sync(@selected, graph.scope_ports)
       scope.attach(@monitor.monitored_patch)
+    end
+
+    def select_patch_probe(document : String, id : String, port = "out")
+      file = current
+      unless file && file.reference == document && file.kind == "soundpatch"
+        raise ArgumentError.new("Select the requested document as the open patch first")
+      end
+      reset_audition(file)
+      ports = @footprint.try(&.scope_ports[id]?)
+      raise ArgumentError.new("Select an active patch node and output port") unless ports && ports.includes?(port)
+      scope = @patch_scope ||= PatchScope.new
+      scope.select(id, ports, port)
+      scope.page = nil
+      scope.pinned = true
+      scope.attach(@monitor.monitored_patch)
+      @seen = nil
+      scope.snapshot(@monitor.monitored_patch)
+    end
+
+    private def toggle_scope_pin
+      scope = @patch_scope || return
+      scope.pinned = !scope.pinned?
+      sync_patch_scope
+      @seen = nil
+    end
+
+    private def locate_scope_node
+      id = @patch_scope.try(&.owner) || return
+      choose_item(id)
+      @patch_editor.try(&.frame_selection)
+    end
+
+    private def scope_instance?(scope)
+      !!@footprint.try(&.instances.has_key?(scope.owner))
+    end
+
+    private def toggle_scope_browser
+      scope = @patch_scope || return
+      scope.page = scope.page ? nil : 0
+      @seen = nil
     end
 
     private def freeze_patch_scope
@@ -275,6 +343,38 @@ module Garnet::Editor
       @seen = nil
     end
 
+    private def scope_routes(gui, scope)
+      gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
+        button(gui, scope.pinned? ? "Unpin" : "Pin", "patch-scope-pin", scope.pinned?) { toggle_scope_pin }
+        button(gui, "Locate", "patch-scope-locate") { locate_scope_node } if scope.pinned?
+        if scope_instance?(scope)
+          button(gui, "Inside", "patch-scope-inside", !!scope.page) { toggle_scope_browser }
+        end
+      end
+      page = scope.page || return
+      owner = scope.owner || return
+      graph = @footprint || return
+      prefix = "#{owner}."
+      ids = graph.scope_ports.keys.select(&.starts_with?(prefix))
+      ids.unshift(owner)
+      last = (ids.size - 1) // 6
+      page = {page, last}.min
+      gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
+        ids.skip(page * 6).first(6).each do |id|
+          label = id == owner ? "Instance" : id.lchop(prefix)
+          button(gui, label, "patch-scope-node:#{id}", scope.node == id) do
+            select_patch_probe(@reference.to_s, id)
+          end
+        end
+        if last > 0
+          button(gui, "#{page + 1}/#{last + 1} ›", "patch-scope-page") do
+            scope.page = (page + 1) % (last + 1)
+            @seen = nil
+          end
+        end
+      end
+    end
+
     private def patch_scope_panel(gui, scope)
       gui.column(padding: 8, gap: 5, shrink: 0, box: CARD) do
         gui.row(gap: 5, wrap: true, align: :center, shrink: 0) do
@@ -289,6 +389,7 @@ module Garnet::Editor
           end
         end
         if scope.target
+          scope_routes(gui, scope)
           panel = gui.panel(height: 84, shrink: 0, box: CARD)
           panel << U::Semantics.new(:slider, "Inspect signal at #{scope.target}", test_id: "sound-patch-trace")
           bind_patch_cursor(panel, scope)

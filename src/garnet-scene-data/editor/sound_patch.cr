@@ -31,7 +31,10 @@ module Garnet::Editor
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
-      @patch_scope = PatchScope.new if @patch_scope
+      @patch_scope.try do |scope|
+        scope.clear_trace
+        @footprint.try { |graph| scope.sync(@selected, graph.scope_ports) }
+      end
       @last_play = nil
       reset_patch_drafts
       resume_patch_drafts(file, stamp, patch) if file && stamp && patch

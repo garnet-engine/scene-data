@@ -2677,6 +2677,111 @@
         profile.over_budget.should eq(0)
       end
 
+      it "limits visible scope statistics to the displayed range when inspecting older samples" do
+        trace = Garnet::Audio::PatchProbe.new("test", false, 480)
+        480.times { |i| trace.record(i.to_i64, 48_000, i.to_f64, -i.to_f64) }
+        view = E::PatchScope::View.new(trace, 5, 0)
+        view.last.should eq({239.0, -239.0})
+        view.low.should eq(-239)
+        view.high.should eq(239)
+      end
+
+      it "pins an instance signal from Scope and locates its owner without losing a frozen trace" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            item = frame.accessibility.find { |entry| entry.test_id == "sound-#{id}" } || fail "Missing #{id}"
+            router.activate(item.entity).should be_true
+            editor.frame(1380_f32, 1100_f32)
+          end
+          click.call("subpatch:bell")
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"connect","from":["bell","out"],"to":["output","signal"]},
+             {"op":"set_property","node":"bell","name":"pitch","value":330}]
+            JSON
+          editor.frame(1380_f32, 1100_f32)
+          mode.choose_item("bell")
+          revision = doc.revision
+          click.call("patch-scope")
+          editor.run_command("sound.patch_scope_inside").should be_true
+          click.call("patch-scope-node:bell.pitch")
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["pinned"].should eq(true)
+          state.call["target"].should eq("bell.pitch")
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          editor.run_command("sound.patch_scope_previous").should be_true
+          frozen = state.call
+          frozen["cursor"]["left"].should eq(330)
+          mode.choose_item("output")
+          state.call.should eq(frozen)
+          editor.run_command("sound.patch_scope_locate").should be_true
+          mode.selected.should eq("bell")
+          state.call.should eq(frozen)
+          click.call("patch-scope-pin")
+          state.call["pinned"].should eq(false)
+          state.call["target"].should eq("bell")
+          doc.revision.should eq(revision)
+          editor.run_command("sound.patch_scope_inside").should be_true
+          click.call("patch-scope-page")
+          click.call("patch-scope-node:bell.output")
+          state.call["target"].should eq("bell.output")
+          mode.choose_item("output")
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["output","signal"]},
+             {"op":"connect","from":["amp","out"],"to":["output","signal"]}]
+            JSON
+          editor.frame(1380_f32, 1100_f32)
+          state.call["target"].should eq("output")
+          state.call["pinned"].should eq(false)
+          editor.run_command("sound.patch_scope_inside").should be_false
+        end
+      end
+
+      it "pins an event over MCP, rejects stale probes and clears only the samples after a signal edit" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_adsr").should be_true
+          editor.frame(1280_f32, 900_f32)
+          mode.choose_item("tone")
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          mode.mode_state["audition"]["patch_graph"]["scope_ports"]["shape"].as_a.should contain("peak")
+          tool = editor.mcp_tools.find!(&.name.==("select_sound_patch_probe"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          select_probe = ->(document : String, id : String, port : String) do
+            tool.run.call(JSON.parse({document: document, id: id, port: port}.to_json).as_h, deliver)
+          end
+          select_probe.call("patch", "shape", "peak")
+          replies.last.structured.should eq(state.call)
+          mode.selected.should eq("tone")
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(2400))
+          before = state.call
+          before["view"]["last_hit"].should eq(960)
+          expect_raises(ArgumentError, /open patch/) { select_probe.call("other", "shape", "out") }
+          expect_raises(ArgumentError, /active/) { select_probe.call("patch", "shape", "bad") }
+          expect_raises(ArgumentError, /active/) { select_probe.call("patch", "missing", "out") }
+          select_probe.call("patch", "shape", "peak")
+          state.call.should eq(before)
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.5}))])
+          editor.frame(1280_f32, 900_f32)
+          state.call["view"].raw.should be_nil
+          state.call["target"].should eq("shape.peak")
+          editor.run_command("sound.patch_scope_pin").should be_true
+          state.call["target"].should eq("tone")
+          doc.apply_json([JSON.parse(%({"op":"disconnect","to":["tone","frequency"]}))])
+          expect_raises(ArgumentError, /active/) { select_probe.call("patch", "pitch", "out") }
+        end
+      end
+
       it "follows the selected patch signal, freezes, zooms and keeps the trace after Stop" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true
