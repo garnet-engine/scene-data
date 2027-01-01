@@ -108,8 +108,6 @@ module Garnet::Editor
       @dry_output.try(&.close)
       @dry_output = nil
       @take_preview = nil
-      @patch_preview.try(&.take).try(&.release)
-      @patch_preview = nil
       @playing = false
       @scene_playing = false
       @scene_voices.clear
@@ -131,6 +129,7 @@ module Garnet::Editor
       @stream_region = nil
       @tracks.each { |track| @mixer.stop(track.voice, notify: false) if @mixer.active?(track.voice) }
       @tracks.clear
+      clear_patch_preview
       @mixer.drain_events
       @message = ""
       @stream_error = nil
@@ -183,7 +182,7 @@ module Garnet::Editor
         return
       end
       stop
-      route = route_patch(source.voice.patch, source, preset || "Patch")
+      route = route_patch(source.voice.patch.bus, source, preset || "Patch")
       @patch_profile = source.voice.as?(ProfiledPatchSource).try(&.profile)
       @patch_preview = PatchPreview.new(source, kind, preset, route, @mixer.sample_clock)
     rescue error
@@ -192,13 +191,25 @@ module Garnet::Editor
       raise error
     end
 
-    def preview_patch_view(take : SoundTake, looping : Bool)
+    def preview_patch_view(take : SoundTake, looping : Bool, bus : String? = nil)
       source = TakePreview.new(take.source, looping ? TakePreview::Kind::Loop : TakePreview::Kind::Once)
-      play_dry(source)
-      @patch_preview = PatchPreview.new(nil, looping ? "loop_view" : "view", nil, take: take, passage: source)
+      if bus
+        stop
+        route = route_patch(bus, source, "Patch view")
+      else
+        play_dry(source)
+      end
+      @patch_preview = PatchPreview.new(nil, looping ? "loop_view" : "view", nil, route, output_mixer.sample_clock, take, source)
     rescue error
       take.release
       raise error
+    end
+
+    # Both outputs can read temporary passage storage. Release it only
+    # after the voice has stopped or its final buffer has drained.
+    private def clear_patch_preview
+      @patch_preview.try(&.take).try(&.release)
+      @patch_preview = nil
     end
 
     def dry_preview?
@@ -334,12 +345,15 @@ module Garnet::Editor
       if preview = @patch_preview
         # The dry output drains separately. Mixed voices can leave the
         # mixer before the device plays their final buffer.
-        return unless preview.bus && (@stream_error || patch_preview_position == preview.frames)
+        # A vanished loop has no final position to wait for.
+        return unless preview.bus && (@stream_error || preview.duration.nil? || patch_preview_position == preview.frames)
       end
-      return unless source = monitored_patch
-      @last_triggers = source.trigger_state
+      return unless @patch_preview || @patch_source
+      if source = monitored_patch
+        @last_triggers = source.trigger_state
+      end
       @patch_source = nil
-      @patch_preview = nil
+      clear_patch_preview
       @revision &+= 1
     end
 
@@ -429,13 +443,13 @@ module Garnet::Editor
       stop
       source = ProfiledPatchSource.new(patch, sounds, @mixer.sample_rate, streams)
       values.each { |id, value| source.parameter(id, value) }
-      route_patch(patch, source, "Patch")
+      route_patch(patch.bus, source, "Patch")
       @patch_source = source
       @patch_profile = source.profile
     end
 
-    private def route_patch(patch, source, label)
-      route = @buses.has_key?(patch.bus) ? patch.bus : "master"
+    private def route_patch(bus, source, label)
+      route = @buses.has_key?(bus) ? bus : "master"
       voice = @mixer.play_source(source, bus: @buses[route])
       @tracks << Track.new(voice, label, route, 1_f32, 1_f32)
       @last_active = @mixer.sample_clock

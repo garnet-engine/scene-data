@@ -3404,6 +3404,95 @@
         end
       end
 
+      it "loops the visible patch through the mix and records aligned stems without the lead-in" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix").should be_true
+          mode.choose_item("sfx")
+          editor.run_command("sound.arm_bus_pre").should be_true
+          mode.choose_item("master")
+          editor.run_command("sound.arm_bus").should be_true
+          mode.open_asset("patch").should be_true
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[11001,35240]},
+             "curves":{"pitch":[{"frame":24001,"value":760,"step":false}]}}
+            JSON
+          session.document("patch").document.apply_json([JSON.parse({op: "add_render_preset", name: "Rise", value: preset}.to_json)])
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.mix_patch_view").should be_false
+          editor.run_command("sound.zoom_patch_in").should be_true
+          monitor = mode.monitor
+          mode.preview_patch_view(output: false)
+          editor.job_runner.wait(10.seconds).should be_true
+          dry = Slice(Float32).new(48000)
+          monitor.output_mixer.render(dry)
+          dry.max.should be > 0
+          editor.run_command("sound.stop")
+          monitor.mixer.gain(monitor.buses["sfx"], 0.5)
+          monitor.mixer.render(Slice(Float32).new(246))
+          editor.run_command("sound.record_stems").should be_true
+          frame = editor.frame(1280_f32, 960_f32)
+          ids = frame.accessibility.map(&.test_id)
+          ids.should contain("sound-mix-patch-view")
+          ids.should contain("sound-loop-patch-view-in-mix")
+          ids.should_not contain("sound-play-patch-view")
+          mode.preview_patch_view(output: false, loop: true, mix: true)
+          editor.run_command("sound.preview_render").should be_false
+          editor.job_runner.wait(10.seconds).should be_true
+          monitor.output_mixer.should be(monitor.mixer)
+          monitor.patch_preview_snapshot.not_nil![:bus].should eq("sfx")
+          monitor.patch_playhead.should eq(12001)
+          passage = monitor.patch_preview.not_nil!.take.not_nil!
+          pcm = Slice(Float32).new(48000 + 100)
+          monitor.mixer.render(pcm[0, 242])
+          editor.run_command("sound.mix_patch_view").should be_false
+          editor.run_command("sound.loop_patch_view_in_mix").should be_false
+          monitor.mixer.render(pcm[242..])
+          monitor.sweep
+          monitor.patch_playhead.should eq(12051)
+          pcm.max.should be_close(dry.max * 0.5, 0.00001)
+          pcm[48000..].should eq(pcm[0, 100])
+          editor.run_command("sound.stop")
+          expect_raises(ArgumentError) { passage.source }
+          monitor.tracks.should be_empty
+          monitor.mixer.takes.size.should eq(2)
+          monitor.mixer.takes.each do |take|
+            take.frames.should eq(24050)
+            recorded = Slice(Float32).new(pcm.size)
+            take.source.render(recorded, A::SAMPLE_RATE)
+            (recorded[0, 48000] == (take.bus ? dry : pcm[0, 48000])).should be_true
+            recorded[48000..].should eq(recorded[0, 100])
+          end
+        end
+      end
+
+      it "falls back to master and releases a mixed patch passage after its last frame" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_bus","bus":"missing"}))])
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 960_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-render-options")).entity)
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.zoom_patch_in").should be_true
+          monitor = mode.monitor
+          mode.preview_patch_view(output: false, mix: true)
+          editor.job_runner.wait(10.seconds).should be_true
+          preview = monitor.patch_preview || fail "Missing mixed preview"
+          preview.bus.should eq("master")
+          monitor.mixer.render(Slice(Float32).new((preview.frames.to_i - 1) * 2))
+          monitor.sweep
+          monitor.patch_playhead.should eq(preview.first + preview.frames - 1)
+          monitor.mixer.render(Slice(Float32).new(2))
+          monitor.sweep
+          monitor.patch_preview.should be_nil
+          expect_raises(ArgumentError) { preview.take.not_nil!.source }
+          monitor.mixer.take.should be_nil
+        end
+      end
+
       it "abandons pending patch views on stop or navigation and respects an armed mix" do
         SoundSpec.project do |editor, _, mode|
           mode.open_asset("patch").should be_true
@@ -5548,6 +5637,34 @@
     end
 
     describe E::SoundMonitor do
+      it "carries mixer delays across passage repeats and keeps playing after ending a recording" do
+        monitor = E::SoundMonitor.new
+        monitor.mixer.add_effect(monitor.mixer.master, A::DelayEffect.new(0.01, feedback: 0_f32, mix: 1_f32))
+        # A pulse at frame 510 echoes 480 frames later, in the second cycle.
+        pulse = Slice(Float32).new(1024, 0_f32)
+        pulse[1020] = 0.75_f32
+        passage = E::SoundTake.new(512, patch_first: 3500_i64)
+        passage.append(pulse)
+        passage.finish
+        monitor.preview_patch_view(passage, true, "master")
+        monitor.take = recording = E::SoundTake.new(2048)
+        pcm = Slice(Float32).new(2048)
+        monitor.mixer.render(pcm[0, 1024])
+        monitor.finish_take
+        monitor.mixer.render(pcm[1024..])
+        pcm[0, 1980].all?(&.zero?).should be_true
+        pcm[1980].should eq(0.75_f32)
+        recording.frames.should eq(512)
+        monitor.patch_playhead.should eq(3500)
+        monitor.mixer.stop(monitor.tracks.first.voice)
+        monitor.sweep
+        monitor.patch_preview.should be_nil
+        expect_raises(ArgumentError) { passage.source }
+      ensure
+        monitor.try(&.close)
+        recording.try(&.release)
+      end
+
       it "matches game output sample for sample during overlapping sounds and parameter changes" do
         config = A::MixerConfig.from_json(<<-JSON)
           {"version":1,"buses":[{"name":"music","duck":{"source":"sfx","attack_ms":4,"release_ms":20}},{"name":"sfx"}],
