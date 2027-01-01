@@ -50,15 +50,10 @@ module Garnet::Editor
     end
 
     getter bus : String
-    getter left = Channel.new
-    getter right = Channel.new
-    getter correlation : Float64?
     getter? frozen = false
-    getter frames = 0
-    getter cursor : Int32?
+    getter spectrum = Spectrum.new
+    delegate left, right, correlation, frames, cursor, inspect_band, to: @spectrum
     @ring = Slice(Float32).new(SIZE * 2)
-    @re = Slice(Float64).new(SIZE)
-    @im = Slice(Float64).new(SIZE)
     @write = 0
     @dirty = false
     @captured = 0
@@ -117,10 +112,6 @@ module Garnet::Editor
       EDGES[index]
     end
 
-    def inspect_band(fraction)
-      @cursor = 0 <= fraction <= 1 ? (fraction * BANDS).to_i.clamp(0, BANDS - 1) : nil
-    end
-
     def toggle_freeze
       measure
       @frozen = !@frozen
@@ -129,52 +120,87 @@ module Garnet::Editor
 
     def clear_peaks
       measure
-      @cursor = nil
-      @left.hold.fill(FLOOR)
-      @right.hold.fill(FLOOR)
+      @spectrum.clear_peaks
     end
 
     def measure
       return if @frozen || !@dirty
       @dirty = false
-      @frames = @captured
-      ll = rr = lr = sum_l = sum_r = 0.0
-      @frames.times do |i|
-        l = @ring[2 * i].to_f64
-        r = @ring[2 * i + 1].to_f64
-        sum_l += l
-        sum_r += r
-        ll += l * l
-        rr += r * r
-        lr += l * r
+      start = @captured == SIZE ? @write : 0
+      @spectrum.update(@captured) do |i|
+        index = (start + 2 * i) % @ring.size
+        {@ring[index].to_f64, @ring[index + 1].to_f64}
       end
-      @correlation = ll > 0 && rr > 0 ? (lr / ::Math.sqrt(ll * rr)).clamp(-1.0, 1.0) : nil
-      transform(@left, 0, ll, sum_l / @frames)
-      transform(@right, 1, rr, sum_r / @frames)
-    end
-
-    private def transform(channel, offset, power, mean)
-      # Center short captures in a zero-padded window. Compensate the actual
-      # window sum so a bin-centered full-scale sine reads 0 dBFS.
-      padding = (SIZE - @frames) // 2
-      start = @frames == SIZE ? @write : 0
-      @re.fill(0.0)
-      @im.fill(0.0)
-      weight = 0.0
-      @frames.times do |i|
-        coefficient = WINDOW[padding + i]
-        @re[padding + i] = (@ring[(start + 2 * i + offset) % @ring.size] - mean) * coefficient
-        weight += coefficient
-      end
-      ::Garnet::Audio::FFT.transform!(@re, @im)
-      channel.update(@re, @im, 2.0 / weight, ::Math.sqrt(power / @frames))
     end
 
     def snapshot
       measure
-      {bus: @bus, stage: @post_fader ? "post_fader" : "post_inserts_pre_fader", loudness: loudness.snapshot, sample_rate: Audio::SAMPLE_RATE, fft_size: SIZE, frames: @frames,
-       frozen: @frozen, correlation: @correlation, band_edges_hz: EDGES,
-       cursor: @cursor, left: @left.snapshot, right: @right.snapshot}
+      @spectrum.snapshot.merge({bus: @bus, stage: @post_fader ? "post_fader" : "post_inserts_pre_fader",
+                                loudness: loudness.snapshot, frozen: @frozen})
+    end
+
+    # The bus tap and patch scope supply their own chronological stereo
+    # samples. Only the reader performs transforms, never the audio callback.
+    class Spectrum
+      getter left = Channel.new
+      getter right = Channel.new
+      getter correlation : Float64?
+      getter frames = 0
+      getter cursor : Int32?
+      @real_l = Slice(Float64).new(SIZE)
+      @real_r = Slice(Float64).new(SIZE)
+      @im = Slice(Float64).new(SIZE)
+
+      def inspect_band(fraction)
+        @cursor = 0 <= fraction <= 1 ? (fraction * BANDS).to_i.clamp(0, BANDS - 1) : nil
+      end
+
+      def clear_peaks
+        @cursor = nil
+        @left.hold.fill(FLOOR)
+        @right.hold.fill(FLOOR)
+      end
+
+      def update(count, &)
+        raise ArgumentError.new("Invalid spectrum length") unless 1 <= count <= SIZE
+        @frames = count
+        padding = (SIZE - count) // 2
+        @real_l.fill(0.0)
+        @real_r.fill(0.0)
+        ll = rr = lr = sum_l = sum_r = 0.0
+        count.times do |i|
+          l, r = yield i
+          @real_l[padding + i] = l
+          @real_r[padding + i] = r
+          sum_l += l
+          sum_r += r
+          ll += l * l
+          rr += r * r
+          lr += l * r
+        end
+        @correlation = ll > 0 && rr > 0 ? (lr / ::Math.sqrt(ll * rr)).clamp(-1.0, 1.0) : nil
+        transform(@left, @real_l, padding, ll, sum_l / count)
+        transform(@right, @real_r, padding, rr, sum_r / count)
+      end
+
+      private def transform(channel, real, padding, power, mean)
+        # Compensate for the actual window sum on short, zero-padded captures.
+        @im.fill(0.0)
+        weight = 0.0
+        @frames.times do |i|
+          index = padding + i
+          coefficient = WINDOW[index]
+          real[index] = (real[index] - mean) * coefficient
+          weight += coefficient
+        end
+        ::Garnet::Audio::FFT.transform!(real, @im)
+        channel.update(real, @im, 2.0 / weight, ::Math.sqrt(power / @frames))
+      end
+
+      def snapshot
+        {sample_rate: Audio::SAMPLE_RATE, fft_size: SIZE, frames: @frames, correlation: @correlation,
+         band_edges_hz: EDGES, cursor: @cursor, left: @left.snapshot, right: @right.snapshot}
+      end
     end
   end
 
@@ -269,11 +295,18 @@ module Garnet::Editor
         gui.spacer
         button(gui, "Reset loudness", "loudness-reset") { probe.reset_loudness }
       end
+      spectrum_plot(gui, "sound-spectrum", "Inspect frequency band") do
+        probe.measure
+        probe.spectrum
+      end
+    end
+
+    private def spectrum_plot(gui, id, label, &read : -> SoundAnalyzer::Spectrum?)
       plot = gui.panel(height: 112, shrink: 0, box: CARD)
-      plot << U::Semantics.new(:slider, "Inspect frequency band", test_id: "sound-spectrum")
+      plot << U::Semantics.new(:slider, label, test_id: id)
       plot << U::Interactive.new
       plot << U::ContentPaint.new do |canvas, width, height|
-        paint_analyzer(canvas, width, height, probe)
+        read.call.try { |spectrum| paint_analyzer(canvas, width, height, spectrum) }
       end
       state = plot[U::Interactive].state
       {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
@@ -281,7 +314,7 @@ module Garnet::Editor
           next unless kind.pointer_down? || state.pressed?
           point = event.local_position || next
           next unless event.target_width > 48
-          probe.inspect_band((point[0] - 32) / (event.target_width - 48))
+          read.call.try(&.inspect_band((point[0] - 32) / (event.target_width - 48)))
         end
       end
     end
@@ -299,21 +332,23 @@ module Garnet::Editor
       probe.measure
       return "Play to measure the mix" if probe.frames == 0
       phase = probe.correlation.try(&.round(2).to_s) || "—"
+      "#{spectrum_levels(probe)}   ·   Correlation  #{phase}"
+    end
+
+    private def spectrum_levels(probe)
       if index = probe.cursor
         lo = SoundAnalyzer.edge(index).round.to_i
         hi = SoundAnalyzer.edge(index + 1).round.to_i
-        levels = "#{lo}–#{hi} Hz   #{probe.left.levels[index].round(1)} / #{probe.right.levels[index].round(1)} dBFS"
+        "#{lo}–#{hi} Hz   #{probe.left.levels[index].round(1)} / #{probe.right.levels[index].round(1)} dBFS"
       else
         left = probe.left.dominant.try(&.round.to_i.to_s) || "—"
         right = probe.right.dominant.try(&.round.to_i.to_s) || "—"
-        levels = "Peak  #{left} / #{right} Hz   ·   RMS  #{probe.left.rms.round(1)} / #{probe.right.rms.round(1)} dBFS"
+        "Peak  #{left} / #{right} Hz   ·   RMS  #{probe.left.rms.round(1)} / #{probe.right.rms.round(1)} dBFS"
       end
-      "#{levels}   ·   Correlation  #{phase}"
     end
 
     private def paint_analyzer(canvas, width, height, probe)
       return unless width > 90 && height > 30
-      probe.measure
       plot = width - 48_f32
       bottom = height - 18_f32
       step = plot / SoundAnalyzer::BANDS

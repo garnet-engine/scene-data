@@ -1961,6 +1961,35 @@ stereo values, extrema and event counts.
 The scope measures generated samples, which may still be queued at the
 device. The profiler includes the cost of capturing samples while enabled.
 
+#### Inspect frequencies at a patch node
+
+Select an oscillator, start playback and choose **Spectrum** beneath
+the waveform. Compare its strongest frequencies with those at the
+output of a filter or an entire subpatch. You can also **Pin** a node
+and adjust a control upstream. To check what changes after the signal
+reaches the mixer, open the independent [bus analyzer](#inspect-a-stereo-mix).
+
+The plot uses the same stereo bands, levels and correlation as the bus
+analyzer. Drag across the spectrum to read both channels in a band
+while audio continues. Click the margin to see the dominant frequencies
+and RMS levels again. **Clear peaks** also clears the highest levels
+observed in each band. Switching signals or replaying starts a new
+measurement. Trigger pulses use the hit display instead.
+
+The spectrum reads up to 4,096 frames from the visible waveform. In
+longer windows, shading marks the part being analyzed. It follows the
+latest visible frame until you drag on the waveform to freeze the trace.
+Then it centers on the selected sample as far as the visible range
+allows. Use a 100 or 500 ms view to resolve bass frequencies, or a
+shorter view to isolate a transient. The frame numbers above the plot
+give the exact range, including after **Stop**.
+
+Use `sound.patch_scope_spectrum` and `sound.patch_scope_clear_peaks`
+through the command palette or MCP. In `get_mode_context`,
+`audition.patch_scope.spectrum` gives the absolute `first` frame,
+`frames`, band edges, selected band index, correlation and per-channel
+measurements. It is null when hidden or without signal samples.
+
 ### Profile an audition
 
 Open a patch and click **Profile** above the graph. **Active** counts the
