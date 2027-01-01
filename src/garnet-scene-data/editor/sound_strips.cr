@@ -17,6 +17,15 @@ module Garnet::Editor
         gui.label("Choose a bus to hear the pinned clip. Open a mixer to edit its processing.", color: MUTED)
       end
       config = @monitor.config
+      unless @monitor.solos.empty?
+        gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
+          selection = @monitor.solos.join(" + ")
+          selection = "#{@monitor.solos.size} buses" if selection.size > 44
+          gui.label("Solo  ·  #{selection}", color: SIGNAL, size: 12)
+          gui.spacer
+          button(gui, "Clear solos", "clear-solos") { clear_solos }
+        end
+      end
       if editable
         mix_navigation(gui)
         case @mix_page
@@ -74,11 +83,11 @@ module Garnet::Editor
       gui.column(shrink: 0, padding: 8, gap: 4, box: CARD) do
         gui.row(gap: 6, align: :center, shrink: 0, wrap: true) do
           button(gui, name, "bus:#{name}", selected) { editable ? choose_item(name) : (@route = name) }
-          gui.label(destination, color: MUTED, size: 11)
+          gui.label(strip_destination(name, destination), color: MUTED, size: 11)
           gui.spacer
           arm_controls(gui, name) if editable && take_available?
           button(gui, "Mute", "mute:#{name}", @monitor.muted.includes?(name)) { mute(name) }
-          button(gui, "Solo", "solo:#{name}", @monitor.solo == name) { solo(name) }
+          solo_buttons(gui, name)
           gui.label(size: 11, width: 66, revision: -> { @monitor.revision }) { db_label(name) }
         end
         meter(gui, name)
@@ -88,6 +97,24 @@ module Garnet::Editor
         unless effects.empty?
           gui.label(effects.join("  →  ") { |effect| effect.bypassed ? "(#{effect.type})" : effect.type }, color: MUTED, size: 11)
         end
+      end
+    end
+
+    private def strip_destination(name, destination)
+      path = case @monitor.mixer.solo_path(@monitor.buses[name])
+             when :source   then "Feeds solo"
+             when :return   then "Return"
+             when :through  then "Through"
+             when :excluded then "Excluded"
+             end
+      path ? "#{destination}  ·  #{path}" : destination
+    end
+
+    private def solo_buttons(gui, name)
+      included = @monitor.solos.includes?(name)
+      button(gui, included || @monitor.solos.empty? ? "Solo" : "+ Solo", "solo:#{name}", included) { toggle_solo(name) }
+      if !@monitor.solos.empty? && (!included || @monitor.solos.size > 1)
+        button(gui, "Only", "solo-only:#{name}") { solo(name) }
       end
     end
 

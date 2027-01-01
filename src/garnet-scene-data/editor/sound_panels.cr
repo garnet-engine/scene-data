@@ -114,6 +114,28 @@ module Garnet::Editor
       @seen = nil
     end
 
+    private def toggle_solo(name)
+      selection = @monitor.solos
+      @monitor.solos = selection.includes?(name) ? selection - [name] : selection + [name]
+      @seen = nil
+    end
+
+    private def clear_solos
+      @monitor.solos = [] of String
+      @seen = nil
+    end
+
+    def set_sound_solos(document : String, buses : Array(String))
+      file = current
+      unless file && file.kind == "mixer" && file.reference == document && @mix == document
+        raise ArgumentError.new("Select the open mixer")
+      end
+      sync_mixer_document
+      @monitor.solos = buses
+      @seen = nil
+      {solos: @monitor.solos, solo_paths: @monitor.solo_paths}
+    end
+
     private def wave_snapshot
       return unless wave = @wave
       visible = @detail || wave

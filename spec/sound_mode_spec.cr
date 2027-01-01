@@ -7875,6 +7875,61 @@
         end
       end
 
+      it "combines solo strips, reveals their routes and clears them from the mixer, palette and MCP" do
+        SoundSpec.project(second_mixer: true) do |editor, session, mode|
+          mode.open_asset("mix").should be_true
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(%([{"op":"set_send","bus":"sfx","target":"music","gain":0.5}])).as_a)
+          before = doc.to_json
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1440_f32, 1100_f32)
+            router.present(frame)
+            item = frame.accessibility.find!(&.test_id.==("sound-#{id}"))
+            router.activate(item.entity).should be_true
+          end
+          state = -> { mode.mode_state["audition"] }
+          click.call("solo:music")
+          state.call["solo_paths"]["sfx"].should eq("source")
+          state.call["solo_paths"]["master"].should eq("return")
+          state.call["solo_paths"]["dialogue"].should eq("excluded")
+          click.call("solo:dialogue")
+          state.call["solos"].should eq(%w[music dialogue])
+          click.call("solo-only:dialogue")
+          state.call["solo"].should eq("dialogue")
+          click.call("clear-solos")
+          state.call["solos"].as_a.should be_empty
+          mode.choose_item("music")
+          editor.run_command("sound.solo").should be_true
+          mode.choose_item("sfx")
+          editor.run_command("sound.toggle_solo").should be_true
+          state.call["solos"].should eq(%w[music sfx])
+          editor.run_command("sound.clear_solos").should be_true
+          editor.run_command("sound.clear_solos").should be_false
+          tool = editor.mcp_tools.find!(&.name.==("set_sound_solos"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          tool.run.call(JSON.parse({document: "mix", buses: %w[music dialogue]}.to_json).as_h, deliver)
+          replies.last.structured.try(&.["solo_paths"]).should eq(state.call["solo_paths"])
+          expect_raises(ArgumentError) { mode.set_sound_solos("other", %w[sfx]) }
+          expect_raises(ArgumentError) { mode.set_sound_solos("mix", %w[sfx missing]) }
+          expect_raises(ArgumentError) { mode.set_sound_solos("mix", %w[sfx sfx]) }
+          state.call["solos"].should eq(%w[music dialogue])
+          doc.to_json.should eq(before)
+          doc.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"dialogue"}])).as_a)
+          editor.frame(1440_f32, 1100_f32)
+          state.call["solos"].should eq(["music"])
+          mode.set_sound_solos("mix", [] of String)
+          state.call["solo_paths"]["sfx"].should eq("open")
+          mode.set_sound_solos("mix", %w[music])
+          mode.open_asset("second").should be_true
+          editor.frame(1440_f32, 1100_f32)
+          state.call["solos"].as_a.should be_empty
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "edits the sidechain in the workspace and auditions both sides of a mix without authoring the preview" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
@@ -8063,6 +8118,28 @@
         monitor.stop
         monitor.playhead(sound).should be_nil
         monitor.meter("master").peak_left.should eq(0)
+      ensure
+        monitor.try(&.close)
+      end
+
+      it "isolates an effects return without leaking its dry path or voices on master" do
+        sound = A::Sound.new(Slice(Float32).new(4096, 0.25_f32))
+        monitor = E::SoundMonitor.new(A::MixerConfig.new(buses: [
+          A::BusConfig.new("room"), A::BusConfig.new("sfx", sends: [A::SendConfig.new("room", 0.25_f32, true)]),
+        ]))
+        output = Slice(Float32).new(256)
+        monitor.play_clip(sound, "tap", "sfx")
+        monitor.layer(sound, "other", "master")
+        monitor.isolate("room")
+        monitor.mixer.render(output)
+        output[0].should eq(0.0625_f32)
+        monitor.mute("sfx")
+        monitor.mixer.render(output)
+        output[0].should eq(0)
+        monitor.mute("sfx")
+        monitor.isolate("room")
+        monitor.mixer.render(output)
+        output[0].should eq(0.5625_f32)
       ensure
         monitor.try(&.close)
       end

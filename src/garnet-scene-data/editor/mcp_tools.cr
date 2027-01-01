@@ -97,6 +97,12 @@ class Garnet::Editor::Workspace
     tools = [] of MCP::Tool
     {% if Garnet.has_constant?(:Audio) %}
       if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
+        tools << tool("set_sound_solos", "Isolate routes through the named buses on the open mixer. Pass an empty list to restore all paths. Keeps mute, playback and automation. Returns solos and the routing role of each bus.",
+          {"document" => {"type" => "string", "description" => "Open mixer from get_mode_context"},
+           "buses"    => {"type" => "array", "uniqueItems" => true, "items" => {"type" => "string"}}}, %w[document buses]) do |args, reply|
+          state = sound.set_sound_solos(args["document"].as_s, args["buses"].as_a.map(&.as_s))
+          reply.call(MCP::Reply.json(JSON.parse(state.to_json)))
+        end
         tools << tool("preview_sound_blend", "Preview relative snapshot weights on the open mixer without editing or starting playback. Use a positive total. Returns the blend target and normalized shares. Use sound.reset_mix to restore the authored mix.",
           {"document" => {"type" => "string", "description" => "Open mixer from get_mode_context"},
            "weights"  => {"type" => "object", "minProperties" => 1, "additionalProperties" => {"type" => "number", "minimum" => 0, "maximum" => 1}}}, %w[document weights]) do |args, reply|

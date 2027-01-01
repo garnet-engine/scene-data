@@ -21,7 +21,7 @@ module Garnet::Editor
     @preview = {} of String => Float32
     @preview_sends = {} of Audio::SendTarget => Float32
     getter muted = Set(String).new
-    getter solo : String?
+    getter solos = [] of String
     @message = ""
     @stream_error : String?
     getter? playing = false
@@ -622,24 +622,24 @@ module Garnet::Editor
       balance
     end
 
-    def isolate(name)
-      @solo = @solo == name ? nil : name
-      balance
+    def solo
+      @solos.first?
     end
 
-    # A solo must leave both its upstream sources and downstream returns audible.
-    private def audible_routes
-      solo = @solo || return @buses.keys.to_set
-      sources = Set{solo}
-      returns = Set{solo}
-      @config.buses.size.times do
-        @config.buses.each do |bus|
-          targets = [bus.parent] + bus.sends.map(&.target)
-          sources << bus.name if targets.any? { |target| sources.includes?(target) }
-          returns.concat(targets) if returns.includes?(bus.name)
-        end
-      end
-      sources | returns
+    def isolate(name)
+      self.solos = @solos == [name] ? [] of String : [name]
+    end
+
+    def solos=(names : Array(String))
+      raise ArgumentError.new("Choose each bus once") unless names.uniq.size == names.size
+      handles = names.map { |name| @buses[name]? || raise ArgumentError.new("Unknown bus #{name}") }
+      @mixer.solo(handles)
+      @solos = names.dup
+      @revision &+= 1
+    end
+
+    def solo_paths
+      @buses.transform_values { |bus| @mixer.solo_path(bus).to_s }
     end
 
     def preview_control(control, value)
@@ -647,7 +647,7 @@ module Garnet::Editor
       when String
         preview_gain(control, value)
       when Audio::SendTarget
-        return if @muted.includes?(control.bus) || !audible_routes.includes?(control.bus)
+        return if @muted.includes?(control.bus)
         @mixer.set_send_gain(@buses[control.bus], @buses[control.target], value)
       when Audio::InsertTarget
         state = Audio::MixerSnapshot.new("Drag", {} of String => Float32, inserts: {control => value.to_f64})
@@ -657,7 +657,7 @@ module Garnet::Editor
     end
 
     def preview_gain(name, value)
-      return if @muted.includes?(name) || !audible_routes.includes?(name)
+      return if @muted.includes?(name)
       @mixer.gain(@buses[name], value)
     end
 
@@ -668,11 +668,10 @@ module Garnet::Editor
     end
 
     def preview_mix(snapshot, tween = Audio::Tween.linear(0.25))
-      audible = audible_routes - @muted
       @preview.merge!(snapshot.bus_gains)
       @preview_sends.merge!(snapshot.sends)
-      state = snapshot.copy_with(bus_gains: snapshot.bus_gains.select { |name, _| audible.includes?(name) },
-        sends: snapshot.sends.select { |key, _| audible.includes?(key.bus) })
+      state = snapshot.copy_with(bus_gains: snapshot.bus_gains.reject { |name, _| @muted.includes?(name) },
+        sends: snapshot.sends.reject { |key, _| @muted.includes?(key.bus) })
       @mixer.apply_snapshot(state, @buses, tween)
       @revision &+= 1
     end
@@ -694,11 +693,10 @@ module Garnet::Editor
 
     def balance
       config = @config
-      audible = audible_routes - @muted
-      @mixer.gain(@mixer.master, audible.includes?("master") ? (@preview["master"]? || config.master_gain) : 0_f32)
+      @mixer.gain(@mixer.master, @muted.includes?("master") ? 0_f32 : (@preview["master"]? || config.master_gain))
       config.buses.each do |strip|
         bus = @buses[strip.name]
-        enabled = audible.includes?(strip.name)
+        enabled = !@muted.includes?(strip.name)
         @mixer.gain(bus, enabled ? (@preview[strip.name]? || strip.gain) : 0_f32)
         strip.sends.each do |send|
           level = @preview_sends[Audio::SendTarget.new(strip.name, send.target)]? || send.gain
