@@ -307,6 +307,7 @@ module Garnet::Editor
       plan = patch_render_plan(file, patch, yield patch)
       if preview && !window
         @monitor.preview_patch(plan.sequence(profile: mix), preview, preset_name, mix: mix)
+        sync_patch_scope
         @monitor.listen if output
         @notice = ""
         @seen = nil

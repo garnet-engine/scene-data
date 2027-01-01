@@ -1,6 +1,7 @@
 require "./sound_adsr"
 require "./sound_patch_regions"
 require "./sound_patch_drafts"
+require "./sound_patch_scope"
 
 module Garnet::Editor
   class SoundMode
@@ -30,6 +31,7 @@ module Garnet::Editor
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
+      @patch_scope = PatchScope.new if @patch_scope
       @last_play = nil
       reset_patch_drafts
       resume_patch_drafts(file, stamp, patch) if file && stamp && patch
@@ -88,6 +90,7 @@ module Garnet::Editor
           gui.label(File.basename(file.path), size: 14)
           gui.label("Unsaved", color: PRIMARY) if file.dirty?
           gui.spacer
+          button(gui, "Scope", "patch-scope", !!@patch_scope) { toggle_patch_scope }
           button(gui, "Profile", "patch-profile", @show_patch_profile) { toggle_patch_profile }
           button(gui, "+ Node", "patch-add", true) { editor.open_search }
           button(gui, "Fit", "patch-fit") { editor.frame_all }
@@ -134,6 +137,7 @@ module Garnet::Editor
       patch = Audio::SoundPatch.from_json(file.document.tree)
       prepare_clips(patch.program.compact_map(&.clip).uniq!)
       @monitor.play_patch(patch, @loaded, @patch_values, streams: @clip_streams)
+      sync_patch_scope
       @last_play = @monitor.patch_profile.try { |profile| PatchPerformance.new(profile, @patch_values.dup, @stream_all) }
       @seen = nil
     end
@@ -176,6 +180,7 @@ module Garnet::Editor
 
     private def patch_controls(gui, data)
       patch = Audio::SoundPatch.from_json(data)
+      @patch_scope.try { |scope| patch_scope_panel(gui, scope) }
       patch_profile_panel(gui) if @show_patch_profile
       active = patch.program
       if active.any?(&.clip)

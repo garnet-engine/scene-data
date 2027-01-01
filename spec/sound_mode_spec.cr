@@ -2677,6 +2677,184 @@
         profile.over_budget.should eq(0)
       end
 
+      it "follows the selected patch signal, freezes, zooms and keeps the trace after Stop" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          doc.apply_json([JSON.parse({op: "add_node", type: "noise", id: "spare", position: [800, 300]}.to_json)])
+          before = doc.revision
+          frame = editor.frame(1280_f32, 820_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-scope")).entity).should be_true
+          mode.choose_item("pitch")
+          mode.audition(output: false)
+          pcm = Slice(Float32).new(960)
+          mode.monitor.mixer.render(pcm)
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["view"]["last"].should eq([440.0, 440.0])
+          frame = editor.frame(1280_f32, 820_f32)
+          frame.accessibility.map(&.test_id).should contain("sound-patch-trace")
+          editor.run_command("sound.patch_scope_freeze").should be_true
+          mode.preview_patch_parameter("pitch", 880.0)
+          mode.monitor.mixer.render(pcm)
+          state.call["view"]["last"].should eq([440.0, 440.0])
+          editor.run_command("sound.patch_scope_freeze").should be_true
+          mode.monitor.mixer.render(pcm)
+          state.call["view"]["first"].should eq(960)
+          state.call["view"]["last"].should eq([880.0, 880.0])
+          mode.choose_item("spare")
+          mode.monitor.monitored_patch.not_nil!.probe.should be_nil
+          state.call["view"].raw.should be_nil
+          mode.choose_item("strike")
+          mode.fire_patch_trigger("strike", output: false)
+          mode.monitor.mixer.render(pcm)
+          state.call["view"]["hits"].should eq(1)
+          state.call["view"]["last_hit"].should eq(1440)
+          editor.run_command("sound.stop").should be_true
+          editor.run_command("sound.patch_scope_window").should be_true
+          state.call["status"].should eq("held")
+          state.call["window_ms"].should eq(100)
+          state.call["view"]["first"].should eq(1440)
+          doc.revision.should eq(before)
+          mode.open_asset("mix").should be_true
+          state.call.raw.should be_nil
+          editor.run_command("sound.patch_scope").should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "scrubs a frozen patch scope at sample resolution without stopping playback" do
+        SoundSpec.project do |editor, _, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.patch_scope").should be_true
+          mode.audition(output: false)
+          samples = Slice(Float32).new(48_000)
+          mode.monitor.mixer.render(samples)
+          frame = editor.frame(1280_f32, 960_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-patch-trace")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + bounds.width * 0.25_f32, y)
+          router.down
+          router.move(bounds.x + bounds.width * 0.5_f32, y)
+          router.up
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["status"].should eq("frozen")
+          at = state.call["cursor"]["frame"].as_i
+          at.should be_close(23_400, 1)
+          state.call["cursor"]["left"].as_f.should be_close(samples[at * 2], 0.000001)
+          mode.monitor.mixer.render(Slice(Float32).new(1024))
+          mode.monitor.monitored_patch.not_nil!.frame.should eq(24_512)
+          editor.run_command("sound.patch_scope_previous").should be_true
+          state.call["cursor"]["frame"].should eq(at - 1)
+          editor.run_command("sound.patch_scope_next").should be_true
+          state.call["cursor"]["frame"].should eq(at)
+          3.times { editor.run_command("sound.patch_scope_window").should be_true }
+          state.call["view"]["frames"].should eq(240)
+          state.call["view"]["first"].as_i.should eq(at - 120)
+          editor.run_command("sound.patch_scope_freeze").should be_true
+          state.call["cursor"].raw.should be_nil
+          mode.monitor.mixer.render(Slice(Float32).new(256))
+          state.call["view"]["first"].should eq(24_512)
+          editor.run_command("sound.stop")
+          held = editor.frame(1280_f32, 960_f32)
+          held.accessibility.map(&.test_id).should_not contain("sound-patch-scope-freeze")
+          editor.run_command("sound.patch_scope_freeze").should be_false
+          editor.run_command("sound.patch_scope_peak").should be_true
+          state.call["cursor"]["left"].as_f.abs.should be_close({state.call["view"]["minimum"].as_f.abs, state.call["view"]["maximum"].as_f.abs}.max, 0.000001)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "steps between individual patch scope hits across window boundaries" do
+        SoundSpec.project do |editor, _, mode|
+          mode.reveal_reference(%w[patch strike]).should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.patch_scope").should be_true
+          mode.audition(output: false)
+          source = mode.monitor.monitored_patch.not_nil!
+          source.trigger("strike", at_frame: 77_i64)
+          source.trigger("strike", at_frame: 78_i64)
+          mode.monitor.mixer.render(Slice(Float32).new(6400))
+          state = -> { mode.mode_state["audition"]["patch_scope"] }
+          state.call["view"]["hits"].should eq(0)
+          editor.run_command("sound.patch_scope_peak").should be_false
+          editor.run_command("sound.patch_scope_previous").should be_true
+          state.call["cursor"]["frame"].should eq(78)
+          state.call["view"]["first"].should eq(0)
+          editor.run_command("sound.patch_scope_previous").should be_true
+          state.call["cursor"]["frame"].should eq(77)
+          editor.run_command("sound.patch_scope_next").should be_true
+          state.call["cursor"]["frame"].should eq(78)
+          frame = editor.frame(1280_f32, 960_f32)
+          router = Garnet::UI::Router.new
+          router.present(frame)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-patch-trace")).bounds
+          # Frames 77 and 78 share column 12. Click near its leading edge.
+          router.move(bounds.x + bounds.width * (12.1_f32 / 192), bounds.y + bounds.height / 2)
+          router.down
+          router.up
+          state.call["cursor"]["frame"].should eq(77)
+          mode.choose_item("shape")
+          state.call["cursor"].raw.should be_nil
+          state.call["status"].should eq("live")
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "switches the patch scope to a single-sample envelope event and invalidates it on an edit" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_adsr").should be_true
+          editor.frame(1280_f32, 900_f32)
+          mode.choose_item("shape")
+          editor.run_command("sound.patch_scope").should be_true
+          editor.run_command("sound.patch_scope_port").should be_true
+          mode.audition(output: false)
+          mode.monitor.mixer.render(Slice(Float32).new(2400))
+          scope = mode.mode_state["audition"]["patch_scope"]
+          scope["port"].should eq("peak")
+          scope["view"]["hits"].should eq(1)
+          scope["view"]["last_hit"].should eq(960)
+          trace = mode.monitor.monitored_patch.not_nil!.probe.not_nil!
+          E::PatchScope::View.new(trace, 25).columns.count(&.high_l.positive?).should eq(1)
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.5}))])
+          editor.frame(1280_f32, 900_f32)
+          mode.mode_state["audition"]["patch_scope"]["view"].raw.should be_nil
+          mode.monitor.monitored_patch.should be_nil
+        end
+      end
+
+      it "scopes a patch preview from its first sample without changing dry or mixed audio" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 960_f32)
+          mode.choose_item("output")
+          editor.run_command("sound.patch_scope").should be_true
+          [false, true].each do |mixed|
+            mode.preview_patch_render(output: false, mix: mixed)
+            pcm = Slice(Float32).new(3200)
+            mode.monitor.output_mixer.render(pcm)
+            view = mode.mode_state["audition"]["patch_scope"]["view"]
+            view["first"].should eq(400)
+            view["frames"].should eq(1200)
+            view["last"][0].as_f.should be_close(pcm[-2], 0.000001)
+            view["maximum"].as_f.should be_close(pcm[800..].max, 0.000001)
+            editor.run_command("sound.stop").should be_true
+          end
+          mode.audition(output: false)
+          editor.run_command("sound.patch_scope").should be_true
+          mode.monitor.monitored_patch.not_nil!.probe.should be_nil
+        end
+      end
+
       it "locates disconnected nodes and resets measurements without restarting a patch" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

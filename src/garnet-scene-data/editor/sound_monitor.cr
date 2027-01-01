@@ -444,7 +444,7 @@ module Garnet::Editor
       @revision &+= 1
     end
 
-    private def monitored_patch
+    def monitored_patch
       @patch_source || @patch_preview.try(&.source).try(&.voice)
     end
 

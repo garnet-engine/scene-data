@@ -1891,6 +1891,52 @@ share one embedded definition in the parent document.
   applies its own gain. Graphs support eight levels of nesting and up to
   128 nodes after expansion.
 
+### Inspect a node with Scope
+
+Choose **Scope** above the patch graph, select a node and press **Play**.
+The scope follows your selection without restarting playback or changing
+the file. Try selecting Pitch, then the oscillator, then Output. You'll
+see the frequency control, the raw waveform and the final signal before
+the bus effects. A subpatch instance shows its own output. Nodes outside
+the output path do not run.
+
+The top trace is left and the bottom trace is right. Both share a scale
+that expands for values above one. The readout gives the latest values
+and the range across both channels. Each column preserves the lowest
+and highest samples in its interval.
+
+- Select a trigger to see pulses, the number of hits in view and the
+  exact frame of the last hit. For clips and ADSR envelopes, click
+  **out ›** to step through the event ports. A finish pulse can fall on
+  the first frame after the last audible sample.
+- Cycle the time button through 5, 25, 100 and 500 ms. **Freeze** holds
+  the trace while audio continues. **Resume** starts a fresh trace if
+  frames passed during the pause. After **Stop**, the last trace stays
+  available for zooming. Choose **Scope** again to release it.
+- Drag on the trace to freeze it and read the precise frame and stereo
+  values. Change the time window to zoom around that frame. **Peak**
+  selects the largest absolute sample on either channel in the visible
+  range. The sample arrows step one frame at a time.
+- On a trigger trace, clicking a pulse selects the first hit in that
+  column. The hit arrows jump between individual events, even when two
+  fall in one column. With no cursor, the previous arrow starts at the
+  newest hit and the next arrow starts at the oldest. Both search the
+  full retained half second.
+- Live playback and dry or mixed patch previews run the graph. Rendered
+  passages, A/B loops and recorded takes play stored audio. A **Held**
+  trace belongs to the previous graph playback.
+
+Use `sound.patch_scope`, `sound.patch_scope_port`,
+`sound.patch_scope_window` and `sound.patch_scope_freeze` in the palette
+or through MCP. Use `sound.patch_scope_previous`, `sound.patch_scope_next`
+and `sound.patch_scope_peak` to inspect individual frames.
+In `get_mode_context`, `audition.patch_scope` reports the node, port choices,
+status and time window. The optional `cursor` gives the absolute frame
+and its `left` and `right` values. The `view` gives the first
+patch frame, frame count, latest stereo values, extrema and event counts.
+The scope measures generated samples, which may still be queued at the
+device. The profiler includes the cost of capturing samples while enabled.
+
 ### Profile an audition
 
 Open a patch and click **Profile** above the graph. **Active** counts the

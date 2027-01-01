@@ -8,6 +8,7 @@ module Garnet::Editor
     getter instances = {} of String => Int32
     getter operations = {} of String => Int32
     getter lanes = [] of Audio::PatchNode
+    getter scope_ports = {} of String => Array(String)
 
     def initialize(patch : Audio::SoundPatch)
       @active = patch.program.size
@@ -15,6 +16,9 @@ module Garnet::Editor
         size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
         @expanded += size
         @disconnected << node.id if index > patch.output
+        if index <= patch.output
+          @scope_ports[node.id] = node.op.clip? || node.op.adsr? ? node.op.output_ports.keys : ["out"]
+        end
         @instances[node.id] = size if node.definition && index <= patch.output
       end
       patch.program.each do |node|
