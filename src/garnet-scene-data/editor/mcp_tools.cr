@@ -90,7 +90,23 @@ class Garnet::Editor::Workspace
   # The tools the editor's MCP server offers.
   def mcp_tools : Array(MCP::Tool)
     command_tools + scene_tools + instance_tools + preview_tools + animation_tools + asset_tools + library_tools + data_tools + document_tools +
-      transaction_tools + job_tools + inspection_tools + profile_tools + profile_capture_tools + release_tools + material_tools
+      transaction_tools + job_tools + inspection_tools + profile_tools + profile_capture_tools + release_tools + material_tools + sound_tools
+  end
+
+  private def sound_tools : Array(MCP::Tool)
+    tools = [] of MCP::Tool
+    {% if Garnet.has_constant?(:Audio) %}
+      if sound = @plugins.mode?("sound").try(&.mode.as?(E::SoundMode))
+        tools << tool("set_sound_patch_view", "Set the open Sound patch timeline range in 48 kHz frames. Opens render options without starting playback. Returns first, inclusive last and total. Use run_command with sound.play_patch_view or sound.loop_patch_view to listen.",
+          {"document" => {"type" => "string", "description" => "Sound document from get_mode_context"},
+           "first"    => {"type" => "integer", "minimum" => 0, "description" => "First frame, inclusive"},
+           "limit"    => {"type" => "integer", "minimum" => 1, "description" => "Out frame, exclusive"}}, %w[document first limit]) do |args, reply|
+          view = sound.set_patch_view(args["document"].as_s, args["first"].as_i64, args["limit"].as_i64)
+          reply.call(MCP::Reply.json(JSON.parse(view.to_json)))
+        end
+      end
+    {% end %}
+    tools
   end
 
   private def material_tools : Array(MCP::Tool)

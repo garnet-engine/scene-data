@@ -2595,7 +2595,7 @@ clip auditions, waveform analysis, region looping,
 [dry and mixed playback of patch automation and performances](SOUND.md#preview-a-patch-before-rendering),
 [offline patch rendering](SOUND.md#render-a-patch-to-a-take),
 [trigger lanes with beat snapping and exact frame edits](SOUND.md#time-trigger-hits),
-[shared zoom and navigation for hits and curves](SOUND.md#zoom-the-patch-timeline),
+[shared zoom and exact frame ranges for hits and curves](SOUND.md#zoom-the-patch-timeline),
 [dry and mixed loops, stem recording and take capture of a zoomed passage](SOUND.md#listen-to-a-passage),
 [frame-accurate parameter curves](SOUND.md#automate-a-patch-render),
 [named presets shared with gameplay](SOUND.md#save-and-reuse-patch-render-presets),
@@ -3836,6 +3836,7 @@ can change within a tab.
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
 | `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns active state, playback time, normalized state time, transition audition, binding issues and event count. |
+| `set_sound_patch_view` | Select a [Sound patch passage](SOUND.md#zoom-the-patch-timeline) on the open `document` with `first` inclusive and `limit` exclusive in 48 kHz frames. Returns `first`, inclusive `last` and `total`. Requires Sound. |
 | `get_schema` | JSON Schema of the project's scenes, of operations, of one data schema's assets or of data operations |
 | `get_overrides`, `apply_to_source` | A placed instance's overrides and the operations applying them would make; apply them to the source scene and inherit them back |
 | `create_variant` | Create a variant scene asset of a base scene, optionally starting from a placement's overrides |

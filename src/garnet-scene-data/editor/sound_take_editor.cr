@@ -213,10 +213,10 @@ module Garnet::Editor
       button(gui, "Cancel", "cancel-blend") { @take_tool = nil; @notice = ""; @seen = nil }
     end
 
-    private def frame_field(gui, label, value)
+    private def frame_field(gui, label, value, scope = "Take")
       gui.label(label, size: 11, color: MUTED)
       field = U::TextField.new(value.to_s, context.font, 12_f32)
-      gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "Take #{label}", test_id: "sound-take-#{label.downcase}"),
+      gui.add(U::Widgets.text_field(field), U::Semantics.new(:text_field, "#{scope} #{label}", test_id: "sound-#{scope.downcase}-#{label.downcase}"),
         width: 84, height: 26, padding: 4, shrink: 0)
       field
     end
