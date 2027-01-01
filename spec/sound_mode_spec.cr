@@ -3347,6 +3347,126 @@
         E::PatchLane.value_at(keys, 1.0, 500).should eq(9.0)
       end
 
+      it "plays, loops and renders only the zoomed patch frames with their original signal history" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          file = session.document("patch")
+          preset = JSON.parse(<<-JSON)
+            {"frames":48000,"parameters":{"pitch":300},"stream_all":false,"hits":{"strike":[11001,35240]},
+             "curves":{"pitch":[{"frame":24001,"value":760,"step":false},{"frame":47000,"value":220,"step":false}]}}
+            JSON
+          file.document.apply_json([JSON.parse({op: "add_render_preset", name: "Rise", value: preset}.to_json)])
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.play_patch_view").should be_false
+          editor.run_command("sound.zoom_patch_in").should be_true
+          frame = editor.frame(1280_f32, 960_f32)
+          %w[play-patch-view loop-patch-view render-patch-view].each do |id|
+            frame.accessibility.map(&.test_id).should contain("sound-#{id}")
+          end
+          state = -> { mode.mode_state["audition"] }
+          state.call["patch_view"]["first"].should eq(12001)
+          mode.preview_patch_render(output: false)
+          pcm = Slice(Float32).new(96000)
+          mode.monitor.output_mixer.render(pcm)
+          expected = pcm[24002, 48000]
+          expected.max.should be > 0
+          editor.run_command("sound.render_patch_view").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          take = mode.monitor.mixer.take || fail "Missing passage"
+          take.frames.should eq(24000)
+          state.call["recording"]["patch_first"].should eq(12001)
+          samples = Slice(Float32).new(expected.size)
+          take.source.render(samples, A::SAMPLE_RATE)
+          (samples == expected).should be_true
+          mode.preview_patch_view(output: false, loop: true)
+          editor.job_runner.wait(10.seconds).should be_true
+          state.call["patch_preview"]["first"].should eq(12001)
+          state.call["patch_preview"]["loop"].should be_true
+          repeat = Slice(Float32).new(48000 + 34)
+          mode.monitor.output_mixer.render(repeat)
+          (repeat[0, 48000] == expected).should be_true
+          repeat[48000..].should eq(expected[0, 34])
+          state.call["patch_preview"]["position"].should eq(17)
+          mode.monitor.patch_playhead.should eq(12018)
+          passage = mode.monitor.patch_preview.not_nil!.take.not_nil!
+          mode.preview_patch_view(output: false)
+          expect_raises(ArgumentError) { passage.source }
+          editor.run_command("sound.fit_patch").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          mode.monitor.output_mixer.render(repeat)
+          (repeat[0, 48000] == expected).should be_true
+          repeat[48000..].all?(&.zero?).should be_true
+          editor.run_command("sound.stop")
+          mode.monitor.mixer.take.should be(take)
+          editor.run_command("sound.discard_take")
+        end
+      end
+
+      it "abandons pending patch views on stop or navigation and respects an armed mix" do
+        SoundSpec.project do |editor, _, mode|
+          mode.open_asset("patch").should be_true
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1280_f32, 960_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-render-options")).entity)
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.zoom_patch_in").should be_true
+          state = -> { mode.mode_state["audition"] }
+          editor.run_command("sound.record_mix").should be_true
+          %w[play_patch_view loop_patch_view render_patch_view].each do |command|
+            editor.run_command("sound.#{command}").should be_false
+          end
+          editor.run_command("sound.stop").should be_true
+          mode.preview_patch_view(output: false, loop: true)
+          state.call["patch_render_job"].raw.should_not be_nil
+          editor.run_command("sound.stop").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          state.call["patch_preview"].raw.should be_nil
+          mode.preview_patch_view(output: false)
+          state.call["patch_render_job"].raw.should_not be_nil
+          mode.open_asset("mix").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          state.call["patch_preview"].raw.should be_nil
+          state.call["recording"].raw.should be_nil
+          mode.monitor.dry_preview?.should be_false
+        end
+      end
+
+      it "limits a zoomed patch loop to its actual audio and reports an empty passage" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch shape]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_adsr").should be_true
+          file = session.document("patch")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_duration","seconds":0},
+             {"op":"set_property","node":"shape","name":"release","value":0.02},
+             {"op":"connect","from":["shape","finished"],"to":["output","finish"]},
+             {"op":"add_render_preset","name":"Short","value":{"frames":48000,"parameters":{"pitch":440},
+              "stream_all":false,"hits":{"note_off":[12000]},"curves":{}}}]
+            JSON
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.zoom_patch_in").should be_true
+          state = -> { mode.mode_state["audition"] }
+          mode.preview_patch_view(output: false, loop: true)
+          editor.job_runner.wait(10.seconds).should be_true
+          state.call["patch_preview"]["first"].should eq(12000)
+          state.call["patch_preview"]["frames"].should eq(960)
+          mode.monitor.output_mixer.render(Slice(Float32).new(2 * 1923))
+          mode.monitor.patch_playhead.should eq(12003)
+          editor.run_command("sound.pan_patch_right").should be_true
+          mode.preview_patch_view(output: false)
+          editor.job_runner.wait(10.seconds).should be_true
+          state.call["patch_preview"].raw.should be_nil
+          state.call["message"].as_s.should contain("finished before the visible range")
+          state.call["recording"].raw.should be_nil
+        end
+      end
+
       it "zooms a shared patch timeline without retiming hits, curves or playback" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("patch").should be_true

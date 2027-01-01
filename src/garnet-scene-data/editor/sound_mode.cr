@@ -370,7 +370,7 @@ module Garnet::Editor
       sync_zones if @mix_page == :zones
       sync_patch_selection if file.try(&.kind) == "soundpatch"
       @finishing_take = !!@monitor.mixer.take.try(&.finishing?)
-      key = {@finishing_take, armed_take?, !!@monitor.patch_preview, @monitor.dry_preview?, @last_play.try(&.ready?), revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
+      key = {!!@patch_window, @finishing_take, armed_take?, !!@monitor.patch_preview, @monitor.dry_preview?, @last_play.try(&.ready?), revision, stamp, file.try(&.dirty?), @clip, @selected, @notice, @query, @route, @monitor.mixer.take.try(&.active?)}.hash
       return if @seen == key
       @seen = key
       rebuild(file)

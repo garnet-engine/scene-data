@@ -1209,7 +1209,7 @@ the open automation graph. An Output finish event can end playback early.
 - Use **Preview** inside **Presets** to compare a saved variation without
   loading its controls. **Replay** repeats the most recent live performance,
   including its original control moves. Neither replaces that performance.
-- Each preview starts at frame zero and replaces current playback. The
+- These full previews start at frame zero and replace current playback. The
   preview uses the settings from when you pressed the button. After editing
   a curve or moving a slider, press **Preview** again to hear the change.
 - **Preview** and **Replay** send the dry patch directly to the output.
@@ -1232,7 +1232,7 @@ The command palette and MCP expose `sound.preview_render`,
 `sound.mix_render`, `sound.mix_preset` and `sound.mix_last_play` for
 mixed playback, and `sound.stop` for both.
 During playback, `audition.patch_preview` reports the `kind` (`options`,
-`preset` or `last_play`), optional preset name, output `bus` (null for dry
+`preset`, `last_play`, `view` or `loop_view`), optional preset name, output `bus` (null for dry
 playback), sample rate, playback position and duration in frames. Position
 starts at zero for each preview and excludes audio still queued on the device.
 
@@ -1281,7 +1281,7 @@ range is the part you can edit in the graph below.
   change in value with a trigger. Both graphs keep the same range.
   **Previous** and **Next** bring the selected event into view.
 - Frame numbers and beat positions always start at the beginning of
-  the patch. Zooming leaves the timing, preview and rendered audio
+  the patch. Zooming leaves the timing and full-length controls
   unchanged. Loading a preset or changing the signal resets the view.
 
 The palette and MCP expose `sound.zoom_patch_in`, `sound.zoom_patch_out`,
@@ -1289,6 +1289,29 @@ The palette and MCP expose `sound.zoom_patch_in`, `sound.zoom_patch_out`,
 Pan moves by half the visible span. In `get_mode_context`,
 `audition.patch_view` reports the inclusive `first` and `last` frames
 and `total` frame count while a graph is open.
+
+### Listen to a passage
+
+Zoom in on a transition or hit. **Play view** plays the highlighted
+frames once. **Loop view** repeats the same audio until you press
+**Stop**. **View to take** puts the passage in an empty take slot for
+editing or export. You can audition a passage while keeping a finished
+take. These controls bypass the mixer and are unavailable while recording
+or armed.
+
+Sound processes the lead-in silently in a background job so earlier hits,
+effects and automation carry into the passage. A late passage can take
+longer to prepare. Stop cancels a pending preview. Moving the view or
+changing the settings leaves the current preview alone. Start a new
+preview to hear your changes. If the patch finishes early, playback and
+capture end there. A view entirely past the end reports an empty range.
+
+Use `sound.play_patch_view`, `sound.loop_patch_view` and
+`sound.render_patch_view` from the palette or MCP. During preparation
+`audition.patch_render_job` identifies the job. Add the preview's
+`first` to its relative `position` to get the frame in the patch.
+When `loop` is true, the position wraps at `frames`. A captured take
+reports the original start frame in `audition.recording.patch_first`.
 
 ### Time trigger hits
 

@@ -405,7 +405,11 @@ module Garnet::Editor
       title = if take.origin
                 "Clip copy"
               elsif take.asset
-                "Rendered patch"
+                if start = take.patch_first
+                  "Patch · frames #{start}–#{start + take.frames - 1}"
+                else
+                  "Rendered patch"
+                end
               elsif take.full?
                 "Take · #{SoundTake::MINUTES} min limit reached"
               else
