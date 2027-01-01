@@ -189,6 +189,21 @@ module Garnet::Editor
       end
     end
 
+    private def patch_operations(schema)
+      schema["items"]["oneOf"].as_a.each do |variant|
+        props = variant["properties"]
+        action = props["op"]["const"].as_s
+        if action == "expose_input"
+          props.as_h["node"] = JSON.parse({type: "string", description: "Receiving patch node"}.to_json)
+          props.as_h["name"] = JSON.parse({type: "string", description: "Unwired input from audition.patch_graph.free_inputs"}.to_json)
+          props.as_h["id"] = JSON.parse({type: "string", pattern: "^[a-zA-Z0-9_:-]{1,128}$", description: "New parameter or trigger ID for gameplay"}.to_json)
+        end
+        next unless action.ends_with?("_render_preset")
+        props.as_h["name"] = JSON.parse({type: "string", minLength: 1, maxLength: 64}.to_json)
+        props.as_h["value"] = JSON.parse(PatchRenderPreset.schema.to_json) unless action == "remove_render_preset"
+      end
+    end
+
     def operations_schema(registry : SceneData::Registry) : JSON::Any
       ops = sound_operations
       ops["replace_document"] = %w[value]
@@ -204,15 +219,7 @@ module Garnet::Editor
           end
         end
       end
-      if kind == "soundpatch"
-        schema["items"]["oneOf"].as_a.each do |variant|
-          props = variant["properties"]
-          action = props["op"]["const"].as_s
-          next unless action.ends_with?("_render_preset")
-          props.as_h["name"] = JSON.parse({type: "string", minLength: 1, maxLength: 64}.to_json)
-          props.as_h["value"] = JSON.parse(PatchRenderPreset.schema.to_json) unless action == "remove_render_preset"
-        end
-      end
+      patch_operations(schema) if kind == "soundpatch"
       mixer_operations(schema) if kind == "mixer"
       if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|

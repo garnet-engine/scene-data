@@ -2592,6 +2592,7 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
+[turning patch inputs into gameplay parameters and triggers](SOUND.md#expose-an-input-to-gameplay),
 [dry and mixed playback of patch automation and performances](SOUND.md#preview-a-patch-before-rendering),
 [offline patch rendering](SOUND.md#render-a-patch-to-a-take),
 [trigger lanes with beat snapping and exact frame edits](SOUND.md#time-trigger-hits),

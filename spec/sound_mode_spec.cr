@@ -2263,6 +2263,165 @@
         end
       end
 
+      it "exposes a patch input in one undo step and drives it identically in the editor and game" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          file = session.document("patch")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_property","node":"output","name":"gain","value":0.65},
+             {"op":"add_node","type":"noise","id":"output_gain","position":[220,400]}]
+            JSON
+          original = doc.tree
+          router = Garnet::UI::Router.new
+          editor.frame(1380_f32, 1100_f32)
+          editor.run_command("sound.patch_expose").should be_true
+          frame = editor.frame(1380_f32, 1100_f32)
+          router.present(frame)
+          ids = frame.accessibility.map(&.test_id)
+          ids.should contain("sound-patch-input:gain")
+          ids.should contain("sound-patch-input:finish")
+          ids.should_not contain("sound-patch-input:signal")
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-patch-create-control")).entity).should be_true
+          created = doc.tree
+          control = created["nodes"]["output_gain_2"]
+          control["type"].should eq("parameter")
+          control["properties"].should eq(JSON.parse(%({"value":0.65,"minimum":0,"maximum":1})))
+          edge = created["edges"].as_a.find! { |item| item["from"][0] == "output_gain_2" }
+          edge["to"].should eq(["output", "gain"])
+          frame = editor.frame(1380_f32, 1100_f32)
+          frame.accessibility.map(&.test_id).should contain("sound-slider:patch:output_gain_2")
+          editor.run_command("workspace.undo").should be_true
+          doc.tree.should eq(original)
+          editor.run_command("workspace.redo").should be_true
+          doc.tree.should eq(created)
+          editor.frame(1380_f32, 1100_f32)
+          mode.save
+          baseline = A::Headless.new
+          baseline.output.play_patch(A::SoundPatch.from_json(original))
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(File.read(file.path)))
+          mode.audition(output: false)
+          samples = Slice(Float32).new(2048)
+          mode.monitor.mixer.render(samples)
+          samples.should eq(baseline.render(1024))
+          samples.should eq(game.render(1024))
+          mode.preview_patch_parameter("output_gain_2", 0.0)
+          game.output.patch_parameter(cue, "output_gain_2", 0.0, frames: 240)
+          mode.monitor.mixer.render(samples)
+          samples.should eq(game.render(1024))
+          samples[-512..].all?(&.zero?).should be_true
+        end
+      end
+
+      it "exposes a patch input with a custom gameplay ID from the inspector" do
+        SoundSpec.project do |editor, session, mode|
+          mode.reveal_reference(%w[patch output]).should be_true
+          router = Garnet::UI::Router.new
+          find = ->(id : String) do
+            frame = editor.frame(1380_f32, 1100_f32)
+            router.present(frame)
+            frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity
+          end
+          router.activate(find.call("patch-expose")).should be_true
+          router.activate(find.call("patch-input:finish")).should be_true
+          router.focus_entity(find.call("input:Gameplay ID")).should be_true
+          router.text_command(:select_all)
+          router.text_input("silence").should be_true
+          router.activate(find.call("patch-create-control")).should be_true
+          doc = session.document("patch").document
+          doc.tree["nodes"]["silence"]["type"].should eq("trigger")
+          editor.frame(1380_f32, 1100_f32)
+          mode.choose_item("silence")
+          editor.run_command("sound.patch_expose").should be_false
+        end
+      end
+
+      it "exposes a patch input with its original implicit trigger behavior and rejects invalid edits atomically" do
+        SoundSpec.project do |_, session, _|
+          doc = session.document("patch").document
+          original = doc.tree
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["shape","trigger"]},
+             {"op":"expose_input","node":"shape","name":"trigger","id":"hit"},
+             {"op":"expose_input","node":"output","name":"finish","id":"cut"}]
+            JSON
+          nodes = doc.tree["nodes"]
+          nodes["hit"]["properties"]["on_play"].should eq(1)
+          nodes["cut"]["properties"]["on_play"].should eq(0)
+          baseline = A::Headless.new
+          baseline.output.play_patch(A::SoundPatch.from_json(original))
+          game = A::Headless.new
+          cue = game.output.play_patch(A::SoundPatch.from_json(doc.tree))
+          game.render(1024).should eq(baseline.render(1024))
+          game.output.patch_trigger(cue, "cut")
+          game.render(1024).all?(&.zero?).should be_true
+          before = doc.tree
+          revision = doc.revision
+          [{"tone", "frequency", "taken"}, {"pitch", "value", "fixed"}, {"output", "gain", "hit"},
+           {"shape", "misspelled", "unknown"}, {"shape", "attack", "bad.id"}].each do |node, name, id|
+            expect_raises(D::Error) do
+              doc.apply_json([JSON.parse({op: "set_duration", seconds: 3}.to_json),
+                              JSON.parse({op: "expose_input", node: node, name: name, id: id}.to_json)])
+            end
+            doc.tree.should eq(before)
+            doc.revision.should eq(revision)
+          end
+        end
+      end
+
+      it "exposes a patch input on a subpatch using its instance override, port limits and trigger defaults" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("patch").should be_true
+          doc = session.document("patch").document
+          child = E::PatchGraph.starter
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_subpatch","name":"chime","value":{"patch":#{child.to_json}}},
+             {"op":"add_node","type":"patch:chime","id":"bell","position":[450,200],"properties":{"pitch":330}},
+             {"op":"disconnect","to":["output","signal"]},
+             {"op":"connect","from":["bell","out"],"to":["output","signal"]},
+             {"op":"add_render_preset","name":"Rise","value":{"frames":4096,"stream_all":false,
+               "parameters":{"bell.pitch":400},"hits":{"bell.strike":[1200]},
+               "curves":{"bell.pitch":[{"frame":900,"value":620,"step":false}]}}}]
+            JSON
+          before = doc.tree
+          editor.frame(1280_f32, 900_f32)
+          available = -> { mode.mode_state["audition"]["patch_graph"]["free_inputs"] }
+          available.call["bell"].as_a.map(&.as_s).sort.should eq(%w[pitch strike])
+          type = E::SoundDocumentType.new("soundpatch")
+          ops = type.operations_schema(D::Registry.new)["items"]["oneOf"].as_a
+          op = ops.find! { |item| item["properties"]["op"]["const"] == "expose_input" }
+          op["required"].as_a.map(&.as_s).should eq(%w[op node name id])
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"expose_input","node":"bell","name":"pitch","id":"tuning"},
+             {"op":"expose_input","node":"bell","name":"strike","id":"start"}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          available.call["bell"]?.should be_nil
+          nodes = doc.tree["nodes"]
+          nodes["tuning"]["properties"].should eq(JSON.parse(%({"value":330,"minimum":60,"maximum":1200})))
+          nodes["start"]["properties"]["on_play"].should eq(1)
+          nodes["tuning"]["position"].should_not eq(nodes["start"]["position"])
+          doc.tree["subpatches"].should eq(before["subpatches"])
+          preset = doc.tree["render_presets"]["Rise"]
+          preset["parameters"]["tuning"].should eq(400)
+          preset["hits"]["start"].should eq([1200])
+          preset["curves"]["tuning"][0]["frame"].should eq(900)
+          previous = A::Headless.new
+          previous.output.play_patch(A::SoundPatch.from_json(before), preset: "Rise")
+          updated = A::Headless.new
+          updated.output.play_patch(A::SoundPatch.from_json(doc.tree), preset: "Rise")
+          updated.render(4096).should eq(previous.render(4096))
+          baseline = A::Headless.new
+          baseline.output.play_patch(A::SoundPatch.from_json(before))
+          mode.audition(output: false)
+          samples = Slice(Float32).new(4096)
+          mode.monitor.mixer.render(samples)
+          samples.any? { |sample| sample != 0 }.should be_true
+          samples.should eq(baseline.render(2048))
+        end
+      end
+
       it "profiles a full 128-node signal chain without changing game samples or keeping unbounded history" do
         tree = E::PatchGraph.starter
         nodes = tree["nodes"].as_h

@@ -9,10 +9,13 @@ module Garnet::Editor
     getter operations = {} of String => Int32
     getter lanes = [] of Audio::PatchNode
     getter scope_ports = {} of String => Array(String)
+    getter free_inputs = {} of String => Array(String)
 
     def initialize(patch : Audio::SoundPatch)
       @active = patch.program.size
       patch.nodes.each_with_index do |node, index|
+        available = PatchGraph.free_inputs(patch, node)
+        @free_inputs[node.id] = available unless available.empty?
         size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
         @expanded += size
         @disconnected << node.id if index > patch.output
@@ -33,7 +36,7 @@ module Garnet::Editor
 
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
-       instances: instances, operations: operations, scope_ports: scope_ports,
+       instances: instances, operations: operations, scope_ports: scope_ports, free_inputs: free_inputs,
        lanes: lanes.map { |node| {id: node.id, kind: node.live_trigger? ? "trigger" : "parameter"} }}
     end
   end

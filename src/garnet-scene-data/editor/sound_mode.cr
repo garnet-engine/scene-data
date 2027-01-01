@@ -81,6 +81,8 @@ module Garnet::Editor
       setup_patch_regions
       commands = context.commands
       setup_patch_scope(commands)
+      commands.register("sound.patch_expose", "Expose a patch input as a parameter or trigger", category: "Sound", mode: "sound",
+        enabled: -> { !!@footprint.try(&.free_inputs.has_key?(@selected)) }) { toggle_patch_input }
       commands.register("sound.patch_add", "Add sound patch node", category: "Sound", mode: "sound") { @patch_editor.try(&.open_search) }
       commands.register("sound.patch_adsr", "Convert selected envelope to ADSR with a release trigger", category: "Sound", mode: "sound") { add_note_off(convert: true) }
       commands.register("sound.patch_trigger", "Fire selected patch trigger", category: "Sound", mode: "sound") { fire_patch_trigger(@selected) }
@@ -246,6 +248,7 @@ module Garnet::Editor
       @zone_name = nil
       @zone_point = Audio::Position.new(0, 0, 0)
       @show_patch_profile = false
+      @exposing_node = nil
       @patch_scope = nil
       @curve_snapshot = nil
       @curve_target = nil

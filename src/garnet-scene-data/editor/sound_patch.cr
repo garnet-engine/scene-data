@@ -16,6 +16,9 @@ module Garnet::Editor
     @fit_patch = false
     @signal_stamp : UInt64?
     @patch_values = {} of String => Float64
+    @exposing_node : String?
+    @control_input : String?
+    @control_key : String?
 
     # Node positions, labels, comments and disconnected branches don't
     # change the signal, so organizing the canvas can leave a voice running.
@@ -31,6 +34,7 @@ module Garnet::Editor
               end
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
+      @exposing_node = nil
       @patch_scope.try do |scope|
         scope.clear_trace
         @footprint.try { |graph| scope.sync(@selected, graph.scope_ports) }
@@ -328,6 +332,61 @@ module Garnet::Editor
       end
     end
 
+    private def toggle_patch_input
+      @exposing_node = @exposing_node == @selected ? nil : @selected
+      @control_input = @control_key = nil
+      @seen = nil
+    end
+
+    private def patch_input_controls(gui, patch, node)
+      names = @footprint.try(&.free_inputs[node.id]?) || return
+      active = @exposing_node == node.id
+      button(gui, "Expose input", "patch-expose", active) { toggle_patch_input }
+      return unless active
+      name = names.find { |candidate| candidate == @control_input } || names.first
+      pins = patch.pins(node.id)
+      index = pins.index! { |pin| pin.name == name }
+      pin = pins[index]
+      graph = @patch_editor.try(&.graph) || return
+      key = @control_key || graph.unique_id("#{node.id}_#{name}"[0, 120])
+      gui.column(padding: 8, gap: 5, shrink: 0, box: CARD) do
+        gui.row(gap: 4, wrap: true, shrink: 0) do
+          names.each do |item|
+            button(gui, item.tr("_", " ").capitalize, "patch-input:#{item}", item == name) do
+              @control_input = item
+              @control_key = nil
+              @seen = nil
+            end
+          end
+        end
+        if pin.trigger
+          starts = PatchGraph.starts_on_play?(patch, node, name)
+          gui.label(starts ? "Fires on play" : "Waits for a trigger", size: 11, color: MUTED)
+        else
+          gui.label("Default #{node.values[index]}  ·  #{pin.min} to #{pin.max}", size: 11, color: MUTED)
+        end
+        if node.definition
+          gui.label("Replaces #{node.id}.#{name} in gameplay", size: 11, color: PRIMARY)
+          gui.label("Update game code to use the new ID", size: 11, color: MUTED)
+        end
+        field = input(gui, "Gameplay ID", key, max_bytes: 128) { |value| @control_key = value }
+        button(gui, pin.trigger ? "Create trigger" : "Create parameter", "patch-create-control", true) do
+          expose_patch_input(node.id, name, field.buffer.text.strip)
+        end
+      end
+    end
+
+    private def expose_patch_input(target, name, id)
+      file = current || return
+      return unless file.kind == "soundpatch" && file.document.object_id == @patch_document
+      op = JSON.parse({op: "expose_input", node: target, name: name, id: id}.to_json)
+      file.document.apply_json([op], expected_revision: @patch_revision)
+      @exposing_node = nil
+      @fit_patch = true
+      @notice = ""
+      @seen = nil
+    end
+
     private def patch_node(gui, data, patch, node)
       id = node.id
       section(gui, "#{node.op.adsr? ? "ADSR" : node.op.to_s}  ·  #{id}")
@@ -337,6 +396,7 @@ module Garnet::Editor
         subpatch_inspector(gui, data, node, name)
       end
       patch_node_controls(gui, patch, node)
+      patch_input_controls(gui, patch, node)
       patch.pins(node.id).each_with_index do |pin, index|
         source = node.inputs[index]
         if source >= 0
