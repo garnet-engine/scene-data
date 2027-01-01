@@ -1,7 +1,7 @@
 module Garnet::Editor
   class SoundMode
     private def dynamics_reading(processor)
-      return Audio::DynamicsMeter.new if @monitor.previewing_take? || @monitor.patch_preview || (!@monitor.playing? && @monitor.tracks.empty?)
+      return Audio::DynamicsMeter.new if @monitor.dry_preview? || (!@monitor.playing? && @monitor.tracks.empty?)
       processor.dynamics_meter
     end
 

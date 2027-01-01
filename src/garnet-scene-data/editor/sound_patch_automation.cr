@@ -4,7 +4,7 @@ module Garnet::Editor
   class PatchLane
     record Key, frame : Int32, value : Float64, step : Bool = false
     private record Version, keys : Array(Key), selected : Int32?
-    MAX_KEYS = 256
+    MAX_KEYS = Audio::PatchPreset::MAX_KEYS
     getter keys : Array(Key)
     getter selected : Int32?
     getter undo = [] of Version
@@ -70,21 +70,6 @@ module Garnet::Editor
       raise ArgumentError.new("Render at least one frame") if frames.zero?
       frames
     end
-
-    def schedule(name, frames, changes)
-      previous = 0
-      @keys.each do |key|
-        if key.frame >= frames
-          raise ArgumentError.new("#{name} key at frame #{key.frame} exceeds the render. Move it or extend the limit.")
-        end
-        # PatchSource advances before sampling. Preserve the previous key's
-        # sample and land on the new value exactly at its target frame.
-        ramp = key.step ? 0 : key.frame - previous
-        at = ramp.zero? ? key.frame : previous + 1
-        changes << PatchPerformance::Change.new(at.to_i64, name, key.value, ramp)
-        previous = key.frame
-      end
-    end
   end
 
   class SoundMode
@@ -96,7 +81,7 @@ module Garnet::Editor
     end
 
     private def active_render_lane
-      @render_control.try { |id| @render_lanes[id]? } if @render_options && can_preview_patch?
+      @render_control.try { |id| @render_lanes[id]? } if @render_options && can_preview_patch?(mix: true)
     end
 
     private def setup_render_curves(commands)

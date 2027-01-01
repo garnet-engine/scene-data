@@ -472,10 +472,11 @@ module Garnet::Editor
       transport_status(gui)
     end
 
-    private def dry_preview_status
+    private def preview_status
       if preview = @monitor.patch_preview
         position = @monitor.patch_preview_position || 0
-        "#{preview.label} · #{(position / Audio::SAMPLE_RATE).round(3)} / #{(preview.source.duration / Audio::SAMPLE_RATE).round(3)} s"
+        route = preview.bus.try { |bus| "Mix → #{bus}" } || "Dry"
+        "#{preview.label} · #{route} · #{(position / Audio::SAMPLE_RATE).round(3)} / #{(preview.source.duration / Audio::SAMPLE_RATE).round(3)} s"
       elsif take = @monitor.take_preview
         case take.kind
         when TakePreview::Kind::Loop then "Looping take · Stop to end preview"
@@ -489,7 +490,7 @@ module Garnet::Editor
       gui.label(size: 11, color: @notice.empty? ? MUTED : PRIMARY, shrink: 0) do
         if !@notice.empty?
           @notice
-        elsif status = dry_preview_status
+        elsif status = preview_status
           status
         elsif @stream_job
           current.try(&.kind) == "sfxbank" ? "Measuring variations…" : "Measuring music clips…"
