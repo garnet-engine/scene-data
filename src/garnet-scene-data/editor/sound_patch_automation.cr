@@ -15,6 +15,13 @@ module Garnet::Editor
       @selected = @keys.first?.try(&.frame)
     end
 
+    protected def initialize(@keys : Array(Key), @selected : Int32?)
+    end
+
+    def duplicate
+      PatchLane.new(@keys.dup, @selected)
+    end
+
     def snapshot
       keys.map { |key| {frame: key.frame, value: key.value, step: key.step} }
     end

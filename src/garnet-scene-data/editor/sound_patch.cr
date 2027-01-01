@@ -1,5 +1,6 @@
 require "./sound_adsr"
 require "./sound_patch_regions"
+require "./sound_patch_drafts"
 
 module Garnet::Editor
   class SoundMode
@@ -30,17 +31,8 @@ module Garnet::Editor
       return if stamp && stamp == @signal_stamp
       @signal_stamp = stamp
       @last_play = nil
-      @patch_values.clear
-      @render_seconds = nil
-      @patch_axis = nil
-      @patch_window = nil
-      @patch_event_lanes = nil
-      @editing_patch_frames = false
-      @hit_lanes.clear
-      @hit_trigger = nil
-      @hit_timeline = false
-      @render_lanes.clear
-      @render_control = nil
+      reset_patch_drafts
+      resume_patch_drafts(file, stamp, patch) if file && stamp && patch
       return if file.try(&.kind.in?("mixer", "falloff"))
       cancel_stream_scan
       @monitor.stop

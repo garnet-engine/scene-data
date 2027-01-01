@@ -16,6 +16,14 @@ module Garnet::Editor
       @text = seconds(@frames)
     end
 
+    protected def initialize(@name : String, text : String, selected : Int64?)
+      load(text, selected)
+    end
+
+    def duplicate
+      PatchHitLane.new(@name, @text, @selected)
+    end
+
     def snapshot
       {frames: @frames, selected: @selected, error: @error}
     end
