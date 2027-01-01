@@ -32,6 +32,8 @@ module Garnet::Editor
       @last_play = nil
       @patch_values.clear
       @render_seconds = nil
+      @patch_axis = nil
+      @patch_window = nil
       @hit_lanes.clear
       @hit_trigger = nil
       @hit_timeline = false

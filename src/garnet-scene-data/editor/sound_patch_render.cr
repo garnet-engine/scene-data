@@ -1,3 +1,4 @@
+require "./sound_patch_timeline"
 require "./sound_patch_automation"
 require "./sound_patch_hits"
 require "./sound_render_library"
@@ -175,6 +176,7 @@ module Garnet::Editor
     @render_options = false
 
     private def setup_patch_render(commands)
+      setup_patch_timeline(commands)
       setup_render_curves(commands)
       setup_patch_hits(commands)
       setup_render_library(commands)

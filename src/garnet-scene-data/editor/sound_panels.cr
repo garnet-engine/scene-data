@@ -570,13 +570,17 @@ module Garnet::Editor
     end
 
     private def wave_input(strip, wave, grid, &commit : Audio::StreamRegion?, Int64 ->)
+      range_input(strip, -> { wave }, grid, &commit)
+    end
+
+    private def range_input(strip, extent, grid, &commit : Audio::StreamRegion?, Int64 ->)
       state = strip[U::Interactive].state
       anchor = nil.as(Float32?)
       drag = nil.as(Audio::StreamRegion?)
       state.on(:pointer_down) { |event| anchor = event.local_position.try(&.[0]) }
       state.on(:pointer_move) do |event|
         if (start = anchor) && (point = event.local_position)
-          drag = dragged_region(wave, start, point[0], event.target_width, grid)
+          drag = dragged_region(extent.call, start, point[0], event.target_width, grid)
         end
       end
       state.on(:pointer_cancel) { |_| anchor = nil; drag = nil }
@@ -585,6 +589,7 @@ module Garnet::Editor
         anchor = nil
         drag = nil
         next unless start && (point = event.local_position) && event.target_width > 0
+        wave = extent.call
         region = dragged_region(wave, start, point[0], event.target_width, grid)
         frame = frame_at(wave, point[0], event.target_width)
         event.defer do

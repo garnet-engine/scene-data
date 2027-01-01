@@ -89,13 +89,13 @@ module Garnet::Editor
 
     private def setup_patch_hits(commands)
       commands.register("sound.undo_patch_hits", "Undo timed trigger edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try(&.undo.last?) }) { active_hit_lane.try(&.restore(true)); @seen = nil }
+        enabled: -> { !!active_hit_lane.try(&.undo.last?) }) { restore_patch_lane(active_hit_lane, true) }
       commands.register("sound.redo_patch_hits", "Redo timed trigger edit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try(&.redo.last?) }) { active_hit_lane.try(&.restore(false)); @seen = nil }
+        enabled: -> { !!active_hit_lane.try(&.redo.last?) }) { restore_patch_lane(active_hit_lane, false) }
       commands.register("sound.next_patch_hit", "Select next timed hit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try { |lane| lane.frames.size > 1 } }) { active_hit_lane.try(&.step(1)); @seen = nil }
+        enabled: -> { !!active_hit_lane.try { |lane| lane.frames.size > 1 } }) { active_hit_lane.try { |lane| lane.step(1); reveal_patch_frame(lane.selected) } }
       commands.register("sound.remove_patch_hit", "Remove selected timed hit", category: "Sound", mode: "sound",
-        enabled: -> { !!active_hit_lane.try(&.selected) }) { active_hit_lane.try(&.remove); @seen = nil }
+        enabled: -> { !!active_hit_lane.try(&.selected) }) { active_hit_lane.try { |lane| lane.remove; reveal_patch_frame(lane.selected) } }
     end
 
     private def render_hits
@@ -154,21 +154,21 @@ module Garnet::Editor
 
     private def hit_controls(gui, lane, limit)
       gui.row(gap: 4, wrap: true, shrink: 0, align: :center) do
-        button(gui, "Previous", "previous-hit") { lane.step(-1); @seen = nil }
+        button(gui, "Previous", "previous-hit") { lane.step(-1); reveal_patch_frame(lane.selected) }
         gui.label(size: 11, color: MUTED) { lane.selected.try { |hit| "Frame #{hit}" } || "No hit" }
-        button(gui, "Next", "next-hit") { lane.step(1); @seen = nil }
+        button(gui, "Next", "next-hit") { lane.step(1); reveal_patch_frame(lane.selected) }
       end
       at = input(gui, "Hit frame", lane.selected.to_s) { }
       gui.row(gap: 4, wrap: true, shrink: 0) do
-        button(gui, "Add hit", "add-hit") { lane.place(read_hit_frame(at), limit.call); @seen = nil }
+        button(gui, "Add hit", "add-hit") { lane.place(read_hit_frame(at), limit.call); reveal_patch_frame(lane.selected) }
         button(gui, "Move", "move-hit") do
           hit = lane.selected || raise ArgumentError.new("Select a hit first")
           lane.place(read_hit_frame(at), limit.call, hit)
-          @seen = nil
+          reveal_patch_frame(lane.selected)
         end
-        button(gui, "Remove", "remove-hit") { lane.remove; @seen = nil }
-        button(gui, "Undo", "undo-hit") { lane.restore(true); @seen = nil }
-        button(gui, "Redo", "redo-hit") { lane.restore(false); @seen = nil }
+        button(gui, "Remove", "remove-hit") { lane.remove; reveal_patch_frame(lane.selected) }
+        button(gui, "Undo", "undo-hit") { restore_patch_lane(lane, true) }
+        button(gui, "Redo", "redo-hit") { restore_patch_lane(lane, false) }
         button(gui, "Clear hits", "clear-hits") { lane.edit(""); @seen = nil }
       end
     end
@@ -181,40 +181,45 @@ module Garnet::Editor
       Audio::SAMPLE_RATE * 60.0 / (@hit_bpm * @hit_division) unless @hit_division.zero?
     end
 
-    private def hit_frame_at(x, width, last)
-      frame = ((x - 6.0) / {width - 12, 1}.max).clamp(0.0, 1.0) * last
+    private def hit_frame_at(x, width, view)
+      position = view.position(x, width)
       if spacing = hit_spacing
-        # Round each deadline from the origin, even at fractional beat rates.
-        index = (frame / spacing).round.to_i
-        index -= 1 if (index * spacing).round > last
-        frame = index * spacing
+        return view.snap(position, spacing)
       end
-      frame.round.to_i64
+      position.round.to_i64
     end
 
-    private def nearby_hit(lane, x, width, last)
-      scale = (width - 12.0) / {last, 1}.max
-      closest = lane.frames.min_by? { |hit| (6 + scale * hit - x).abs }
-      closest if closest && (6 + scale * closest - x).abs <= 6
+    private def nearby_hit(lane, x, width, view)
+      nearest = nil
+      distance = 6.0
+      lane.frames.each do |hit|
+        next unless view.includes?(hit)
+        delta = (view.x(hit, width) - x).abs
+        if delta <= distance
+          distance = delta
+          nearest = hit
+        end
+      end
+      nearest
     end
 
     private def hit_graph(gui, id, lane, limit)
+      overview = patch_navigation(gui, limit)
       graph = gui.panel(height: 48, shrink: 0, box: CARD)
       graph << U::Interactive.new
       graph << U::Semantics.new(:slider, "Click to add or drag a #{id} hit", test_id: "sound-hit-lane:#{id}")
       state = graph[U::Interactive].state
-      extent = -> { {render_axis(limit) - 1, lane.frames.last? || 0_i64}.max }
       drag = original = nil.as(Int64?)
       state.on(:pointer_down) do |event|
         next unless point = event.local_position
         width = event.target_width
-        last = extent.call
-        original = nearby_hit(lane, point[0], width, last)
-        drag = original || hit_frame_at(point[0], width, last)
+        view = patch_window
+        original = nearby_hit(lane, point[0], width, view)
+        drag = original || hit_frame_at(point[0], width, view)
       end
       state.on(:pointer_move) do |event|
         if drag && (point = event.local_position)
-          drag = hit_frame_at(point[0], event.target_width, extent.call)
+          drag = hit_frame_at(point[0], event.target_width, patch_window) || original
         end
       end
       state.on(:pointer_cancel) { |_| drag = original = nil }
@@ -237,11 +242,13 @@ module Garnet::Editor
         end
       end
       graph << U::ContentPaint.new do |canvas, width, height|
-        last = extent.call
-        paint_hits(canvas, width, height, lane, last, render_axis(limit), original, drag)
-        paint_render_playhead(canvas, width, height, last)
+        view = patch_window
+        paint_hits(canvas, width, height, lane, view, render_axis(limit), original, drag)
+        paint_render_playhead(canvas, width, height, view)
       end
-      gui.label(size: 11, color: MUTED) { hit_status(id, lane, render_axis(limit), drag) }
+      gui.label(size: 11, color: MUTED) do
+        overview.hovered? ? "Drag to zoom · Click to center" : hit_status(id, lane, render_axis(limit), drag)
+      end
     end
 
     private def hit_status(id, lane, limit, drag)
@@ -251,22 +258,26 @@ module Garnet::Editor
       if (last = lane.frames.last?) && last >= limit
         return "Check the render limit · last hit at #{last}"
       end
-      "#{lane.frames.size} #{lane.frames.size == 1 ? "hit" : "hits"} · Click to add · Drag to move"
+      view = patch_window
+      if (spacing = hit_spacing) && !view.snap(view.first, spacing)
+        return "No grid line in view · Choose Free or zoom out"
+      end
+      "#{view.first} – #{view.last} frames · #{lane.frames.size} #{lane.frames.size == 1 ? "hit" : "hits"}"
     end
 
-    private def paint_hits(canvas, width, height, lane, last, limit, original, drag)
+    private def paint_hits(canvas, width, height, lane, view, limit, original, drag)
       return if width <= 12
-      scale = (width - 12.0) / {last, 1}.max
-      if limit <= last
-        x = 6 + limit * scale
+      scale = view.scale(width)
+      if limit <= view.last
+        x = view.x({limit, view.first}.max, width)
         quad(canvas, x, 3, width - x, height - 6, TRACK)
       end
       if spacing = hit_spacing
         stride = {1, (5 / (spacing * scale)).ceil.to_i}.max
-        i = 0
-        while (tick = (i * spacing).round) <= last
+        i = ((view.first - 0.5) / (spacing * stride)).ceil.to_i * stride
+        while (tick = (i * spacing).round) <= view.last
           inset = (i % @hit_division).zero? ? 4 : 13
-          quad(canvas, 6 + scale * tick, inset, 1, height - 2 * inset, TRACK)
+          quad(canvas, view.x(tick, width), inset, 1, height - 2 * inset, TRACK)
           i += stride
         end
       else
@@ -276,12 +287,13 @@ module Garnet::Editor
       selected = drag || lane.selected
       lane.frames.each do |frame|
         next if frame == original || frame == selected
-        x = 6 + scale * frame
+        next unless view.includes?(frame)
+        x = view.x(frame, width)
         quad(canvas, x - 1, 14, 2, height - 22, SIGNAL)
         canvas.fill(Garnet::Vector::Path.circle(x, 14, 3), SIGNAL)
       end
-      if selected
-        x = 6 + scale * selected
+      if selected && view.includes?(selected)
+        x = view.x(selected, width)
         quad(canvas, x - 1, 10, 2, height - 18, PRIMARY)
         canvas.fill(Garnet::Vector::Path.circle(x, 10, 5), PRIMARY)
       end
