@@ -1,7 +1,20 @@
 module Garnet::Editor
   class SoundMode
     @mix_page = :channels
-    @weights = {} of String => Float64
+    private record Blend, weights : Hash(String, Float64), shares : Hash(String, Float64), target : Audio::MixerSnapshot do
+      def self.build(config, weights)
+        target = config.blend(weights)
+        total = weights.values.sum
+        new(weights, weights.transform_values { |v| v / total }, target)
+      end
+
+      def snapshot
+        {weights: weights, shares: shares, target: target.to_json_any}
+      end
+    end
+
+    @blend : Blend?
+    @blend_name = ""
     @param_from : String?
     @param_to : String?
     @param_name = ""
@@ -12,7 +25,7 @@ module Garnet::Editor
       @zone_player = nil
       @monitor.reset_mix
       @scene_audition.try(&.reset_environment(@monitor))
-      @weights.clear
+      clear_blend
       @seen = nil
     end
 
@@ -111,21 +124,86 @@ module Garnet::Editor
         section(gui, "Game parameters")
         config.parameters.each { |name, parameter| parameter_row(gui, name, parameter) }
         new_parameter(gui, config.snapshots.keys)
-        section(gui, "Blend  ·  relative weights")
-        config.snapshots.each_key do |name|
-          slider(gui, name, "weight:#{name}", @weights[name]? || 0.0, live: true) do |value|
-            @weights[name] = value.to_f64
-            if @weights.values.any?(&.positive?)
-              @monitor.preview_mix(config.blend(@weights), Audio::Tween.linear(0.05))
-            else
-              @monitor.reset_mix
-            end
-          end
-        end
+        blend_panel(gui, config)
       else
         gui.label("Capture two different mixes to create a parameter.", color: MUTED, size: 11)
       end
       snapshot_panel(gui, config)
+    end
+
+    private def clear_blend
+      @blend = nil
+      @blend_name = ""
+    end
+
+    private def replay_blend
+      sync_mixer_document
+      blend = @blend || return
+      @monitor.preview_mix(blend.target, Audio::Tween.linear(0.05))
+    end
+
+    # Validate the complete request before changing the page or the audition.
+    def preview_sound_blend(document : String, weights : Hash(String, Float64))
+      file = current
+      unless file && file.kind == "mixer" && file.reference == document && @mix == document
+        raise ArgumentError.new("Select the open mixer")
+      end
+      sync_mixer_document
+      raise ArgumentError.new("Capture two snapshots first") if @monitor.config.snapshots.size < 2
+      raise ArgumentError.new("Use weights from zero to one") unless weights.values.all? { |v| 0.0 <= v <= 1.0 }
+      blend = Blend.build(@monitor.config, weights.dup)
+      mix_page(:automation)
+      @blend = blend
+      replay_blend
+      blend.snapshot
+    end
+
+    private def change_weight(name, value)
+      weights = @blend.try(&.weights.dup) || {} of String => Float64
+      weights[name] = value.to_f64
+      if weights.values.any?(&.positive?)
+        @blend = Blend.build(@monitor.config, weights)
+        replay_blend
+      else
+        @blend = nil
+        @monitor.reset_mix
+      end
+    end
+
+    private def blend_panel(gui, config)
+      section(gui, "Blend  ·  relative weights")
+      gui.column(padding: 8, gap: 5, shrink: 0, box: CARD) do
+        config.snapshots.each_key do |name|
+          gui.row(gap: 6, align: :center, shrink: 0) do
+            gui.column(grow: 1, min_width: 0) do
+              slider(gui, name, "weight:#{name}", @blend.try(&.weights[name]?) || 0.0, live: true) { |value| change_weight(name, value) }
+            end
+            gui.label(width: 52, size: 11, color: SIGNAL, revision: -> { @monitor.revision }) do
+              if share = @blend.try(&.shares[name]?)
+                "#{(100 * share).round(1)}%"
+              else
+                "—"
+              end
+            end
+          end
+        end
+        field = input(gui, "Blend name", @blend_name) { |name| @blend_name = name }
+        gui.row(wrap: true, gap: 6, align: :center, shrink: 0) do
+          button(gui, "Replay blend", "preview-blend") { replay_blend }
+          button(gui, "Save blend", "save-blend", true) do
+            sync_mixer_document
+            blend = @blend || raise ArgumentError.new("Set a blend weight first")
+            edit({op: "capture_blend", name: field.buffer.text, weights: blend.weights})
+          end
+          gui.label(size: 11, color: MUTED, revision: -> { @monitor.revision }) do
+            if target = @blend.try(&.target)
+              "#{target.bus_gains.size} gains · #{target.sends.size} sends · #{target.inserts.size} controls"
+            else
+              "Raise a weight to preview"
+            end
+          end
+        end
+      end
     end
 
     private def parameter_row(gui, name, parameter)

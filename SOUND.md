@@ -857,6 +857,43 @@ linear ducking multiplier. Read `audition.controls` for the current
 release_ms), and `remove_duck`. Removing a snapshot used by a parameter
 requires removing or retargeting that parameter in the same transaction.
 
+### Save a snapshot blend
+
+In **Automation**, raise a weight under **Blend** to hear the result.
+The percentage beside each slider shows its share of the total. A weight
+of 0.25 for Dry and 0.5 for Hall gives one third Dry and two thirds Hall.
+Use **Replay blend** to return to these settings after previewing another
+snapshot. **Reset audition** clears the selection.
+
+Enter a new **Blend name** and choose **Save blend**. This creates an
+independent snapshot in one undoable edit. Save the mixer to use it in
+the game. You can now recall it, use it as a game parameter endpoint or
+assign it to a zone. Changing or removing the original snapshots leaves
+the new one intact.
+
+- The snapshot stores the target gains, sends, insert settings and blended
+  transition curves. Saving during a fade captures its destination.
+  Temporary mute and solo choices stay in the audition.
+- A dash beside a weight means the snapshot is outside the blend. A slider
+  returned to 0% still includes its controls, using their authored values
+  when no other snapshot supplies them. Returning all weights to zero
+  resets the preview.
+- **Update** takes fresh values from the authored mix for the saved blend's
+  existing controls. It leaves unrelated strips and newly added effects out.
+  **Capture mix** still takes a separate snapshot of the entire authored mix.
+
+The palette offers `sound.mix_automation` and `sound.preview_blend`.
+In MCP, call `preview_sound_blend` with the open mixer’s `document` and
+`weights` from zero to one. This opens Automation without starting playback.
+Read `audition.blend` in `get_mode_context` for the weights, normalized
+`shares` and `target`. To save, send a document operation with the observed
+revision. The operation accepts any nonnegative relative weights with a
+positive finite sum, so this example gives the same proportions.
+
+```json
+[{"op":"capture_blend","name":"Gallery","weights":{"Dry":1,"Hall":2}}]
+```
+
 ## Vary repeated sounds
 
 Create a **Variation bank**, select a clip and give a group a name.

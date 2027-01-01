@@ -7747,6 +7747,134 @@
         end
       end
 
+      it "previews a weighted mix through MCP and saves the target from Automation without mute or solo" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"sfx","gain":0.2},
+             {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.2},
+             {"op":"add_effect","bus":"sfx","effect":{"type":"volume"}},
+             {"op":"capture_snapshot","name":"A","scope":"sfx"},
+             {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.8},
+             {"op":"set_gain","bus":"sfx","gain":1},
+             {"op":"set_effect","bus":"sfx","index":0,"effect":{"type":"volume","params":{"gain":0.4}}},
+             {"op":"capture_snapshot","name":"B","scope":"sfx"},
+             {"op":"set_snapshot_curve","name":"B","control":{"kind":"send","bus":"sfx","target":"music"},"curve":{"early":0,"late":0}},
+             {"op":"set_snapshot_curve","name":"B","control":{"kind":"insert","bus":"sfx","index":0,"type":"volume","param":"gain"},"curve":{"early":1,"late":1}}]
+            JSON
+          editor.frame(1440_f32, 1200_f32)
+          original = doc.to_json
+          monitor = mode.monitor
+          tone = A::Sound.new(Slice(Float32).new(8192, 0.25_f32))
+          monitor.play_clip(tone, "test", "sfx")
+          weights = {"A" => 0.25, "B" => 0.75}
+          output = A::Output.new(mixer_config: monitor.config)
+          player = A::Headless.new(output)
+          output.play(tone)
+          output.blend_snapshots(weights, A::Tween.linear(0.05))
+          tool = editor.mcp_tools.find!(&.name.==("preview_sound_blend"))
+          replies = [] of E::MCP::Reply
+          deliver = ->(result : E::MCP::Reply) { replies << result; nil }
+          tool.run.call(JSON.parse({document: "mix", weights: weights}.to_json).as_h, deliver)
+          draft = -> { mode.mode_state["audition"]["blend"] }
+          replies.last.structured.should eq(draft.call)
+          draft.call["shares"]["A"].as_f.should eq(0.25)
+          [17, 130, 221].each do |frames|
+            block = Slice(Float32).new(2 * frames, 0_f32)
+            monitor.mixer.render(block)
+            block.should eq(player.render(frames))
+          end
+          monitor.mute("sfx")
+          monitor.isolate("music")
+          doc.to_json.should eq(original)
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1440_f32, 1200_f32)
+          router.present(frame)
+          find = ->(id : String) { frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity }
+          router.focus_entity(find.call("input:Blend name")).should be_true
+          router.text_input("Twilight").should be_true
+          router.activate(find.call("save-blend")).should be_true
+          editor.frame(1440_f32, 1200_f32)
+          draft.call.raw.should be_nil
+          mode.monitor.should be(monitor)
+          monitor.tracks.size.should eq(1)
+          mode.save
+          saved = A::MixerConfig.from_json(File.read(file.path))
+          snap = saved.snapshots["Twilight"]
+          snap.should eq(saved.blend(weights).copy_with(name: "Twilight"))
+          snap.bus_gains["sfx"].should be_close(0.8, 1e-6)
+          snap.curves.size.should eq(2)
+          doc.undo.should be_true
+          doc.to_json.should eq(original)
+          doc.redo.should be_true
+        ensure
+          router.try(&.close)
+          player.try(&.engine.mixer.close)
+        end
+      end
+
+      it "auditions relative weights by dragging the mixer sliders and resets at zero" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry","scope":"music"},
+             {"op":"set_gain","bus":"music","gain":0},
+             {"op":"capture_snapshot","name":"Low","scope":"music"}]
+            JSON
+          before = doc.to_json
+          editor.frame(1440_f32, 1200_f32)
+          editor.run_command("sound.mix_automation").should be_true
+          router = Garnet::UI::Router.new
+          drag = ->(name : String, fraction : Float32) do
+            frame = editor.frame(1440_f32, 1200_f32)
+            router.present(frame)
+            bounds = frame.accessibility.find!(&.test_id.==("sound-slider:weight:#{name}")).bounds
+            bounds.width.should be > 42
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width / 2, y)
+            router.down
+            router.move(bounds.x + bounds.width * fraction, y)
+            router.up
+            mode.mode_state["audition"]["blend"]
+          end
+          drag.call("Dry", 1_f32)["shares"]["Dry"].as_f.should eq(1.0)
+          blend = drag.call("Low", 1_f32)
+          blend["shares"]["Dry"].as_f.should eq(0.5)
+          blend["target"]["bus_gains"]["music"].as_f.should eq(0.5)
+          drag.call("Low", 0_f32)["shares"]["Low"].as_f.should eq(0.0)
+          drag.call("Dry", 0_f32).raw.should be_nil
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should eq(0)
+          doc.to_json.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "rejects stale blend requests and preserves the last valid weights until reset" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(%([{"op":"capture_snapshot","name":"A"},{"op":"capture_snapshot","name":"B"}])).as_a)
+          editor.frame(1280_f32, 960_f32)
+          editor.run_command("sound.mix_automation").should be_true
+          editor.run_command("sound.preview_blend").should be_false
+          mode.preview_sound_blend("mix", {"A" => 0.25, "B" => 0.5})
+          state = -> { mode.mode_state["audition"]["blend"] }
+          draft = state.call
+          draft["shares"]["B"].as_f.should be_close(2.0 / 3, 1e-6)
+          expect_raises(ArgumentError) { mode.preview_sound_blend("other", {"A" => 1.0}) }
+          expect_raises(ArgumentError) { mode.preview_sound_blend("mix", {"A" => 0.0}) }
+          expect_raises(ArgumentError) { mode.preview_sound_blend("mix", {"missing" => 1.0}) }
+          expect_raises(ArgumentError) { mode.preview_sound_blend("mix", {"A" => 1.1}) }
+          state.call.should eq(draft)
+          editor.run_command("sound.preview_blend").should be_true
+          editor.run_command("sound.reset_mix").should be_true
+          state.call.raw.should be_nil
+          doc.apply_json(JSON.parse(%([{"op":"remove_snapshot","name":"B"}])).as_a)
+          expect_raises(ArgumentError) { mode.preview_sound_blend("mix", {"B" => 1.0}) }
+        end
+      end
+
       it "edits the sidechain in the workspace and auditions both sides of a mix without authoring the preview" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new
@@ -8066,6 +8194,41 @@
         A::MixerConfig.from_json(doc.tree).snapshots["Port"].curves.keys.should eq(["music"])
         doc.apply_json(JSON.parse(%([{"op":"remove_bus","bus":"music"}])).as_a)
         A::MixerConfig.from_json(doc.tree).snapshots["Port"].curves.should be_empty
+      end
+
+      it "creates independent sparse blends and preserves their control selection on update" do
+        kind = E::SoundDocumentType.new("mixer")
+        schema = kind.operations_schema(D::Registry.new)
+        op = schema["items"]["oneOf"].as_a.find! { |item| item["properties"]["op"]["const"].as_s == "capture_blend" }
+        op["properties"]["weights"]["minProperties"].as_i.should eq(1)
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_gain","bus":"music","gain":0.2},
+           {"op":"capture_snapshot","name":"Low","scope":"music"},
+           {"op":"set_gain","bus":"music","gain":1},
+           {"op":"capture_snapshot","name":"High","scope":"sfx"},
+           {"op":"capture_blend","name":"Middle","weights":{"Low":1,"High":3}},
+           {"op":"remove_snapshot","name":"Low"},{"op":"remove_snapshot","name":"High"}]
+          JSON
+        snapshot = -> { A::MixerConfig.from_json(doc.tree).snapshots["Middle"] }
+        snapshot.call.bus_gains.should eq({"music" => 0.8_f32, "sfx" => 1_f32})
+        before = doc.to_json
+        ["{}", %({"Middle":0}), %({"Middle":-1}), %({"Missing":1}), %({"Middle":"1"})].each do |weights|
+          expect_raises(D::Error) do
+            doc.apply_json(JSON.parse(%([{"op":"set_gain","bus":"music","gain":0},{"op":"capture_blend","name":"New","weights":#{weights}}])).as_a)
+          end
+          doc.to_json.should eq(before)
+        end
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(%([{"op":"capture_blend","name":"Middle","weights":{"Middle":1}}])).as_a)
+        end
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"add_effect","bus":"sfx","effect":{"type":"volume"}},
+           {"op":"set_gain","bus":"music","gain":0.5},
+           {"op":"capture_snapshot","name":"Middle"}]
+          JSON
+        snapshot.call.bus_gains.should eq({"music" => 0.5_f32, "sfx" => 1_f32})
+        snapshot.call.inserts.should be_empty
       end
 
       it "updates scoped captures without claiming the other strips" do
