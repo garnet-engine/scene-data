@@ -96,39 +96,44 @@ module Garnet::Editor
       view.centered(view.first + view.frames // 2, view.frames, full.frames)
     end
 
-    private def patch_view_snapshot
+    private def patch_view_bounds
       return unless @render_options && @patch_axis && can_preview_patch?(mix: true)
       full = patch_extent
       view = patch_window(full)
+      {first: view.first, last: view.last, total: full.frames}
+    end
+
+    private def patch_view_snapshot
+      bounds = patch_view_bounds || return
       lane = if @hit_timeline
                @hit_trigger.try { |id| {kind: "trigger", id: id} }
              else
                @render_control.try { |id| {kind: "parameter", id: id} }
              end
-      {first: view.first, last: view.last, total: full.frames, bpm: @patch_bpm, division: @patch_division, lane: lane, passage: !!@patch_window}
+      bounds.merge({bpm: @patch_bpm, division: @patch_division, lane: lane, event_lanes: included_patch_lanes, passage: !!@patch_window})
     end
 
     private def setup_patch_timeline(commands)
       setup_patch_tracks(commands)
       setup_patch_events(commands)
       commands.register("sound.snap_patch_view", "Expand patch passage to grid", category: "Sound", mode: "sound",
-        enabled: -> { !!(@patch_window && patch_spacing && patch_view_snapshot) }) { snap_patch_view }
+        enabled: -> { !!(@patch_window && patch_spacing && patch_view_bounds) }) { snap_patch_view }
       commands.register("sound.quantize_patch_lane", "Quantize visible events in active patch lane", category: "Sound", mode: "sound",
-        enabled: -> { !!(patch_spacing && patch_view_snapshot && (active_hit_lane || active_render_lane)) }) { quantize_patch_lane }
+        enabled: -> { !!(patch_spacing && patch_view_bounds && (active_hit_lane || active_render_lane)) }) { quantize_patch_lane }
       commands.register("sound.patch_frames", "Enter patch timeline In and Out frames", category: "Sound", mode: "sound",
         enabled: -> { can_preview_patch?(mix: true) }) { edit_patch_frames }
       commands.register("sound.show_playing_patch_view", "Show playing patch passage", category: "Sound", mode: "sound",
         enabled: -> { !!playing_patch_window }) { show_playing_patch_window }
       commands.register("sound.zoom_patch_in", "Zoom into patch timeline", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:last] - view[:first] > 1 } }) { zoom_patch(true) }
+        enabled: -> { !!patch_view_bounds.try { |view| view[:last] - view[:first] > 1 } }) { zoom_patch(true) }
       commands.register("sound.zoom_patch_out", "Zoom out of patch timeline", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:last] - view[:first] + 1 < view[:total] } }) { zoom_patch(false) }
+        enabled: -> { !!patch_view_bounds.try { |view| view[:last] - view[:first] + 1 < view[:total] } }) { zoom_patch(false) }
       commands.register("sound.fit_patch", "Fit entire patch timeline", category: "Sound", mode: "sound",
-        enabled: -> { !!(@patch_window && patch_view_snapshot) }) { fit_patch_window }
+        enabled: -> { !!(@patch_window && patch_view_bounds) }) { fit_patch_window }
       commands.register("sound.pan_patch_left", "Show earlier patch frames", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:first] > 0 } }) { pan_patch_window(-1) }
+        enabled: -> { !!patch_view_bounds.try { |view| view[:first] > 0 } }) { pan_patch_window(-1) }
       commands.register("sound.pan_patch_right", "Show later patch frames", category: "Sound", mode: "sound",
-        enabled: -> { !!patch_view_snapshot.try { |view| view[:last] + 1 < view[:total] } }) { pan_patch_window(1) }
+        enabled: -> { !!patch_view_bounds.try { |view| view[:last] + 1 < view[:total] } }) { pan_patch_window(1) }
     end
 
     private def edit_patch_frames
@@ -213,7 +218,7 @@ module Garnet::Editor
 
     private def playing_patch_window
       return unless preview = @monitor.patch_preview
-      return unless preview.passage && patch_view_snapshot
+      return unless preview.passage && patch_view_bounds
       view = PatchWindow.new(preview.first, preview.first + preview.frames - 1)
       view if view.last < patch_extent.frames && (!@patch_window || view != patch_window)
     end

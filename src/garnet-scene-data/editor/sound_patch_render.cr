@@ -233,7 +233,7 @@ module Garnet::Editor
     end
 
     private def can_play_patch_view?(*, mix = false)
-      !!@patch_window && !@patch_render_job && can_preview_patch?(mix: mix) && !!patch_view_snapshot
+      !!@patch_window && !@patch_render_job && can_preview_patch?(mix: mix) && !!patch_view_bounds
     end
 
     def preview_patch_view(*, output = true, loop = false, mix = false)
@@ -381,9 +381,12 @@ module Garnet::Editor
       gui.row(gap: 4, wrap: true, shrink: 0) do
         button(gui, "Play view in mix", "mix-patch-view") { remember.call; preview_patch_view(mix: true) }
         button(gui, "Loop view in mix", "loop-patch-view-in-mix") { remember.call; preview_patch_view(loop: true, mix: true) }
-        button(gui, "All lanes…", "patch-events", @show_patch_events) { remember.call; toggle_patch_events }
+        if has_patch_lanes?
+          label = @patch_event_lanes.try { |ids| "Events · #{ids.size}/#{patch_event_ids.size}…" } || "Events…"
+          button(gui, label, "patch-events", @show_patch_events) { remember.call; toggle_patch_events }
+        end
       end
-      patch_event_controls(gui, remember) if @show_patch_events
+      patch_event_controls(gui, remember) if @show_patch_events && has_patch_lanes?
     end
 
     private def render_actions(gui, duration, fields)

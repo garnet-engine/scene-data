@@ -80,6 +80,7 @@ module Garnet::Editor
       clip_loading("soundpatch", preset.stream_all?)
       @patch_values = preset.parameters
       @patch_window = nil
+      @patch_event_lanes = nil
       @patch_axis = nil
       @editing_patch_frames = false
       @render_seconds = (preset.frames / Audio::SAMPLE_RATE).to_s

@@ -55,7 +55,7 @@ module Garnet::Editor
       result = batch.arrange(@keys, @keys.map(&.frame.to_i64), MAX_KEYS) { |key, frame| key.copy_with(frame: frame.to_i) }
       return unless result
       keys, selected = result
-      -> { commit(keys, selected.to_i, batch); nil }
+      -> { commit(keys, selected.try(&.to_i), batch); nil }
     end
 
     private def commit(keys, selected, batch = nil)
