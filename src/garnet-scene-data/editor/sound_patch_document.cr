@@ -77,6 +77,8 @@ module Garnet::Editor
         edit_preset(tree, op)
       when "convert_to_adsr"
         convert_to_adsr(tree, op)
+      when "expose_input"
+        expose_input(tree, op)
       when "reset_subpatch_input"
         node = tree["nodes"][op["node"].as_s]
         raise ArgumentError.new("Select a subpatch") unless node["type"].as_s.starts_with?("patch:")
@@ -95,6 +97,89 @@ module Garnet::Editor
       end
     rescue error : G::Error
       raise ArgumentError.new(error.message)
+    end
+
+    def free_inputs(patch, node)
+      names = [] of String
+      patch.pins(node.id).each_with_index do |pin, i|
+        names << pin.name if pin.connect && node.inputs[i] < 0
+      end
+      names
+    end
+
+    # Wiring a trigger replaces implicit starts, including the saved on-play
+    # flag on a child patch's public trigger. Preserve the first audition.
+    def starts_on_play?(patch, node, name)
+      if key = node.definition
+        trigger = patch.subpatches[key].nodes.find! { |child| child.id == name }
+        return trigger.values.first >= 0.5
+      end
+      case node.op
+      when .clip?, .envelope?, .adsr? then name == "trigger"
+      when .trigger_repeat?           then name == "start"
+      else                                 false
+      end
+    end
+
+    private def expose_input(tree, op)
+      target = op["node"].as_s
+      name = op["name"].as_s
+      id = op["id"].as_s
+      patch = Audio::SoundPatch.from_json(tree)
+      node = patch.nodes.find { |item| item.id == target } || raise ArgumentError.new("Unknown patch node #{target}")
+      pins = patch.pins(target)
+      index = pins.index { |pin| pin.name == name && pin.connect }
+      raise ArgumentError.new("Select an unwired input on #{target}") unless index && node.inputs[index] < 0
+      pin = pins[index]
+      properties = if pin.trigger
+                     {on_play: starts_on_play?(patch, node, name) ? 1 : 0}
+                   else
+                     {minimum: pin.min, maximum: pin.max, value: node.values[index]}
+                   end
+      graph = graph(tree)
+      x, y = control_position(graph, graph.node(target), index)
+      edge = G::Edge.new(G::PortRef.new(id, "out"), G::PortRef.new(target, name))
+      control = G::AddNode.new(id, pin.trigger ? "trigger" : "parameter", x, y,
+        title: id.tr("_", " ").capitalize, properties: JSON.parse(properties.to_json).as_h, edges: [edge])
+      graph.apply([control])
+      redirect_presets(tree, patch, "#{target}.#{name}", id) if node.definition
+      JSON.parse(graph.to_json).as_h.each { |key, value| tree.as_h[key] = value }
+    end
+
+    # The parent wire takes over the child's live lane. Move saved automation
+    # with it, leaving already incompatible presets available for repair.
+    private def redirect_presets(tree, patch, previous, id)
+      presets = tree["render_presets"]? || return
+      presets.as_h.each_value do |data|
+        next unless %w[parameters curves hits].any? { |key| data[key].as_h.has_key?(previous) }
+        begin
+          PatchRenderPreset.parse(data).check(patch)
+        rescue ArgumentError
+          next
+        end
+        %w[parameters curves hits].each do |key|
+          lanes = data[key].as_h
+          if values = lanes.delete(previous)
+            lanes[id] = values
+          end
+        end
+      end
+    end
+
+    # Start beside the input and move down past occupied rows in this column.
+    private def control_position(graph, target, index)
+      style = G::EditorStyle.new
+      x = target.x - 240.0
+      y = target.y + index * style.row_height
+      height = style.header_height + style.row_height + style.footer
+      graph.nodes.sort_by(&.y).each do |other|
+        type = graph.node_type?(other) || next
+        next if other.x + type.width + 16 <= x || x + 200 <= other.x
+        rows = {type.inputs.size, type.outputs.size, 1}.max
+        bottom = other.y + height + (rows - 1) * style.row_height + 16
+        y = bottom if y < bottom && y + height + 16 > other.y
+      end
+      {x, y}
     end
 
     private def convert_to_adsr(tree, op)
@@ -142,7 +227,7 @@ module Garnet::Editor
     end
 
     def operations
-      {"convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
+      {"expose_input" => %w[node name id], "convert_to_adsr" => %w[node], "reset_subpatch_input" => %w[node name], "set_subpatch" => %w[name value], "remove_subpatch" => %w[name],
        "add_render_preset" => %w[name value], "update_render_preset" => %w[name value], "remove_render_preset" => %w[name],
        "add_node" => %w[id type position], "remove_node" => %w[id], "move_nodes" => %w[nodes delta],
        "connect" => %w[from to], "disconnect" => %w[to], "set_property" => %w[node name value],

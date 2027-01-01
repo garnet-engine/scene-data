@@ -1199,6 +1199,42 @@ applies a final gain and routes the result to the selected bus.
   **Stop** to end it. Moving a node leaves playback running. Changes to
   the active signal stop the audition and clear live overrides.
 
+### Expose an input to gameplay
+
+Select a node and choose **Expose input** in its inspector. Pick an
+unwired input, check the suggested **Gameplay ID** or enter your own,
+then choose **Create parameter** or **Create trigger**. For example,
+expose **Gain** on Output as `volume` to give the game a volume control
+and the designer a track for fades. Undo removes the new node and wire
+together.
+
+- A parameter starts with the input's authored value and limits.
+  Disconnecting it restores the original value. To drive several inputs
+  together, wire the parameter's output to the other inputs too.
+- A trigger keeps the input's start behavior. A clip's play trigger
+  fires on play, while a stop trigger waits for a hit. Select the new
+  trigger to change **Fire on play**.
+- The ID is the key used by gameplay and automation. Once the receiving
+  node feeds Output, the control appears under **Live audition** and in
+  the patch timeline. Properties without a socket stay in the inspector.
+- For a subpatch, the parent control takes over the instance input.
+  It inherits any instance override. Compatible saved presets in this
+  patch move their starting values, curves and hits to the new ID.
+  The embedded definition and other instances stay unchanged. Update
+  external game code that used the old qualified ID, such as
+  `bell.pitch`. Save any draft you want to keep as a preset before
+  changing the graph.
+
+The palette command is `sound.patch_expose`. Through MCP, choose a node
+and input name from `audition.patch_graph.free_inputs` in
+`get_mode_context`. Pass a unique node ID and the receiving node and
+input to `apply_document_operations`. An occupied input or duplicate ID
+rejects the entire batch.
+
+```json
+[{"op":"expose_input","node":"output","name":"gain","id":"volume"}]
+```
+
 ### Preview a patch before rendering
 
 Choose **Preview** under **Offline render** to hear the current starting
