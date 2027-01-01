@@ -9,6 +9,7 @@ module Garnet::Editor
     getter operations = {} of String => Int32
     getter lanes = [] of Audio::PatchNode
     getter scope_ports = {} of String => Array(String)
+    getter event_targets = Set(String).new
     getter free_inputs = {} of String => Array(String)
     getter route_inputs = {} of String => Array(String)
     getter map_inputs = {} of String => Array(String)
@@ -33,6 +34,9 @@ module Garnet::Editor
         # The compiled program includes qualified nodes inside each instance.
         # Its terminal output is also observable despite having no graph socket.
         @scope_ports[node.id] = node.op.output? ? ["out"] : node.op.output_ports.keys
+        node.op.output_ports.each do |name, type|
+          @event_targets << (name == "out" ? node.id : "#{node.id}.#{name}") if type == "trigger"
+        end
         @lanes << node if node.live_parameter? || node.live_trigger?
         kind = node.op.to_s.underscore
         @operations[kind] = @operations.fetch(kind, 0) + 1
@@ -53,7 +57,7 @@ module Garnet::Editor
 
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
-       instances: instances, operations: operations, scope_ports: scope_ports, free_inputs: free_inputs,
+       instances: instances, operations: operations, scope_ports: scope_ports, event_targets: event_targets.to_a, free_inputs: free_inputs,
        map_sources: map_sources, map_inputs: map_inputs, route_inputs: route_inputs,
        lanes: lanes.map { |node| {id: node.id, kind: node.live_trigger? ? "trigger" : "parameter"} }}
     end

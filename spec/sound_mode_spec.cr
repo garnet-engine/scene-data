@@ -4319,6 +4319,151 @@
         lane.frames.should eq(frames)
       end
 
+      it "captures a routed passage with its lead-in and pastes the rhythm as one undoable lane edit" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("patch").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["shape","trigger"]},
+             {"op":"add_node","id":"clock","type":"trigger_repeat","position":[0,330],"properties":{"interval":0.01}},
+             {"op":"add_node","id":"merge","type":"trigger_merge","position":[280,330]},
+             {"op":"connect","from":["clock","out"],"to":["merge","a"]},
+             {"op":"connect","from":["strike","out"],"to":["merge","b"]},
+             {"op":"connect","from":["merge","out"],"to":["shape","trigger"]},
+             {"op":"insert_router","node":"merge","name":"a","id":"alt","type":"trigger_sequence"}]
+            JSON
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 900_f32)
+          mode.select_patch_probe("patch", "alt", "b")
+          mode.set_patch_view("patch", 1000_i64, 4320_i64)
+          state = -> { mode.mode_state["audition"] }
+          revision = doc.revision
+          mode.audition(output: false)
+          voice = mode.monitor.patch_source || fail "No patch"
+          editor.run_command("sound.render_patch_hits").should be_true
+          editor.run_command("sound.render_patch_hits").should be_false
+          editor.job_runner.wait(10.seconds).should be_true
+          copy = state.call["captured_hits"]
+          copy["source"].should eq("alt.b")
+          copy["frames"].should eq([1440, 2400, 3360])
+          (state.call["patch_hits"]["strike"]?.try(&.["frames"].size) || 0).should eq(0)
+          voice.frame.should eq(0)
+          mode.monitor.patch_source.should be(voice)
+          mode.monitor.mixer.take.should be_nil
+          mode.select_patch_lane("patch", "strike")
+          lane = -> { state.call["patch_hits"]["strike"] }
+          editor.run_command("sound.paste_patch_hits").should be_true
+          lane.call["frames"].should eq(copy["frames"])
+          editor.run_command("sound.paste_patch_hits").should be_true
+          editor.run_command("sound.undo_patch_hits").should be_true
+          lane.call["frames"].size.should eq(0)
+          editor.run_command("sound.redo_patch_hits").should be_true
+          mode.set_patch_view("patch", 4800_i64, 8000_i64)
+          editor.run_command("sound.paste_patch_hits_at_in").should be_true
+          lane.call["frames"].should eq([1440, 2400, 3360, 4800, 5760, 6720])
+          editor.run_command("sound.undo_patch_hits").should be_true
+          lane.call["frames"].should eq(copy["frames"])
+          mode.preview_patch_render(output: false)
+          mode.monitor.output_mixer.render(Slice(Float32).new(8000))
+          mode.monitor.patch_trigger_state("strike").try(&.[:count]).should eq(4)
+          doc.revision.should eq(revision)
+        end
+      end
+
+      it "copies only visible frozen pulses with absolute timing and discards stale or cancelled renders" do
+        SoundSpec.project(subpatch: true) do |editor, session, mode|
+          mode.reveal_reference(%w[patch strike]).should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.patch_scope").should be_true
+          mode.audition(output: false)
+          live = mode.monitor.patch_source || fail "No patch"
+          [848_i64, 1024_i64, 1025_i64, 2047_i64].each { |frame| live.trigger("strike", at_frame: frame) }
+          mode.monitor.mixer.render(Slice(Float32).new(4096))
+          editor.run_command("sound.patch_scope_freeze").should be_true
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1280_f32, 960_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          click.call("copy-scope-hits")
+          copy = -> { mode.mode_state["audition"]["captured_hits"] }
+          copy.call["frames"].should eq([848, 1024, 1025, 2047])
+          copy.call["document"].should eq("patch")
+          editor.frame(1280_f32, 960_f32).accessibility.map(&.test_id).should contain("sound-captured-hits")
+          click.call("paste-patch-hits")
+          mode.mode_state["audition"]["patch_hits"]["strike"]["frames"].should eq(copy.call["frames"])
+          editor.run_command("sound.render_patch_hits").should be_true
+          editor.run_command("sound.cancel_patch_render").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          copy.call["frames"].should eq([848, 1024, 1025, 2047])
+          editor.run_command("sound.render_patch_hits").should be_true
+          session.document("patch").document.apply_json([JSON.parse(%({"op":"set_duration","seconds":0.75}))])
+          editor.job_runner.wait(10.seconds).should be_true
+          editor.frame(1280_f32, 960_f32)
+          copy.call["frames"].should eq([848, 1024, 1025, 2047])
+          mode.select_patch_probe("patch", "tone")
+          editor.run_command("sound.render_patch_hits").should be_false
+          editor.run_command("sound.copy_scope_hits").should be_false
+          mode.open_asset("bell").should be_true
+          editor.frame(1280_f32, 960_f32)
+          click.call("paste-patch-hits")
+          mode.mode_state["audition"]["patch_hits"]["strike"]["frames"].should eq(copy.call["frames"])
+          click.call("clear-captured-hits")
+          copy.call.raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "keeps a finish hit on a block boundary and preserves the copy after an overfull render" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("patch").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_node","id":"cut","type":"trigger","position":[0,300]},
+             {"op":"connect","from":["cut","out"],"to":["output","finish"]},
+             {"op":"add_render_preset","name":"Short","value":{"frames":4096,"stream_all":false,
+               "parameters":{},"curves":{},"hits":{"cut":[2048]}}}]
+            JSON
+          mode.open_asset("patch").should be_true
+          editor.frame(1280_f32, 900_f32)
+          editor.run_command("sound.load_render_preset").should be_true
+          mode.select_patch_probe("patch", "cut")
+          editor.run_command("sound.render_patch_hits").should be_true
+          editor.job_runner.wait(10.seconds).should be_true
+          state = -> { mode.mode_state["audition"] }
+          state.call["captured_hits"]["frames"].should eq([2048])
+          state.call["captured_hits"]["origin"].should eq("draft")
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"disconnect","to":["shape","trigger"]},
+             {"op":"add_node","id":"fast","type":"trigger_repeat","position":[0,330],"properties":{"interval":0.001}},
+             {"op":"connect","from":["fast","out"],"to":["shape","trigger"]}]
+            JSON
+          editor.frame(1280_f32, 900_f32)
+          mode.select_patch_probe("patch", "fast")
+          editor.run_command("sound.render_patch_hits").should be_true
+          job = editor.job_runner[state.call["patch_render_job"].as_i64.to_u64]
+          editor.job_runner.wait(10.seconds).should be_true
+          job.error.try(&.message).to_s.should contain("shorter range")
+          state.call["captured_hits"]["frames"].should eq([2048])
+          editor.run_command("sound.clear_captured_hits").should be_true
+          state.call["captured_hits"].raw.should be_nil
+        end
+      end
+
+      it "merges duplicate frames without partial writes on invalid, overflowing or out-of-range pastes" do
+        lane = E::PatchHitLane.new("strike", [1_i64, 3_i64])
+        lane.merge_hits([1_i64, 2_i64, 3_i64], 10).should eq(1)
+        lane.frames.should eq([1, 2, 3])
+        expect_raises(ArgumentError) { lane.merge_hits([4_i64, 10_i64], 10) }
+        expect_raises(ArgumentError) { lane.merge_hits((4_i64..260_i64).to_a, 300) }
+        lane.frames.should eq([1, 2, 3])
+        lane.restore(true)
+        lane.frames.should eq([1, 3])
+        lane.edit("broken")
+        expect_raises(ArgumentError) { lane.merge_hits([2_i64], 10) }
+        lane.text.should eq("broken")
+      end
+
       it "stores independent trigger lanes even when switching before the seconds field loses focus" do
         SoundSpec.project do |editor, session, mode|
           file = session.document("patch")

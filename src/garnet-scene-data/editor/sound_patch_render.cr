@@ -1,6 +1,7 @@
 require "./sound_patch_timeline"
 require "./sound_patch_automation"
 require "./sound_patch_hits"
+require "./sound_hit_capture"
 require "./sound_render_library"
 
 module Garnet::Editor
@@ -143,6 +144,31 @@ module Garnet::Editor
       raise error
     end
 
+    # Run from zero so repeats, random choices and envelopes enter a passage
+    # in the same state as a full preview. Never allocate a take or a device.
+    def capture_hits(progress, name, window)
+      first = window.try(&.first) || 0_i64
+      limit = window ? {window.last + 1, @frames.to_i64}.min : @frames.to_i64
+      capture = PatchHitCapture.new(@asset, name, first, limit, window ? "passage" : "draft")
+      source = sequence(progress)
+      trace = source.voice.probe(name, capacity: 2048)
+      buffer = Slice(Float32).new(trace.capacity * 2)
+      position = 0_i64
+      while position < limit && !source.finished?
+        progress.check!
+        size = {trace.capacity, limit - position}.min.to_i
+        count = source.render(buffer[0, size * 2], RATE)
+        # A finish pulse can occur on the first frame after the audio.
+        capture.read(trace, position)
+        break if count.zero?
+        position += count
+        progress.report(position / limit)
+      end
+      capture.finish
+    ensure
+      source.try(&.close)
+    end
+
     def render(progress : JobProgress, window : PatchWindow? = nil, index = 0, total = 1, meter : SoundLoudness? = nil)
       first = window.try(&.first.to_i) || 0
       limit = window ? {window.last.to_i + 1, @frames}.min : @frames
@@ -204,6 +230,7 @@ module Garnet::Editor
       setup_patch_timeline(commands)
       setup_render_curves(commands)
       setup_patch_hits(commands)
+      setup_hit_capture(commands)
       setup_render_library(commands)
       setup_patch_drafts(commands)
       commands.register("sound.preview_last_play", "Preview last patch performance", category: "Sound", mode: "sound",
@@ -348,6 +375,7 @@ module Garnet::Editor
       @seen = nil
       job.on_failure { |error| problem(error) }
       job.on_finish do
+        @capturing_hits = nil if @capturing_hits == job
         @monitor.patch_view_job = nil if @monitor.patch_view_job == job
         @patch_render_job = nil
         @seen = nil
