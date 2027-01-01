@@ -1,3 +1,5 @@
+require "./sound_scope_reference"
+
 module Garnet::Editor
   # Keep the probe, never its voice. A stopped scope can still zoom into
   # the final frames without retaining decoders or the graph.
@@ -28,6 +30,7 @@ module Garnet::Editor
     end
 
     def clear_trace
+      @reference_trace = @comparison = nil
       @trace = nil
       @spectrum = @spectrum_first = nil
       @stamp = @view = nil
@@ -35,6 +38,7 @@ module Garnet::Editor
     end
 
     def sync(selection, routes)
+      validate_reference(routes)
       id = @node
       if @pinned && id && (ports = routes[id]?) && ports.includes?(@port)
         self.select(id, ports, @port)
@@ -72,9 +76,11 @@ module Garnet::Editor
         source.clear_probe if source.probe
         return
       end
-      return if @trace && source.probe == @trace
+      reference_name = reference unless reference == name
+      return if @trace && source.probe == @trace && source.reference_probe.try(&.name) == reference_name
       clear_trace
-      @trace = source.probe(name, capacity: Audio::SAMPLE_RATE // 2)
+      @trace = source.probe(name, capacity: Audio::SAMPLE_RATE // 2, reference: reference_name)
+      @reference_trace = source.reference_probe
     end
 
     private def clear_cursor
@@ -84,6 +90,7 @@ module Garnet::Editor
     def toggle_freeze
       trace = @trace || return
       trace.paused = !trace.paused?
+      @reference_trace.try(&.paused = trace.paused?)
       clear_cursor unless trace.paused?
     end
 
@@ -106,14 +113,27 @@ module Garnet::Editor
     private def inspect_index(trace, index)
       return unless 0 <= index < trace.size
       trace.paused = true
+      @reference_trace.try(&.paused = true)
       @cursor = index
       visible = view || return
       center_cursor unless (trace.first_frame + index - visible.first).in?(0...visible.frames)
     end
 
-    def scrub(fraction)
+    def scrub(fraction, *, reference = false)
       visible = view || return
       trace = @trace || return
+      if reference
+        ref = @reference_trace || return
+        shared = comparison.try(&.view) || return
+        relative = (fraction * visible.frames - (shared.first - visible.first)) / shared.frames
+        index = scrub_index(ref, shared, relative)
+        inspect_index(trace, (ref.first_frame + index - trace.first_frame).to_i)
+      else
+        inspect_index(trace, scrub_index(trace, visible, fraction))
+      end
+    end
+
+    private def scrub_index(trace, visible, fraction)
       start = (visible.first - trace.first_frame).to_i
       x = fraction.clamp(0.0, 1.0)
       index = start + {(x * visible.frames).to_i, visible.frames - 1}.min
@@ -124,7 +144,7 @@ module Garnet::Editor
         range = (start + bin * visible.frames // count)...(start + (bin + 1) * visible.frames // count)
         index = range.find { |i| trace[i][0] > 0 } || index
       end
-      inspect_index(trace, index)
+      index
     end
 
     def step(direction)
@@ -162,9 +182,9 @@ module Garnet::Editor
       getter hits = 0
       getter? event : Bool
 
-      def initialize(trace, ms, start_index = nil)
+      def initialize(trace, ms, start_index = nil, *, length = nil)
         @event = trace.event?
-        @frames = {ms * trace.sample_rate // 1000, trace.size}.min
+        @frames = length || {ms * trace.sample_rate // 1000, trace.size}.min
         offset = start_index || trace.size - @frames
         @first = trace.first_frame + offset
         @last = trace[offset + @frames - 1]
@@ -216,6 +236,7 @@ module Garnet::Editor
       return if trace.size.zero?
       key = {trace.first_frame, trace.size, @window, @offset}
       if @stamp != key
+        @comparison = nil
         @stamp = key
         @view = View.new(trace, @window, @offset)
       end
@@ -265,6 +286,7 @@ module Garnet::Editor
       {node: node, port: port, ports: ports, target: target, pinned: pinned?, owner: owner,
        status: status(source), window_ms: window, paused: !!trace.try(&.paused?),
        sample_rate: trace.try(&.sample_rate), view: view.try(&.snapshot), cursor: cursor,
+       reference: reference, comparison: comparison.try(&.snapshot), reference_cursor: reference_cursor,
        spectrum: spectrum.try(&.snapshot.merge({first: @spectrum_first}))}
     end
   end
@@ -273,6 +295,7 @@ module Garnet::Editor
     @patch_scope : PatchScope?
 
     private def setup_patch_scope(commands)
+      setup_scope_comparison(commands)
       commands.register("sound.patch_scope", "Toggle scope for selected patch node", category: "Sound", mode: "sound",
         enabled: -> { current.try(&.kind) == "soundpatch" }) { toggle_patch_scope }
       commands.register("sound.patch_scope_pin", "Pin scope or follow patch selection", category: "Sound", mode: "sound",
@@ -394,6 +417,7 @@ module Garnet::Editor
 
     private def scope_routes(gui, scope)
       gui.row(gap: 4, wrap: true, align: :center, shrink: 0) do
+        button(gui, scope.reference ? "Clear ref" : "Set reference", "patch-scope-reference", !!scope.reference) { toggle_scope_reference }
         button(gui, scope.pinned? ? "Unpin" : "Pin", "patch-scope-pin", scope.pinned?) { toggle_scope_pin }
         button(gui, "Locate", "patch-scope-locate") { locate_scope_node } if scope.pinned?
         if scope_instance?(scope)
@@ -453,21 +477,23 @@ module Garnet::Editor
           gui.label(size: 11, revision: -> { @monitor.revision }) do
             scope.view.try(&.label) || "Play or preview the patch to capture samples"
           end
+          scope_reference_panel(gui, scope) if scope.reference
           patch_cursor_controls(gui, scope) if scope.trace
         else
           gui.label("Outside the active signal path", size: 11, color: MUTED)
+          button(gui, "Clear reference", "patch-scope-reference") { toggle_scope_reference } if scope.reference
         end
       end
     end
 
-    private def bind_patch_cursor(panel, scope)
+    private def bind_patch_cursor(panel, scope, *, reference = false)
       panel << U::Interactive.new
       state = panel[U::Interactive].state
       {U::EventKind::PointerDown, U::EventKind::PointerMove}.each do |kind|
         state.on(kind) do |event|
           next unless kind.pointer_down? || state.pressed?
           point = event.local_position || next
-          scope.scrub(point[0] / event.target_width) if event.target_width > 0
+          scope.scrub(point[0] / event.target_width, reference: reference) if event.target_width > 0
         end
       end
       # Keep the captured panel mounted for the entire drag.
@@ -525,31 +551,41 @@ module Garnet::Editor
       end
     end
 
-    private def paint_patch_scope(canvas, width, height, scope)
+    private def paint_patch_scope(canvas, width, height, scope, *, reference = false)
       return if width < 2 || height < 4
       quad(canvas, 0, height / 2, width, 1, ScopeDraw::GRID_LINE)
-      view = scope.view || return
-      step = width / view.columns.size
-      if (analysis = scope.spectrum) && analysis.frames < view.frames && (start = scope.spectrum_first)
-        pixels = width / view.frames
-        quad(canvas, (start - view.first) * pixels, 0, analysis.frames * pixels, height, ScopeDraw::SELECT_FILL)
+      current = scope.view || return
+      other = scope.comparison.try(&.view)
+      view = reference ? other : current
+      return unless view
+      pixels = width / current.frames
+      if !reference && (analysis = scope.spectrum) && analysis.frames < current.frames && (start = scope.spectrum_first)
+        quad(canvas, (start - current.first) * pixels, 0, analysis.frames * pixels, height, ScopeDraw::SELECT_FILL)
       end
+      range = {1.0, current.low.abs, current.high.abs}.max
+      range = {range, other.low.abs, other.high.abs}.max if other
+      offset = (view.first - current.first) * pixels
+      paint_scope_columns(canvas, view, offset, view.frames * pixels, height, range)
+      if cursor = scope.cursor
+        x = (cursor[:frame] - current.first + 0.5) * pixels
+        quad(canvas, x.clamp(0, width - 1), 0, 1, height, THEME.color(:foreground))
+      end
+    end
+
+    private def paint_scope_columns(canvas, view, offset, width, height, range)
+      step = width / view.columns.size
       if view.event?
         view.columns.each_with_index do |column, i|
-          quad(canvas, i * step, 3, step, height - 6, PRIMARY) if column.high_l > 0
+          quad(canvas, offset + i * step, 3, step, height - 6, PRIMARY) if column.high_l > 0
         end
       else
-        scale = (height / 4 - 2) / {1.0, view.low.abs, view.high.abs}.max
-        quad(canvas, 0, height / 4, width, 1, ScopeDraw::GRID_LINE)
-        quad(canvas, 0, height * 0.75, width, 1, ScopeDraw::GRID_LINE)
+        scale = (height / 4 - 2) / range
+        quad(canvas, offset, height / 4, width, 1, ScopeDraw::GRID_LINE)
+        quad(canvas, offset, height * 0.75, width, 1, ScopeDraw::GRID_LINE)
         view.columns.each_with_index do |column, i|
-          quad(canvas, i * step, height / 4 - column.high_l * scale, step, 1 + (column.high_l - column.low_l) * scale, SIGNAL)
-          quad(canvas, i * step, height * 0.75 - column.high_r * scale, step, 1 + (column.high_r - column.low_r) * scale, PRIMARY)
+          quad(canvas, offset + i * step, height / 4 - column.high_l * scale, step, 1 + (column.high_l - column.low_l) * scale, SIGNAL)
+          quad(canvas, offset + i * step, height * 0.75 - column.high_r * scale, step, 1 + (column.high_r - column.low_r) * scale, PRIMARY)
         end
-      end
-      if cursor = scope.cursor
-        x = (cursor[:frame] - view.first + 0.5) * width / view.frames
-        quad(canvas, x.clamp(0, width - 1), 0, 1, height, THEME.color(:foreground))
       end
     end
   end
