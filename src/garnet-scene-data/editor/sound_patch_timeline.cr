@@ -5,13 +5,11 @@ module Garnet::Editor
   # Endpoints are both editable sample frames. Do the time arithmetic before
   # converting to pixels so adjacent frames stay distinct in a long patch.
   record PatchWindow, first : Int64, last : Int64 do
-    def frames
-      last - first + 1
+    def passage
+      Kino::Mixer::PatchRange.new(first, last)
     end
 
-    def includes?(frame)
-      first <= frame <= last
-    end
+    delegate frames, includes?, snap, quantize, to: passage
 
     def scale(width)
       (width - 12.0) / {1_i64, last - first}.max
@@ -43,36 +41,9 @@ module Garnet::Editor
       centered(first + frames // 2 + direction * step, frames, total)
     end
 
-    def snap(position, spacing)
-      # Beat zero belongs to the patch, even when it is outside this view.
-      first_tick = (first / spacing).floor.to_i64
-      first_tick += 1 if (first_tick * spacing).round < first
-      last_tick = (last / spacing).ceil.to_i64
-      last_tick -= 1 if (last_tick * spacing).round > last
-      return if first_tick > last_tick
-      tick = (position / spacing).round.to_i64.clamp(first_tick, last_tick)
-      (tick * spacing).round.to_i64
-    end
-
-    # Round absolute ticks, not the spacing. Already-aligned boundaries
-    # must stay put even when a beat falls between samples.
     def cover_grid(spacing, total)
-      left = (first / spacing).round.to_i64
-      left -= 1 if (left * spacing).round > first
-      right = ((last + 1) / spacing).round.to_i64
-      right += 1 if (right * spacing).round < last + 1
-      PatchWindow.new((left * spacing).round.to_i64, {(right * spacing).round.to_i64, total}.min - 1)
-    end
-
-    def quantize(events, spacing)
-      frames = events.map do |frame|
-        next frame unless includes?(frame)
-        snap(frame, spacing) || raise ArgumentError.new("No grid line in view · Zoom out or choose a finer grid")
-      end
-      if frames.uniq.size != frames.size
-        raise ArgumentError.new("Two events would share a frame · Choose a finer grid")
-      end
-      frames
+      expanded = passage.cover_grid(spacing, total)
+      PatchWindow.new(expanded.first, expanded.last)
     end
   end
 
