@@ -2481,7 +2481,8 @@ blocks at the end of a sound. The over-budget count covers the entire run.
   have no device counters.
 - PCM reports decoded stereo sample storage for the active patch. Two
   nodes using the same sound object count once. **Streams** reports peak
-  read-ahead storage. Two nodes streaming the same file have independent
+  read-ahead storage, even for a patch that ends within its first audio
+  block. Two nodes streaming the same file have independent
   playback positions and use two 32 KiB buffers. These figures exclude
   decoder internals, mixer buffers, other cached assets and graph overhead.
 - **Reset** clears measurements without changing playback or the document.

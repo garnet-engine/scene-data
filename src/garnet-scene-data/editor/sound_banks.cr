@@ -121,7 +121,7 @@ module Garnet::Editor
           self.pattern_draft = settings.copy_with(dynamics: target)
         end
         if dynamics
-          Audio::BankDynamics::CURVES.each_key do |key|
+          Audio::BankDynamics::CURVES.each do |key|
             button(gui, key.tr("_", " ").capitalize, "curve:#{key}", dynamics.curve == key) do
               self.pattern_draft = settings.copy_with(dynamics: dynamics.copy_with(curve: key))
             end
@@ -153,17 +153,18 @@ module Garnet::Editor
     end
 
     private def intensity_preview(gui, settings, dynamics)
-      curve = Audio::BankDynamics::CURVES[dynamics.curve]
+      # Sample the runtime curve with normalized endpoints, even for a flat authored interval.
+      curve = dynamics.copy_with(interval: 1.0)
       graph = gui.panel(height: 50, shrink: 0, box: CARD)
       graph << U::Semantics.new(:image, "Intensity response", test_id: "sound-intensity-response")
       graph << U::ContentPaint.new do |canvas, width, height|
         step = (width - 8) / 80
         81.times do |index|
-          y = 4 + (1 - curve.apply(index / 80.0)) * (height - 8)
+          y = 4 + (1 - curve.at(0.0, index / 80.0).interval) * (height - 8)
           quad(canvas, 4 + index * step, y - 1, step, 2, SIGNAL)
         end
         x = 4 + @pattern_intensity * (width - 8)
-        y = 4 + (1 - curve.apply(@pattern_intensity)) * (height - 8)
+        y = 4 + (1 - curve.at(0.0, @pattern_intensity).interval) * (height - 8)
         quad(canvas, x, 0, 1, height, PRIMARY)
         quad(canvas, x - 3, y - 3, 6, 6, PRIMARY)
       end

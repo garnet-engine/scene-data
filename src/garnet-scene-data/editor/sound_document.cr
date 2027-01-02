@@ -139,7 +139,7 @@ module Garnet::Editor
           interval: {type: "number", minimum: 0, maximum: 10, description: "Seconds at full intensity, minimum 0.05 unless after_clip"},
           gain_from: {type: "number", minimum: 0, maximum: 1}, gain_to: {type: "number", minimum: 0, maximum: 1},
           pitch_from: {type: "number", minimum: 0.1, maximum: 4}, pitch_to: {type: "number", minimum: 0.1, maximum: 4},
-          curve: {enum: Audio::BankDynamics::CURVES.keys},
+          curve: {enum: Audio::BankDynamics::CURVES},
         }},
       }}
     end

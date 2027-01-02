@@ -1934,6 +1934,17 @@
     end
 
     describe E::SoundAnalyzer do
+      it "reads stereo processor segments and rejects incompatible channel layouts without changing the meters" do
+        probe = E::SoundAnalyzer.new("master")
+        audio = Slice(Float32).new(32, 0.5_f32)
+        probe.process_segment(audio, A::SAMPLE_RATE, 0, 2)
+        expect_raises(ArgumentError, /stereo/) { probe.process_segment(audio, A::SAMPLE_RATE, 16, 1) }
+        expect_raises(ArgumentError, /stereo/) { probe.process(audio[0, 3], A::SAMPLE_RATE, 2) }
+        probe.measure
+        probe.frames.should eq(16)
+        probe.loudness.frames.should eq(16)
+      end
+
       it "holds the displayed loudness during freeze, starts clean on replay and resets independently of the FFT" do
         probe = E::SoundAnalyzer.new("master")
         signal = SoundSpec.stereo_tone(1, 997, 0.1, 0.1)
