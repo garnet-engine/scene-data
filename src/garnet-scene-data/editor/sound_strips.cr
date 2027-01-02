@@ -118,6 +118,64 @@ module Garnet::Editor
       end
     end
 
+    @group_members = [] of String
+    @group_name = ""
+
+    # Signal and sidechain edges both constrain the runtime processing order.
+    # A new output cannot feed back into this strip, even through a detector.
+    private def routing_options(strip)
+      buses = @monitor.config.buses
+      inputs = Hash(String, Array(String)).new { |map, key| map[key] = [] of String }
+      buses.each do |bus|
+        inputs[bus.parent] << bus.name
+        bus.sends.each { |send| inputs[send.target] << bus.name }
+        bus.duck.try { |duck| inputs[bus.name] << duck.source }
+      end
+      blocked = Set(String).new
+      pending = [strip.name]
+      while key = pending.pop?
+        pending.concat(inputs[key]) if blocked.add?(key)
+      end
+      outputs = ["master"]
+      siblings = [] of String
+      buses.each do |bus|
+        outputs << bus.name unless blocked.includes?(bus.name)
+        siblings << bus.name if bus.parent == strip.parent && bus.name != strip.name
+      end
+      {bus: strip.name, parent: strip.parent, outputs: outputs, siblings: siblings}
+    end
+
+    private def start_bus_group
+      @group_members = [@route]
+      @group_name = ""
+      @seen = nil
+    end
+
+    private def bus_group_controls(gui, options)
+      section(gui, "Group with #{options[:bus]}  →  #{options[:parent]}")
+      field = input(gui, "Group name", @group_name) { |text| @group_name = text }
+      gui.row(wrap: true, gap: 4, shrink: 0) do
+        options[:siblings].each do |name|
+          button(gui, name, "group-member:#{name}", @group_members.includes?(name)) do
+            @group_name = field.buffer.text
+            @group_members << name unless @group_members.delete(name)
+            @seen = nil
+          end
+        end
+      end
+      gui.row(wrap: true, gap: 4, shrink: 0) do
+        button(gui, "Create group", "create-group") do
+          @group_name = field.buffer.text.strip
+          edit({op: "group_buses", name: @group_name, buses: @group_members})
+          choose_item(@group_name) if @notice.empty?
+        end
+        button(gui, "Cancel", "cancel-group") do
+          @group_members.clear
+          @seen = nil
+        end
+      end
+    end
+
     private def strip_controls(gui)
       key = @route
       config = @monitor.config
@@ -132,13 +190,18 @@ module Garnet::Editor
       clip_controls(gui, config.max_real_clips, strip)
       if strip
         section(gui, "Output")
-        choices = ["master"] + config.buses.take_while { |item| item.name != key }.map(&.name)
+        options = routing_options(strip)
         gui.row(wrap: true, gap: 4, shrink: 0) do
-          choices.each do |parent|
+          options[:outputs].each do |parent|
             button(gui, parent, "parent:#{parent}", strip.parent == parent) { edit({op: "set_parent", bus: key, parent: parent}) }
           end
         end
-        send_panel(gui, strip)
+        if @group_members.empty?
+          button(gui, "Group buses…", "group-buses") { start_bus_group }
+        else
+          bus_group_controls(gui, options)
+        end
+        send_panel(gui, strip, options[:outputs])
         duck_controls(gui, strip)
       end
       rack = strip ? strip.effects : config.master_effects
@@ -187,7 +250,7 @@ module Garnet::Editor
       gui.label("Streams and patches play separately.", size: 11, color: MUTED)
     end
 
-    private def send_panel(gui, strip)
+    private def send_panel(gui, strip, outputs)
       section(gui, "Aux sends")
       strip.sends.each do |route|
         target = route.target
@@ -203,8 +266,8 @@ module Garnet::Editor
         end
       end
       gui.row(wrap: true, gap: 4, shrink: 0) do
-        @monitor.buses.each_key do |name|
-          next if name.in?(strip.name, strip.parent, "master") || strip.sends.any?(&.target.==(name))
+        outputs.each do |name|
+          next if name.in?(strip.parent, "master") || strip.sends.any?(&.target.==(name))
           button(gui, "+ #{name}", "send:#{name}") { edit({op: "set_send", bus: strip.name, target: name, gain: 0.25}) }
         end
       end

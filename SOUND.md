@@ -747,10 +747,25 @@ Snapshots follow inserts through rack reordering, even when adjacent
 effects have the same type. Removing a send or insert removes its stored
 values. Remove single-strip snapshots before deleting their strip.
 
-Select a bus name to inspect its output, parallel sends and ordered
-effect chain. Outputs can go to master or an earlier bus. A **Pre** send
-continues when you lower the source fader. **Mute** silences the send too.
-Feedback routes are rejected. Add inserts, bypass them, change parameters
+### Group and reroute buses
+
+Select a strip and use **Output** to send its mix to master or another
+bus, including one you just created. The editor places parents before
+their children automatically. Output and new send choices exclude routes
+that would create feedback through outputs, sends or sidechains.
+
+For a single fader over several strips, select one and choose **Group buses…**
+or run `sound.group_buses`. Enter a name and select any other strips with
+the same output. **Create group** selects a new unity-gain bus feeding that
+output. The selected strips now feed the group. Undo restores the previous
+routing in one step. To move a strip out, select it and change its output.
+
+Parallel sends keep their original destinations, so they can bypass the
+group fader. Choosing an existing send destination as the output feeds it
+twice. Remove the send first if you only want the main signal. A **Pre**
+send continues when you lower the source fader. **Mute** silences the send too.
+
+Add inserts, bypass them, change parameters
 or move an insert up in the chain. HRTF angles use radians.
 Changing topology or a fixed setting can rebuild the graph and stop
 playback. Press **Play** again to hear it. Delay length, lookahead time,
@@ -2381,6 +2396,17 @@ this operation array adds a parallel reverb return to a starter mixer.
   {"op":"add_bus","name":"Hall"},
   {"op":"add_effect","bus":"Hall","effect":{"type":"reverb","params":{"mix":1.0}}},
   {"op":"set_send","bus":"sfx","target":"Hall","gain":0.25,"pre_fader":false}
+]
+```
+
+With a mixer strip selected, `audition.routing` reports the bus, its parent,
+valid outputs and siblings. This batch groups two starter buses and routes
+an older strip to the new group. Each strip keeps its sends and effects.
+
+```json
+[
+  {"op":"group_buses","name":"World","buses":["sfx","ambience"]},
+  {"op":"set_parent","bus":"music","parent":"World"}
 ]
 ```
 

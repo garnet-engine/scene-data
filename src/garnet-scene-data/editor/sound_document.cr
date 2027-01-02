@@ -141,7 +141,7 @@ module Garnet::Editor
       when "soundpatch" then PatchGraph.operations
       when "mixer"
         {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
-         "add_bus" => %w[name], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
+         "add_bus" => %w[name], "group_buses" => %w[name buses], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
          "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name], "capture_blend" => %w[name weights],
          "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
          "capture_rack_preset" => %w[bus name], "update_rack_preset" => %w[bus name], "remove_rack_preset" => %w[name],
@@ -184,6 +184,9 @@ module Garnet::Editor
         case action = props["op"]["const"].as_s
         when "capture_rack_preset", "update_rack_preset", "remove_rack_preset", "apply_rack_preset", "insert_effects"
           rack_operation_schema(props, action)
+        when "group_buses"
+          props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "New group bus name"}.to_json)
+          props.as_h["buses"] = JSON.parse({type: "array", minItems: 1, uniqueItems: true, items: {type: "string", minLength: 1}, description: "Existing buses with a common parent"}.to_json)
         when "capture_blend"
           props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "New snapshot name"}.to_json)
           props.as_h["weights"] = JSON.parse({type: "object", minProperties: 1, additionalProperties: {type: "number", minimum: 0}, description: "Relative snapshot weights with a positive total"}.to_json)
@@ -351,6 +354,9 @@ module Garnet::Editor
           edit(draft, op.clone)
         end
       end
+      if kind == "mixer" && operations.any? { |op| op["op"].as_s == "set_parent" }
+        order_parents(list(draft, "buses"))
+      end
       return [] of JSON::Any if draft == @data
       check(draft, @data)
       inverse = JSON.parse({op: "replace_document", value: @data}.to_json)
@@ -481,14 +487,56 @@ module Garnet::Editor
       end
     end
 
+    private def bus_parent(strip)
+      strip["parent"]?.try(&.as_s) || "master"
+    end
+
+    # The player creates parents first. Pull only the missing ancestors
+    # forward, after the entire batch has settled, keeping the raw records.
+    private def order_parents(strips)
+      by_name = strips.to_h { |strip| {strip["name"].as_s, strip} }
+      raise ArgumentError.new("Duplicate bus name") unless by_name.size == strips.size
+      ordered = [] of JSON::Any
+      placed = Set{"master"}
+      strips.each do |strip|
+        key = strip["name"].as_s
+        raise ArgumentError.new("Duplicate bus master") if key == "master"
+        next if placed.includes?(key)
+        chain = [] of JSON::Any
+        until placed.includes?(key)
+          item = by_name.delete(key) || raise ArgumentError.new("Unknown parent or routing cycle at #{key}")
+          chain << item
+          key = bus_parent(item)
+        end
+        chain.reverse_each do |ancestor|
+          placed << ancestor["name"].as_s
+          ordered << ancestor
+        end
+      end
+      strips.replace(ordered)
+    end
+
+    private def group_buses(draft, name, members)
+      names = members.to_set
+      raise ArgumentError.new("Choose distinct buses to group") if names.empty? || names.size != members.size
+      strips = list(draft, "buses")
+      selected = strips.select { |strip| names.includes?(strip["name"].as_s) }
+      raise ArgumentError.new("Unknown group member") unless selected.size == names.size
+      parent = bus_parent(selected.first)
+      raise ArgumentError.new("Group members must share an output") unless selected.all? { |strip| bus_parent(strip) == parent }
+      strips.insert(strips.index!(selected.first), Audio::BusConfig.new(name, parent).to_json_any)
+      selected.each { |strip| strip.as_h["parent"] = JSON::Any.new(name) }
+    end
+
     private def edit_mixer(draft, op)
       action = op["op"].as_s
       case action
       when "capture_rack_preset", "update_rack_preset", "remove_rack_preset", "apply_rack_preset", "insert_effects"
         edit_rack_preset(draft, op, action)
+      when "group_buses"
+        group_buses(draft, name(op), op["buses"].as_a.map(&.as_s))
       when "add_bus"
-        parent = op["parent"]?.try(&.as_s) || "master"
-        list(draft, "buses") << Audio::BusConfig.new(name(op), parent).to_json_any
+        list(draft, "buses") << Audio::BusConfig.new(name(op), bus_parent(op)).to_json_any
       when "set_clip_budget"                                                         then draft.as_h["max_real_clips"] = op["value"]
       when "remove_clip_budget"                                                      then draft.as_h.delete("max_real_clips")
       when "set_acoustics"                                                           then draft.as_h["acoustics"] = op["value"]

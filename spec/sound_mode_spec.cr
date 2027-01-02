@@ -7875,6 +7875,124 @@
         end
       end
 
+      it "offers safe bus outputs across creation order in Sound and agent state" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix").should be_true
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"add_bus","name":"World"},{"op":"add_bus","name":"Bed","parent":"World"},
+             {"op":"set_send","bus":"sfx","target":"music","gain":0.2},
+             {"op":"set_duck","bus":"sfx","source":"dialogue"}]
+            JSON
+          mode.choose_item("music")
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1440_f32, 1100_f32)
+          router.present(frame)
+          ids = frame.accessibility.map(&.test_id)
+          ids.should contain("sound-parent:Bed")
+          ids.should_not contain("sound-parent:dialogue")
+          ids.should_not contain("sound-parent:sfx")
+          ids.should_not contain("sound-send:dialogue")
+          ids.should_not contain("sound-send:sfx")
+          route = mode.mode_state["audition"]["routing"]
+          route["outputs"].should eq(%w[master ambience World Bed])
+          route["siblings"].should eq(%w[sfx ambience dialogue World])
+          before = doc.to_json
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-parent:Bed")).entity).should be_true
+          config = A::MixerConfig.from_json(doc.tree)
+          config.buses.map(&.name).should eq(%w[World Bed music sfx ambience dialogue])
+          config.buses[2].parent.should eq("Bed")
+          changed = doc.to_json
+          [{"World", "music"}, {"Bed", "music"}, {"music", "sfx"}, {"music", "dialogue"}, {"music", "music"}, {"music", "missing"}].each do |key, target|
+            expect_raises(D::Error) { doc.apply_json([JSON.parse({op: "set_parent", bus: key, parent: target}.to_json)]) }
+            doc.to_json.should eq(changed)
+          end
+          doc.undo.should be_true
+          doc.to_json.should eq(before)
+          doc.redo.should be_true
+          doc.to_json.should eq(changed)
+          # Reverse a parent relationship atomically. The first edit alone would cycle.
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_parent","bus":"Bed","parent":"music"},
+             {"op":"set_parent","bus":"music","parent":"World"}]
+            JSON
+          mode.save
+          saved = A::MixerConfig.from_json(File.read(session.document("mix").path))
+          saved.buses.first(3).map(&.name).should eq(%w[World music Bed])
+          saved.buses.first(3).map(&.parent).should eq(%w[master World music])
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "groups sibling strips through the palette and inspector in one undoable edit" do
+        SoundSpec.project do |editor, session, mode|
+          mode.open_asset("mix").should be_true
+          doc = session.document("mix").document
+          before = doc.to_json
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1440_f32, 1100_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            router.activate(present.call.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          click.call("bus:sfx")
+          editor.run_command("sound.group_buses").should be_true
+          click.call("cancel-group")
+          doc.to_json.should eq(before)
+          click.call("group-buses")
+          router.focus_entity(present.call.accessibility.find!(&.test_id.==("sound-input:Group name")).entity).should be_true
+          router.text_input("World").should be_true
+          click.call("group-member:ambience")
+          click.call("create-group")
+          present.call
+          mode.mode_state["audition"]["routing"]["bus"].should eq("World")
+          mode.monitor.config.buses.select(&.parent.==("World")).map(&.name).should eq(%w[sfx ambience])
+          doc.undo.should be_true
+          doc.to_json.should eq(before)
+          present.call
+          editor.run_command("sound.group_buses").should be_false
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "groups sibling strips without losing the parent, sends or snapshots" do
+        kind = E::SoundDocumentType.new("mixer")
+        doc = kind.create_blank(D::Registry.new)
+        kind.operations_schema(D::Registry.new).to_json.should contain("group_buses")
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_parent","bus":"ambience","parent":"music"},{"op":"set_parent","bus":"sfx","parent":"music"},
+           {"op":"set_send","bus":"sfx","target":"dialogue","gain":0.25,"pre_fader":true},
+           {"op":"capture_snapshot","name":"Day"}]
+          JSON
+        before = doc.to_json
+        group = ->(name : String, buses : Array(String)) { doc.apply_json([JSON.parse({op: "group_buses", name: name, buses: buses}.to_json)]) }
+        [Array(String).new, %w[sfx sfx], %w[missing], %w[master], %w[dialogue sfx]].each do |members|
+          expect_raises(D::Error) { group.call("Bed", members) }
+        end
+        expect_raises(D::Error) { group.call("dialogue", ["sfx"]) }
+        doc.to_json.should eq(before)
+        group.call("Bed", %w[ambience sfx])
+        config = A::MixerConfig.from_json(doc.to_json)
+        config.buses.map(&.name).should eq(%w[music Bed sfx ambience dialogue])
+        config.buses.map(&.parent).should eq(%w[master music Bed Bed master])
+        config.buses[2].sends.first.pre_fader.should be_true
+        config.snapshots["Day"].bus_gains["sfx"].should eq(1)
+        doc.apply_json(JSON.parse(%([{"op":"set_gain","bus":"Bed","gain":0.5}])).as_a)
+        mixer = A::Mixer.new
+        buses = A::MixerConfig.from_json(doc.to_json).apply_to(mixer)
+        mixer.play(A::Sound.new(Slice(Float32).new(512, 0.5_f32)), buses["sfx"])
+        samples = Slice(Float32).new(128)
+        mixer.render(samples)
+        samples.last.should be_close(0.375, 0.0001)
+      ensure
+        mixer.try(&.close)
+      end
+
       it "combines solo strips, reveals their routes and clears them from the mixer, palette and MCP" do
         SoundSpec.project(second_mixer: true) do |editor, session, mode|
           mode.open_asset("mix").should be_true
