@@ -913,6 +913,11 @@ peak holds, dominant frequencies, RMS and correlation.
 
 ### Compare loudness
 
+Sound uses [Kino DSP](https://github.com/kino-player/kino-dsp) for its 48 kHz
+stereo spectrum, loudness and true-peak readings. For offline comparisons,
+feed the same stereo samples to `Kino::DSP::StereoAnalyzer` and call `finish`
+after the last block. The editor supplies the selected bus and tap position.
+
 Use **Analyze** on master in **Post-fader** mode to compare two mixes.
 Choose **Reset loudness** just before the passage you want to measure.
 Read **Integrated** at the end, then replay the same passage with the
