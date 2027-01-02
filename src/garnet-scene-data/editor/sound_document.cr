@@ -122,7 +122,7 @@ module Garnet::Editor
       }}
     end
 
-    private def snapshot_curve_schema(props)
+    private def snapshot_control_schema(props, action)
       unit = {type: "number", minimum: 0, maximum: 1}
       text = {type: "string"}
       props.as_h["name"] = JSON.parse(text.to_json)
@@ -131,6 +131,10 @@ module Garnet::Editor
         {type: "object", required: %w[kind bus target], properties: {kind: {const: "send"}, bus: text, target: text}},
         {type: "object", required: %w[kind bus index type param], properties: {kind: {const: "insert"}, bus: text, index: {type: "integer", minimum: 0}, type: text, param: text}},
       ]}.to_json)
+      if action == "set_snapshot_value"
+        props.as_h["value"] = JSON.parse({type: %w[number null], description: "Save this value or pass null to exclude the control and its curve."}.to_json)
+        return
+      end
       props.as_h["curve"] = JSON.parse({description: "Bézier handle heights at 1/3 and 2/3 of the fade. Pass null to inherit the transition easing.", oneOf: [
         {type: "null"}, {type: "object", required: %w[early late], properties: {early: unit, late: unit, influence: unit}},
       ]}.to_json)
@@ -141,7 +145,7 @@ module Garnet::Editor
       when "falloff"    then {"set_inner" => %w[value], "set_curve" => %w[value], "reset_curve" => [] of String}
       when "soundpatch" then PatchGraph.operations
       when "mixer"
-        {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
+        {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_snapshot_value" => %w[name control value], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
          "add_bus" => %w[name], "group_buses" => %w[name buses], "trim_buses" => %w[buses db], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
          "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name], "capture_blend" => %w[name weights],
          "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
@@ -199,7 +203,7 @@ module Garnet::Editor
         when "set_clip_priority" then props.as_h["value"] = JSON.parse(clip_priority_schema.to_json)
         when "set_acoustics"     then props.as_h["value"] = JSON.parse(acoustic_schema.to_json)
         end
-        snapshot_curve_schema(props) if props["op"]["const"].as_s == "set_snapshot_curve"
+        snapshot_control_schema(props, action) if action.in?("set_snapshot_curve", "set_snapshot_value")
         if props["op"]["const"].as_s == "capture_snapshot"
           props.as_h["scope"] = JSON.parse({type: "string", description: "Bus name for a single strip. Omit to keep the previous scope or capture the whole mix."}.to_json)
         end
@@ -553,7 +557,7 @@ module Garnet::Editor
       when "remove_clip_budget"                                                      then draft.as_h.delete("max_real_clips")
       when "set_acoustics"                                                           then draft.as_h["acoustics"] = op["value"]
       when "remove_acoustics"                                                        then draft.as_h.delete("acoustics")
-      when "set_snapshot_curve"                                                      then edit_snapshot_curve(draft["snapshots"][name(op)], op)
+      when "set_snapshot_curve", "set_snapshot_value"                                then edit_snapshot_control(draft["snapshots"][name(op)], op)
       when "set_parameter", "remove_parameter"                                       then parameter(draft, op)
       when "set_duck", "remove_duck"                                                 then duck(draft, op)
       when "capture_snapshot", "capture_blend", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
@@ -719,28 +723,63 @@ module Garnet::Editor
       end
     end
 
-    private def edit_snapshot_curve(snap, op)
+    private def edit_snapshot_control(snap, op)
       control = op["control"]
       bus = control["bus"].as_s
       case control["kind"].as_s
       when "gain"
-        raise ArgumentError.new("Gain missing from snapshot") unless snap["bus_gains"].as_h.has_key?(bus)
-        fields = (snap.as_h["gain_curves"] ||= JSON.parse("{}")).as_h
-        update_curve(fields, bus, op["curve"])
-        snap.as_h.delete("gain_curves") if fields.empty?
+        edit_snapshot_gain(snap, op, bus)
       when "send"
-        route = snap["sends"].as_a.find { |item| item["bus"].as_s == bus && item["target"] == control["target"] }
-        raise ArgumentError.new("Send missing from snapshot") unless route
-        update_curve(route.as_h, "curve", op["curve"])
+        identity = JSON.parse({bus: bus, target: control["target"].as_s}.to_json)
+        edit_snapshot_entry(snap, op, "sends", "gain", identity)
       when "insert"
-        slot = snap["inserts"].as_a.find do |item|
-          item["bus"].as_s == bus && item["index"].as_i == control["index"].as_i &&
-            item["type"] == control["type"] && item["param"] == control["param"]
-        end
-        raise ArgumentError.new("Insert control missing from snapshot") unless slot
-        update_curve(slot.as_h, "curve", op["curve"])
+        identity = JSON.parse({bus: bus, index: control["index"].as_i, type: control["type"].as_s, param: control["param"].as_s}.to_json)
+        edit_snapshot_entry(snap, op, "inserts", "value", identity)
       else
         raise ArgumentError.new("Expected a gain, send or insert")
+      end
+    end
+
+    # After membership changes, Update should refresh exactly the remaining
+    # controls, even when the snapshot used to cover a whole strip.
+    private def fix_snapshot_selection(snap)
+      snap.as_h.delete("scope")
+      snap.as_h["fixed_controls"] = JSON::Any.new(true)
+    end
+
+    private def edit_snapshot_gain(snap, op, bus)
+      gains = (snap.as_h["bus_gains"] ||= JSON.parse("{}")).as_h
+      if op["op"].as_s == "set_snapshot_curve"
+        raise ArgumentError.new("Gain missing from snapshot") unless gains.has_key?(bus)
+        fields = (snap.as_h["gain_curves"] ||= JSON.parse("{}")).as_h
+        update_curve(fields, bus, op["curve"])
+      elsif op["value"].raw.nil?
+        raise ArgumentError.new("Gain missing from snapshot") unless gains.delete(bus)
+        snap["gain_curves"]?.try(&.as_h.delete(bus))
+        fix_snapshot_selection(snap)
+      else
+        fix_snapshot_selection(snap) unless gains.has_key?(bus)
+        gains[bus] = op["value"]
+      end
+      snap.as_h.delete("gain_curves") if snap["gain_curves"]?.try(&.as_h.empty?)
+    end
+
+    private def edit_snapshot_entry(snap, op, section, key, identity)
+      entries = list(snap, section)
+      entry = entries.find { |candidate| identity.as_h.all? { |field, value| candidate[field] == value } }
+      if op["op"].as_s == "set_snapshot_curve"
+        raise ArgumentError.new("Control missing from snapshot") unless entry
+        update_curve(entry.as_h, "curve", op["curve"])
+      elsif op["value"].raw.nil?
+        raise ArgumentError.new("Control missing from snapshot") unless entry
+        entries.delete(entry)
+        fix_snapshot_selection(snap)
+      elsif entry
+        entry.as_h[key] = op["value"]
+      else
+        identity.as_h[key] = op["value"]
+        entries << identity
+        fix_snapshot_selection(snap)
       end
     end
 
