@@ -61,7 +61,7 @@ module Garnet::SceneData
       end
       object({
         "$schema"     => string(DIALECT),
-        "$id"         => string("https://garnet-engine.dev/schemas/scene-operations.json"),
+        "$id"         => string("https://garnet-engine.org/schemas/scene-operations.json"),
         "title"       => string("Garnet scene operations"),
         "description" => string("Edits applied as one undoable batch. `revision`, when present, must equal the document revision when the batch starts."),
         "type"        => string("array"),
@@ -99,7 +99,7 @@ module Garnet::SceneData
       })
       object({
         "$schema"    => string(DIALECT),
-        "$id"        => string("https://garnet-engine.dev/schemas/scene.json"),
+        "$id"        => string("https://garnet-engine.org/schemas/scene.json"),
         "title"      => string("Garnet scene document"),
         "type"       => string("object"),
         "properties" => object({
@@ -165,7 +165,7 @@ module Garnet::SceneData
       end
       object({
         "$schema"     => string(DIALECT),
-        "$id"         => string("https://garnet-engine.dev/schemas/data-operations.json"),
+        "$id"         => string("https://garnet-engine.org/schemas/data-operations.json"),
         "title"       => string("Garnet data operations"),
         "description" => string("Edits of a data asset applied as one undoable batch. `row` names the row in a table and is omitted for a record. `revision`, when present, must equal the document revision when the batch starts."),
         "type"        => string("array"),
@@ -196,7 +196,7 @@ module Garnet::SceneData
       })
       described = {
         "$schema"    => string(DIALECT),
-        "$id"        => string("https://garnet-engine.dev/schemas/data/#{id}.json"),
+        "$id"        => string("https://garnet-engine.org/schemas/data/#{id}.json"),
         "title"      => string(schema.label || id),
         "type"       => string("object"),
         "properties" => object({
