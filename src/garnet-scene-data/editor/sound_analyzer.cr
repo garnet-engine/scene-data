@@ -82,7 +82,8 @@ module Garnet::Editor
       @ended = true
     end
 
-    def process(buffer : Slice(Float32), sample_rate : Int32) : Nil
+    def process(buffer : Slice(Float32), sample_rate : Int32, channels : Int32 = 2) : Nil
+      raise ArgumentError.new("Sound analyzer requires complete stereo frames") unless channels == 2 && buffer.size.even?
       return if buffer.empty?
       if @ended
         @write = @captured = 0

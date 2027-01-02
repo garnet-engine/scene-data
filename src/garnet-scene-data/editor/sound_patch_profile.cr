@@ -148,17 +148,11 @@ module Garnet::Editor
       @profile = PatchProfile.new(rate, patch, sounds, stream_count)
     end
 
-    # A short patch can finish and release its buffers inside the first render.
-    def close : Nil
-      @profile.observe_buffers(stream_buffer_bytes)
-      super
-    end
-
     def render(output : Slice(Float32), sample_rate : Int32) : Int32
       start = Time.instant
       written = super
       elapsed = Time.instant - start
-      @profile.observe_buffers(stream_buffer_bytes) if @profile.blocks.zero?
+      @profile.observe_buffers(peak_stream_buffer_bytes) if @profile.blocks.zero?
       @profile.record(frame - written, written, elapsed.total_milliseconds)
       written
     end

@@ -121,7 +121,7 @@ module Garnet::Editor
           self.pattern_draft = settings.copy_with(dynamics: target)
         end
         if dynamics
-          Audio::BankDynamics::CURVES.each_key do |key|
+          Audio::BankDynamics::CURVES.each do |key|
             button(gui, key.tr("_", " ").capitalize, "curve:#{key}", dynamics.curve == key) do
               self.pattern_draft = settings.copy_with(dynamics: dynamics.copy_with(curve: key))
             end
@@ -153,17 +153,18 @@ module Garnet::Editor
     end
 
     private def intensity_preview(gui, settings, dynamics)
-      curve = Audio::BankDynamics::CURVES[dynamics.curve]
+      # Sample the runtime curve with normalized endpoints, even for a flat authored interval.
+      curve = dynamics.copy_with(interval: 1.0)
       graph = gui.panel(height: 50, shrink: 0, box: CARD)
       graph << U::Semantics.new(:image, "Intensity response", test_id: "sound-intensity-response")
       graph << U::ContentPaint.new do |canvas, width, height|
         step = (width - 8) / 80
         81.times do |index|
-          y = 4 + (1 - curve.apply(index / 80.0)) * (height - 8)
+          y = 4 + (1 - curve.at(0.0, index / 80.0).interval) * (height - 8)
           quad(canvas, 4 + index * step, y - 1, step, 2, SIGNAL)
         end
         x = 4 + @pattern_intensity * (width - 8)
-        y = 4 + (1 - curve.apply(@pattern_intensity)) * (height - 8)
+        y = 4 + (1 - curve.at(0.0, @pattern_intensity).interval) * (height - 8)
         quad(canvas, x, 0, 1, height, PRIMARY)
         quad(canvas, x - 3, y - 3, 6, 6, PRIMARY)
       end
@@ -220,7 +221,7 @@ module Garnet::Editor
     private def variation(gui, data, group, entry, index)
       gui.column(shrink: 0, gap: 4, padding: 8, box: CARD) do
         gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
-          gui.label(entry.sound)
+          gui.label("#{index + 1}. #{entry.sound}")
           if @clip_streams.has_key?(entry.sound)
             gui.label("Stream", size: 11, color: SIGNAL)
           elsif @loaded.has_key?(entry.sound)
@@ -250,6 +251,44 @@ module Garnet::Editor
       name = @selected || return
       value = file.document.tree["groups"][name]? || return
       Audio::SfxGroup.from_json_any(name, value)
+    end
+
+    private def setup_bank_selection
+      Audio::SelectionMode.each do |mode|
+        key = mode.wire_name
+        context.commands.register("sound.select_#{key}", "Variation selection · #{key.tr("_", " ").capitalize}", category: "Sound", mode: "sound",
+          enabled: -> { current.try(&.kind) == "sfxbank" && !@selected.nil? && (!mode.switch? || !!selected_bank_group.try { |group| !group.switch_cases.empty? }) }) do
+          edit({op: "set_selection", name: @selected, mode: key})
+        end
+      end
+    end
+
+    private def repeat_controls(gui, group)
+      return unless group.mode.weighted_no_repeat? || group.mode.shuffle?
+      if group.mode.shuffle?
+        gui.label("Each entry plays once per cycle.", size: 11, color: MUTED)
+      end
+      last = group.repeat_window
+      if last.zero?
+        gui.label("Add another entry to avoid repeats.", size: 11, color: MUTED)
+        return
+      end
+      gui.row(wrap: true, gap: 4, align: :center, shrink: 0) do
+        gui.label("Avoid last #{last}", size: 12)
+        if last > 1
+          button(gui, "Fewer", "avoid-less") { set_avoidance(group, last - 1) }
+        end
+        if last < group.entries.size - 1
+          button(gui, "More", "avoid-more") { set_avoidance(group, last + 1) }
+        end
+        if group.avoid_last != last
+          button(gui, "Reset saved #{group.avoid_last}", "avoid-reset") { set_avoidance(group, last) }
+        end
+      end
+    end
+
+    private def set_avoidance(group, count)
+      edit({op: "set_selection", name: group.name, mode: group.mode.wire_name, avoid_last: count})
     end
 
     private def setup_voice_policies
@@ -303,10 +342,11 @@ module Garnet::Editor
         Audio::SelectionMode.each do |mode|
           next if mode.switch? && group.switch_cases.empty?
           button(gui, mode.wire_name.tr("_", " ").capitalize, "policy:#{mode.wire_name}", group.mode == mode) do
-            change_group(data, name) { |raw| raw.as_h["mode"] = JSON::Any.new(mode.wire_name) }
+            edit({op: "set_selection", name: name, mode: mode.wire_name})
           end
         end
       end
+      repeat_controls(gui, group)
       if group.mode.switch?
         section(gui, group.switch_parameter || "Switch")
         gui.row(gap: 4, wrap: true, shrink: 0) do
