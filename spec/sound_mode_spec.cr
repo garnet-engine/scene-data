@@ -1,5 +1,6 @@
 {% if flag?(:sound_editor) %}
   require "spec"
+  require "kino-mixer/takes"
   require "file_utils"
   require "garnet-audio/plugin"
   require "../src/garnet-scene-data/spatial_audio"
@@ -244,6 +245,21 @@
     end
 
     describe E::SoundTake do
+      it "mixes an editor capture with an independent Kino take while retaining asset provenance" do
+        take = E::SoundTake.new(1, asset: "music")
+        take.append(Slice[0.5_f32, -0.25_f32])
+        other = Kino::Mixer::Take.new(1)
+        other.append(Slice[-0.5_f32, 0.75_f32])
+        sum = Kino::Mixer::StemSum.new([take.source, other.source])
+        pcm = Slice(Float32).new(2)
+        sum.render(pcm, A::SAMPLE_RATE).should eq(1)
+        pcm.should eq(Slice[0_f32, 0.5_f32])
+        take.snapshot[:asset].should eq("music")
+      ensure
+        take.try(&.release)
+        other.try(&.release)
+      end
+
       it "zooms a take in playback order across disk pages without restarting the fades" do
         page = E::TakeStorage::PAGE
         storage = CountingStorage.new

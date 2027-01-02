@@ -1,5 +1,5 @@
 require "./sound_document"
-require "./sound_take_loop"
+require "./sound_take"
 require "./sound_pattern"
 require "./sound_patch_profile"
 

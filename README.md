@@ -2589,7 +2589,13 @@ and optional zero-based index after removal. Updates and styles take a
 
 Require `garnet-audio` before `garnet-scene-data/editor/host` in a project's
 editor entry point to enable **Sound**. The audio runtime is optional for
-projects using the other tabs. See the [Sound guide](SOUND.md) for streaming
+projects using the other tabs. The editor uses
+[Kino Mixer takes](https://github.com/kino-player/kino-mixer#record-and-edit-stereo-takes)
+for recording, waveform and loudness analysis, linked stem edits, A/B
+playback and WAV export. Garnet tracks asset identity, patch coordinates,
+device underruns and job progress alongside each recording.
+
+See the [Sound guide](SOUND.md) for streaming
 clip auditions, waveform analysis, region looping,
 [non-destructive clip editing](SOUND.md#edit-a-clip-without-changing-the-original),
 [turning patch inputs into gameplay parameters and triggers](SOUND.md#expose-an-input-to-gameplay),
