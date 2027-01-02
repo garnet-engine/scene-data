@@ -2190,6 +2190,40 @@
         end
       end
 
+      it "uses the same resampled frames for seekable and sequential waveforms and edits" do
+        path = File.tempname("resampled", ".wav")
+        wav = A::Recording.new(44_100, 1)
+        wav.append(Slice(Float32).new(12_000) { |i| ((i % 103) - 51).to_f32 / 64 })
+        io = IO::Memory.new
+        wav.write_wav(io, bits: 32)
+        File.write(path, io.to_slice)
+        file = Garnet::Content::FileSource.new(path)
+        memory = Garnet::Content::MemorySource.new(io.to_slice)
+        region = A::StreamRegion.new(5001, 10_001)
+        overview = E::SoundWave.scan(file, path, region: region)
+        overview.should eq(E::SoundWave.scan(memory, path, region: region))
+        overview.first.should eq(5001)
+        overview.limit.should eq(10_001)
+        overview.source_rate.should eq(44_100)
+        overview.channels.should eq(1)
+        progress = E::JobProgress.new
+        left = E::SoundWave.extract(file, "voice", region, progress)
+        right = E::SoundWave.extract(memory, "voice", region, progress)
+        progress.read.first.should eq(1.0)
+        left.origin.should eq(region)
+        left.asset.should eq("voice")
+        left.peak.should eq(overview.peak)
+        from_file = Slice(Float32).new(10_000)
+        from_memory = Slice(Float32).new(10_000)
+        left.source.render(from_file, A::SAMPLE_RATE).should eq(5000)
+        right.source.render(from_memory, A::SAMPLE_RATE).should eq(5000)
+        from_file.should eq(from_memory)
+      ensure
+        left.try(&.release)
+        right.try(&.release)
+        File.delete?(path) if path
+      end
+
       it "measures the selected frames without including adjacent peaks" do
         wav = A::Recording.new(48_000, 1)
         wav.append(Slice[0.9_f32, 0.2_f32, -0.3_f32, 0.8_f32])

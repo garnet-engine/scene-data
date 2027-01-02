@@ -31,6 +31,9 @@ not measure a running game.
   Positions stay relative to the original recording. For spans under
   10 ms the labels use mixer frames. **Full clip** restores the overview
   and keeps the refined selection. **Clear** also removes the selection.
+  The [Kino clip reader](https://github.com/kino-player/kino-mixer#analyze-and-extract-clips)
+  measures and copies the same range after resampling to the mixer rate.
+  The first frame is included and the end frame belongs to the next range.
 - Drag the source around the listener to compare stereo placement and
   distance falloff. Try changing the audible range and occlusion. These
   audition controls do not edit scene emitters. **Center source** resets
