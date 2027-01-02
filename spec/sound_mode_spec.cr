@@ -5523,9 +5523,11 @@
         lane = E::PatchLane.new([E::PatchLane::Key.new(1, 10.0)])
         hits = E::PatchHitLane.new("strike")
         hits.edit("1, unfinished")
+        batch = E::PatchEventBatch.new(view, target, :copy)
         expect_raises(ArgumentError, /strike/) do
-          E::PatchEventBatch.new(view, target, :copy).apply({"pitch" => lane}, {"strike" => hits})
+          batch.apply({"pitch" => lane}, {"strike" => hits})
         end
+        batch.lanes.should be_empty
         hits.text.should eq("1, unfinished")
         lane.undo.should be_empty
         full = E::PatchHitLane.new("strike", Array.new(A::PatchSource::MAX_HITS, &.to_i64))

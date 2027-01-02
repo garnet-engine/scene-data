@@ -59,7 +59,7 @@ module Garnet::Editor
     end
 
     def plan_events(batch)
-      result = batch.arrange(@keys, @keys.map(&.frame.to_i64), MAX_KEYS) { |key, frame| key.copy_with(frame: frame.to_i) }
+      result = batch.arrange(@keys, MAX_KEYS)
       return unless result
       keys, selected = result
       -> { commit(keys, selected.try(&.to_i), batch); nil }

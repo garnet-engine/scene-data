@@ -1,3 +1,5 @@
+require "kino-mixer/patch_events"
+
 module Garnet::Editor
   # A batch is shared by the history entries it creates. A later edit on
   # any participating lane must be undone before the batch can be undone.
@@ -14,64 +16,27 @@ module Garnet::Editor
   end
 
   class PatchEventBatch
-    enum Action
-      Copy
-      Move
-      Quantize
-      Clear
-    end
+    alias Action = Kino::Mixer::PatchEdit::Action
 
     getter source : PatchWindow
     getter target : PatchWindow
     getter lanes = {} of String => PatchLane | PatchHitLane
 
-    def initialize(@source : PatchWindow, @target : PatchWindow, @action : Action, @spacing : Float64? = nil)
+    def initialize(@source : PatchWindow, @target : PatchWindow, action : Action, spacing : Float64? = nil)
+      @edit = Kino::Mixer::PatchEdit.new(source.passage, target.passage, action, spacing)
     end
 
-    # Keep source indices while sorting so stepped segments and values
-    # travel with their keys, including on overlapping moves.
-    def arrange(events : Array(T), frames, maximum, & : T, Int64 -> T) forall T
-      indices = frames.each_index.select { |i| source.includes?(frames[i]) }.to_a
-      return if indices.empty?
-      if @action.clear?
-        # Both lanes are sorted and the passage is contiguous. Select the
-        # following event, falling back to the preceding one at the end.
-        remaining = events.dup
-        remaining.delete_at(indices.first, indices.size)
-        return {remaining, frames[indices.last + 1]? || (frames[indices.first - 1] if indices.first > 0)}
-      end
-      if @action.copy? && events.size + indices.size > maximum
-        raise ArgumentError.new("Use up to #{maximum} events per lane")
-      end
-      times = indices.map { |i| frames[i] }
-      moved = if spacing = @spacing
-                source.quantize(times, spacing)
-              else
-                times.map { |frame| frame - source.first + target.first }
-              end
-      return if moved == times
-      order = [] of Tuple(Int64, T)
-      events.each_with_index do |event, i|
-        order << {frames[i], event} if @action.copy? || !source.includes?(frames[i])
-      end
-      indices.each_with_index do |index, i|
-        order << {moved[i], yield events[index], moved[i]}
-      end
-      order.sort_by!(&.first)
-      order.each_cons_pair do |a, b|
-        raise ArgumentError.new("An event already exists at frame #{a.first}") if a.first == b.first
-      end
-      {order.map(&.last), moved.first}
-    end
+    delegate arrange, to: @edit
 
     def apply(curves, hits, selected = nil)
       # Build all versions before publishing any of them, including undo.
+      changed_lanes = {} of String => PatchLane | PatchHitLane
       changes = [] of Proc(Nil)
       {curves, hits}.each do |tracks|
         tracks.each do |id, lane|
           next if selected && !selected.includes?(id)
           if apply = lane.plan_events(self)
-            @lanes[id] = lane
+            changed_lanes[id] = lane
             changes << apply
           end
         rescue error : ArgumentError
@@ -79,6 +44,7 @@ module Garnet::Editor
         end
       end
       raise ArgumentError.new("No events to change in this passage") if changes.empty?
+      @lanes = changed_lanes
       changes.each(&.call)
     end
   end

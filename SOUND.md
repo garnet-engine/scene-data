@@ -1692,6 +1692,8 @@ default. Loading a preset also restores all lanes.
 - **Clear events** removes hits and keys on included lanes inside the
   passage. Later events stay at their original times.
 
+Kino places both hits and keys on the same grid, measured from the start
+of the patch. Zooming into a passage leaves that timing intact.
 Values and step settings travel with their keys. A ramp crossing the
 selection boundary contributes only its selected keys. The editor
 recalculates the curve between keys and leaves the patch duration unchanged.

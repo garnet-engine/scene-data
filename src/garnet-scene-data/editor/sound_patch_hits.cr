@@ -46,7 +46,7 @@ module Garnet::Editor
       if message = @error
         raise ArgumentError.new(message)
       end
-      result = batch.arrange(@frames, @frames, Audio::PatchSource::MAX_HITS) { |_, frame| frame }
+      result = batch.arrange(@frames, Audio::PatchSource::MAX_HITS)
       return unless result
       frames, selected = result
       text = seconds(frames)
