@@ -2009,8 +2009,9 @@ Restore the control or duration, update the preset from compatible
 settings, or delete it.
 
 In game code, inspect `patch.preset_names` and pass a saved name to
-`play_patch`. The game and Workshop share the same scheduler. The mixer
-converts deadlines to its own sample rate.
+`play_patch`. Workshop and the game use Melody Bay to validate the same
+saved controls before playback. Presets keep their original 48 kHz frame
+positions. The mixer converts deadlines to its own sample rate.
 
 ```crystal
 output.play_patch(patch, preset: "Performance 1")

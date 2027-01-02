@@ -77,70 +77,14 @@ module Garnet::Editor
       {frames: frames, parameters: parameters, stream_all: stream_all?, hits: hits, curves: curves.transform_values(&.snapshot)}
     end
 
-    def self.parse(data)
-      frames = data["frames"].as_i
-      raise ArgumentError.new("Invalid render length") unless 1 <= frames <= SoundTake::LIMIT
-      parameters = data["parameters"].as_h.transform_values { |value| number(value) }
-      hits = data["hits"].as_h.transform_values do |list|
-        check_times(list.as_a, frames, Audio::PatchSource::MAX_HITS) { |item| item.as_i64 }
-        list.as_a.map(&.as_i64)
-      end
-      curves = data["curves"].as_h.transform_values do |list|
-        check_times(list.as_a, frames, PatchLane::MAX_KEYS) { |item| item["frame"].as_i64 }
-        PatchLane.new(list.as_a.map { |key| PatchLane::Key.new(key["frame"].as_i, number(key["value"]), key["step"].as_bool) })
-      end
-      new(frames, parameters, data["stream_all"].as_bool, hits, curves)
-    end
-
-    private def self.number(value)
-      n = value.as_f? || value.as_i64.to_f64
-      raise ArgumentError.new("Invalid render value") unless n.finite?
-      n
-    end
-
-    private def self.check_times(items, frames, maximum, &)
-      raise ArgumentError.new("Expected 1 to #{maximum} points") unless 1 <= items.size <= maximum
-      previous = -1_i64
-      items.each do |item|
-        frame = yield item
-        raise ArgumentError.new("Use distinct, increasing frames from 0 to #{frames - 1}") unless previous < frame < frames
-        previous = frame
-      end
-    end
-
-    # An older preset must never prevent rewiring or opening the graph.
-    # Check compatibility when writing new data and before using it.
-    def check(patch)
-      if patch.duration > 0 && frames > (patch.duration * Audio::SAMPLE_RATE).round
-        raise ArgumentError.new("Preset exceeds the current patch duration")
-      end
-      controls = patch.program.select(&.live_parameter?).to_h { |node| {node.id, node.values} }
-      parameters.each { |name, value| check_value(controls, name, value) }
-      curves.each do |name, lane|
-        lane.keys.each { |key| check_value(controls, name, key.value) }
-      end
-      hits.each_key do |name|
-        unless patch.program.any? { |node| node.live_trigger? && node.id == name }
-          raise ArgumentError.new("Missing live trigger #{name}")
-        end
-      end
-      self
-    end
-
-    private def check_value(controls, name, value)
-      range = controls[name]? || raise ArgumentError.new("Missing live parameter #{name}")
-      raise ArgumentError.new("#{name} needs a value in #{range[1]} to #{range[2]}") unless range[1] <= value <= range[2]
+    # Check against the current graph only when saving or using a preset.
+    # A stale control must not prevent the graph opening for repair.
+    def self.parse(data : JSON::Any)
+      Audio::PatchPreset::Data.from_json(data)
     end
 
     def self.schema
-      frame = {type: "integer", minimum: 0, maximum: SoundTake::LIMIT - 1}
-      key = {type: "object", required: %w[frame value step], properties: {frame: frame, value: {type: "number"}, step: {type: "boolean"}}}
-      {type: "object", required: %w[frames parameters stream_all hits curves], properties: {
-        frames: {type: "integer", minimum: 1, maximum: SoundTake::LIMIT}, stream_all: {type: "boolean"},
-        parameters: {type: "object", additionalProperties: {type: "number"}},
-        hits: {type: "object", additionalProperties: {type: "array", minItems: 1, maxItems: Audio::PatchSource::MAX_HITS, items: frame}},
-        curves: {type: "object", additionalProperties: {type: "array", minItems: 1, maxItems: PatchLane::MAX_KEYS, items: key}},
-      }}
+      Audio::PatchPreset::Data.schema
     end
   end
 end
