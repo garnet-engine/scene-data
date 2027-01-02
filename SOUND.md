@@ -2088,6 +2088,9 @@ inspector. This also works with clips inside a connected subpatch.
 - **Auto** checks up to eight distinct files. It keeps clips of one second
   or less in memory as stereo PCM and streams longer recordings and any
   additional files. At 48 kHz the PCM cache holds at most 3,072,000 bytes.
+  Live audition and offline rendering measure the clip at the output rate.
+  Kino reads until the clip ends or it finds one frame beyond the cutoff.
+  A decoding error during this check names the file that failed.
 - **Stream all** skips the length check. Use it to compare the same patch
   under streaming load. Every connected Clip node opens its own stream on
   the first render, including nodes waiting for a trigger. Loops and
