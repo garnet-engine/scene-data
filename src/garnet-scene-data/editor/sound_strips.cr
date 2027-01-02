@@ -34,12 +34,71 @@ module Garnet::Editor
         when :automation then return automation_panel(gui, config)
         end
       end
+      trim_panel(gui, config) if editable && !@trim_buses.empty?
       strip(gui, "master", "Output", config.master_gain, config.master_effects, editable)
       config.buses.each do |bus|
         strip(gui, bus.name, "→ #{bus.parent}", bus.gain, bus.effects, editable)
       end
       return unless editable
       snapshot_panel(gui, config)
+    end
+
+    @trim_buses = [] of String
+    @trim_snapshots = false
+
+    private def clear_trim
+      @trim_buses.clear
+      @trim_snapshots = false
+      @seen = nil
+    end
+
+    private def toggle_trim_bus(name)
+      @trim_buses << name unless @trim_buses.delete(name)
+      @trim_snapshots = false if @trim_buses.empty?
+      mix_page(:channels) unless @mix_page == :channels
+      @seen = nil
+    end
+
+    private def trim_snapshot
+      return if @trim_buses.empty?
+      trim = BusTrim.new(@monitor.config, @trim_buses, @trim_snapshots)
+      {buses: @trim_buses, gains: trim.gains, max_db: trim.boost_limit,
+       snapshots: @trim_snapshots, affected_snapshots: trim.snapshots.keys}
+    end
+
+    private def trim_panel(gui, config)
+      trim = BusTrim.new(config, @trim_buses, @trim_snapshots)
+      gui.column(shrink: 0, padding: 8, gap: 4, box: CARD) do
+        gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
+          names = @trim_buses.join(" + ")
+          names = "#{@trim_buses.size} selected" if names.size > 36
+          gui.label("Linked trim  ·  #{names}", color: SIGNAL, size: 12)
+          gui.spacer
+          unless config.snapshots.empty?
+            label = @trim_snapshots ? "Including #{trim.snapshots.size} snapshots" : "Include snapshots"
+            button(gui, label, "trim-snapshots", @trim_snapshots) do
+              @trim_snapshots = !@trim_snapshots
+              @seen = nil
+            end
+          end
+          button(gui, "Clear", "clear-trim") { clear_trim }
+        end
+        upper = {12.0, (trim.max_db * 10).floor / 10}.min
+        slider(gui, "Trim (dB)", "trim", 0.0, -12.0, upper, 0.1, control: trim) { |db| apply_trim(db.to_f64.round(1)) }
+        gui.row(gap: 6, align: :center, wrap: true, shrink: 0) do
+          gui.label("Max boost  #{trim.boost_limit} dB", size: 11, color: MUTED)
+          field = input(gui, "Trim dB", "", caption: "Exact dB", min_width: 88) { |_| }
+          button(gui, "Apply", "apply-trim") do
+            db = field.buffer.text.strip.to_f64?
+            raise ArgumentError.new("Enter a finite dB change") unless db && db.finite?
+            apply_trim(db)
+          end
+        end
+      end
+    end
+
+    private def apply_trim(db)
+      edit({op: "trim_buses", buses: @trim_buses, db: db, snapshots: @trim_snapshots})
     end
 
     private def snapshot_panel(gui, config)
@@ -86,6 +145,9 @@ module Garnet::Editor
           gui.label(strip_destination(name, destination), color: MUTED, size: 11)
           gui.spacer
           arm_controls(gui, name) if editable && take_available?
+          if editable
+            button(gui, "Trim", "trim:#{name}", @trim_buses.includes?(name)) { toggle_trim_bus(name) }
+          end
           button(gui, "Mute", "mute:#{name}", @monitor.muted.includes?(name)) { mute(name) }
           solo_buttons(gui, name)
           gui.label(size: 11, width: 66, revision: -> { @monitor.revision }) { db_label(name) }

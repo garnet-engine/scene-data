@@ -601,6 +601,37 @@ meter, peak readout, gain, mute and solo. Mute and solo are temporary.
 Drag a fader, send level or continuous insert control to hear the
 change while the clip plays. Releasing the slider commits one edit.
 
+### Trim several faders together
+
+On **Channels**, press **Trim** on each strip you want to adjust. Drag
+**Trim (dB)** to hear the same relative change on those faders. Release
+to commit one undoable edit, or press Escape during the drag to cancel.
+For a precise adjustment, type a signed change in **Exact dB** and press
+**Apply**. The slider returns to zero after each edit. **Clear** drops the
+selection and leaves the edits in place.
+
+The trim starts from authored gains. Muted strips stay muted during the
+preview and silent faders stay at zero. **Max boost** shows how far you
+can raise the loudest selected fader before it reaches unity. The slider
+covers up to 12 dB in either direction. Exact changes can reach ±96 dB
+within the available headroom. Check the master meter for clipping when
+signals sum. Selecting both a child and its parent applies the change
+twice along that path. For one shared control, [group the buses](#group-and-reroute-buses).
+
+By default, recalling a snapshot can restore an earlier level. Turn on
+**Include snapshots** before trimming to adjust the same faders wherever
+they were captured. Those saved gains also constrain the boost. Sparse
+snapshots keep their scope. Sends, inserts and transition curves stay intact.
+
+Use `sound.toggle_trim_bus` on the selected strip and `sound.clear_trim`
+to clear the selection. In MCP, `audition.trim` reports the selected buses,
+authored gains, maximum boost and affected snapshots. Pass explicit names
+to `apply_document_operations` to trim without changing the selection.
+
+```json
+[{"op":"trim_buses","buses":["music","ambience"],"db":-3,"snapshots":true}]
+```
+
 ### Solo a signal path
 
 Choose **Solo** on an effects return to hear just the signal coming through
