@@ -2631,7 +2631,7 @@ reusable distance profiles,
 [scene loop audition](SOUND.md#audition-scene-loops),
 [3D acoustic zone editing and listener audition](SOUND.md#edit-zones-in-3d),
 [audible clip limits and bus priorities](SOUND.md#set-an-audible-clip-limit),
-whole-mix and per-strip snapshots, [reusable snapshot blends](SOUND.md#save-a-snapshot-blend),
+[multi-bus solo](SOUND.md#solo-a-signal-path), whole-mix and per-strip snapshots, [reusable snapshot blends](SOUND.md#save-a-snapshot-blend),
 editable fader, send and insert curves,
 [mixed PCM and streamed variations](SOUND.md#choose-how-variations-load) with live gameplay intensity,
 [streamed adaptive music stems and transition pickups](SOUND.md#design-the-change-between-states),
@@ -3848,6 +3848,7 @@ can change within a tab.
 | `get_scene`, `apply_operations` | Read the open scene and apply [operations](#edit-operations-and-undo) as one undoable edit, optionally only at a given revision |
 | `select` | Select nodes by id |
 | `control_animation` | Open an animation by `reference`, choose `sub_view`, scrub with `time`, set `playing`, or drive graph `parameters`. Returns active state, playback time, normalized state time, transition audition, binding issues and event count. |
+| `set_sound_solos` | [Solo signal paths](SOUND.md#solo-a-signal-path) on the open mixer `document`. Pass `buses` as unique bus names or an empty list to clear. Returns the solo selection and routing roles. |
 | `preview_sound_blend` | Audition a [snapshot blend](SOUND.md#save-a-snapshot-blend) on the open mixer `document`. Pass `weights` keyed by snapshot name, each between 0 and 1 with a positive total. Returns weights, normalized shares and target controls. Use `capture_blend` through `apply_document_operations` to save. |
 | `set_sound_patch_view` | Select a [Sound patch passage](SOUND.md#zoom-the-patch-timeline) on the open `document` with `first` inclusive and `limit` exclusive in 48 kHz frames. Returns `first`, inclusive `last` and `total`. Requires Sound. |
 | `set_sound_patch_grid` | Set the [Sound patch grid](SOUND.md#align-patch-events-and-loops-to-a-beat) on the open `document` with `bpm` (30–300) and `division` (0 for Free or 1–4 per beat). Leaves existing events and the passage unchanged. |

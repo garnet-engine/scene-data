@@ -601,6 +601,32 @@ meter, peak readout, gain, mute and solo. Mute and solo are temporary.
 Drag a fader, send level or continuous insert control to hear the
 change while the clip plays. Releasing the slider commits one edit.
 
+### Solo a signal path
+
+Choose **Solo** on an effects return to hear just the signal coming through
+that bus. For example, solo a reverb return to check its decay. The source
+still feeds the reverb, but its direct output and unrelated voices on
+master drop out. Existing tails on shared effects can still ring out.
+
+- Choose **+ Solo** on another strip to include both paths. Click a lit
+  **Solo** to remove that strip. **Only** switches to a single strip.
+  **Clear solos** restores the full mix, keeping mute choices intact.
+- **Feeds solo** identifies a source. **Return** carries soloed sound
+  downstream. **Through** connects two selections. **Excluded** silences
+  a bus, including its sidechain signal. These labels describe connections
+  regardless of level. Soloing master includes every path.
+- Voices keep their place and automation continues. Recordings and meters
+  follow the signal on each bus. A source meter can still move while its
+  direct route to master is blocked. Switching mixers clears the selection.
+
+Use `sound.solo` to isolate the selected strip or release a sole selection,
+`sound.toggle_solo` to add or remove it and `sound.clear_solos` to clear all.
+In MCP, call `set_sound_solos` with the open mixer’s `document` and a list
+of unique `buses`. An empty list clears all solos. In `get_mode_context`,
+`audition.solos` lists the selection and `audition.solo_paths` reports
+`open`, `solo`, `source`, `return`, `through` or `excluded` for each bus.
+`audition.solo` reports the first selected bus or null.
+
 ### Reuse an insert chain
 
 Choose a bus, then open **Presets** next to **Insert chain**. Enter a
