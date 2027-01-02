@@ -64,13 +64,9 @@ module Garnet::Editor
     # An extra frame distinguishes a complete clip from a longer stream.
     def self.short_clip(path, rate, stream_all, count)
       return if stream_all || count >= 8
-      Content::FileSource.new(path).open do |io|
-        decoder = Kino::Audio::Decoder.new(io, sample_rate: rate, channels: 2)
-        samples = Slice(Float32).new((rate + 1) * 2)
-        frames = decoder.read(samples)
-        raise ArgumentError.new("Empty clip · #{File.basename(path)}") if frames == 0
-        Audio::Sound.new(samples[0, frames * 2], rate) if frames <= rate
-      end
+      Audio::Sound.load_if_short(Content::FileSource.new(path), rate)
+    rescue ex : Audio::Error
+      raise Audio::Error.new("#{File.basename(path)} · #{ex.message}", cause: ex)
     end
 
     private def prepare_clips(names)

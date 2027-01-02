@@ -2157,6 +2157,25 @@
     end
 
     describe E::SoundMode do
+      it "keeps complete one-second clips and reports the failed asset when decoding fails" do
+        path = File.tempname("clip-probe", ".wav")
+        E::SoundMode.short_clip(path, 48_000, true, 0).should be_nil
+        E::SoundMode.short_clip(path, 48_000, false, 8).should be_nil
+        wav = A::Recording.new(48_000, 1)
+        wav.append(Slice(Float32).new(48_000, 0.25_f32))
+        wav.write_wav(path)
+        clip = E::SoundMode.short_clip(path, 48_000, false, 7).should_not be_nil
+        clip.frames.should eq(48_000)
+        wav.append(Slice[0.5_f32])
+        wav.write_wav(path)
+        E::SoundMode.short_clip(path, 48_000, false, 7).should be_nil
+        File.write(path, "damaged")
+        error = expect_raises(A::Error) { E::SoundMode.short_clip(path, 48_000, false, 0) }
+        error.message.to_s.should contain(File.basename(path))
+      ensure
+        File.delete?(path) if path
+      end
+
       it "zooms into a selection, keeps absolute frame positions and discards superseded scans" do
         SoundSpec.project do |editor, _, mode|
           mode.open_asset("tap")
