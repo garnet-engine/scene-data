@@ -613,7 +613,7 @@ For a precise adjustment, type a signed change in **Exact dB** and press
 **Apply**. The slider returns to zero after each edit. **Clear** drops the
 selection and leaves the edits in place.
 
-The trim starts from authored gains. Muted strips stay muted during the
+Kino calculates the trim from authored gains. Muted strips stay muted during the
 preview and silent faders stay at zero. **Max boost** shows how far you
 can raise the loudest selected fader before it reaches unity. The slider
 covers up to 12 dB in either direction. Exact changes can reach ±96 dB
