@@ -242,6 +242,57 @@ module Garnet::Editor
       end
     end
 
+    private VOICE_ACTIONS = {"reject" => "Skip new", "stop_oldest" => "Stop oldest", "stop_quietest" => "Stop quietest"}
+
+    private def selected_bank_group
+      file = current || return
+      return unless file.kind == "sfxbank"
+      name = @selected || return
+      value = file.document.tree["groups"][name]? || return
+      Audio::SfxGroup.from_json_any(name, value)
+    end
+
+    private def setup_voice_policies
+      VOICE_ACTIONS.each do |key, label|
+        context.commands.register("sound.voice_#{key}", "Full variation group · #{label}", category: "Sound", mode: "sound",
+          enabled: -> { current.try(&.kind) == "sfxbank" && !@selected.nil? }) do
+          edit({op: "set_voice_policy", name: @selected, policy: key})
+        end
+      end
+    end
+
+    private def voice_controls(gui, group)
+      section(gui, "When the group is full")
+      gui.row(wrap: true, gap: 4, shrink: 0) do
+        VOICE_ACTIONS.each do |key, label|
+          button(gui, label, "voice-policy:#{key}", group.voice_policy == key) do
+            edit({op: "set_voice_policy", name: group.name, policy: key})
+          end
+        end
+      end
+      return if group.voice_policy == "reject"
+      gui.row(wrap: true, gap: 4, align: :center, shrink: 0) do
+        gui.label("Fade out", size: 11, color: MUTED)
+        {0, 10, 50, 100}.each do |duration|
+          button(gui, duration.zero? ? "Cut" : "#{duration} ms", "voice-release:#{duration}", group.voice_release_ms == duration) do
+            set_voice_release(group, duration)
+          end
+        end
+      end
+      gui.row(wrap: true, gap: 4, align: :center, shrink: 0) do
+        field = input(gui, "Voice release", "", caption: "#{group.voice_release_ms} ms", min_width: 60) { |_| }
+        button(gui, "Set ms", "voice-release-set") do
+          duration = field.buffer.text.strip.to_f? || raise ArgumentError.new("Enter the fade duration in milliseconds")
+          raise ArgumentError.new("Fade must be 0 to 60000 ms") unless (0.0..60000.0).includes?(duration)
+          set_voice_release(group, duration)
+        end
+      end
+    end
+
+    private def set_voice_release(group, duration)
+      edit({op: "set_voice_policy", name: group.name, policy: group.voice_policy, release_ms: duration})
+    end
+
     private def group_controls(gui, data)
       group = Audio::SfxBank.from_json(data).groups[@selected]? || return
       name = group.name
@@ -273,6 +324,7 @@ module Garnet::Editor
           change_group(data, name) { |raw| raw.as_h[key] = key == "max_voices" ? JSON::Any.new(v.to_i64) : JSON::Any.new(v.to_f64) }
         end
       end
+      voice_controls(gui, group)
       section(gui, "Route  ·  #{group.bus}")
       gui.row(wrap: true, gap: 4, shrink: 0) do
         @monitor.buses.each_key do |key|

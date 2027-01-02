@@ -94,7 +94,7 @@ module Garnet::Editor
       when "mixer"
         JSON.parse({type: "object", required: ["version"], properties: {version: {const: 1}, max_real_clips: clip_budget_schema, buses: {type: "array", items: {type: "object", properties: {clip_priority: clip_priority_schema}}}, master_gain: {type: "number", minimum: 0, maximum: 1}, master_effects: {type: "array"}, rack_presets: {type: "object", additionalProperties: chain_schema}, snapshots: {type: "object"}, parameters: {type: "object"}, acoustics: acoustic_schema}}.to_json)
       when "sfxbank"
-        JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema}}}}}.to_json)
+        JSON.parse({type: "object", required: %w[format version groups], properties: {format: {const: "garnet-sfx-bank-v1"}, version: {const: 1}, groups: {type: "object", additionalProperties: {type: "object", properties: {pattern: pattern_schema, max_voices: {type: "integer", minimum: 1}, voice_policy: voice_policy_schema, voice_release_ms: voice_release_schema}}}}}.to_json)
       else
         JSON.parse({type: "object", required: %w[format version stems states initial_state], properties: {format: {const: "garnet-adaptive-music-v1"}, version: {const: 1}, stems: {type: "array", minItems: 1}, states: {type: "object"}, initial_state: {type: "string"}, transitions: {type: "array", items: transition_schema}, playlist: playlist_schema}}.to_json)
       end
@@ -111,6 +111,14 @@ module Garnet::Editor
                                                                     half_size: {type: "array", minItems: 3, maxItems: 3, items: positive},
                                                                     priority: {type: "integer"}, fade: {type: "number", minimum: 0, description: "Inward blend distance, bounded by radius or smallest half size"}}}},
       }}
+    end
+
+    private def voice_policy_schema
+      {type: "string", enum: Audio::SfxGroup::VOICE_POLICIES, default: "reject", description: "How a full variation group handles its next trigger"}
+    end
+
+    private def voice_release_schema
+      {type: "number", minimum: 0, maximum: 60000, description: "Fade duration in milliseconds for the outgoing voice. Zero stops immediately."}
     end
 
     private def pattern_schema
@@ -180,7 +188,7 @@ module Garnet::Editor
          "apply_rack_preset" => %w[bus name], "insert_effects" => %w[bus effects],
          "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
       when "sfxbank"
-        {"set_group" => %w[name value], "remove_group" => %w[name], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
+        {"set_group" => %w[name value], "remove_group" => %w[name], "set_voice_policy" => %w[name policy], "set_pattern" => %w[name value], "remove_pattern" => %w[name]}
       else
         {"set_playlist" => %w[value], "remove_playlist" => [] of String, "set_transition" => %w[value], "remove_transition" => %w[from to], "set_bus" => %w[bus], "set_tempo" => %w[bpm beats_per_bar], "set_stem" => %w[name value], "remove_stem" => %w[name],
          "set_state" => %w[name value], "remove_state" => %w[name], "set_initial_state" => %w[name]}
@@ -300,6 +308,11 @@ module Garnet::Editor
       if kind.in?("music", "sfxbank")
         schema["items"]["oneOf"].as_a.each do |variant|
           props = variant["properties"]
+          if props["op"]["const"].as_s == "set_voice_policy"
+            props.as_h["name"] = JSON.parse({type: "string", minLength: 1}.to_json)
+            props.as_h["policy"] = JSON.parse(voice_policy_schema.to_json)
+            props.as_h["release_ms"] = JSON.parse(voice_release_schema.to_json)
+          end
           props.as_h["value"] = JSON.parse(playlist_schema.to_json) if props["op"]["const"].as_s == "set_playlist"
           props.as_h["value"] = JSON.parse(pattern_schema.to_json) if props["op"]["const"].as_s == "set_pattern"
           props.as_h["value"] = JSON.parse(transition_schema.to_json) if props["op"]["const"].as_s == "set_transition"
@@ -450,6 +463,10 @@ module Garnet::Editor
 
     private def edit_bank(draft, op)
       case op["op"].as_s
+      when "set_voice_policy"
+        group = draft["groups"][name(op)].as_h
+        group["voice_policy"] = op["policy"]
+        op["release_ms"]?.try { |duration| group["voice_release_ms"] = duration }
       when "set_pattern"
         draft["groups"][name(op)].as_h["pattern"] = op["value"]
       when "remove_pattern"

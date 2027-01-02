@@ -134,6 +134,7 @@ module Garnet::Editor
           end
         end
       end
+      setup_voice_policies
       commands.register("sound.apply_pattern", "Apply timing to variation group", category: "Sound", mode: "sound") { apply_pattern }
       commands.register("sound.reset_pattern", "Revert audition timing", category: "Sound", mode: "sound") { revert_pattern }
       commands.register("sound.bank_auto", "Auto-load short variations and stream longer clips", category: "Sound", mode: "sound") { clip_loading("sfxbank", false) }
@@ -556,12 +557,14 @@ module Garnet::Editor
     end
 
     private def pattern_snapshot(bank)
+      group = selected_bank_group if bank
       triggers = @monitor.events.map do |item|
-        {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped}
+        {frame: item.frame, group: item.group, clip: item.clip, gain: item.gain, pitch: item.pitch, skipped: item.skipped, voice: item.voice, replaced_voice: item.replaced_voice}
       end
       point = @draft_pattern.at(@pattern_intensity)
       clips = bank ? clip_snapshot : {loading: "auto", streams: [] of String, preloaded: [] of String}
       clips.merge({
+        max_voices: group.try(&.max_voices), voice_policy: group.try(&.voice_policy), voice_release_ms: group.try(&.voice_release_ms),
         measurement_job: bank ? @stream_job.try(&.id) : nil, error: @monitor.run.try(&.error),
         intensity: @pattern_intensity, dynamics: @draft_pattern.dynamics.try(&.to_json_any),
         effective: {interval: point.interval, gain: point.gain, pitch: point.pitch},

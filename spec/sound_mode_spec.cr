@@ -6398,6 +6398,90 @@
         end
       end
 
+      it "edits a bank voice policy and reports actual replacements in the trigger history" do
+        SoundSpec.project do |editor, session, mode|
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1440_f32, 1550_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            router.activate(present.call.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+            present.call
+          end
+          click.call("asset:bank")
+          file = session.document("bank")
+          doc = file.document
+          policy = -> { mode.mode_state["audition"]["pattern"]["voice_policy"] }
+          policy.call.should eq("reject")
+          click.call("voice-policy:stop_oldest")
+          mode.audition(output: false)
+          mode.audition(output: false)
+          mode.monitor.tracks.size.should eq(1)
+          mode.monitor.skipped.should eq(0)
+          events = mode.mode_state["audition"]["pattern"]["triggers"].as_a
+          events[1]["replaced_voice"].should eq(events[0]["voice"])
+          events[0]["voice"].as_i.should be > 0
+          mode.monitor.events.last.summary(48000, 0_u64).should contain("Replaced")
+          editor.run_command("sound.voice_stop_quietest").should be_true
+          present.call
+          policy.call.should eq("stop_quietest")
+          click.call("voice-release:10")
+          mode.save
+          bank = A::SfxBank.from_json(File.read(file.path))
+          group = bank.groups["step"]
+          group.voice_policy.should eq("stop_quietest")
+          group.voice_release_ms.should eq(10)
+          mode.audition(output: false)
+          mode.audition(output: false)
+          mode.monitor.tracks.size.should eq(2)
+          game = A::Headless.new
+          clips = {"tap.wav" => A::Sound.load(Garnet::Content::FileSource.new(File.join(File.dirname(file.path), "tap.wav")))}
+          game.output.send do |engine|
+            player = engine.bank_player(bank, clips)
+            2.times { player.trigger("step") }
+          end
+          studio = Slice(Float32).new(960)
+          mode.monitor.mixer.render(studio)
+          studio.first.should be > studio.last
+          3.times { |i| (game.render(160) == studio[i * 320, 320]).should be_true }
+          mode.monitor.sweep
+          mode.monitor.tracks.size.should eq(1)
+          doc.undo.should be_true
+          present.call
+          mode.mode_state["audition"]["pattern"]["voice_release_ms"].should eq(0)
+          policy.call.should eq("stop_quietest")
+        ensure
+          router.try(&.close)
+          game.try(&.close)
+        end
+      end
+
+      it "patches only the bank voice policy and rejects invalid batches" do
+        kind = E::SoundDocumentType.new("sfxbank")
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_group","name":"hit","value":{"entries":[{"sound":"tap.wav"}],"notes":"Keep me","voice_release_ms":8}}]
+          JSON
+        before = doc.to_json
+        doc.apply_json([JSON.parse(%({"op":"set_voice_policy","name":"hit","policy":"stop_oldest"}))])
+        doc.tree["groups"]["hit"]["voice_release_ms"].should eq(8)
+        doc.tree["groups"]["hit"]["notes"].should eq("Keep me")
+        saved = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_voice_policy","name":"hit","policy":"reject"},
+             {"op":"set_voice_policy","name":"hit","policy":"stop_quietest","release_ms":-1}]
+            JSON
+        end
+        doc.to_json.should eq(saved)
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        kind.operations_schema(D::Registry.new).to_json.should contain("stop_quietest")
+        kind.document_schema(D::Registry.new).to_json.should contain("voice_release_ms")
+      end
+
       it "auditions a mixed bank, measures pitched boundaries once and matches game output" do
         SoundSpec.project(long_clip: true) do |editor, session, mode|
           file = session.document("bank")

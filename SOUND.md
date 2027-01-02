@@ -1042,6 +1042,41 @@ pitch and listen button. **Trigger** runs the group's actual selection
 policy, cooldown and voice limit. Compare a sequence with random or
 weighted no-repeat. Group gain and pitch jitter vary repeated triggers.
 
+### Decide what plays when a group is full
+
+In the variation inspector, set **Max voices**. Under **When the group is
+full**, choose how the next trigger competes with existing sounds.
+
+- **Skip new** keeps the existing sounds. This is the default.
+- **Stop oldest** gives the newest trigger a slot. Try it on footsteps
+  when a turn or a change of surface should be heard immediately.
+- **Stop quietest** replaces the voice with the lowest gain, including
+  distance adjustments. This compares voice gains before bus processing.
+  When gains match, the oldest voice yields.
+
+Choose **Cut** to stop immediately, select a fade preset or enter a time
+from 0 to 60000 milliseconds and choose **Set ms**. The old voice releases
+its group slot immediately. Its fade still needs mixer capacity, so the
+active voice count can briefly exceed the group limit. Cooldown and the
+hard mixer limit can still prevent a trigger. Limits apply per group in a
+single bank player. Separate game pattern calls use independent players.
+
+To hear the difference, set **Max voices** to one, choose a long variation
+and press **Trigger** twice. **Timing & history** reports which voice was
+replaced or why the next trigger was skipped. The same rules apply to PCM
+clips and streams. These settings edit the bank directly and support undo.
+
+The palette commands are `sound.voice_reject`, `sound.voice_stop_oldest`
+and `sound.voice_stop_quietest`. In MCP, `audition.pattern` reports
+`max_voices`, `voice_policy` and `voice_release_ms`. Each trigger includes
+the mixer-local `voice` and `replaced_voice` IDs when applicable. Use
+`set_voice_policy` to change one group. Omitting `release_ms` keeps its
+previous fade duration.
+
+```json
+[{"op":"set_voice_policy","name":"step","policy":"stop_oldest","release_ms":10}]
+```
+
 ### Choose how variations load
 
 Use **Bank audition** in the inspector to compare memory and streaming
