@@ -47,7 +47,7 @@ module Garnet::Editor
       if tree && presets && (name = @render_choice)
         preset = PatchRenderPreset.parse(presets[name]).check(Audio::SoundPatch.from_json(tree))
         seconds = preset.frames / Audio::SAMPLE_RATE
-        keys = preset.curves.values.sum(&.keys.size)
+        keys = preset.curves.values.sum(&.size)
         hits = preset.hits.values.sum(&.size)
         @render_summary = "#{seconds.round(4)} s · Keys #{keys} · Hits #{hits}"
       end
@@ -87,7 +87,9 @@ module Garnet::Editor
       @render_seconds = (preset.frames / Audio::SAMPLE_RATE).to_s
       @hit_lanes = preset.hits.to_h { |id, frames| {id, PatchHitLane.new(id, frames)} }
       @hit_trigger = @hit_lanes.keys.first?
-      @render_lanes = preset.curves
+      @render_lanes = preset.curves.transform_values do |keys|
+        PatchLane.new(keys.map { |key| PatchLane::Key.new(**key) })
+      end
       @render_control = @render_lanes.keys.first?
       @render_options = true
       @render_library = true

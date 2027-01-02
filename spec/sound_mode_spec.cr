@@ -4309,7 +4309,11 @@
           end
           doc.apply_json([JSON.parse(%({"op":"disconnect","to":["tone","frequency"]}))])
           editor.frame(1280_f32, 900_f32)
-          mode.mode_state["audition"]["render_presets"]["error"].as_s.should contain("pitch")
+          stored = E::PatchRenderPreset.parse(doc.tree["render_presets"]["Hit"])
+          stored.curves["pitch"].first.should eq({frame: 128, value: 440.0, step: true})
+          patch = A::SoundPatch.from_json(doc.tree)
+          error = expect_raises(ArgumentError, /pitch/) { patch.preset("Hit") }
+          mode.mode_state["audition"]["render_presets"]["error"].as_s.should eq(error.message)
           editor.run_command("sound.load_render_preset").should be_false
           editor.run_command("sound.render_preset").should be_false
           doc.apply_json([JSON.parse(%({"op":"remove_render_preset","name":"Hit"}))])
