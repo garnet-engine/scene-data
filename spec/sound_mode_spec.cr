@@ -7875,6 +7875,155 @@
         end
       end
 
+      it "applies linked trim to authored faders and optionally to captured gains without clipping" do
+        kind = E::SoundDocumentType.new("mixer")
+        doc = kind.create_blank(D::Registry.new)
+        kind.operations_schema(D::Registry.new).to_json.should contain("trim_buses")
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"capture_snapshot","name":"Full","scope":"music"},
+           {"op":"set_gain","bus":"master","gain":0.5},{"op":"set_gain","bus":"music","gain":0.25},
+           {"op":"set_gain","bus":"sfx","gain":0},{"op":"set_send","bus":"music","target":"dialogue","gain":0.5},
+           {"op":"capture_snapshot","name":"Night"}]
+          JSON
+        before = doc.to_json
+        op = ->(db : Float64, snapshots : Bool) do
+          JSON.parse({op: "trim_buses", buses: %w[master music sfx], db: db, snapshots: snapshots}.to_json)
+        end
+        doc.apply_json([op.call(0.0, true)]).should be_empty
+        expect_raises(D::Error) { doc.apply_json([op.call(1.0, true)]) }
+        expect_raises(D::Error) { doc.apply_json([op.call(6.1, false)]) }
+        expect_raises(D::Error) { doc.apply_json([op.call(-97.0, false)]) }
+        [Array(String).new, %w[music music], %w[music absent]].each do |buses|
+          expect_raises(D::Error) { doc.apply_json([JSON.parse({op: "trim_buses", buses: buses, db: -3}.to_json)]) }
+        end
+        doc.to_json.should eq(before)
+        doc.apply_json([op.call(6.0, false)])
+        mix = A::MixerConfig.from_json(doc.to_json)
+        mix.master_gain.should be_close(0.997631, 0.00001)
+        mix.buses.first.gain.should eq(mix.master_gain / 2)
+        mix.snapshots["Night"].bus_gains["music"].should eq(0.25)
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.apply_json([op.call(-6.0, true)])
+        mix = A::MixerConfig.from_json(doc.to_json)
+        mix.master_gain.should be_close(0.250594, 0.00001)
+        mix.buses.first.gain.should eq(mix.master_gain / 2)
+        mix.buses[1].gain.should eq(0)
+        mix.snapshots["Full"].bus_gains.keys.should eq(["music"])
+        mix.snapshots["Full"].bus_gains["music"].should be_close(0.501187, 0.00001)
+        mix.snapshots["Night"].bus_gains["music"].should eq(mix.buses.first.gain)
+        mix.snapshots["Night"].bus_gains["dialogue"].should eq(1)
+        mix.snapshots["Night"].sends.values.should eq([0.5])
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+      end
+
+      it "auditions linked trim through the mixer and cancels or commits a single drag" do
+        SoundSpec.project(second_mixer: true) do |editor, session, mode|
+          mode.open_asset("mix").should be_true
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"music","gain":0.25},{"op":"capture_snapshot","name":"Low","scope":"music"},
+             {"op":"set_gain","bus":"music","gain":0.5}]
+            JSON
+          before = doc.to_json
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1440_f32, 1200_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            router.activate(present.call.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          click.call("bus:music")
+          editor.run_command("sound.toggle_trim_bus").should be_true
+          click.call("trim:sfx")
+          trim = -> { mode.mode_state["audition"]["trim"] }
+          trim.call["buses"].should eq(%w[music sfx])
+          trim.call["max_db"].as_f.should eq(0)
+          gain = ->(name : String) { mode.monitor.mixer.gain(mode.monitor.buses[name]) }
+          drag = -> do
+            bounds = present.call.accessibility.find!(&.test_id.==("sound-slider:trim")).bounds
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width - 1, y)
+            router.down
+            router.move(bounds.x + bounds.width / 2, y)
+          end
+          mode.monitor.preview_mix(mode.monitor.config.snapshots["Low"], A::Tween.instant)
+          drag.call
+          gain.call("sfx").should be_close(0.501187, 0.005)
+          gain.call("music").should eq(gain.call("sfx") / 2)
+          doc.to_json.should eq(before)
+          router.escape.should be_true
+          gain.call("music").should eq(0.25)
+          gain.call("sfx").should eq(1)
+          click.call("mute:sfx")
+          click.call("trim-snapshots")
+          trim.call["snapshots"].as_bool.should be_true
+          drag.call
+          gain.call("sfx").should eq(0)
+          router.up
+          present.call
+          mix = A::MixerConfig.from_json(doc.tree)
+          mix.buses[1].gain.should be_close(0.501187, 0.005)
+          mix.snapshots["Low"].bus_gains["music"].should eq(mix.buses.first.gain / 2)
+          doc.undo.should be_true
+          doc.to_json.should eq(before)
+          present.call
+          editor.run_command("sound.clear_trim").should be_true
+          editor.run_command("sound.clear_trim").should be_false
+          click.call("trim:music")
+          trim.call["max_db"].as_f.should be_close(6.02, 0.01)
+          trim.call["snapshots"].as_bool.should be_false
+          compact = editor.frame(1024_f32, 768_f32)
+          compact.accessibility.find!(&.test_id.==("sound-input:Trim dB")).bounds.width.should be >= 60
+          field = present.call.accessibility.find!(&.test_id.==("sound-input:Trim dB"))
+          field.bounds.width.should be >= 60
+          router.focus_entity(field.entity).should be_true
+          router.text_input("3.25").should be_true
+          click.call("apply-trim")
+          present.call
+          gain.call("music").should be_close(0.726892, 0.00001)
+          mode.open_asset("second").should be_true
+          present.call
+          trim.call.raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "restores snapshot audition when linked trim returns to zero inside the slider range" do
+        SoundSpec.project do |editor, session, mode|
+          doc = session.document("mix").document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Loud","scope":"music"},
+             {"op":"set_gain","bus":"music","gain":0.5}]
+            JSON
+          before = doc.to_json
+          router = Garnet::UI::Router.new
+          frame = editor.frame(1440_f32, 1100_f32)
+          router.present(frame)
+          router.activate(frame.accessibility.find!(&.test_id.==("sound-trim:music")).entity).should be_true
+          frame = editor.frame(1440_f32, 1100_f32)
+          router.present(frame)
+          mode.monitor.preview_mix(mode.monitor.config.snapshots["Loud"], A::Tween.instant)
+          bounds = frame.accessibility.find!(&.test_id.==("sound-slider:trim")).bounds
+          y = bounds.y + bounds.height / 2
+          router.move(bounds.x + 1, y)
+          router.down
+          router.move(bounds.x + bounds.width / 2, y)
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should be < 0.5
+          # Range is −12 to +6 dB. The 0.1 dB step is inexact in Float32.
+          router.move(bounds.x + bounds.width * 2 / 3, y)
+          router.up
+          mode.monitor.mixer.gain(mode.monitor.buses["music"]).should eq(1)
+          doc.to_json.should eq(before)
+        ensure
+          router.try(&.close)
+        end
+      end
+
       it "offers safe bus outputs across creation order in Sound and agent state" do
         SoundSpec.project do |editor, session, mode|
           mode.open_asset("mix").should be_true

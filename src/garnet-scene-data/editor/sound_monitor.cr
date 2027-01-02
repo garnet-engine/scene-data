@@ -644,6 +644,12 @@ module Garnet::Editor
 
     def preview_control(control, value)
       case control
+      when BusTrim
+        factor = control.factor(value.to_f64.round(1))
+        control.gains.each do |name, base|
+          # Returning to zero or cancelling restores any snapshot audition.
+          preview_gain(name, factor == 1 ? (@preview[name]? || base) : base * factor)
+        end
       when String
         preview_gain(control, value)
       when Audio::SendTarget
