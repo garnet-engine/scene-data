@@ -22,6 +22,33 @@ module Garnet::Editor
     end
   end
 
+  # Paths are relative to this mixer. A zone, parameter or bus may itself
+  # have the same name as a snapshot, so only rewrite these leaf values.
+  module SnapshotLinks
+    def self.index(data)
+      links = {} of String => Array(Array(String))
+      data["parameters"]?.try &.as_h.each do |id, parameter|
+        %w[from to].each do |field|
+          (links[parameter[field].as_s] ||= [] of Array(String)) << ["parameters", id, field]
+        end
+      end
+      if map = data["acoustics"]?
+        (links[map["outside"].as_s] ||= [] of Array(String)) << ["acoustics", "outside"]
+        map["zones"].as_h.each do |id, zone|
+          (links[zone["snapshot"].as_s] ||= [] of Array(String)) << ["acoustics", "zones", id, "snapshot"]
+        end
+      end
+      links
+    end
+
+    def self.redirect(data, source, destination)
+      index(data)[source]?.try &.each do |path|
+        parent = path[0...-1].reduce(data) { |node, key| node[key] }
+        parent.as_h[path.last] = JSON::Any.new(destination)
+      end
+    end
+  end
+
   class SoundDocumentType < SceneData::DocumentType
     getter kind : String
 
@@ -148,7 +175,7 @@ module Garnet::Editor
         {"set_clip_budget" => %w[value], "remove_clip_budget" => [] of String, "set_clip_priority" => %w[bus value], "set_acoustics" => %w[value], "remove_acoustics" => [] of String, "set_snapshot_curve" => %w[name control curve], "set_snapshot_value" => %w[name control value], "set_parameter" => %w[name from to], "remove_parameter" => %w[name], "set_duck" => %w[bus source], "remove_duck" => %w[bus],
          "add_bus" => %w[name], "group_buses" => %w[name buses], "trim_buses" => %w[buses db], "remove_bus" => %w[bus], "set_gain" => %w[bus gain], "set_parent" => %w[bus parent],
          "set_send" => %w[bus target gain], "remove_send" => %w[bus target], "capture_snapshot" => %w[name], "capture_blend" => %w[name weights],
-         "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
+         "rename_snapshot" => %w[name to], "duplicate_snapshot" => %w[name to], "remove_snapshot" => %w[name], "recall_snapshot" => %w[name], "add_effect" => %w[bus effect],
          "capture_rack_preset" => %w[bus name], "update_rack_preset" => %w[bus name], "remove_rack_preset" => %w[name],
          "apply_rack_preset" => %w[bus name], "insert_effects" => %w[bus effects],
          "set_effect" => %w[bus index effect], "remove_effect" => %w[bus index], "move_effect" => %w[bus index to]}
@@ -183,6 +210,15 @@ module Garnet::Editor
       props.as_h["effects"] = JSON.parse(chain_schema.to_json) if action == "insert_effects"
     end
 
+    private def snapshot_name_schema(props, action)
+      props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "Existing snapshot name"}.to_json)
+      if action == "remove_snapshot"
+        props.as_h["replacement"] = JSON.parse({type: "string", minLength: 1, description: "Redirect mixer references to another existing snapshot before removal"}.to_json)
+      else
+        props.as_h["to"] = JSON.parse({type: "string", minLength: 1, description: "Unused snapshot name. Only rename redirects mixer references."}.to_json)
+      end
+    end
+
     private def mixer_operations(schema)
       schema["items"]["oneOf"].as_a.each do |variant|
         props = variant["properties"]
@@ -196,6 +232,8 @@ module Garnet::Editor
         when "group_buses"
           props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "New group bus name"}.to_json)
           props.as_h["buses"] = JSON.parse({type: "array", minItems: 1, uniqueItems: true, items: {type: "string", minLength: 1}, description: "Existing buses with a common parent"}.to_json)
+        when "rename_snapshot", "duplicate_snapshot", "remove_snapshot"
+          snapshot_name_schema(props, action)
         when "capture_blend"
           props.as_h["name"] = JSON.parse({type: "string", minLength: 1, description: "New snapshot name"}.to_json)
           props.as_h["weights"] = JSON.parse({type: "object", minProperties: 1, additionalProperties: {type: "number", minimum: 0}, description: "Relative snapshot weights with a positive total"}.to_json)
@@ -553,15 +591,16 @@ module Garnet::Editor
       when "trim_buses" then BusTrim.apply(draft, op)
       when "group_buses", "add_bus"
         add_bus(draft, op, action)
-      when "set_clip_budget"                                                         then draft.as_h["max_real_clips"] = op["value"]
-      when "remove_clip_budget"                                                      then draft.as_h.delete("max_real_clips")
-      when "set_acoustics"                                                           then draft.as_h["acoustics"] = op["value"]
-      when "remove_acoustics"                                                        then draft.as_h.delete("acoustics")
-      when "set_snapshot_curve", "set_snapshot_value"                                then edit_snapshot_control(draft["snapshots"][name(op)], op)
-      when "set_parameter", "remove_parameter"                                       then parameter(draft, op)
-      when "set_duck", "remove_duck"                                                 then duck(draft, op)
-      when "capture_snapshot", "capture_blend", "recall_snapshot", "remove_snapshot" then snapshot(draft, op)
-      else                                                                                edit_strip(draft, op, op["bus"].as_s)
+      when "set_clip_budget"                          then draft.as_h["max_real_clips"] = op["value"]
+      when "remove_clip_budget"                       then draft.as_h.delete("max_real_clips")
+      when "set_acoustics"                            then draft.as_h["acoustics"] = op["value"]
+      when "remove_acoustics"                         then draft.as_h.delete("acoustics")
+      when "set_snapshot_curve", "set_snapshot_value" then edit_snapshot_control(draft["snapshots"][name(op)], op)
+      when "set_parameter", "remove_parameter"        then parameter(draft, op)
+      when "set_duck", "remove_duck"                  then duck(draft, op)
+      when "capture_snapshot", "capture_blend", "recall_snapshot", "remove_snapshot", "rename_snapshot", "duplicate_snapshot"
+        snapshot(draft, op)
+      else edit_strip(draft, op, op["bus"].as_s)
       end
     end
 
@@ -819,6 +858,19 @@ module Garnet::Editor
       data
     end
 
+    private def copy_or_rename_snapshot(draft, snaps, key, op)
+      saved = snaps[key]? || raise ArgumentError.new("Unknown snapshot #{key}")
+      target = op["to"].as_s.strip.presence || raise ArgumentError.new("Enter a snapshot name")
+      raise ArgumentError.new("Snapshot #{target} already exists") if snaps.has_key?(target)
+      if op["op"].as_s == "rename_snapshot"
+        snaps.transform_keys! { |id| id == key ? target : id }
+        SnapshotLinks.redirect(draft, key, target)
+      else
+        snaps[target] = saved.clone
+      end
+      snaps[target].as_h["name"] = JSON::Any.new(target)
+    end
+
     private def snapshot(draft, op)
       snaps = (draft.as_h["snapshots"] ||= JSON.parse("{}")).as_h
       key = name(op)
@@ -835,7 +887,15 @@ module Garnet::Editor
         snaps[key] = data
       when "recall_snapshot"
         recall_snapshot(draft, snaps[key])
-      else snaps.delete(key) || raise ArgumentError.new("Unknown snapshot #{key}")
+      when "rename_snapshot", "duplicate_snapshot"
+        copy_or_rename_snapshot(draft, snaps, key, op)
+      when "remove_snapshot"
+        snaps.delete(key) || raise ArgumentError.new("Unknown snapshot #{key}")
+        if replacement = op["replacement"]?
+          target = replacement.as_s.strip
+          raise ArgumentError.new("Choose another existing snapshot") unless snaps.has_key?(target)
+          SnapshotLinks.redirect(draft, key, target)
+        end
       end
     end
   end

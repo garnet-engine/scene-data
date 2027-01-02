@@ -7707,6 +7707,127 @@
     end
 
     describe E::SoundMode do
+      it "branches the snapshot library without sharing saved values or changing the live mix" do
+        kind = E::SoundDocumentType.new("mixer")
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"capture_snapshot","name":"Quiet","scope":"music"},
+           {"op":"set_snapshot_curve","name":"Quiet","control":{"kind":"gain","bus":"music"},"curve":{"early":0,"late":1}},
+           {"op":"set_gain","bus":"music","gain":0.25}]
+          JSON
+        before = doc.to_json
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"duplicate_snapshot","name":"Quiet","to":"  Alternate "},
+           {"op":"set_snapshot_value","name":"Alternate","control":{"kind":"gain","bus":"music"},"value":0.5}]
+          JSON
+        config = A::MixerConfig.from_json(doc.to_json)
+        config.buses.first.gain.should eq(0.25)
+        config.snapshots["Alternate"].name.should eq("Alternate")
+        config.snapshots["Alternate"].bus_gains.should eq({"music" => 0.5})
+        config.snapshots["Alternate"].curves.should eq(config.snapshots["Quiet"].curves)
+        doc.tree["snapshots"]["Quiet"].should eq(JSON.parse(before)["snapshots"]["Quiet"])
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.redo.should be_true
+        schema = kind.operations_schema(D::Registry.new).to_json
+        %w[duplicate_snapshot rename_snapshot replacement].each { |key| schema.should contain(key) }
+      end
+
+      it "guards snapshot library edits and rewrites only mixer references atomically" do
+        doc = E::SoundDocumentType.new("mixer").create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"capture_snapshot","name":"music","scope":"music"},
+           {"op":"capture_snapshot","name":"Wet"},{"op":"capture_snapshot","name":"Other"},
+           {"op":"set_parameter","name":"music","from":"music","to":"Wet"},
+           {"op":"set_parameter","name":"exit","from":"Wet","to":"music"},
+           {"op":"set_acoustics","value":{"outside":"music","zones":{
+             "music":{"snapshot":"music","center":[0,0,0],"radius":4},
+             "Room":{"snapshot":"Wet","center":[10,0,0],"radius":4}}}}]
+          JSON
+        before = doc.to_json
+        doc.apply_json([JSON.parse(%({"op":"rename_snapshot","name":"music","to":"Dry"}))])
+        tree = doc.tree
+        tree["snapshots"].as_h.keys.should eq(%w[Dry Wet Other])
+        tree["snapshots"]["Dry"]["name"].should eq("Dry")
+        tree["snapshots"]["Dry"]["scope"].should eq("music")
+        tree["parameters"]["music"]["from"].should eq("Dry")
+        tree["parameters"]["exit"]["to"].should eq("Dry")
+        tree["acoustics"]["outside"].should eq("Dry")
+        tree["acoustics"]["zones"]["music"]["snapshot"].should eq("Dry")
+        tree["acoustics"]["zones"]["Room"]["snapshot"].should eq("Wet")
+        JSON.parse(<<-JSON).as_a.each do |bad|
+          [{"op":"rename_snapshot","name":"Dry","to":" Wet "},{"op":"duplicate_snapshot","name":"Dry","to":"Dry"},
+           {"op":"rename_snapshot","name":"Gone","to":"x"},{"op":"duplicate_snapshot","name":"Dry","to":"  "},
+           {"op":"remove_snapshot","name":"Dry","replacement":"Wet"},{"op":"remove_snapshot","name":"Dry","replacement":"Dry"},
+           {"op":"remove_snapshot","name":"Other","replacement":"Gone"}]
+          JSON
+          expect_raises(D::Error) { doc.apply_json([JSON.parse(%({"op":"set_gain","bus":"music","gain":0})), bad]) }
+          doc.tree.should eq(tree)
+        end
+        doc.apply_json([JSON.parse(%({"op":"remove_snapshot","name":"Dry","replacement":"Other"}))])
+        doc.tree["snapshots"]["Dry"]?.should be_nil
+        doc.tree["parameters"]["exit"]["to"].should eq("Other")
+        doc.tree["acoustics"]["outside"].should eq("Other")
+        doc.undo.should be_true
+        doc.tree.should eq(tree)
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+      end
+
+      it "reviews snapshot library uses before redirecting them from the Sound panel" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"capture_snapshot","name":"Dry"},{"op":"capture_snapshot","name":"Wet"},
+             {"op":"set_parameter","name":"rain","from":"Dry","to":"Wet"},
+             {"op":"set_acoustics","value":{"outside":"Dry","zones":{}}}]
+            JSON
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1440_f32, 1750_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            router.activate(present.call.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+            present.call
+          end
+          click.call("uses:Dry")
+          state = -> { mode.mode_state["audition"]["snapshot_editor"] }
+          state.call["uses"].as_a.map(&.as_a.map(&.as_s)).should eq([%w[parameters rain from], %w[acoustics outside]])
+          present.call.accessibility.any?(&.test_id.==("sound-delete-snapshot:Dry")).should be_false
+          editor.run_command("sound.duplicate_snapshot").should be_true
+          present.call
+          state.call["name"].should eq("Dry copy")
+          state.call["uses"].as_a.should be_empty
+          click.call("curves:Dry")
+          field = present.call.accessibility.find!(&.test_id.==("sound-input:Snapshot name"))
+          router.focus_entity(field.entity).should be_true
+          router.text_input("Clear").should be_true
+          click.call("snapshot-rename")
+          state.call["name"].should eq("Clear")
+          present.call.accessibility.any?(&.test_id.==("sound-snapshot-replace:Wet")).should be_false
+          before = doc.to_json
+          click.call("snapshot-replace:Dry copy")
+          click.call("snapshot-cancel-replace")
+          doc.to_json.should eq(before)
+          click.call("snapshot-replace:Dry copy")
+          doc.apply_json([JSON.parse(%({"op":"set_gain","bus":"sfx","gain":0.75}))])
+          present.call.accessibility.any?(&.test_id.==("sound-snapshot-confirm-replace")).should be_false
+          click.call("snapshot-replace:Dry copy")
+          doc.tree["parameters"]["rain"]["from"].should eq("Clear")
+          click.call("snapshot-confirm-replace")
+          mode.save
+          config = A::MixerConfig.from_json(File.read(file.path))
+          config.snapshots.has_key?("Clear").should be_false
+          config.parameters["rain"].from.should eq("Dry copy")
+          config.acoustics.not_nil!.outside.should eq("Dry copy")
+          doc.undo.should be_true
+          doc.tree["parameters"]["rain"]["from"].should eq("Clear")
+        end
+      end
+
       it "edits snapshot values and compares one control without recalling the mix" do
         SoundSpec.project do |editor, session, mode|
           file = session.document("mix")

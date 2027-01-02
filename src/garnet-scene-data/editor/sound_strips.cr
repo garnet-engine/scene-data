@@ -115,7 +115,11 @@ module Garnet::Editor
           button(gui, "Preview", "listen:#{name}") { @monitor.preview_mix(snapshot) }
           button(gui, "Recall", "recall:#{name}") { edit({op: "recall_snapshot", name: name}) }
           button(gui, "Update", "update:#{name}") { edit({op: "capture_snapshot", name: name}) }
-          button(gui, "Remove", "delete-snapshot:#{name}") { edit({op: "remove_snapshot", name: name}) }
+          if links = @snapshot_links[name]?
+            button(gui, "Uses (#{links.size})", "uses:#{name}") { open_snapshot(name) }
+          else
+            button(gui, "Remove", "delete-snapshot:#{name}") { edit({op: "remove_snapshot", name: name}) }
+          end
         end
         snapshot_curves(gui, name, snapshot) if @curve_snapshot == name
       end

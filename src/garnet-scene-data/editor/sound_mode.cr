@@ -105,6 +105,8 @@ module Garnet::Editor
       commands.register("sound.layer", "Layer clip on selected bus", category: "Sound", mode: "sound") { layer }
       commands.register("sound.zones", "Show acoustic zones", category: "Sound", mode: "sound") { mix_page(:zones) if current.try(&.kind) == "mixer" }
       commands.register("sound.zone_center", "Audition selected zone center", category: "Sound", mode: "sound") { hear_zone_center }
+      commands.register("sound.duplicate_snapshot", "Duplicate selected mixer snapshot", category: "Sound", mode: "sound",
+        enabled: -> { editing_snapshot? }) { duplicate_selected_snapshot }
       commands.register("sound.next_snapshot", "Edit next mixer snapshot", category: "Sound", mode: "sound",
         enabled: -> { rack_editable? && !@monitor.config.snapshots.empty? }) { next_snapshot }
       commands.register("sound.mix_automation", "Show mixer automation and snapshot blends", category: "Sound", mode: "sound",
@@ -363,6 +365,7 @@ module Garnet::Editor
       @armed_buses.clear
       clear_trim
       clear_solos unless @monitor.solos.empty?
+      open_snapshot(nil)
       @mix = reference
       @mix_stamp = nil
     end
@@ -382,8 +385,12 @@ module Garnet::Editor
       mixer = mix_file
       stamp = {mixer.try(&.reference), mixer.try(&.document.revision), mixer.try(&.document.object_id)}.hash
       if stamp != @mix_stamp
-        config = mixer ? Audio::MixerConfig.from_json(mixer.document.tree) : Audio::MixerConfig.new
+        tree = mixer.try(&.document.tree)
+        config = tree ? Audio::MixerConfig.from_json(tree) : Audio::MixerConfig.new
         sync_mix(config)
+        @snapshot_links = tree ? SnapshotLinks.index(tree) : {} of String => Array(Array(String))
+        @snapshot_replacement = nil
+        open_snapshot(nil) unless config.snapshots.has_key?(@curve_snapshot)
         @mix_stamp = stamp
       end
     end

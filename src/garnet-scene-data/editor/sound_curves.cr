@@ -1,5 +1,7 @@
 module Garnet::Editor
   class SoundMode
+    @snapshot_links = {} of String => Array(Array(String))
+    @snapshot_replacement : String?
     @curve_snapshot : String?
     @curve_target : Audio::MixTarget?
 
@@ -17,6 +19,7 @@ module Garnet::Editor
     end
 
     private def open_snapshot(name)
+      @snapshot_replacement = nil
       @curve_snapshot = name
       @curve_target = nil
       if name
@@ -53,18 +56,101 @@ module Garnet::Editor
       {controls, target, authored, snapshot_value(snapshot, target)}
     end
 
+    private def editing_snapshot?
+      rack_editable? && @mix_page.in?(:channels, :automation) && @monitor.config.snapshots.has_key?(@curve_snapshot)
+    end
+
+    private def duplicate_selected_snapshot
+      name = @curve_snapshot || return
+      name_snapshot(name, "", true)
+    end
+
+    private def name_snapshot(name, text, duplicate)
+      target = text.strip
+      if duplicate && target.empty?
+        target = "#{name} copy"
+        number = 2
+        while @monitor.config.snapshots.has_key?(target)
+          target = "#{name} copy #{number}"
+          number += 1
+        end
+      end
+      edit({op: duplicate ? "duplicate_snapshot" : "rename_snapshot", name: name, to: target})
+      return unless @notice.empty?
+      redirect_endpoints(name, target) unless duplicate
+      @curve_snapshot = target
+    end
+
+    private def redirect_endpoints(name, target)
+      @param_from = target if @param_from == name
+      @param_to = target if @param_to == name
+    end
+
+    private def snapshot_library(gui, name)
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        field = input(gui, "Snapshot name", "", min_width: 120) { |_| }
+        button(gui, "Rename", "snapshot-rename") { name_snapshot(name, field.buffer.text, false) }
+        button(gui, "Duplicate", "snapshot-duplicate") { name_snapshot(name, field.buffer.text, true) }
+      end
+      links = @snapshot_links[name]? || return
+      section(gui, "Used in this mixer")
+      links.each do |path|
+        label = if path.first == "parameters"
+                  "Parameter · #{path[1]} · #{path.last}"
+                elsif path.last == "outside"
+                  "Outside all zones"
+                else
+                  "Zone · #{path[2]}"
+                end
+        gui.label(label, size: 12, shrink: 0)
+      end
+      replacement_panel(gui, name)
+    end
+
+    private def replacement_panel(gui, name)
+      config = @monitor.config
+      options = config.snapshots.keys.reject do |id|
+        id == name || config.parameters.any? do |_, param|
+          (param.from == name && param.to == id) || (param.to == name && param.from == id)
+        end
+      end
+      if options.empty?
+        gui.label("Add a snapshot or change parameter endpoints before removal.", size: 11, color: MUTED)
+        return
+      end
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        gui.label("Replace uses with", size: 11, color: MUTED)
+        options.each do |id|
+          button(gui, id, "snapshot-replace:#{id}", @snapshot_replacement == id) { @snapshot_replacement = id; @seen = nil }
+        end
+      end
+      return unless target = @snapshot_replacement
+      gui.row(wrap: true, gap: 5, align: :center, shrink: 0) do
+        gui.label("#{name} → #{target}", size: 12)
+        button(gui, "Replace and remove", "snapshot-confirm-replace") do
+          edit({op: "remove_snapshot", name: name, replacement: target})
+          if @notice.empty?
+            redirect_endpoints(name, target)
+            open_snapshot(target)
+          end
+        end
+        button(gui, "Cancel", "snapshot-cancel-replace") { @snapshot_replacement = nil; @seen = nil }
+      end
+    end
+
     private def snapshot_editor_state
       name = @curve_snapshot || return
-      return unless @mix_page == :channels && rack_editable?
+      return unless editing_snapshot?
       snapshot = @monitor.config.snapshots[name]? || return
       _, target, base, saved = snapshot_selection(snapshot)
-      {name: name, control: control_json(target), base: base, saved: saved, curve: snapshot.curves[target]?.try(&.to_json_any)}
+      {name: name, uses: @snapshot_links[name]? || [] of Array(String), control: control_json(target), base: base, saved: saved, curve: snapshot.curves[target]?.try(&.to_json_any)}
     end
 
     private def snapshot_curves(gui, name, snapshot)
       controls, target, base, saved = snapshot_selection(snapshot)
       gui.column(padding: 8, gap: 6, shrink: 0, box: CARD) do
         section(gui, "Edit #{name}")
+        snapshot_library(gui, name)
         gui.row(gap: 4, wrap: true, shrink: 0) do
           @monitor.buses.each_key do |id|
             button(gui, id, "curve-bus:#{id}", id == @route) { @curve_target = nil; choose_item(id) }

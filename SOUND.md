@@ -758,6 +758,40 @@ levels and supported insert settings. **Update** keeps that scope.
 **Preview** lets you listen without editing the document. **Recall** writes
 those values to the mixer as one undoable edit.
 
+### Manage saved snapshots
+
+On **Channels** or **Automation**, open **Edit & curves** beside a snapshot.
+To try another mix while keeping the original, enter a **Snapshot name**
+and choose **Duplicate**. Leave the field blank for an automatic name such
+as `Dry copy`. The copy starts with the saved controls, scope and curves,
+even when the current faders differ. Existing automation stays on the original.
+
+**Rename** keeps the snapshot in place and updates every parameter endpoint,
+zone and outside mix that uses it in this mixer. **Uses** shows those
+references. Check your game code and other files separately for names
+stored outside the mixer.
+
+To retire a snapshot, select a destination under **Replace uses with**.
+Review the source and destination, then choose **Replace and remove**.
+The destination keeps its own settings. One undo restores the old snapshot
+and all its references. **Cancel** leaves the mixer untouched. The editor
+excludes choices that would make both ends of a parameter identical.
+Unreferenced snapshots have a direct **Remove** button.
+
+The palette command `sound.duplicate_snapshot` copies the open snapshot.
+MCP reports references as paths in `audition.snapshot_editor.uses`, such
+as `["parameters","rain","from"]` and `["acoustics","zones","Hall","snapshot"]`.
+Use mixer document operations to manage names. For example, these edits
+create a variation, rename it, then redirect the original's uses to it.
+
+```json
+[
+  {"op":"duplicate_snapshot","name":"Dry","to":"Variation"},
+  {"op":"rename_snapshot","name":"Variation","to":"Clear"},
+  {"op":"remove_snapshot","name":"Dry","replacement":"Clear"}
+]
+```
+
 ### Edit a snapshot without recalling it
 
 On **Channels**, choose **Edit & curves** beside a snapshot. Pick a strip
