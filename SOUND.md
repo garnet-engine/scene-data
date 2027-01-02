@@ -613,7 +613,7 @@ For a precise adjustment, type a signed change in **Exact dB** and press
 **Apply**. The slider returns to zero after each edit. **Clear** drops the
 selection and leaves the edits in place.
 
-The trim starts from authored gains. Muted strips stay muted during the
+Kino calculates the trim from authored gains. Muted strips stay muted during the
 preview and silent faders stay at zero. **Max boost** shows how far you
 can raise the loudest selected fader before it reaches unity. The slider
 covers up to 12 dB in either direction. Exact changes can reach ±96 dB
@@ -2500,6 +2500,9 @@ blocks at the end of a sound. The over-budget count covers the entire run.
 Use `sound.patch_profile` and `sound.patch_reset_profile` in the palette
 or through MCP. In `get_mode_context`, `audition.patch_graph` includes the
 operation counts, active instance sizes and disconnected node IDs.
+Melody Bay supplies these counts directly from the compiled patch. A disconnected
+subpatch still counts against the expansion limit, although its instructions
+do not run during playback.
 `audition.patch_profile` includes elapsed milliseconds, `clip_count` and
 `clip_bytes` for PCM, `stream_count` and `stream_buffer_bytes` for streams,
 device counters when available, the worst block and the bounded history.
