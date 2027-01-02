@@ -77,13 +77,12 @@ module Garnet::Editor
     # Linked trims retain the offset between every pair of events, even
     # when one of the stems is silent throughout the performance.
     private def trim_takes
-      spans = @monitor.mixer.takes.compact_map(&.audible_range)
-      span = {spans.min_of(&.[0]), spans.max_of(&.[1])} unless spans.empty?
+      span = Kino::Mixer::Take.linked_range(@monitor.mixer.takes)
       edit_take(&.toggle_trim(span))
     end
 
     private def normalize_takes
-      peak = @monitor.mixer.takes.max_of?(&.range_peak)
+      peak = Kino::Mixer::Take.linked_peak(@monitor.mixer.takes)
       edit_take(&.toggle_normalize(peak))
     end
 
