@@ -758,9 +758,42 @@ levels and supported insert settings. **Update** keeps that scope.
 **Preview** lets you listen without editing the document. **Recall** writes
 those values to the mixer as one undoable edit.
 
-Choose **Curves** beside a snapshot to give its controls different timing.
-Pick a strip, then a gain, send or insert setting. A dot marks each
-override. **Early** moves most of the way at the start of the fade,
+### Edit a snapshot without recalling it
+
+On **Channels**, choose **Edit & curves** beside a snapshot. Pick a strip
+and a gain, send or insert setting. **Hear base** and **Hear saved** switch
+just that control while the rest of the audition continues. **Reset audition**
+restores the full base mix.
+
+Drag **Saved** to listen and release to store the value in the snapshot.
+Escape cancels the drag. For a precise change, enter an **Exact value**
+and press **Set**. **Use base** copies the authored value into the snapshot.
+Each edit is undoable and ends the preview. The base mixer stays unchanged.
+
+**Exclude** removes the control and its curve. A plus marks a control the
+snapshot leaves alone. Select it and choose **Include base value** to add
+it. After the first inclusion or exclusion, **Update** refreshes only the
+controls still included, even across multiple strips. Changing a value
+alone keeps the original scope and any transition curve.
+
+Use `sound.next_snapshot` to cycle through snapshots from the palette.
+`audition.snapshot_editor` in MCP reports the active name, control, base
+value, saved value and curve. A null saved value means the control is
+excluded. Use `set_snapshot_value` with a number to add or edit a control,
+or pass null to exclude it. For example, on a snapshot named Dive, this
+batch lowers music and leaves dialogue under separate control.
+
+```json
+[
+  {"op":"set_snapshot_value","name":"Dive","control":{"kind":"gain","bus":"music"},"value":0.25},
+  {"op":"set_snapshot_value","name":"Dive","control":{"kind":"gain","bus":"dialogue"},"value":null}
+]
+```
+
+### Shape snapshot transitions
+
+Choose **Edit & curves** and select a captured control. A dot marks each
+timing override. **Early** moves most of the way at the start of the fade,
 **Late** saves most of the change for the end and **Smooth** softens
 both ends. **Linear** forces a steady rate. **Inherit** removes the
 override and follows the transition easing again.

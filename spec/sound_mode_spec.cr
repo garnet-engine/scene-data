@@ -7707,6 +7707,183 @@
     end
 
     describe E::SoundMode do
+      it "edits snapshot values and compares one control without recalling the mix" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          doc = file.document
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"music","gain":0.25},{"op":"set_gain","bus":"sfx","gain":0.125},
+             {"op":"capture_snapshot","name":"Dive"},{"op":"set_gain","bus":"music","gain":1},
+             {"op":"set_gain","bus":"sfx","gain":0.75}]
+            JSON
+          before = doc.to_json
+          router = Garnet::UI::Router.new
+          present = -> do
+            frame = editor.frame(1440_f32, 1650_f32)
+            router.present(frame)
+            frame
+          end
+          click = ->(id : String) do
+            router.activate(present.call.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+            present.call
+          end
+          present.call
+          editor.run_command("sound.next_snapshot").should be_true
+          click.call("curve-bus:music")
+          state = -> { mode.mode_state["audition"]["snapshot_editor"] }
+          state.call["name"].should eq("Dive")
+          state.call["control"]["bus"].should eq("music")
+          state.call["base"].as_f.should eq(1)
+          state.call["saved"].as_f.should eq(0.25)
+          gain = ->(name : String) { mode.monitor.mixer.gain(mode.monitor.buses[name]) }
+          click.call("snapshot-hear-saved")
+          gain.call("music").should eq(0.25)
+          gain.call("sfx").should eq(0.75)
+          click.call("snapshot-hear-base")
+          gain.call("music").should eq(1)
+          doc.to_json.should eq(before)
+          drag = -> do
+            bounds = present.call.accessibility.find!(&.test_id.==("sound-slider:snapshot-value")).bounds
+            y = bounds.y + bounds.height / 2
+            router.move(bounds.x + bounds.width / 4, y)
+            router.down
+            router.move(bounds.x + bounds.width / 2, y)
+          end
+          drag.call
+          gain.call("music").should be_close(0.5, 0.01)
+          router.escape.should be_true
+          gain.call("music").should eq(1)
+          doc.to_json.should eq(before)
+          drag.call
+          router.up
+          present.call
+          state.call["saved"].as_f.should be_close(0.5, 0.01)
+          mode.monitor.config.buses.first.gain.should eq(1)
+          doc.undo.should be_true
+          doc.to_json.should eq(before)
+          click.call("snapshot-exclude")
+          state.call["saved"].raw.should be_nil
+          click.call("snapshot-include")
+          state.call["saved"].as_f.should eq(1)
+          field = present.call.accessibility.find!(&.test_id.==("sound-input:Snapshot value"))
+          field.bounds.width.should be >= 60
+          router.focus_entity(field.entity).should be_true
+          router.text_input("0.333").should be_true
+          click.call("snapshot-set")
+          mode.save
+          config = A::MixerConfig.from_json(File.read(file.path))
+          config.snapshots["Dive"].bus_gains["music"].should be_close(0.333, 1e-6)
+          config.snapshots["Dive"].bus_gains["sfx"].should eq(0.125)
+          config.buses.first.gain.should eq(1)
+          click.call("curves:Dive")
+          state.call.raw.should be_nil
+        ensure
+          router.try(&.close)
+        end
+      end
+
+      it "preserves sparse snapshot values through update and drops only excluded curves" do
+        kind = E::SoundDocumentType.new("mixer")
+        kind.operations_schema(D::Registry.new).to_json.should contain("set_snapshot_value")
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_send","bus":"music","target":"sfx","gain":0.25},
+           {"op":"add_effect","bus":"music","effect":{"type":"reverb"}},
+           {"op":"capture_snapshot","name":"Solo","scope":"dialogue"}]
+          JSON
+        before = doc.to_json
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_snapshot_value","name":"Solo","control":{"kind":"gain","bus":"dialogue"},"value":null},
+           {"op":"set_snapshot_value","name":"Solo","control":{"kind":"send","bus":"music","target":"sfx"},"value":0.5},
+           {"op":"set_snapshot_value","name":"Solo","control":{"kind":"insert","bus":"music","index":0,"type":"reverb","param":"mix"},"value":0.75},
+           {"op":"set_snapshot_curve","name":"Solo","control":{"kind":"send","bus":"music","target":"sfx"},"curve":{"early":0,"late":1}},
+           {"op":"set_snapshot_curve","name":"Solo","control":{"kind":"insert","bus":"music","index":0,"type":"reverb","param":"mix"},"curve":{"early":1,"late":1}},
+           {"op":"set_snapshot_value","name":"Solo","control":{"kind":"send","bus":"music","target":"sfx"},"value":0.125}]
+          JSON
+        doc.tree["snapshots"]["Solo"]["scope"]?.should be_nil
+        saved = -> { A::MixerConfig.from_json(doc.to_json).snapshots["Solo"] }
+        saved.call.bus_gains.should be_empty
+        saved.call.sends.values.should eq([0.125])
+        saved.call.inserts.values.should eq([0.75])
+        saved.call.curves.size.should eq(2)
+        doc.undo.should be_true
+        doc.to_json.should eq(before)
+        doc.redo.should be_true
+        doc.apply_json(JSON.parse(%([{"op":"capture_snapshot","name":"Solo"}])).as_a)
+        saved.call.bus_gains.should be_empty
+        saved.call.sends.values.should eq([0.25])
+        saved.call.inserts.values.should eq([0.25])
+        saved.call.curves.size.should eq(2)
+        doc.apply_json(JSON.parse(<<-JSON).as_a)
+          [{"op":"set_snapshot_value","name":"Solo","control":{"kind":"send","bus":"music","target":"sfx"},"value":null}]
+          JSON
+        saved.call.sends.should be_empty
+        saved.call.curves.keys.should eq([A::InsertTarget.new("music", 0, "reverb", "mix")])
+        changed = doc.to_json
+        invalid = JSON.parse(<<-JSON).as_a
+          [{"kind":"gain","bus":"missing"},{"kind":"send","bus":"music","target":"ambience"},
+           {"kind":"insert","bus":"music","index":0,"type":"delay","param":"mix"},
+           {"kind":"insert","bus":"music","index":0,"type":"reverb","param":"bogus"}]
+          JSON
+        invalid.each do |control|
+          expect_raises(D::Error) do
+            doc.apply_json([JSON.parse({op: "set_snapshot_value", name: "Solo", control: control, value: 0.5}.to_json)])
+          end
+        end
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(%([{"op":"set_gain","bus":"music","gain":0},{"op":"set_snapshot_value","name":"Solo","control":{"kind":"gain","bus":"music"},"value":2}])).as_a)
+        end
+        doc.to_json.should eq(changed)
+      end
+
+      it "plays edited snapshot values identically in Sound and a game loaded from disk" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("mix")
+          file.document.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_gain","bus":"sfx","gain":0},
+             {"op":"set_send","bus":"sfx","target":"music","pre_fader":true,"gain":0.2},
+             {"op":"add_effect","bus":"sfx","effect":{"type":"volume","params":{"smoothing_seconds":0}}},
+             {"op":"capture_snapshot","name":"Wet","scope":"sfx"},
+             {"op":"set_snapshot_value","name":"Wet","control":{"kind":"send","bus":"sfx","target":"music"},"value":0.75},
+             {"op":"set_snapshot_value","name":"Wet","control":{"kind":"insert","bus":"sfx","index":0,"type":"volume","param":"gain"},"value":0.5}]
+            JSON
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1440_f32, 1650_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+          end
+          click.call("curves:Wet")
+          click.call("curve-control:Send → music")
+          click.call("snapshot-hear-saved")
+          monitor = mode.monitor
+          monitor.mixer.sends(monitor.buses["sfx"]).first.gain.should eq(0.75)
+          click.call("curve-control:1 · volume / gain")
+          click.call("snapshot-hear-saved")
+          monitor.mixer.effects(monitor.buses["sfx"]).first.control_value("gain").should eq(0.5)
+          editor.run_command("sound.reset_mix").should be_true
+          mode.save
+          runtime = A::MixerConfig.from_json(File.read(file.path))
+          output = A::Output.new(mixer_config: runtime)
+          player = A::Headless.new(output)
+          tone = A::Sound.new(Slice(Float32).new(4096, 0.5_f32))
+          monitor.play_clip(tone, "test", "sfx")
+          output.play(tone)
+          tween = A::Tween.linear(0.01)
+          monitor.preview_mix(monitor.config.snapshots["Wet"], tween)
+          output.apply_snapshot(runtime.snapshots["Wet"], tween)
+          [17, 130, 221, 512].each do |frames|
+            block = Slice(Float32).new(2 * frames, 0_f32)
+            monitor.mixer.render(block)
+            block.should eq(player.render(frames))
+            block.last.should be_close(0.1875, 1e-6) if frames == 512
+          end
+        ensure
+          player.try(&.engine.mixer.close)
+          router.try(&.close)
+        end
+      end
+
       it "edits a captured fader with a preset and one undoable handle drag" do
         SoundSpec.project do |editor, session, mode|
           file = session.document("mix")

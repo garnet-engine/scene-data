@@ -109,10 +109,8 @@ module Garnet::Editor
           scope = snapshot.bus_gains.size == 1 ? snapshot.bus_gains.keys.first : "#{snapshot.bus_gains.size} gains"
           gui.label("#{scope} · #{snapshot.sends.size} sends · #{snapshot.inserts.size} controls", size: 11, color: MUTED)
           gui.spacer
-          button(gui, "Curves (#{snapshot.curves.size})", "curves:#{name}", @curve_snapshot == name) do
-            @curve_snapshot = @curve_snapshot == name ? nil : name
-            @curve_target = nil
-            @seen = nil
+          button(gui, "Edit & curves (#{snapshot.curves.size})", "curves:#{name}", @curve_snapshot == name) do
+            open_snapshot(@curve_snapshot == name ? nil : name)
           end
           button(gui, "Preview", "listen:#{name}") { @monitor.preview_mix(snapshot) }
           button(gui, "Recall", "recall:#{name}") { edit({op: "recall_snapshot", name: name}) }
