@@ -1,34 +1,11 @@
 module Garnet::Editor
-  # A copy owns only frame numbers. It cannot keep a voice, streamed clip
-  # or Scope ring alive, and playback cannot move the copied hits.
-  class PatchHitCapture
-    getter frames = [] of Int64
+  class PatchHitCapture < Kino::Mixer::PatchHits
     getter source : String
     getter document : String
-    getter first : Int64
-    getter limit : Int64
     getter origin : String
 
-    def initialize(@document, @source, @first, @limit, @origin)
-      raise ArgumentError.new("Passage starts beyond the render limit") if @first >= @limit
-    end
-
-    def read(trace, from)
-      raise ArgumentError.new("Choose a trigger output") unless trace.event?
-      start = {from, @first, trace.first_frame}.max
-      stop = {@limit, trace.first_frame + trace.size}.min
-      (start...stop).each do |frame|
-        next unless trace[(frame - trace.first_frame).to_i][0] > 0
-        if @frames.size >= Audio::PatchSource::MAX_HITS
-          raise ArgumentError.new("More than #{Audio::PatchSource::MAX_HITS} hits · Select a shorter range")
-        end
-        @frames << frame
-      end
-    end
-
-    def finish
-      raise ArgumentError.new("No hits in this range") if @frames.empty?
-      self
+    def initialize(@document, @source, first : Int64, limit : Int64, @origin)
+      super(first, limit, Audio::PatchSource::MAX_HITS)
     end
 
     def snapshot(destination)

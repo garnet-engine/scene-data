@@ -2592,7 +2592,11 @@ editor entry point to enable **Sound**. The audio runtime is optional for
 projects using the other tabs. The editor uses
 [Kino Mixer takes](https://github.com/kino-player/kino-mixer#record-and-edit-stereo-takes)
 for recording, waveform and loudness analysis, linked stem edits, A/B
-playback and WAV export. Garnet tracks asset identity, patch coordinates,
+playback and WAV export. [Kino patch sequences](https://github.com/kino-player/kino-mixer#patch-playback)
+handle live replay, trigger capture, automation keys, timing and offline
+renders. A selected passage preserves the sound leading into the selection
+and stops at its end even when a later trigger is queued.
+Garnet tracks asset identity, patch coordinates,
 device underruns and job progress alongside each recording.
 
 See the [Sound guide](SOUND.md) for streaming

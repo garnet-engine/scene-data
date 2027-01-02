@@ -66,29 +66,9 @@ module Garnet::Editor
     end
 
     private def self.performance_lane(name, start, changes, frames)
-      keys = [] of PatchLane::Key
-      changes.each_with_index do |change, index|
-        first = change.frame.to_i
-        boundary = changes[index + 1]?.try(&.frame.to_i) || frames
-        next if boundary == first
-        target = change.value || raise ArgumentError.new("Expected a parameter move for #{name}")
-        next if target == start
-        # The voice advances before emitting its first sample. At frame
-        # zero write that sample directly, otherwise anchor the prior hold.
-        if first.zero?
-          keys << PatchLane::Key.new(0, start + (target - start) / change.ramp)
-        elsif keys.last?.try(&.frame) != first - 1
-          keys << PatchLane::Key.new(first - 1, start, step: true)
-        end
-        # An interruption or a stop can cut the ramp short. Keep only
-        # the part we heard and start the next ramp at that value.
-        count = {boundary - first, change.ramp}.min
-        start = count == change.ramp ? target : start + (target - start) * (count / change.ramp)
-        last = first + count - 1
-        keys << PatchLane::Key.new(last, start) unless last.zero?
-        if keys.size > PatchLane::MAX_KEYS
-          raise ArgumentError.new("#{name} exceeds #{PatchLane::MAX_KEYS} preset keys. Use Render last play.")
-        end
+      keys = Kino::Mixer::PatchPerformance.parameter_keys(start, changes, frames)
+      if keys.size > PatchLane::MAX_KEYS
+        raise ArgumentError.new("#{name} exceeds #{PatchLane::MAX_KEYS} preset keys. Use Render last play.")
       end
       PatchLane.new(keys)
     end
