@@ -139,6 +139,8 @@ module Garnet::Editor
       commands.register("sound.loop", "Toggle clip loop", category: "Sound", mode: "sound") { toggle_loop }
       commands.register("sound.next", "Select next bus, group, state, section, node or emitter", category: "Sound", mode: "sound") { select_next }
       commands.register("sound.mute", "Mute audition bus", category: "Sound", mode: "sound") { mute(@route) }
+      commands.register("sound.group_buses", "Group selected bus with siblings", category: "Sound", mode: "sound",
+        enabled: -> { rack_editable? && @route != "master" }) { start_bus_group }
       commands.register("sound.solo", "Solo only this bus or release it", category: "Sound", mode: "sound") { solo(@route) }
       commands.register("sound.toggle_solo", "Add or remove this bus from solo", category: "Sound", mode: "sound") { toggle_solo(@route) }
       commands.register("sound.clear_solos", "Clear mixer solos", category: "Sound", mode: "sound",
@@ -316,6 +318,7 @@ module Garnet::Editor
     def choose_item(id : String)
       cancel_stream_scan if current.try(&.kind) == "sfxbank"
       @monitor.stop if @monitor.repeating?
+      @group_members.clear
       @selected = id
       sync_patch_scope
       @patch_editor.try(&.select_items([id])) if current.try(&.kind) == "soundpatch"
@@ -385,6 +388,7 @@ module Garnet::Editor
       sync_mixer_document
       revision = {@reference, file.try(&.document.object_id), file.try(&.document.revision), context.assets.try(&.revision)}.hash
       if @document_stamp != revision
+        @group_members.clear
         reset_audition(file)
         sync_distance(file)
         ids = choices(file)
@@ -570,9 +574,12 @@ module Garnet::Editor
       patch_draft = @drafts.snapshot if kind == "soundpatch"
       patch_clips = clip_snapshot.merge({region: patch_range_snapshot}) if kind == "soundpatch"
       pattern = pattern_snapshot(kind == "sfxbank")
+      if kind == "mixer" && (strip = @monitor.config.buses.find { |item| item.name == @route })
+        routing = routing_options(strip)
+      end
       JSON.parse({document: @reference, kind: file.try(&.kind) || "sound", revision: file.try(&.document.revision),
                   ids: selected_sound_ids, music_page: file.try(&.kind) == "music" ? @music_page.to_s : nil, mixer: @mix, clip: @clip, scene_zones: @scene_zones, audition: {armed_buses: @armed_buses, extract_job: @extract_job.try(&.id), patch_preview: @monitor.patch_preview_snapshot, patch_automation: render_curve_snapshot, patch_view: patch_view_snapshot, patch_draft: patch_draft, patch_hits: @hit_lanes.transform_values(&.snapshot), captured_hits: @captured_hits.try(&.snapshot(capture_destination)), hit_trigger: @hit_trigger, render_presets: render_library_snapshot, patch_render_job: @patch_render_job.try(&.id), last_play: @last_play.try(&.snapshot), recording: recording_snapshot, analyzer: @monitor.analyzer.try(&.snapshot), scene: @scene_audition.try(&.snapshot(@monitor)), acoustics: zone_snapshot, spatial: spatial_snapshot, music_job: file.try(&.kind) == "music" ? @stream_job.try(&.id) : nil, wave_job: @wave_job.try(&.id), waveform: wave_snapshot, section_snap: section_grid ? @section_snap : nil, region: @region.try { |region| {first: region.first, limit: region.limit} }, patch_clips: patch_clips, patch_graph: @footprint.try(&.snapshot), patch_scope: @patch_scope.try(&.snapshot(@monitor.monitored_patch)), patch_profile: @monitor.patch_profile.try(&.snapshot), patch_parameters: @patch_values, patch_triggers: @monitor.patch_triggers, patch_frame: @monitor.patch_source.try(&.frame), playing: @monitor.playing?, music: music_snapshot, accent_cache: accent_cache, playlist: playlist_snapshot, pattern: pattern, parameters: @monitor.parameter_values, blend: @blend.try(&.snapshot),
-                                                                                                                                                                             max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, solos: @monitor.solos, solo_paths: @monitor.solo_paths, meters: levels, controls: live_controls, message: @notice.presence || @monitor.message}}.to_json)
+                                                                                                                                                                             max_real_clips: @monitor.config.max_real_clips, virtual_clips: @monitor.mixer.virtual_voice_count, voices: voices, muted: @monitor.muted.to_a, solo: @monitor.solo, solos: @monitor.solos, solo_paths: @monitor.solo_paths, routing: routing, meters: levels, controls: live_controls, message: @notice.presence || @monitor.message}}.to_json)
     end
 
     def attachment_sources : Array(AttachmentSource)
