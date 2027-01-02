@@ -2500,6 +2500,9 @@ blocks at the end of a sound. The over-budget count covers the entire run.
 Use `sound.patch_profile` and `sound.patch_reset_profile` in the palette
 or through MCP. In `get_mode_context`, `audition.patch_graph` includes the
 operation counts, active instance sizes and disconnected node IDs.
+Melody Bay supplies these counts directly from the compiled patch. A disconnected
+subpatch still counts against the expansion limit, although its instructions
+do not run during playback.
 `audition.patch_profile` includes elapsed milliseconds, `clip_count` and
 `clip_bytes` for PCM, `stream_count` and `stream_buffer_bytes` for streams,
 device counters when available, the worst block and the bounded history.

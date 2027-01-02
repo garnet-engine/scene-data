@@ -2498,6 +2498,13 @@
           patch = A::SoundPatch.from_json(doc.tree.to_json)
           info = E::PatchFootprint.new(patch)
           info.scope_ports["r3"].should contain("done")
+          footprint = MelodyBay::PatchFootprint.new(patch)
+          snapshot = JSON.parse(info.snapshot.to_json)
+          snapshot["expanded"].as_i.should eq(patch.expanded_size)
+          snapshot["active"].as_i.should eq(footprint.active)
+          snapshot["event_targets"].as_a.map(&.as_s).should contain("r3.done")
+          snapshot["route_inputs"]["output"].as_a.map(&.as_s).should contain("finish")
+          snapshot["lanes"].as_a.map { |lane| lane["id"].as_s }.should eq(footprint.lanes.map(&.id))
 
           editor.frame(1380_f32, 1100_f32)
           mode.choose_item("r2")

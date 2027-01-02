@@ -1,62 +1,9 @@
+require "melody-bay"
 require "kino-mixer/patch_sequence"
 
 module Garnet::Editor
-  # The compiler keeps disconnected nodes after the output. A subpatch
-  # counts as one canvas node but contributes its whole program to the limit.
-  class PatchFootprint
-    getter expanded = 0
-    getter active : Int32
-    getter disconnected = [] of String
-    getter instances = {} of String => Int32
-    getter operations = {} of String => Int32
-    getter lanes = [] of Audio::PatchNode
-    getter scope_ports = {} of String => Array(String)
-    getter event_targets = Set(String).new
-    getter free_inputs = {} of String => Array(String)
-    getter route_inputs = {} of String => Array(String)
-    getter map_inputs = {} of String => Array(String)
-    getter map_sources = {} of String => NamedTuple(minimum: Float64, maximum: Float64, value: Float64)
-
-    def initialize(patch : Audio::SoundPatch)
-      @active = patch.program.size
-      patch.nodes.each_with_index do |node, index|
-        collect_inputs(patch, node)
-        if node.live_parameter?
-          @map_sources[node.id] = {minimum: node.values[1], maximum: node.values[2], value: node.values[0]}
-        end
-        size = node.definition.try { |name| patch.subpatches[name].program.size } || 1
-        @expanded += size
-        @disconnected << node.id if index > patch.output
-        if node.definition && index <= patch.output
-          @instances[node.id] = size
-          @scope_ports[node.id] = ["out"]
-        end
-      end
-      patch.program.each do |node|
-        # The compiled program includes qualified nodes inside each instance.
-        # Its terminal output is also observable despite having no graph socket.
-        @scope_ports[node.id] = node.op.output? ? ["out"] : node.op.output_ports.keys
-        node.op.output_ports.each do |name, type|
-          @event_targets << (name == "out" ? node.id : "#{node.id}.#{name}") if type == "trigger"
-        end
-        @lanes << node if node.live_parameter? || node.live_trigger?
-        kind = node.op.to_s.underscore
-        @operations[kind] = @operations.fetch(kind, 0) + 1
-      end
-    end
-
-    private def collect_inputs(patch, node)
-      patch.pins(node.id).each_with_index do |pin, index|
-        next unless pin.connect
-        if node.inputs[index] < 0
-          (@free_inputs[node.id] ||= [] of String) << pin.name
-          (@map_inputs[node.id] ||= [] of String) << pin.name unless pin.trigger
-        elsif pin.trigger
-          (@route_inputs[node.id] ||= [] of String) << pin.name
-        end
-      end
-    end
-
+  # Keep the editor and MCP representation separate from the compiler analysis.
+  class PatchFootprint < MelodyBay::PatchFootprint
     def snapshot
       {active: active, expanded: expanded, limit: Audio::SoundPatch::LIMIT, disconnected: disconnected,
        instances: instances, operations: operations, scope_ports: scope_ports, event_targets: event_targets.to_a, free_inputs: free_inputs,
