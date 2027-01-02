@@ -1934,6 +1934,22 @@
     end
 
     describe E::SoundAnalyzer do
+      it "preserves the post-fader bus and MCP readings from a standalone Kino analyzer" do
+        probe = E::SoundAnalyzer.new("music", post_fader: true)
+        kino = Kino::DSP::StereoAnalyzer.new
+        signal = SoundSpec.stereo_tone(1, 997, 0.1, -0.1)
+        probe.process(signal, A::SAMPLE_RATE)
+        kino.process(signal, A::SAMPLE_RATE)
+        kino.measure
+        report = probe.snapshot
+        report[:bus].should eq("music")
+        report[:stage].should eq("post_fader")
+        report[:loudness].should eq(kino.loudness.snapshot)
+        report[:left].should eq(kino.left.snapshot)
+        report[:right].should eq(kino.right.snapshot)
+        report[:correlation].not_nil!.should be_close(-1.0, 1e-6)
+      end
+
       it "reads stereo processor segments and rejects incompatible channel layouts without changing the meters" do
         probe = E::SoundAnalyzer.new("master")
         audio = Slice(Float32).new(32, 0.5_f32)
