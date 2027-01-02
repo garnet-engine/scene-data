@@ -2,7 +2,7 @@ module Garnet::Editor
   # Keys are in source frames. A segment belongs to its destination key.
   # Keep immutable versions for undo without retaining any rendered audio.
   class PatchLane
-    record Key, frame : Int32, value : Float64, step : Bool = false
+    alias Key = Kino::Mixer::PatchPerformance::Key
     include PatchEventHistory
     private record Version, keys : Array(Key), selected : Int32?, batch : PatchEventBatch?
     MAX_KEYS = Audio::PatchPreset::MAX_KEYS
@@ -82,19 +82,8 @@ module Garnet::Editor
       @keys, @selected = version.keys, version.selected
     end
 
-    # A segment may start and end outside the visible range.
     def self.value_at(keys, start, frame)
-      previous = 0
-      value = start
-      keys.each do |key|
-        if key.frame > frame
-          return value if key.step
-          return value + (key.value - value) * ((frame - previous) / (key.frame - previous))
-        end
-        previous = key.frame
-        value = key.value
-      end
-      value
+      Kino::Mixer::PatchPerformance.value_at(keys, start, frame)
     end
 
     def self.frame_count(seconds, duration)

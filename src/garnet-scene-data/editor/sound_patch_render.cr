@@ -5,28 +5,13 @@ require "./sound_hit_capture"
 require "./sound_render_library"
 
 module Garnet::Editor
-  # One audition, in source frames. Retain the voice's clock and control
-  # gestures only, never the voice, its decoders or its audio buffers.
-  class PatchPerformance
-    MAX_CHANGES = 65_536
-    RAMP_FRAMES =    240
+  alias PatchSequence = Kino::Mixer::PatchSequence(Audio::PatchSource)
 
-    record Change, frame : Int64, name : String, value : Float64?, ramp : Int32 = RAMP_FRAMES do
-      def apply(source)
-        if target = value
-          source.parameter(name, target, ramp)
-        else
-          source.trigger(name)
-        end
-      end
-    end
-
-    getter initial : Hash(String, Float64)
+  class PatchPerformance < Kino::Mixer::PatchPerformance
     getter? stream_all : Bool
-    getter changes = [] of Change
-    @overflow = false
 
-    def initialize(@clock : PatchProfile, @initial : Hash(String, Float64), @stream_all : Bool)
+    def initialize(@clock : PatchProfile, initial : Hash(String, Float64), @stream_all : Bool)
+      super(initial)
     end
 
     def frames
@@ -34,12 +19,7 @@ module Garnet::Editor
     end
 
     def remember(name, value = nil)
-      return if frames >= SoundTake::LIMIT
-      if @changes.size >= MAX_CHANGES
-        @overflow = true
-        return
-      end
-      @changes << Change.new(frames, name, value)
+      record_change(frames, name, value) if frames < SoundTake::LIMIT
     end
 
     def problem
@@ -53,46 +33,6 @@ module Garnet::Editor
 
     def snapshot
       {frames: frames, sample_rate: Audio::SAMPLE_RATE, changes: @changes.size, error: problem}
-    end
-  end
-
-  # Feed the same sequence to the device and the offline writer. Split a
-  # buffer at each control gesture, even when two ramps interrupt each other.
-  class PatchSequence < Audio::SoundSource
-    getter voice : Audio::PatchSource
-    @index = 0
-
-    def initialize(@voice : Audio::PatchSource, @limit : Int32, @changes : Array(PatchPerformance::Change))
-    end
-
-    def duration
-      @voice.finished? ? @voice.frame : @limit.to_i64
-    end
-
-    def finished? : Bool
-      @voice.finished? || @voice.frame >= @limit
-    end
-
-    def render(output : Slice(Float32), sample_rate : Int32) : Int32
-      raise ArgumentError.new("Expected stereo patch audio at 48 kHz") if output.size.odd? || sample_rate != Audio::SAMPLE_RATE
-      written = 0
-      until written == output.size || finished?
-        while change = @changes[@index]?
-          break if change.frame > @voice.frame
-          change.apply(@voice)
-          @index += 1
-        end
-        boundary = @changes[@index]?.try(&.frame) || @limit
-        size = {output.size - written, (boundary - @voice.frame) * 2}.min.to_i
-        frames = @voice.render(output[written, size], sample_rate)
-        break if frames.zero?
-        written += frames * 2
-      end
-      written // 2
-    end
-
-    def close : Nil
-      @voice.close
     end
   end
 
@@ -110,7 +50,7 @@ module Garnet::Editor
     def initialize(@patch : Audio::SoundPatch, @asset : String, @paths : Hash(String, String), performance : PatchPerformance)
       raise ArgumentError.new("No performance to render") unless performance.ready?
       @frames = performance.frames.to_i
-      @values = performance.initial
+      @values = performance.initial.dup
       @stream_all = performance.stream_all?
       @changes = performance.changes.dup
     end
@@ -137,8 +77,7 @@ module Garnet::Editor
                else
                  Audio::PatchSource.new(@patch, clips, streams: streams, preset: @preset)
                end
-      @values.each { |name, value| source.parameter(name, value) }
-      PatchSequence.new(source, @frames, @changes)
+      PatchSequence.new(source, @frames, @changes, initial: @values, sample_rate: RATE)
     rescue error
       source.try(&.close)
       raise error
@@ -151,20 +90,10 @@ module Garnet::Editor
       limit = window ? {window.last + 1, @frames.to_i64}.min : @frames.to_i64
       capture = PatchHitCapture.new(@asset, name, first, limit, window ? "passage" : "draft")
       source = sequence(progress)
-      trace = source.voice.probe(name, capacity: 2048)
-      buffer = Slice(Float32).new(trace.capacity * 2)
-      position = 0_i64
-      while position < limit && !source.finished?
+      source.capture_hits(capture, name) do |fraction|
         progress.check!
-        size = {trace.capacity, limit - position}.min.to_i
-        count = source.render(buffer[0, size * 2], RATE)
-        # A finish pulse can occur on the first frame after the audio.
-        capture.read(trace, position)
-        break if count.zero?
-        position += count
-        progress.report(position / limit)
+        progress.report(fraction)
       end
-      capture.finish
     ensure
       source.try(&.close)
     end
@@ -175,11 +104,13 @@ module Garnet::Editor
       raise ArgumentError.new("View starts beyond the render limit") if first >= limit
       source = sequence(progress)
       take = SoundTake.new(limit - first, asset: @asset, patch_first: window.try(&.first))
-      write_passage(source, take, first, limit, progress, index, total, meter)
+      source.render_to(take, first: first, meter: meter) do |fraction|
+        progress.check!
+        progress.report((index + fraction) / total)
+      end
       if take.frames.zero?
         raise ArgumentError.new(window ? "Patch finished before the visible range" : "Patch finished before producing audio")
       end
-      take.finish
       progress.check!
       take
     rescue error
@@ -187,36 +118,6 @@ module Garnet::Editor
       raise error
     ensure
       source.try(&.close)
-    end
-
-    # Run the lead-in so voices, delays and ramps have the same state as
-    # in a full render. Only the requested frames go to take storage.
-    private def write_passage(source, take, first, limit, progress, index, total, meter)
-      buffer = Slice(Float32).new(2048 * 2)
-      position = 0
-      while position < limit && !source.finished?
-        progress.check!
-        size = {2048, limit - position}.min
-        count = source.render(buffer[0, size * 2], RATE)
-        break if count.zero?
-        skip = (first - position).clamp(0, count)
-        append_passage(take, buffer[skip * 2, (count - skip) * 2], meter) if skip < count
-        if failure = take.storage_error
-          raise IO::Error.new(failure)
-        end
-        position += count
-        progress.report((index + position / limit) / total)
-      end
-      meter.try(&.finish)
-    end
-
-    private def append_passage(take, samples, meter)
-      take.append(samples)
-      return unless meter
-      # Measure the same full-scale clamp as TakeSource, after storing the
-      # original samples. The lead-in and any loop padding stay unmeasured.
-      samples.map! { |value| value.finite? ? value.clamp(-1_f32, 1_f32) : 0_f32 }
-      meter.process(samples)
     end
   end
 

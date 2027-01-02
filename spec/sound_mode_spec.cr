@@ -3875,6 +3875,19 @@
         end
       end
 
+      it "stops patch playback at the frozen end even with a later trigger" do
+        patch = A::SoundPatch.from_json(E::PatchGraph.starter)
+        voice = A::PatchSource.new(patch)
+        changes = [E::PatchPerformance::Change.new(12_i64, "strike", nil)]
+        sequence = E::PatchSequence.new(voice, 4, changes)
+        pcm = Slice(Float32).new(32, 2_f32)
+        sequence.render(pcm, A::SAMPLE_RATE).should eq(4)
+        pcm[8..].all? { |sample| sample == 2_f32 }.should be_true
+        sequence.finished?.should be_true
+      ensure
+        sequence.try(&.close)
+      end
+
       it "bounds performance history and refuses incomplete replays" do
         patch = A::SoundPatch.from_json(E::PatchGraph.starter)
         clock = E::PatchProfile.new(A::SAMPLE_RATE, patch, {} of String => A::Sound)
