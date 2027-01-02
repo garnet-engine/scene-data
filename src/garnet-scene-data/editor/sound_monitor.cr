@@ -520,7 +520,8 @@ module Garnet::Editor
       @attempts &+= 1
       @skipped &+= 1 if skipped
       @events.shift if @events.size >= 32
-      @events << SoundTrigger.new(@mixer.sample_clock, group, result.try(&.sound_id), result.try(&.gain), result.try(&.pitch), skipped)
+      @events << SoundTrigger.new(@mixer.sample_clock, group, result.try(&.sound_id), result.try(&.gain), result.try(&.pitch), skipped,
+        result.try(&.voice.serial), result.try(&.replaced).try(&.serial))
       @revision &+= 1
     end
 
@@ -539,6 +540,7 @@ module Garnet::Editor
       sweep
       player = @bank ||= Audio::SfxBankPlayer.new(bank, sounds, @mixer, @buses, streams: streams)
       result = player.trigger(group, parameters: parameters)
+      sweep if result.try(&.replaced)
       record_trigger(bank, group, result, player.last_skip)
       result
     end
