@@ -6398,6 +6398,73 @@
         end
       end
 
+      it "authors a bank shuffle and matches game samples across saved cycles" do
+        SoundSpec.project do |editor, session, mode|
+          file = session.document("bank")
+          entries = Array.new(4) { |i| A::VariationEntry.new("tap.wav", gain: (i + 1) / 4_f32) }
+          group = A::SfxGroup.new("step", entries, pattern: A::BankPattern.new(count: 12, interval: 0.05, seed: 72_i64))
+          file.document.apply_json([JSON.parse({op: "set_group", name: "step", value: group.to_json_any}.to_json)])
+          mode.reveal_reference(%w[bank step]).should be_true
+          router = Garnet::UI::Router.new
+          click = ->(id : String) do
+            frame = editor.frame(1440_f32, 1550_f32)
+            router.present(frame)
+            router.activate(frame.accessibility.find!(&.test_id.==("sound-#{id}")).entity).should be_true
+            editor.frame(1440_f32, 1550_f32)
+          end
+          click.call("policy:shuffle")
+          click.call("avoid-more")
+          click.call("avoid-less")
+          mode.mode_state["audition"]["pattern"]["repeat_window"].as_i.should eq(1)
+          click.call("avoid-more")
+          state = -> { mode.mode_state["audition"]["pattern"] }
+          state.call["repeat_window"].as_i.should eq(2)
+          editor.run_command("sound.select_random").should be_true
+          editor.frame(1440_f32, 1550_f32)
+          state.call["repeat_window"].as_i.should eq(0)
+          editor.run_command("sound.select_shuffle").should be_true
+          editor.frame(1440_f32, 1550_f32)
+          state.call["selection_mode"].as_s.should eq("shuffle")
+          mode.save
+          mode.audition(output: false, pattern: true)
+          bank = A::SfxBank.from_json(File.read(file.path))
+          bank.groups["step"].avoid_last.should eq(2)
+          game = A::Headless.new
+          clips = {"tap.wav" => A::Sound.load(Garnet::Content::FileSource.new(File.join(File.dirname(file.path), "tap.wav")))}
+          game.output.send { |engine| engine.bank_player(bank, clips).start_pattern("step") }
+          studio = Slice(Float32).new(57600)
+          mode.monitor.mixer.render(studio)
+          60.times { |i| (game.render(480) == studio[i * 960, 960]).should be_true }
+          indices = state.call["triggers"].as_a.map(&.["entry_index"].as_i)
+          indices.size.should eq(12)
+          mode.monitor.events.first.summary(48000, 0_u64).should contain("#{indices.first + 1}. tap.wav")
+          indices.each_slice(4, &.sort.should(eq([0, 1, 2, 3])))
+          indices.each_cons(3, &.uniq.size.should(eq(3)))
+          file.document.undo.should be_true
+          file.document.tree["groups"]["step"]["mode"].should eq("random")
+        ensure
+          game.try(&.close)
+        end
+      end
+
+      it "validates bank shuffle edits atomically and preserves group metadata" do
+        kind = E::SoundDocumentType.new("sfxbank")
+        doc = kind.create_blank(D::Registry.new)
+        doc.apply_json(JSON.parse(%([{"op":"set_group","name":"hit","value":{"entries":[{"sound":"tap.wav"}],"notes":"Keep"}}])).as_a)
+        doc.apply_json(JSON.parse(%([{"op":"set_selection","name":"hit","mode":"shuffle","avoid_last":4}])).as_a)
+        doc.tree["groups"]["hit"]["notes"].should eq("Keep")
+        saved = doc.to_json
+        expect_raises(D::Error) do
+          doc.apply_json(JSON.parse(<<-JSON).as_a)
+            [{"op":"set_selection","name":"hit","mode":"random"},
+             {"op":"set_selection","name":"hit","mode":"shuffle","avoid_last":0}]
+            JSON
+        end
+        doc.to_json.should eq(saved)
+        kind.operations_schema(D::Registry.new).to_json.should contain("shuffle")
+        kind.document_schema(D::Registry.new).to_json.should contain("avoid_last")
+      end
+
       it "edits a bank voice policy and reports actual replacements in the trigger history" do
         SoundSpec.project do |editor, session, mode|
           router = Garnet::UI::Router.new

@@ -521,7 +521,7 @@ module Garnet::Editor
       @skipped &+= 1 if skipped
       @events.shift if @events.size >= 32
       @events << SoundTrigger.new(@mixer.sample_clock, group, result.try(&.sound_id), result.try(&.gain), result.try(&.pitch), skipped,
-        result.try(&.voice.serial), result.try(&.replaced).try(&.serial))
+        result.try(&.voice.serial), result.try(&.replaced).try(&.serial), result.try(&.entry_index))
       @revision &+= 1
     end
 

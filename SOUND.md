@@ -1042,6 +1042,38 @@ pitch and listen button. **Trigger** runs the group's actual selection
 policy, cooldown and voice limit. Compare a sequence with random or
 weighted no-repeat. Group gain and pitch jitter vary repeated triggers.
 
+### Control how often an entry repeats
+
+Choose **Shuffle** under **Selection policy** to hear every entry once
+before starting another cycle. Higher weights make entries more likely
+to play early. Choose **Weighted no repeat** to let higher weights also
+increase how often an entry plays. **Random** allows immediate repeats.
+
+With Shuffle or Weighted no repeat, **More** and **Fewer** change **Avoid
+last**. With four footsteps and **Avoid last 2**, two other entries must
+play before the first can return, even across shuffle cycles. At **3** the
+same four steps will repeat in the same order. Removing an entry narrows
+the window automatically. The original preference returns when you add
+enough entries again, unless you reset it.
+
+**Timing & history** shows the entry number next to each clip. Two entries
+can play the same recording with different gain or pitch. A skipped trigger
+uses no entry. A new pattern audition starts with fresh history.
+
+The palette includes `sound.select_shuffle`, `sound.select_weighted_no_repeat`,
+`sound.select_random`, `sound.select_sequence` and `sound.select_switch`
+(the last requires switch cases). To edit an existing group via MCP, send
+an undoable operation through `apply_document_operations`.
+
+```json
+[{"op":"set_selection","name":"step","mode":"shuffle","avoid_last":2}]
+```
+
+Omit `avoid_last` to keep the saved value. The default is one.
+`audition.pattern` exposes `selection_mode`, `avoid_last` and the effective
+`repeat_window`. Each played trigger has a zero-based `entry_index`.
+The inspector displays entry numbers starting at one.
+
 ### Decide what plays when a group is full
 
 In the variation inspector, set **Max voices**. Under **When the group is
